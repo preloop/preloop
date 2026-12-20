@@ -55,6 +55,8 @@ export interface ConsolePreferences {
   impersonating: boolean;
   new_console: boolean | null;
   revealed: RevealableEntry[];
+  /** Entries this person moved to More. Absent before the server knew it. */
+  hidden?: RevealableEntry[];
   show_everything: boolean;
   sections: Partial<Record<ConsoleSection, boolean>>;
   home_tab: 'briefing' | 'map' | null;
@@ -63,8 +65,14 @@ export interface ConsolePreferences {
   usage_unit?: 'dollars' | 'tokens' | null;
 }
 export type ConsolePreferenceUpdate = Partial<
-  Omit<ConsolePreferences, 'scope' | 'revision' | 'impersonating' | 'pin_scope'>
->;
+  Omit<
+    ConsolePreferences,
+    'scope' | 'revision' | 'impersonating' | 'pin_scope' | 'hidden'
+  >
+> & {
+  /** Sparse: true moves an entry to More, false brings it back. */
+  hidden?: Partial<Record<RevealableEntry, boolean>>;
+};
 export interface ConsoleNavigation {
   outcomes?: readonly string[];
   scope: string;
@@ -446,11 +454,19 @@ function merge(
   base: ConsolePreferences,
   patch: ConsolePreferenceUpdate
 ): ConsolePreferences {
+  const hidden = new Set(base.hidden ?? []);
+  for (const [id, hide] of Object.entries(patch.hidden ?? {}) as [
+    RevealableEntry,
+    boolean,
+  ][])
+    if (hide) hidden.add(id);
+    else hidden.delete(id);
   return {
     ...base,
     ...patch,
     sections: { ...base.sections, ...patch.sections },
     revealed: [...new Set([...base.revealed, ...(patch.revealed ?? [])])],
+    hidden: [...hidden].sort(),
   };
 }
 
@@ -517,7 +533,8 @@ export function updateConsolePreferences(
   // wait for confirmation because they may replace the surrounding chrome.
   const before = preferences;
   const frame = 'new_console' in patch;
-  const preview = patch.revealed || patch.show_everything !== undefined;
+  const preview =
+    patch.revealed || patch.hidden || patch.show_everything !== undefined;
   if (preview) optimistic.add(patch);
   const save = async (): Promise<void> => {
     signal.throwIfAborted();
@@ -642,7 +659,29 @@ export async function revealEntry(id: string): Promise<boolean> {
   try {
     if (!navigation) await loadNavigation();
     if (signal.aborted || !navigation?.children[entry]?.length) return false;
-    await revealEntries([entry]);
+    // Pinning an entry the person moved to More brings it back in one write.
+    if (getConsolePreferences().hidden?.includes(entry))
+      await updateConsolePreferences({
+        revealed: [entry],
+        hidden: { [entry]: false },
+      });
+    else await revealEntries([entry]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Move a shown entry to More, or undo that. Only the person changes it, and
+ * never while acting as someone else.
+ */
+export async function moveToMore(id: string, hide = true): Promise<boolean> {
+  const entry = revealableEntries.find((name) => name === id);
+  if (!entry || !isNewConsole() || pending) return false;
+  if (preferences.impersonating) return false;
+  try {
+    await updateConsolePreferences({ hidden: { [entry]: hide } });
     return true;
   } catch {
     return false;

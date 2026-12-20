@@ -69,6 +69,7 @@ function access(overrides: Partial<NavAccess> = {}): NavAccess {
 let choice: boolean | null = null;
 let revision = 0;
 let revealed: string[] = [];
+let hidden: string[] = [];
 let showEverything = false;
 let scope = 'synthetic-scope';
 const revealable = [
@@ -89,6 +90,7 @@ function resetConsoleServer(): void {
   choice = null;
   revision = 0;
   revealed = [];
+  hidden = [];
   showEverything = false;
   scope = 'synthetic-scope';
 }
@@ -104,6 +106,10 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       if ('show_everything' in patch) showEverything = patch.show_everything;
       if (patch.revealed)
         revealed = [...new Set([...revealed, ...patch.revealed])];
+      for (const [id, hide] of Object.entries(patch.hidden ?? {}))
+        hidden = hide
+          ? [...new Set([...hidden, id])].sort()
+          : hidden.filter((entry) => entry !== id);
       revision++;
     }
     return json({
@@ -112,6 +118,7 @@ function consoleApi(url: string, init?: RequestInit): Response | null {
       impersonating: false,
       new_console: choice,
       revealed,
+      hidden,
       show_everything: showEverything,
       sections: {},
       home_tab: null,
@@ -1483,6 +1490,74 @@ describe('console frame in the shell', () => {
       ...nav(el).shadowRoot!.querySelectorAll('aside.static .more-panel a'),
     ].map((a) => a.getAttribute('href'));
     expect(links).to.include('/console/inbox/approvals');
+  });
+
+  it('moves an entry to More, keeps it there on reload and a visit, and pins it back', async () => {
+    await setViewport({ width: 1440, height: 900 });
+    choice = true;
+    revealed = ['flows', 'reports'];
+    window.history.replaceState({}, '', '/console');
+    let el = await mount();
+    let navigation = nav(el);
+    const shownIds = () =>
+      [
+        ...navigation.shadowRoot!.querySelectorAll(
+          'aside.static .navmain [data-entry]'
+        ),
+      ].map((item) => item.getAttribute('data-entry'));
+    await waitUntil(() => shownIds().includes('reports'), 'reports shown');
+    const more = () =>
+      navigation.shadowRoot!.querySelector<HTMLElement>('aside.static .more')!;
+    more().click();
+    await waitUntil(
+      () =>
+        navigation
+          .shadowRoot!.querySelector('navigation-more')
+          ?.shadowRoot?.querySelector('.edit-sidebar'),
+      'Edit sidebar'
+    );
+    const menu = () =>
+      navigation.shadowRoot!.querySelector('navigation-more')!.shadowRoot!;
+    menu().querySelector<HTMLButtonElement>('.edit-sidebar')!.click();
+    await waitUntil(() =>
+      menu().querySelector('[aria-label="Move Reports to More"]')
+    );
+    menu()
+      .querySelector<HTMLButtonElement>('[aria-label="Move Reports to More"]')!
+      .click();
+    await waitUntil(() => hidden.includes('reports'), 'stored');
+    await waitUntil(() => !shownIds().includes('reports'), 'moved');
+    // A reload keeps it under More.
+    el.remove();
+    await setConsoleFramesAvailable(false);
+    el = await mount();
+    navigation = nav(el);
+    await waitUntil(() => shownIds().includes('flows'), 'reloaded');
+    expect(shownIds()).not.to.include('reports');
+    // Visiting its page marks More and saves nothing.
+    const before = revision;
+    window.history.pushState({}, '', '/console/reports/delivery');
+    window.dispatchEvent(new Event(LOCATION_CHANGED));
+    await el.updateComplete;
+    await navigation.updateComplete;
+    await waitUntil(() => more().getAttribute('aria-current') === 'page');
+    expect(shownIds()).not.to.include('reports');
+    expect(revision).to.equal(before);
+    expect(hidden).to.eql(['reports']);
+    // Pin from More brings it back in one write.
+    more().click();
+    await waitUntil(() =>
+      navigation
+        .shadowRoot!.querySelector('navigation-more')
+        ?.shadowRoot?.querySelector('[aria-label="Pin Reports"]')
+    );
+    expect(menu().textContent).to.contain('You are here');
+    menu()
+      .querySelector<HTMLButtonElement>('[aria-label="Pin Reports"]')!
+      .click();
+    await waitUntil(() => hidden.length === 0, 'pinned');
+    await waitUntil(() => shownIds().includes('reports'));
+    expect(revision).to.equal(before + 1);
   });
 
   it('expands sidebar groups independently and keeps them across navigation', async () => {

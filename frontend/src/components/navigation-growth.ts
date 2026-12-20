@@ -34,6 +34,8 @@ export interface NavigationMask {
 interface SavedNavigation {
   scope: string;
   revealed: readonly string[];
+  /** Entries the person moved to More. Missing in rows saved before it. */
+  hidden?: readonly string[];
   show_everything: boolean;
 }
 
@@ -153,6 +155,13 @@ export function growNavigation(
       ) {
         result.owner = id;
       }
+    }
+    // A moved entry stays under More whatever the evidence, an outcome or
+    // a visit says; only Pin brings it back. Show everything shows it
+    // without clearing it.
+    if (revealable(entry) && saved.hidden?.includes(entry.id)) {
+      (saved.show_everything ? result.visible : result.dormant).push(entry);
+      continue;
     }
     if (revealable(entry) && !saved.revealed.includes(entry.id)) {
       if (

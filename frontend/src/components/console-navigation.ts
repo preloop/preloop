@@ -1279,11 +1279,20 @@ export class ConsoleNavigation extends LitElement {
     return items;
   }
 
+  /** The current page's entry when the person moved it to More. */
+  private _here(): Revealable | null {
+    const owner = this._sidebar.owner;
+    return (
+      this._sidebar.dormant.find((entry) => entry.id === owner)?.id ?? null
+    );
+  }
+
   private _more(): TemplateResult {
     const count = this._sidebar.dormant.length;
     return html`<button
       class="nav-item more"
       type="button"
+      aria-current=${this._here() ? 'page' : nothing}
       aria-haspopup="dialog"
       aria-expanded=${this._moreOpen}
       aria-label=${count ? 'More, ' + count + ' destinations' : 'More'}
@@ -1307,8 +1316,16 @@ export class ConsoleNavigation extends LitElement {
 
   private _moreDialog(): TemplateResult {
     if (customElements.get('navigation-more')) {
+      const saved = preferences.getConsolePreferences();
       return html`<navigation-more
         .entries=${this._sidebar.dormant}
+        .shown=${this._sidebar.visible.filter((entry) =>
+          (preferences.revealableEntries as readonly string[]).includes(
+            entry.id
+          )
+        )}
+        .here=${this._here()}
+        .impersonating=${saved.impersonating}
         .showAll=${this._all}
         .start=${this.canStart ? '/console/start' : null}
         @more-close=${this._closeMore}

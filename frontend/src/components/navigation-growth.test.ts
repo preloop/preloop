@@ -664,3 +664,34 @@ describe('preferences saved before this change', () => {
     ]);
   });
 });
+
+describe('entries moved to More', () => {
+  const moved = {
+    ...empty,
+    revealed: ['reports', 'flows'],
+    hidden: ['reports'],
+  };
+
+  it('stay under More whatever the evidence, an outcome or a visit says', () => {
+    const path = '/console/reports/weekly-review';
+    const result = growNavigation(
+      tree,
+      { ...mask, exists: { reports: true }, outcomes: ['team'] },
+      moved,
+      { owner: navOwner(path), path, outcomes: ['team'] }
+    );
+    expect(ids(result.visible)).not.to.include('reports');
+    expect(ids(result.dormant)).to.include('reports');
+    expect(result.additions).not.to.include('reports');
+    // The current page is a moved entry: the shell marks More, not a row.
+    expect(result.owner).to.equal('reports');
+  });
+
+  it('come back with Pin, and Show everything shows them without clearing', () => {
+    const all = growNavigation(tree, mask, { ...moved, show_everything: true });
+    expect(ids(all.visible)).to.include('reports');
+    expect(all.additions).to.eql([]);
+    const pinned = growNavigation(tree, mask, { ...moved, hidden: [] });
+    expect(ids(pinned.visible)).to.include('reports');
+  });
+});
