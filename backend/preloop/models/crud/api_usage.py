@@ -1999,6 +1999,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .one()
         )
 
+        totals = {
+            "rate_limited_requests": int(totals_row.rate_limited_requests or 0),
+            "blocked_ms": int(totals_row.blocked_ms or 0),
+            "last_rate_limited_at": totals_row.last_rate_limited_at,
+            "quota_exhausted_count": int(totals_row.quota_exhausted_count or 0),
+            "transient_count": int(totals_row.transient_count or 0),
+        }
+        if breakdown_limit == 0:
+            return {"totals": totals, "by_model": [], "by_session": []}
+
         by_model_rows = (
             db.query(
                 ApiUsage.model_alias,
@@ -2038,13 +2048,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
 
         return {
-            "totals": {
-                "rate_limited_requests": int(totals_row.rate_limited_requests or 0),
-                "blocked_ms": int(totals_row.blocked_ms or 0),
-                "last_rate_limited_at": totals_row.last_rate_limited_at,
-                "quota_exhausted_count": int(totals_row.quota_exhausted_count or 0),
-                "transient_count": int(totals_row.transient_count or 0),
-            },
+            "totals": totals,
             "by_model": [
                 {
                     "model_alias": row.model_alias,

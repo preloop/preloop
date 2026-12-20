@@ -850,6 +850,7 @@ class ModelGatewayUsageService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         runtime_principal_id: Optional[str] = None,
+        include_breakdown: bool = True,
     ) -> AccountRateLimitReportResponse:
         """Build the account rate-limit telemetry and headroom report (#136).
 
@@ -866,6 +867,7 @@ class ModelGatewayUsageService:
             end_date: Exclusive window end; defaults to now.
             runtime_principal_id: Restrict the 429 aggregation to one
                 principal (snapshots stay account-wide).
+            include_breakdown: Include model, session and headroom details.
 
         Returns:
             The report response.
@@ -880,10 +882,14 @@ class ModelGatewayUsageService:
             start_date=start_date,
             end_date=end_date,
             runtime_principal_id=runtime_principal_id,
+            breakdown_limit=25 if include_breakdown else 0,
         )
-        snapshots = crud_api_usage.get_latest_rate_limit_snapshots(
-            self.db,
-            account_id=str(account.id),
+        snapshots = (
+            crud_api_usage.get_latest_rate_limit_snapshots(
+                self.db, account_id=str(account.id)
+            )
+            if include_breakdown
+            else []
         )
         return AccountRateLimitReportResponse(
             period_start=start_date,

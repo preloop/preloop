@@ -202,7 +202,7 @@ def test_latest_rate_limit_snapshots_per_provider_model(db_session, test_user):
     assert openai["rate_limit"]["tokens_remaining"] == 29_000
 
 
-def test_rate_limit_report_endpoint(client, db_session, test_user):
+def test_rate_limit_report_endpoint(client, db_session, test_user, monkeypatch):
     """The account report endpoint returns totals, breakdowns, and snapshots."""
     _log_row(
         db_session,
@@ -228,6 +228,21 @@ def test_rate_limit_report_endpoint(client, db_session, test_user):
     assert body["by_model"][0]["model_alias"] == "anthropic/claude-sonnet-4-5"
     assert body["latest_snapshots"][0]["rate_limit"]["headers"] == {"retry-after": "30"}
     assert body["latest_snapshots"][0]["observed_at"] is not None
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        raise AssertionError(
+            "Overview must skip snapshots and session visibility walks"
+        )
+
+    monkeypatch.setattr(crud_api_usage, "get_latest_rate_limit_snapshots", unexpected)
+    monkeypatch.setattr("preloop.models.crud.api_usage._cost_visibility", unexpected)
+    lean = client.get(
+        "/api/v1/account/gateway-usage/rate-limits?include_breakdown=false"
+    )
+    assert lean.status_code == 200
+    assert lean.json()["totals"] == body["totals"]
+    for field in ("by_session", "by_model", "latest_snapshots"):
+        assert lean.json()[field] == []
 
 
 def test_latest_rate_limit_snapshots_skip_replay_and_honour_limit(

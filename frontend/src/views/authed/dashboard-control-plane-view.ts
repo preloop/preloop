@@ -2846,7 +2846,10 @@ export class DashboardView extends AuthedElement {
             null
           ),
           this.catchWith403Handling(
-            getAccountRateLimitReport({ startDate: startDateStr }),
+            getAccountRateLimitReport({
+              startDate: startDateStr,
+              includeBreakdown: false,
+            }),
             null
           ),
           this.catchWith403Handling(
@@ -3431,7 +3434,10 @@ export class DashboardView extends AuthedElement {
         // One call, same window as the summary: without it the model row
         // cannot say how many requests a provider throttled.
         this.catchWith403Handling(
-          getAccountRateLimitReport({ startDate: startDateStr }),
+          getAccountRateLimitReport({
+            startDate: startDateStr,
+            includeBreakdown: false,
+          }),
           null
         ),
         this.catchWith403Handling(

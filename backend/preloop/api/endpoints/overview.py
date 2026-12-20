@@ -107,6 +107,7 @@ def overview_reads(
     price_overrides: bool = True,
     attributed_flows_only: bool = False,
     defer_agent_estimates: bool = False,
+    rate_limit_totals_only: bool = False,
     defer_flow_breakdown: bool = False,
 ) -> list[str]:
     """Build only the reads used by Overview; callers cannot supply paths.
@@ -118,6 +119,7 @@ def overview_reads(
         now: Current time.
         phase: ``full`` or ``gateway``.
         defer_agent_estimates: Return subscription counts for Inventory.
+        rate_limit_totals_only: Skip unused session, model and snapshot reads.
         defer_flow_breakdown: Leave Inventory flow spend for its tab.
         attributed_flows_only: Omit the unassigned flow group in Inventory.
         price_overrides: False when the account's plan has no custom model
@@ -144,7 +146,11 @@ def overview_reads(
             end_date=prior_end,
             include_breakdown="false",
         ),
-        url("account/gateway-usage/rate-limits", start_date=start_date),
+        url(
+            "account/gateway-usage/rate-limits",
+            start_date=start_date,
+            **({"include_breakdown": "false"} if rate_limit_totals_only else {}),
+        ),
     ]
     if phase == "gateway":
         return gateway_reads + [
@@ -270,6 +276,7 @@ async def overview_bootstrap(
     price_overrides: bool = Depends(price_overrides_readable),
     attributed_flows_only: bool = False,
     defer_agent_estimates: bool = False,
+    rate_limit_totals_only: bool = False,
     defer_flow_breakdown: bool = False,
 ) -> StreamingResponse:
     """Stream independently authorized results, with no cross-request cache.
@@ -291,6 +298,7 @@ async def overview_bootstrap(
         price_overrides=price_overrides,
         attributed_flows_only=attributed_flows_only,
         defer_agent_estimates=defer_agent_estimates,
+        rate_limit_totals_only=rate_limit_totals_only,
         defer_flow_breakdown=defer_flow_breakdown,
     )
     return stream_reads(request, paths)

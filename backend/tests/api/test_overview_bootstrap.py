@@ -717,3 +717,21 @@ async def test_authentication_bound_precedes_db_checkout_and_reserves_shell() ->
     assert all(r.status_code == 200 for r in responses)
     assert peak == 5
     assert active == 0
+
+
+def test_rate_limit_totals_only_for_updated_overview() -> None:
+    """Both phases request just totals when the dashboard opts in."""
+    args = (
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, tzinfo=timezone.utc),
+    )
+    for phase in ("full", "gateway"):
+        original = overview_reads(*args, phase=phase)
+        lean = overview_reads(*args, phase=phase, rate_limit_totals_only=True)
+        assert sum("/rate-limits?" in path for path in original) == 1
+        assert lean == [
+            path + "&include_breakdown=false" if "/rate-limits?" in path else path
+            for path in original
+        ]

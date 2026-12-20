@@ -88,6 +88,7 @@ export function beginOverviewLoad(
       new URLSearchParams({
         ...params,
         phase,
+        rate_limit_totals_only: 'true',
         ...(phase === 'full'
           ? {
               attributed_flows_only: 'true',
@@ -130,14 +131,24 @@ function createLoad(endpoint: string): OverviewLoad {
         // Older servers already compute the full breakdown. Join that
         // read only when every selector except the optional hint matches.
         const legacy = new URL(url, window.location.origin);
+        const params = legacy.searchParams;
+        const sections = params.getAll('breakdown');
         if (
+          legacy.pathname ===
+          REST_API_PREFIX + '/account/gateway-usage/rate-limits'
+        ) {
+          if (
+            params.getAll('include_breakdown').length !== 1 ||
+            params.get('include_breakdown') !== 'false'
+          )
+            return null;
+          params.delete('include_breakdown');
+        } else if (
           legacy.pathname !==
           REST_API_PREFIX + '/account/gateway-usage/summary'
         )
           return null;
-        const params = legacy.searchParams;
-        const sections = params.getAll('breakdown');
-        if (
+        else if (
           sections.join(',') === 'models,tool_invocations,days' ||
           (sections.length === 1 &&
             sections[0] === 'flows' &&

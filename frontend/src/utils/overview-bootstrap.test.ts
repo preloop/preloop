@@ -46,6 +46,23 @@ describe('Overview response stream', () => {
     sinon.restore();
   });
 
+  it('uses the older full rate report only for the same reader and filters', async () => {
+    expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
+      'rate_limit_totals_only=true'
+    );
+    const old =
+      '/api/v1/account/gateway-usage/rate-limits?start_date=2026-03-01';
+    const lean = old + '&include_breakdown=false';
+    send({ paths: [old] });
+    send({ url: old, status: 403, body: '{}', headers: {} });
+    expect((await load.read(lean, 'tenant-a'))?.status).to.equal(403);
+    expect(await load.read(lean + '&end_date=2026-04-01', 'tenant-a')).to.be
+      .null;
+    expect(await load.read(lean, 'tenant-b')).to.be.null;
+    expect(await load.read(old + '&include_breakdown=true', 'tenant-a')).to.be
+      .null;
+  });
+
   it('reuses an older combined manifest without widening scope or dates', async () => {
     expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
       'defer_flow_breakdown=true'
