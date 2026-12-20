@@ -326,6 +326,38 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(User.account_id == account_id)
         return query.offset(skip).limit(limit).all()
 
+    def mark_connected(self, db: Session, *, account_id: Any, key_id: Any) -> bool:
+        """Record that an active key authenticated, at most once a minute.
+
+        One conditional update, so concurrent requests across workers write
+        once and a busy client does not write on every request.
+
+        Args:
+            db: Database session; committed when the row changed.
+            account_id: Account the key belongs to.
+            key_id: ID of the key that authenticated.
+
+        Returns:
+            Whether the row changed.
+        """
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        changed = (
+            db.query(ApiKey)
+            .filter(
+                ApiKey.id == key_id,
+                ApiKey.account_id == account_id,
+                ApiKey.is_active.is_(True),
+                or_(
+                    ApiKey.last_used_at.is_(None),
+                    ApiKey.last_used_at < now - timedelta(minutes=1),
+                ),
+            )
+            .update({ApiKey.last_used_at: now}, synchronize_session=False)
+        )
+        if changed:
+            db.commit()
+        return bool(changed)
+
     def update_last_used(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
         """Update the last_used_at field to current timestamp.
 

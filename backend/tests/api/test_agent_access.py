@@ -1511,7 +1511,7 @@ def test_connected_and_arrivals(
     assert waiting["state"] == "waiting"
     assert waiting["agent_name"] == draft["display_name"]
     assert "connected_at" not in waiting and "arrivals" not in waiting
-    # The key authenticates once (as the tool endpoint does): Connected.
+    # The key authenticates once: Connected. The tool endpoint path is below.
     assert managed_agent_auth.authenticate(
         db_session,
         account_id=test_user.account_id,
@@ -1584,3 +1584,89 @@ def test_connected_and_arrivals(
     assert verified["state"] == "verified" and verified["first_use"]
     assert "arrivals" not in verified and "connected_at" not in verified
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_listing_tools_with_the_key_shows_connected(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tool endpoint's own authentication is what marks the key used.
+
+    It authenticates on a session it closes without committing, so the use
+    must be recorded on its own. Repeated requests within a minute write once.
+    """
+    from types import SimpleNamespace
+
+    from preloop.models.crud import crud_api_key
+    from preloop.services import mcp_client_usage, mcp_http
+
+    bind = db_session.get_bind()
+
+    def separate() -> Session:
+        return Session(bind=bind, join_transaction_mode="create_savepoint")
+
+    monkeypatch.setattr(mcp_http, "get_db", lambda: iter([separate()]))
+    monkeypatch.setattr(mcp_client_usage, "get_session_factory", lambda: separate)
+    path = ROOT + "/" + draft["operation_id"]
+    created = client.post(ROOT, json=_payload(client, draft)).json()
+    token = created.pop("token")
+    assert "connected_at" not in client.get(path).json()
+
+    async def list_tools() -> Any:
+        monkeypatch.setattr(mcp_http, "get_db", lambda: iter([separate()]))
+        return await mcp_http.PreloopBearerAuthBackend().authenticate(
+            SimpleNamespace(
+                headers={"authorization": f"Bearer {token}"}, scope={"type": "http"}
+            )
+        )
+
+    assert await list_tools()
+    db_session.expire_all()
+    first = client.get(path).json()["connected_at"]
+    assert first
+    assert await list_tools()
+    db_session.expire_all()
+    assert client.get(path).json()["connected_at"] == first
+    key = crud_api_key.get(db_session, id=created["api_key_id"])
+    assert key and key.last_used_at
+
+
+@pytest.mark.asyncio
+async def test_other_keys_are_not_marked_by_the_tool_endpoint(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a key made by this setup records a connection on authentication."""
+    from types import SimpleNamespace
+
+    from preloop.models.crud import crud_api_key
+    from preloop.services import mcp_client_usage, mcp_http
+
+    recorded: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        mcp_client_usage,
+        "record_agent_connection",
+        lambda *args: recorded.append(args),
+    )
+    key, secret = crud_api_key.create_runtime_key(
+        db_session,
+        name="Personal key",
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        scopes=["mcp:read", "mcp:write"],
+    )
+    db_session.flush()
+    bind = db_session.get_bind()
+    monkeypatch.setattr(
+        mcp_http,
+        "get_db",
+        lambda: iter([Session(bind=bind, join_transaction_mode="create_savepoint")]),
+    )
+    await mcp_http.PreloopBearerAuthBackend().authenticate(
+        SimpleNamespace(
+            headers={"authorization": f"Bearer {secret}"}, scope={"type": "http"}
+        )
+    )
+    assert recorded == []
