@@ -22,8 +22,9 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import './plan-handoff';
 import './plan-target';
 import './plan-skip';
+import './plan-handback';
 
-type Open = 'handoff' | 'skip' | 'controls' | 'invite' | null;
+type Open = 'handoff' | 'handback' | 'skip' | 'controls' | 'invite' | null;
 
 const CONTROLS = [
   {
@@ -206,6 +207,7 @@ export class PlanStepDialogs extends LitElement {
     super.connectedCallback();
     this.addEventListener('plan-handoff', this.onRow as EventListener);
     this.addEventListener('plan-skip', this.onRow as EventListener);
+    this.addEventListener('plan-handback', this.onRow as EventListener);
     this.addEventListener('plan-controls', this.onRow as EventListener);
     this.addEventListener('plan-restore', this.onRestore);
     this.cache = currentConsoleSession()?.cache;
@@ -243,9 +245,11 @@ export class PlanStepDialogs extends LitElement {
     this.open =
       event.type === 'plan-handoff'
         ? 'handoff'
-        : event.type === 'plan-skip'
-          ? 'skip'
-          : 'controls';
+        : event.type === 'plan-handback'
+          ? 'handback'
+          : event.type === 'plan-skip'
+            ? 'skip'
+            : 'controls';
     if (this.open === 'handoff' && this.canInvite) void this.resumeInvitation();
   };
 
@@ -570,6 +574,16 @@ export class PlanStepDialogs extends LitElement {
           this.saved(e.detail);
         }}
       ></plan-handoff>
+      <plan-handback
+        .step=${this.step}
+        ?open=${this.open === 'handback'}
+        @plan-stale=${this.refresh}
+        @plan-dialog-close=${this.close}
+        @plan-saved=${(e: CustomEvent<ConsolePlan>) => {
+          this.saved(e.detail);
+          this.close();
+        }}
+      ></plan-handback>
       <plan-skip
         .step=${this.step}
         ?open=${this.open === 'skip'}

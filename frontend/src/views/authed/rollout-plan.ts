@@ -3,7 +3,11 @@ import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
-import { planSummary, requiredSteps } from '../../components/plan-card';
+import {
+  memberSummary,
+  planSummary,
+  requiredSteps,
+} from '../../components/plan-card';
 import {
   PLAN_CHANGED_EVENT,
   readPlan,
@@ -285,7 +289,13 @@ export class RolloutPlan extends LitElement {
         <div>
           <h1 tabindex="-1">Rollout plan</h1>
           <div class="state" role="status">
-            ${team && team.steps.length ? planSummary(team) : nothing}
+            ${
+              team && team.steps.length
+                ? this.plan?.can_edit
+                  ? planSummary(team)
+                  : memberSummary(team)
+                : nothing
+            }
           </div>
         </div>
         ${this.renderPrimary(team?.steps ?? [])}

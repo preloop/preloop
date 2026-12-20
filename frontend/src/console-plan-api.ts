@@ -302,7 +302,8 @@ export type StepChange =
   | { action: 'hand_off'; revision: number; owner_id: string }
   | { action: 'hand_off'; revision: number; invitation_id: string }
   | { action: 'skip'; revision: number; reason: string }
-  | { action: 'restore'; revision: number };
+  | { action: 'restore'; revision: number }
+  | { action: 'hand_back'; revision: number; reason: string };
 
 /** One conditional change. 409 means another editor changed the step. */
 export function changeStep(

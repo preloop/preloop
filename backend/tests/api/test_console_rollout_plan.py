@@ -973,3 +973,221 @@ def test_joining_without_access_tells_the_editor(
         rows[0]["title"] == "New Person joined without the access Onboard agents needs."
     )
     assert rows[0]["detail"] == "Onboard agents is still with Test User."
+
+
+# --------------------------------------------------------------------------
+# Hand back (F1) and the colleague's view. Separable: dropping hand back
+# removes the tests below that send ``hand_back`` and nothing else.
+# --------------------------------------------------------------------------
+
+
+def hand_back(client: TestClient, key: str, revision: int, reason: str) -> Any:
+    """Send one hand-back."""
+    return client.patch(
+        f"{PLAN}/steps/{key}",
+        json={"action": "hand_back", "revision": revision, "reason": reason},
+    )
+
+
+def test_hand_back_returns_the_step_to_its_giver(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """Acceptance 32: the giver gets it back with the reason."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    body = hand(client, "agents", priya)
+    as_member(priya)
+    mine = client.get(PLAN).json()
+    assert step(mine, "agents")["can_hand_back"] is True
+    revision = step(mine, "agents")["revision"]
+    assert hand_back(client, "agents", revision, "   ").status_code == 422
+    assert hand_back(client, "agents", revision, "x" * 1001).status_code == 422
+    assert hand_back(client, "agents", revision - 1, "Not mine").status_code == 409
+    returned = hand_back(client, "agents", revision, "  Not my area.  ")
+    assert returned.status_code == 200, returned.text
+    # Priya no longer owns it, so her plan read no longer carries it.
+    assert returned.json()["team"]["steps"] == []
+    again = hand_back(client, "agents", revision + 1, "Again")
+    assert again.status_code == 403
+    assert again.json()["detail"] == "This step is no longer yours."
+    rows = inbox(db_session, test_user)
+    assert [r["title"] for r in rows] == ["Priya Example handed back Onboard agents"]
+    assert rows[0]["evidence"]["reason"] == "Not my area."
+    assert rows[0]["evidence"]["can_hand_back"] is False
+    assert inbox(db_session, priya) == []
+    del body
+
+
+def test_hand_back_shows_on_the_editors_plan_and_cannot_bounce(
+    client: TestClient, db_session: Session, test_user: models.User, app: FastAPI
+) -> None:
+    """Acceptance 32: the plan row, and no second hand-back by the giver."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "agents", priya)
+    revision = step(client.get(PLAN).json(), "agents")["revision"]
+    app.dependency_overrides[get_current_active_user] = lambda: priya
+    assert hand_back(client, "agents", revision, "Not my area.").status_code == 200
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    row = step(client.get(PLAN).json(), "agents")
+    assert row["owner"]["id"] == str(test_user.id)
+    assert row["assigned"]["back"] is True
+    assert row["assigned"]["by"] == "Priya Example"
+    assert row["assigned"]["reason"] == "Not my area."
+    assert row["can_hand_back"] is False
+    refused = hand_back(client, "agents", row["revision"], "Bounce")
+    assert refused.status_code == 403
+
+
+def test_hand_back_to_a_giver_who_left_leaves_no_owner(
+    client: TestClient, db_session: Session, test_user: models.User, app: FastAPI
+) -> None:
+    """Acceptance 32: the step has no owner, and the editor can hand it off."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    giver = member(db_session, test_user.account_id, "Former Admin")
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    row = (
+        db_session.query(models.ConsolePlanStep)
+        .filter_by(account_id=test_user.account_id, step_key="agents")
+        .one()
+    )
+    row.owner_id = priya.id
+    row.assigned_by_id = giver.id
+    row.history = [*row.history, {"action": "assigned", "actor": str(giver.id)}]
+    giver.is_active = False
+    db_session.flush()
+    app.dependency_overrides[get_current_active_user] = lambda: priya
+    returned = hand_back(client, "agents", row.revision, "Not mine.")
+    assert returned.status_code == 200
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    agents = step(client.get(PLAN).json(), "agents")
+    assert agents["owner"] is None
+    assert agents["unowned"] is True
+    # Acceptance 34: a step without an active owner can be handed off.
+    assert hand(client, "agents", priya)
+
+
+def test_hand_back_allows_nothing_more(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """F1 negative lines: one field of one owned step, nothing else."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    sam = member(db_session, test_user.account_id, "Sam Example")
+    hand(client, "agents", priya)
+    revisions = {
+        s["key"]: s["revision"] for s in client.get(PLAN).json()["team"]["steps"]
+    }
+    as_member(priya)
+    # Not a plan editor: no hand-off, skip or restore, even of her own step.
+    for payload in (
+        {"action": "hand_off", "owner_id": str(sam.id)},
+        {"action": "skip", "reason": "Later"},
+        {"action": "restore"},
+    ):
+        refused = client.patch(
+            f"{PLAN}/steps/agents",
+            json={**payload, "revision": revisions["agents"]},
+        )
+        assert refused.status_code == 403, payload
+    # A hand-back cannot name a new owner.
+    steer = client.patch(
+        f"{PLAN}/steps/agents",
+        json={
+            "action": "hand_back",
+            "revision": revisions["agents"],
+            "reason": "x",
+            "owner_id": str(sam.id),
+        },
+    )
+    assert steer.status_code == 422
+    # A step she does not own cannot be handed back.
+    assert hand_back(client, "controls", revisions["controls"], "x").status_code == 403
+    # A step created as hers (nobody gave it) cannot be handed back either.
+    as_member(test_user)
+    assert hand_back(client, "team", revisions["team"], "x").status_code == 403
+    db_session.expire_all()
+    stored = {
+        r.step_key: (r.owner_id, r.revision)
+        for r in db_session.query(models.ConsolePlanStep).filter_by(
+            account_id=test_user.account_id
+        )
+    }
+    assert stored["agents"] == (priya.id, revisions["agents"])
+    assert stored["controls"] == (test_user.id, revisions["controls"])
+    events = [e.action for e in audit_events(db_session, test_user.account_id)]
+    assert "plan_step_handed_back" not in events
+
+
+def test_hand_back_writes_one_audit_event(
+    client: TestClient, db_session: Session, test_user: models.User, app: FastAPI
+) -> None:
+    """Acceptance 33 for hand back."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "agents", priya)
+    revision = step(client.get(PLAN).json(), "agents")["revision"]
+    app.dependency_overrides[get_current_active_user] = lambda: priya
+    hand_back(client, "agents", revision, "Not mine.")
+    hand_back(client, "agents", revision, "Again.")  # refused, no event
+    events = [
+        e
+        for e in audit_events(db_session, test_user.account_id)
+        if e.action == "plan_step_handed_back"
+    ]
+    assert len(events) == 1
+    assert events[0].user_id == priya.id
+    assert events[0].details["reason"] == "Not mine."
+    assert events[0].details["to_owner"] == str(test_user.id)
+
+
+def test_member_is_sent_nothing_about_other_steps(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """Acceptance 35: the response body, not only the page."""
+    import json
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    tracker(db_session, test_user)
+    report_flow(db_session, test_user)
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    editor_view = client.get(PLAN).json()
+    hand(client, "agents", priya)
+    as_member(priya)
+    body = client.get(PLAN).json()
+    steps = body["team"]["steps"]
+    assert [s["key"] for s in steps] == ["agents"]
+    mine = steps[0]
+    assert mine["number"] == 2
+    assert mine["assigned"]["by"] == "Test User"
+    assert mine["assigned"]["to_you"] is True
+    assert body["team"]["rails"] == []
+    text = json.dumps(body["team"])
+    for other in editor_view["team"]["steps"]:
+        if other["key"] == "agents":
+            continue
+        assert f'"{other["key"]}"' not in text, other["key"]
+        assert other["evidence"] not in text, other["evidence"]
+        if other.get("href"):
+            assert other["href"] not in text
+
+
+def test_member_without_steps_sees_none(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """Acceptance 37: the server sends no step at all."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    as_member(member(db_session, test_user.account_id))
+    assert client.get(PLAN).json()["team"]["steps"] == []

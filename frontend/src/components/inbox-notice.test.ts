@@ -241,6 +241,37 @@ describe('inbox-notice', () => {
     );
   });
 
+  it('offers Hand back on a step another member gave this person', async () => {
+    const element = await mount(
+      row(
+        'assignments',
+        {
+          step: 'agents',
+          number: 2,
+          sender: 'Jane Doe',
+          state: 'todo',
+          sentence: 'No device reports yet.',
+          can_hand_back: true,
+          revision: 4,
+        },
+        { fingerprint: null }
+      )
+    );
+    const button = [
+      ...element.shadowRoot!.querySelectorAll<HTMLElement>(
+        '.actions sl-button'
+      ),
+    ].find((b) => b.textContent!.trim() === 'Hand back')!;
+    expect(button).to.exist;
+    button.click();
+    const dialog = element.shadowRoot!.querySelector('plan-handback')!;
+    await waitUntil(() => dialog.open);
+    expect(dialog.step!.revision).to.equal(4);
+    expect(dialog.shadowRoot!.textContent).to.contain(
+      'Jane Doe gets this step back in their Inbox'
+    );
+  });
+
   it('shows a handed-back step with its reason', async () => {
     const element = await mount(
       row(

@@ -47,7 +47,7 @@ class StepChange(BaseModel):
     """One conditional change to a step's owner or skip state."""
 
     model_config = ConfigDict(extra="forbid")
-    action: Literal["hand_off", "skip", "restore"]
+    action: Literal["hand_off", "skip", "restore", "hand_back"]
     revision: int = Field(ge=1)
     owner_id: UUID | None = None
     invitation_id: UUID | None = None
@@ -567,7 +567,13 @@ def change_step(
     _operator: Any = Depends(operator_id),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """Hand off, skip or restore one step, conditional on its revision."""
+    """Hand off, skip, restore or hand back one step, conditional on its revision.
+
+    Hand back is the one change a step's owner may make without being a
+    plan editor: it returns that one step to the member who gave it.
+    """
+    if change.action == "hand_back":
+        return _hand_back(db, user, key, change)
     if not can_edit_outcomes(db, user):
         raise HTTPException(403, "Only a plan editor can change this step.")
     if change.action == "hand_off":
@@ -594,6 +600,35 @@ def change_step(
                 owner_id=change.owner_id,
                 invitation_id=change.invitation_id,
             )
+    except plan_steps.StaleStepError as exc:
+        db.rollback()
+        raise HTTPException(
+            409,
+            {
+                "message": "This step changed. Review it again.",
+                "revision": exc.current.revision,
+            },
+        ) from exc
+    except plan_steps.InvalidStepChangeError as exc:
+        db.rollback()
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    return read(db, user)
+
+
+def _hand_back(
+    db: Session, user: models.User, key: str, change: StepChange
+) -> dict[str, Any]:
+    """Return one owned step to its giver; nothing else may change."""
+    if change.owner_id is not None or change.invitation_id is not None:
+        raise HTTPException(422, "Hand back takes only a reason.")
+    try:
+        plan_steps.hand_back(
+            db, user, key, revision=change.revision, reason=change.reason or ""
+        )
+    except plan_steps.NotYoursError as exc:
+        db.rollback()
+        raise HTTPException(403, str(exc)) from exc
     except plan_steps.StaleStepError as exc:
         db.rollback()
         raise HTTPException(

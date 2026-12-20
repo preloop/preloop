@@ -351,6 +351,83 @@ def restore(
     return row
 
 
+class NotYoursError(Exception):
+    """Only the owner of a step another member gave them may hand it back."""
+
+
+def hand_back(
+    db: Session, user: models.User, key: str, *, revision: int, reason: str
+) -> models.ConsolePlanStep:
+    """Return one step to the member who gave it, with a reason.
+
+    Allowed to the step's owner when another member gave it to them, it is
+    not skipped and it did not just come back. It changes the owner and
+    nothing else, and needs no plan-editor permission. The step goes to the
+    giver when they are still an active member, otherwise to nobody.
+
+    Args:
+        db: Active session.
+        user: The step's owner.
+        key: Step key.
+        revision: The revision the owner saw.
+        reason: Free text; surrounding whitespace is trimmed.
+
+    Returns:
+        The updated row.
+
+    Raises:
+        NotYoursError: When the caller may not hand this step back.
+        StaleStepError: When the step changed since ``revision``.
+        InvalidStepChangeError: On a blank or overlong reason.
+    """
+    if key not in STEP_KEYS:
+        raise InvalidStepChangeError("Unknown step")
+    row = db.scalar(
+        select(models.ConsolePlanStep)
+        .where(
+            models.ConsolePlanStep.account_id == user.account_id,
+            models.ConsolePlanStep.step_key == key,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None or not can_hand_back(row, user):
+        raise NotYoursError("This step is no longer yours.")
+    if row.revision != revision:
+        raise StaleStepError(row)
+    text = reason.strip()
+    if not text:
+        raise InvalidStepChangeError("Enter a reason.")
+    if len(text) > REASON_LIMIT:
+        raise InvalidStepChangeError("Keep the reason under 1000 characters.")
+    giver = db.scalar(
+        select(models.User).where(
+            models.User.account_id == user.account_id,
+            models.User.id == row.assigned_by_id,
+            models.User.is_active.is_(True),
+        )
+    )
+    previous = row.assigned_by_id
+    row.owner_id = giver.id if giver is not None else None
+    row.assigned_by_id = user.id
+    row.invitation_id = None
+    _record(row, {"action": "handed_back", "actor": str(user.id), "reason": text})
+    _audit(
+        db,
+        user,
+        "plan_step_handed_back",
+        row,
+        {
+            "from_owner": str(user.id),
+            "to_owner": str(giver.id) if giver is not None else None,
+            "giver": str(previous) if previous else None,
+            "reason": text,
+        },
+    )
+    db.flush()
+    return row
+
+
 def route_accepted_invitation(
     db: Session, invitation: models.UserInvitation, member: models.User
 ) -> list[models.ConsolePlanStep]:

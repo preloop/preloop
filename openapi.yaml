@@ -25732,7 +25732,13 @@ paths:
       tags:
       - Console
       summary: Change Step
-      description: Hand off, skip or restore one step, conditional on its revision.
+      description: 'Hand off, skip, restore or hand back one step, conditional on
+        its revision.
+
+
+        Hand back is the one change a step''s owner may make without being a
+
+        plan editor: it returns that one step to the member who gave it.'
       operationId: change_step_api_v1_console_plan_steps__key__patch
       security:
       - bearerAuth: []
@@ -110014,6 +110020,7 @@ components:
           - hand_off
           - skip
           - restore
+          - hand_back
           title: Action
         revision:
           type: integer

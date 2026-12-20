@@ -84,4 +84,23 @@ describe('Your plan on Home', () => {
     );
     expect(card.shadowRoot!.textContent).to.contain('Rollout complete.');
   });
+
+  it('shows a member their own step and its place on Home', async () => {
+    const plan = team({ agents: 'waiting' });
+    plan.steps = plan.steps.filter((s) => s.key === 'agents');
+    plan.progress = { verified: 0, skipped: 0, total: 1 };
+    const card = await fixture<PlanCard>(
+      html`<plan-card scope="acct" .plan=${plan}></plan-card>`
+    );
+    expect(
+      card.shadowRoot!.querySelector('.summary')!.textContent!.trim()
+    ).to.equal('Onboard agents · Step 2 of 6 · Waiting');
+    expect(card.shadowRoot!.querySelector('h2')!.textContent).to.equal(
+      'Your plan'
+    );
+    expect(card.shadowRoot!.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/plan#agents'
+    );
+    expect(card.shadowRoot!.textContent).not.to.contain('Rollout complete');
+  });
 });

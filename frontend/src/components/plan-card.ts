@@ -21,11 +21,19 @@ import {
   STATE_LABEL,
   stepAction,
   stepWords,
+  TEAM_STEPS,
 } from '../utils/plan-catalogue';
 
 /** Events the rows raise; the owner opens the dialog in place. */
 export type PlanRowEvent =
-  'plan-handoff' | 'plan-skip' | 'plan-restore' | 'plan-controls';
+  | 'plan-handoff'
+  | 'plan-handback'
+  | 'plan-skip'
+  | 'plan-restore'
+  | 'plan-controls';
+
+/** The six step keys in plan order. */
+const ORDER = Object.keys(TEAM_STEPS);
 
 /** A required row's outcome progress, when the team choice is not chosen. */
 export function railFacts(step: PlanStep): RailFacts | undefined {
@@ -62,6 +70,31 @@ export function planSummary(plan: TeamPlan): string {
     parts.push('Complete');
   }
   return parts.join(' · ');
+}
+
+/** A member's own next step: the earliest that needs work, else the first. */
+function ownNext(plan: TeamPlan): PlanStep | undefined {
+  return nextStep(plan.steps) ?? plan.steps[0];
+}
+
+/** "You own N of 6 steps · {step} · {state}" for a member who is not an editor. */
+export function memberSummary(plan: TeamPlan): string {
+  const next = ownNext(plan);
+  const parts = [`You own ${plan.steps.length} of 6 steps`];
+  if (next) parts.push(stepWords(next).title, STATE_LABEL[next.state]);
+  return parts.join(' · ');
+}
+
+/** "{step} · Step N of 6 · {state}" after "Your plan" on a member's Home. */
+export function memberHomeLine(plan: TeamPlan): string {
+  const next = ownNext(plan);
+  if (!next) return '';
+  const number = next.number ?? ORDER.indexOf(next.key) + 1;
+  return [
+    stepWords(next).title,
+    `Step ${number} of 6`,
+    STATE_LABEL[next.state],
+  ].join(' · ');
 }
 
 /** Short date for owner lines, in the reader's locale. */
@@ -164,6 +197,11 @@ const rowStyles = css`
     font-size: var(--console-text-meta);
     overflow-wrap: anywhere;
     margin-top: var(--sl-spacing-x-small);
+  }
+  .quiet .name,
+  .quiet .owner {
+    font-weight: 400;
+    color: var(--console-meta-color);
   }
   .optional {
     font-weight: 400;
@@ -314,7 +352,9 @@ export class PlanRows extends LitElement {
   }
 
   private renderMenu(step: PlanStep): unknown {
-    if (!this.editor || step.state === 'done') return html`<span></span>`;
+    const editing = this.editor && step.state !== 'done';
+    const back = step.can_hand_back === true && step.state !== 'done';
+    if (!editing && !back) return html`<span></span>`;
     const title = stepWords(step).title;
     return html`<sl-dropdown placement="bottom-end" hoist>
       <sl-icon-button
@@ -328,48 +368,82 @@ export class PlanRows extends LitElement {
           this.emit(value, step);
         }}
       >
-        ${step.facts.can_search === false && step.facts.can_invite === false ? nothing : html`<sl-menu-item value="plan-handoff">Hand off</sl-menu-item>`}
         ${
-          step.state === 'skipped'
-            ? html`<sl-menu-item value="plan-restore">Restore</sl-menu-item>`
-            : step.optional
-              ? nothing
-              : html`<sl-menu-item value="plan-skip">Skip</sl-menu-item>`
+          editing &&
+          !(step.facts.can_search === false && step.facts.can_invite === false)
+            ? html`<sl-menu-item value="plan-handoff">Hand off</sl-menu-item>`
+            : nothing
+        }
+        ${back ? html`<sl-menu-item value="plan-handback">Hand back</sl-menu-item>` : nothing}
+        ${
+          !editing
+            ? nothing
+            : step.state === 'skipped'
+              ? html`<sl-menu-item value="plan-restore">Restore</sl-menu-item>`
+              : step.optional
+                ? nothing
+                : html`<sl-menu-item value="plan-skip">Skip</sl-menu-item>`
         }
       </sl-menu>
     </sl-dropdown>`;
   }
 
+  /** Another person's step, for a member: number and title only. */
+  private renderQuiet(key: string, index: number): unknown {
+    return html`<div class="row quiet" role="listitem" id=${key}>
+      <span class="mark" aria-hidden="true">${index + 1}</span>
+      <div class="name">${TEAM_STEPS[key].title}</div>
+      <div class="owner">Someone else's step</div>
+      <div class="action"></div>
+      <div class="menu"></div>
+    </div>`;
+  }
+
   render() {
+    // A member who is not an editor sees all six titles in order; only
+    // their own steps were sent, so the rest come from the page's words.
+    if (!this.editor && this.steps.length && this.steps.length < 6) {
+      const mine = new Map(this.steps.map((step) => [step.key, step]));
+      return html`<div class="rows" role="list" aria-label="Rollout steps">
+        ${ORDER.map((key, index) => {
+          const step = mine.get(key);
+          return step
+            ? this.renderRow(step, index)
+            : this.renderQuiet(key, index);
+        })}
+      </div>`;
+    }
     return html`<div class="rows" role="list" aria-label="Rollout steps">
-      ${this.steps.map((step, index) => {
-        const words = stepWords(step);
-        return html`<div class="row" role="listitem" id=${step.key}>
-          ${this.renderMark(step, index)}
-          <div>
-            <div class="name">
-              ${words.title}
-              ${
-                step.optional
-                  ? html`<span class="optional">Optional</span>`
-                  : nothing
-              }
-            </div>
-            <div class="need">${words.need}</div>
-            ${this.renderEvidence(step, words.need)} ${this.resumeLinks(step)}
-          </div>
-          <div class="owner">
-            ${step.owner?.name ?? (step.unowned ? 'No owner' : nothing)}
-            ${
-              ownerLine(step)
-                ? html`<span class="pending">${ownerLine(step)}</span>`
-                : nothing
-            }
-          </div>
-          <div class="action">${this.renderAction(step)}</div>
-          <div class="menu">${this.renderMenu(step)}</div>
-        </div>`;
-      })}
+      ${this.steps.map((step, index) => this.renderRow(step, index))}
+    </div>`;
+  }
+
+  private renderRow(step: PlanStep, index: number): unknown {
+    const words = stepWords(step);
+    return html`<div class="row" role="listitem" id=${step.key}>
+      ${this.renderMark(step, index)}
+      <div>
+        <div class="name">
+          ${words.title}
+          ${
+            step.optional
+              ? html`<span class="optional">Optional</span>`
+              : nothing
+          }
+        </div>
+        <div class="need">${words.need}</div>
+        ${this.renderEvidence(step, words.need)} ${this.resumeLinks(step)}
+      </div>
+      <div class="owner">
+        ${step.owner?.name ?? (step.unowned ? 'No owner' : nothing)}
+        ${
+          ownerLine(step)
+            ? html`<span class="pending">${ownerLine(step)}</span>`
+            : nothing
+        }
+      </div>
+      <div class="action">${this.renderAction(step)}</div>
+      <div class="menu">${this.renderMenu(step)}</div>
     </div>`;
   }
 }
@@ -521,6 +595,19 @@ export class PlanCard extends LitElement {
   render() {
     const plan = this.plan;
     if (!plan || !plan.steps.length) return nothing;
+    // A member who is not an editor: their own step and its place.
+    if (!this.editor) {
+      const own = ownNext(plan);
+      return html`<section aria-label="Your plan">
+        <div class="head">
+          <h2>Your plan</h2>
+          <span class="summary">${memberHomeLine(plan)}</span>
+          <span class="links">
+            <a href=${`/console/plan${own ? '#' + own.key : ''}`}>Open plan</a>
+          </span>
+        </div>
+      </section>`;
+    }
     const { verified, skipped, total } = plan.progress;
     const complete = verified + skipped === total;
     if (this.dismissed && !complete && !needsWork(plan.steps)) return nothing;
