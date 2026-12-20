@@ -474,6 +474,10 @@ class CRUDIssueCost:
         Returns:
             The persisted fact.
         """
+        from preloop.models.crud.pull_request_cost import measures
+
+        execution_id = values["execution_id"]
+        values.update(measures(db, [execution_id]).get(execution_id, {}))
         statement = pg_insert(models.IssueCostExecution).values(
             id=uuid.uuid4(), **values
         )
@@ -538,7 +542,12 @@ class CRUDIssueCost:
         fact = self.get_fact(db, execution_id=execution_id)
         if fact is None:
             return None
+        from preloop.models.crud.pull_request_cost import measures
+
         fact.estimated_cost = estimated_cost
+        for field, value in measures(db, [execution_id]).get(execution_id, {}).items():
+            if field != "is_review" or fact.is_review is None:
+                setattr(fact, field, value)
         db.flush()
         return fact.rollup_id
 

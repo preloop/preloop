@@ -1241,3 +1241,128 @@ async def backfill_from_provider_ledger_csv(
         ],
         skipped_csv_rows=ledger.skipped,
     )
+
+
+def _pull_account(
+    db: Session, user: models.User, response: Response, *, names: bool
+) -> models.Account:
+    """Check visibility before resolving any key or execution."""
+    from preloop.services import work_selection
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if not work_selection.holds_permission(db, user, "view_cost") or (
+        names and not work_selection.holds_permission(db, user, "view_projects")
+    ):
+        raise HTTPException(403, "An admin can grant the required access.")
+    return get_account_or_404(db, user)
+
+
+@router.get("/pull-requests")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_page(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    state: Literal["merged", "open", "closed"] | None = None,
+    search: str = Query("", max_length=256),
+    sort: Literal["amount", "merged_at"] = "amount",
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    project_id: list[UUID] | None = Query(None),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Page period spend by pull request and reconcile it to Spend."""
+    from preloop.services import pull_request_cost
+    from preloop.schemas.pull_request_cost import Window
+
+    account = _pull_account(db, current_user, response, names=True)
+    window = _spend_window(db, account, range_, month)
+    series = work_cost.build_series(db, account_id=str(account.id), window=window)
+    return pull_request_cost.rows(
+        db,
+        account.id,
+        Window(window.start, window.end),
+        state=state,
+        search=search,
+        sort=sort,
+        limit=limit,
+        offset=offset,
+        project_ids=project_id,
+        period_total=series.total,
+    )
+
+
+@router.get("/pull-requests/summary")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_summary(
+    response: Response,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    start: datetime | None = None,
+    end: datetime | None = None,
+    basis: Literal["merged", "spend"] = "merged",
+    flow_id: UUID | None = None,
+    project_id: list[UUID] | None = Query(None),
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Return anonymous coverage and distribution statistics for one window."""
+    from preloop.services import pull_request_cost
+    from preloop.schemas.pull_request_cost import Window
+
+    account = _pull_account(db, current_user, response, names=False)
+    if start or end:
+        if (
+            not start
+            or not end
+            or range_
+            or month
+            or not start.tzinfo
+            or not end.tzinfo
+            or end <= start
+        ):
+            raise HTTPException(
+                422, "Choose one period or a start and end with time zones."
+            )
+        window = Window(start, end)
+    else:
+        period = _spend_window(db, account, range_, month)
+        window = Window(period.start, period.end)
+    return pull_request_cost.summary(
+        db, account.id, window, basis=basis, flow_id=flow_id, project_ids=project_id
+    )
+
+
+@router.get("/pull-request")
+@heavy_route
+@require_permission("view_cost")
+def pull_request_detail(
+    response: Response,
+    key: str | None = Query(None, max_length=1000),
+    run: UUID | None = None,
+    range_: Optional[SpendRange] = _RANGE,
+    month: Optional[str] = _MONTH,
+    db: Session = Depends(get_db_session),
+    current_user: models.User = Depends(get_current_active_user),
+) -> dict[str, Any]:
+    """Resolve a pull request by canonical key or contributing run."""
+    from preloop.services import pull_request_cost
+    from preloop.schemas.pull_request_cost import Window
+
+    account = _pull_account(db, current_user, response, names=True)
+    if bool(key) == bool(run):
+        raise HTTPException(422, "Supply one key or run.")
+    period = _spend_window(db, account, range_, month) if range_ or month else None
+    result = pull_request_cost.one(
+        db,
+        account.id,
+        key=key,
+        run_id=run,
+        window=Window(period.start, period.end) if period else None,
+    )
+    if not result:
+        raise HTTPException(404, "No pull request found.")
+    return result

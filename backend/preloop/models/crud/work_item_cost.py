@@ -32,6 +32,7 @@ from preloop.models.crud.api_usage import (
 )
 from preloop.models.crud.fleet_activity import _missing_cost, _naive, _totals
 from preloop.models.crud.fleet_map import WORK_REF_STATUSES
+from preloop.models.crud.pull_request_cost import coverage_columns
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
 
 
@@ -194,6 +195,7 @@ def contributor_usage(
             usage.runtime_principal_id.label("principal_id"),
             func.max(usage.runtime_principal_name).label("principal_name"),
             func.sum(usage.total_tokens).label("total_tokens"),
+            *coverage_columns(usage)[1:],
             *_totals(usage, missing_cost=_missing_cost(usage, lookup_budget=False)),
         )
         .select_from(usage)
