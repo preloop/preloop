@@ -1103,8 +1103,8 @@ export class ConsoleFindDialog extends LitElement {
       dialog {
         box-sizing: border-box;
         width: min(560px, calc(100vw - 32px));
-        max-height: min(640px, calc(100vh - 64px));
-        margin: 12vh auto auto;
+        max-height: min(640px, calc(88dvh - 16px));
+        margin: 12dvh auto auto;
         padding: 0;
         border: 1px solid var(--console-hairline);
         border-radius: 10px;
@@ -1140,10 +1140,16 @@ export class ConsoleFindDialog extends LitElement {
         border-top: 1px solid var(--console-hairline);
       }
       .body {
+        /* Keep the absolute live region inside the results scroller. */
+        position: relative;
         flex: 1;
         min-height: 0;
         overflow: auto;
+        overscroll-behavior: contain;
         padding: 16px;
+      }
+      .search-controls {
+        padding: 16px 16px 0;
       }
       .field {
         display: flex;
@@ -1621,7 +1627,7 @@ export class ConsoleFindDialog extends LitElement {
                     <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
                   </button>
                 </header>
-                <div class="body">
+                <div class="search-controls">
                   <div class="field">
                     <sl-icon name="search" aria-hidden="true"></sl-icon>
                     <input
@@ -1646,6 +1652,8 @@ export class ConsoleFindDialog extends LitElement {
                     />
                   </div>
                   ${this.renderSessionSearch()}
+                </div>
+                <div class="body">
                   <div id=${listId} role="listbox" aria-label="Results">
                     ${groups.map(
                       (group) =>

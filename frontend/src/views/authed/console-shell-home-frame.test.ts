@@ -88,6 +88,20 @@ describe('console-shell frame flip on Home', () => {
     expect(render.called).to.equal(false);
   });
 
+  it('keeps fixed dialogs at the viewport during page and query navigation', () => {
+    const element = shell('/console', 'agents-view');
+    element._newFrame = true;
+    const animate = sinon.spy(element.firstElementChild, 'animate');
+    element._currentSearch = '?dialog=onboard';
+    element.outletTransitionHook('/console/agents');
+    element._scrolledPath = '/console/agents';
+    element._currentSearch = '?dialog=onboard&source=cli';
+    element.outletTransitionHook('/console/agents');
+    element._currentSearch = '';
+    element.outletTransitionHook('/console/agents');
+    expect(animate.callCount).to.equal(0);
+  });
+
   it('leaves the heading visible when the page animates its own contents', () => {
     const element = shell('/console/flows/new', 'flow-view');
     element._newFrame = true;

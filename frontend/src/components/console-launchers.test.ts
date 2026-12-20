@@ -646,6 +646,24 @@ describe('console-find-dialog', () => {
     );
   }
 
+  it('scrolls long Find results without moving the buttons or header', async () => {
+    await setViewport({ width: 1024, height: 600 });
+    const el = await render();
+    await el.open();
+    const dialog = root(el).querySelector('dialog')!;
+    const body = dialog.querySelector<HTMLElement>('.body')!;
+    const footer = dialog.querySelector('footer')!;
+    expect(body.scrollHeight).to.be.greaterThan(body.clientHeight);
+    const inputTop = input(el).getBoundingClientRect().top;
+    body.scrollTop = body.scrollHeight;
+    expect(input(el).getBoundingClientRect().top).to.equal(inputTop);
+    expect(dialog.scrollHeight).to.equal(dialog.clientHeight);
+    expect(footer.getBoundingClientRect().bottom).to.be.at.most(innerHeight);
+    expect(options(el).at(-1)!.getBoundingClientRect().bottom).to.be.at.most(
+      footer.getBoundingClientRect().top
+    );
+  });
+
   it('only includes session titles for explicitly submitted words', async () => {
     const el = await render();
     let finish!: (rows: FindResult[]) => void;

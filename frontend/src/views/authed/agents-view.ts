@@ -21,7 +21,10 @@ import { hasPermission } from '../../permissions';
 import './agent-inventory';
 import '../../components/add-agent';
 import '../../components/discovery-type-review';
-import '../../components/onboard-agents';
+import {
+  agentListAddress,
+  onboardingAddress,
+} from '../../components/onboard-agents';
 import { keyed } from 'lit/directives/keyed.js';
 import '../../components/extension-directory';
 import type { AgentInventory } from './agent-inventory';
@@ -1549,6 +1552,8 @@ export class AgentsView extends LitElement {
     const session = currentConsoleSession();
     const params = new URLSearchParams(location.search);
     const mode = params.get('view');
+    if (this.showsGuidedOnboard && params.get('dialog') !== 'onboard')
+      this.showOnboardingDialog = false;
     this.directoryAddress = location.href;
     if (
       session?.enabled &&
@@ -1636,8 +1641,7 @@ export class AgentsView extends LitElement {
     else if (action === 'deploy') this.showDeployDialog = true;
     else if (action === 'onboard') {
       // The guided dialog lives in the address so Back and reload resume it.
-      const url = new URL(location.href);
-      url.searchParams.set('dialog', 'onboard');
+      const url = onboardingAddress(location.href);
       Router.go(url.pathname + url.search + url.hash);
     } else if (action === 'add') {
       this.adding = action === 'add';
@@ -1827,6 +1831,7 @@ export class AgentsView extends LitElement {
     }
     if (
       this.inventorySession &&
+      !this.showsGuidedOnboard &&
       changedProperties.get('showOnboardingDialog') === true &&
       !this.showOnboardingDialog
     ) {
@@ -6239,7 +6244,7 @@ export class AgentsView extends LitElement {
             ? html`
                 ${new URL(this.directoryAddress, location.origin).searchParams.has('reviewType') ? keyed(this.directoryAddress, html`<discovery-type-review .session=${this.inventorySession} .address=${this.directoryAddress}></discovery-type-review>`) : nothing}
                 <agent-inventory
-                  .address=${this.directoryAddress}
+                  .address=${this.showsGuidedOnboard ? agentListAddress(this.directoryAddress).href : this.directoryAddress}
                   .session=${this.inventorySession}
                   .features=${this.featureFlags}
                   .pending=${this.actionAgentId || ''}
