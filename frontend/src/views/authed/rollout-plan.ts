@@ -260,7 +260,9 @@ export class RolloutPlan extends LitElement {
 
   /** Steps still with a colleague that stop showing once team is untracked. */
   private handedLost(): number {
-    if (this.plan?.outcomes.some((c) => c !== 'team')) return 0;
+    // The plan stays on Home while two or more other outcomes remain.
+    const left = (this.plan?.outcomes ?? []).filter((c) => c !== 'team');
+    if (left.length > 1) return 0;
     const team = this.plan?.team;
     return (team?.steps ?? []).filter(
       (s) =>

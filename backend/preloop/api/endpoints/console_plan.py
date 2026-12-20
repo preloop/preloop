@@ -678,6 +678,7 @@ def find_people(
         user.account_id,
         {r["id"] for direct, inherited in roles.values() for r in direct + inherited},
     )
+    eligible = plan_steps.eligible_ids(db, step, rows[:PEOPLE_PAGE])
     return {
         "people": [
             {
@@ -694,7 +695,7 @@ def find_people(
                     approver=details[row.id]["approver"],
                     role_controls=controls,
                 )["label"],
-                "eligible": plan_steps.eligible(db, step, row),
+                "eligible": row.id in eligible,
             }
             for row in rows[:PEOPLE_PAGE]
         ],

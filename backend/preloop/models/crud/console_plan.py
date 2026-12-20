@@ -42,6 +42,45 @@ def eligible(db: Session, key: str, member: models.User) -> bool:
     )
 
 
+def eligible_ids(db: Session, key: str, members: list[models.User]) -> set[UUID]:
+    """The batch form of :func:`eligible` for one page of people.
+
+    Resolves the step permission for every member in one query, then applies
+    the account policy to each holder.
+
+    Args:
+        db: Database session.
+        key: The step key.
+        members: The people on the page, all in one account.
+
+    Returns:
+        The ids of members who could do the step's work.
+    """
+    if key not in STEP_PERMISSIONS or not members:
+        return set()
+    permission = STEP_PERMISSIONS[key]
+    active = [m for m in members if m.is_active]
+    # Through the module, as user_holds_permission does, so the RBAC switch
+    # (and tests that flip it) applies here too.
+    from preloop.models.crud.permission import permission_holders
+    from preloop.utils import permissions
+
+    if permissions.members_have_full_access():
+        holders = {m.id for m in active}
+    else:
+        holders = permission_holders(
+            db, members[0].account_id, [m.id for m in active], permission
+        )
+    return {
+        m.id
+        for m in active
+        if m.id in holders
+        and authorize(
+            AuthorizationContext(db=db, user=m, account_id=m.account_id), permission
+        ).allowed
+    }
+
+
 def _invited_role_fits(
     db: Session, key: str, invitation: models.UserInvitation
 ) -> bool:
@@ -410,7 +449,6 @@ def hand_back(
     previous = row.assigned_by_id
     row.owner_id = giver.id if giver is not None else None
     row.assigned_by_id = user.id
-    row.invitation_id = None
     _record(row, {"action": "handed_back", "actor": str(user.id), "reason": text})
     _audit(
         db,
@@ -575,11 +613,13 @@ def can_hand_back(row: models.ConsolePlanStep, user: models.User) -> bool:
 
     Returns:
         True when the caller owns a step another member gave them, it is
-        not skipped, and its last change was not a hand-back.
+        not skipped, it is not waiting on an invitation the editor bound
+        to it, and its last change was not a hand-back.
     """
     history = row.history or []
     return (
         row.owner_id == user.id
+        and row.invitation_id is None
         and row.assigned_by_id is not None
         and row.assigned_by_id != user.id
         and row.skipped_reason is None

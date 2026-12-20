@@ -1021,6 +1021,40 @@ def test_hand_back_returns_the_step_to_its_giver(
     del body
 
 
+def test_hand_back_never_cancels_a_pending_invitation(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """A step waiting on an invitation stays bound until the invitee joins."""
+    from preloop.models.crud import console_plan
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "agents", priya)
+    invite = bind_invitation(client, db_session, test_user, "agents")
+    as_member(priya)
+    mine = client.get(PLAN).json()
+    assert step(mine, "agents")["can_hand_back"] is False
+    stored = (
+        db_session.query(models.ConsolePlanStep)
+        .filter_by(account_id=test_user.account_id, step_key="agents")
+        .one()
+    )
+    refused = hand_back(client, "agents", stored.revision, "Not mine")
+    assert refused.status_code == 403
+    db_session.refresh(stored)
+    assert stored.invitation_id == invite.id
+    newcomer = member(db_session, test_user.account_id, "New Person")
+    invite.status = "accepted"
+    invite.accepted_by = newcomer.id
+    db_session.flush()
+    console_plan.route_accepted_invitation(db_session, invite, newcomer)
+    db_session.refresh(stored)
+    assert stored.owner_id == newcomer.id
+
+
 def test_hand_back_shows_on_the_editors_plan_and_cannot_bounce(
     client: TestClient, db_session: Session, test_user: models.User, app: FastAPI
 ) -> None:
@@ -1325,3 +1359,51 @@ def test_choosing_again_brings_back_owners_skips_and_history(
     }
     assert again == stored
     assert len(inbox(db_session, priya)) == 1
+
+
+def test_people_eligibility_resolves_a_page_in_one_query(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The batch holder lookup matches the per-person check in one query."""
+    from preloop.models.crud.permission import holds_permission, permission_holders
+
+    def role(name: str) -> models.Role:
+        return (
+            db_session.query(models.Role)
+            .filter_by(name=name, is_system_role=True, account_id=None)
+            .one()
+        )
+
+    account = test_user.account_id
+    direct = member(db_session, account, "Direct Editor")
+    db_session.add(models.UserRole(user_id=direct.id, role_id=role("editor").id))
+    via_team = member(db_session, account, "Team Editor")
+    team = models.Team(account_id=account, name="Example team")
+    db_session.add(team)
+    db_session.flush()
+    db_session.add(models.TeamMembership(team_id=team.id, user_id=via_team.id))
+    db_session.add(models.TeamRole(team_id=team.id, role_id=role("editor").id))
+    owner = member(db_session, account, "Owner Person")
+    db_session.add(models.UserRole(user_id=owner.id, role_id=role("owner").id))
+    viewer = member(db_session, account, "Viewer Person")
+    db_session.add(models.UserRole(user_id=viewer.id, role_id=role("viewer").id))
+    db_session.flush()
+    people = [direct, via_team, owner, viewer]
+    expected = {
+        p.id for p in people if holds_permission(db_session, p, "manage_agents")
+    }
+    statements: list[str] = []
+
+    def count(*args: Any) -> None:
+        statements.append(str(args[2]))
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", count)
+    try:
+        held = permission_holders(
+            db_session, account, [p.id for p in people], "manage_agents"
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", count)
+    assert held == expected == {direct.id, via_team.id, owner.id}
+    assert len(statements) == 1

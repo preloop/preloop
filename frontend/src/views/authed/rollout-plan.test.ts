@@ -128,6 +128,26 @@ describe('Rollout plan', () => {
     expect(member.shadowRoot!.querySelector('.more')).to.be.null;
   });
 
+  it('warns that handed steps leave the Inbox when one other outcome remains', async () => {
+    const rows = steps();
+    rows[1].assigned = {
+      by: OWNER,
+      by_you: true,
+      to_you: false,
+      at: '2026-12-20T00:00:00Z',
+      back: false,
+      reason: null,
+    } as PlanStep['assigned'];
+    body = plan(rows, { outcomes: ['team', 'review'] });
+    const view = await mount();
+    const stop = view.shadowRoot!.querySelector(
+      'outcome-stop'
+    ) as HTMLElement & {
+      handed: number;
+    };
+    expect(stop.handed).to.equal(1);
+  });
+
   it('shows the server invitation status when the invitation expires', async () => {
     body!.team!.steps[1].invitation = {
       id: 'invite',

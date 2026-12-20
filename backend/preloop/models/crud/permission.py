@@ -106,6 +106,87 @@ def holds_permission(
     return bool(db.scalar(select(held_role.exists())))
 
 
+def permission_holders(
+    db: Session,
+    account_id: object,
+    user_ids: list[uuid.UUID],
+    permission_name: str,
+) -> set[uuid.UUID]:
+    """Which of ``user_ids`` hold ``permission_name``, in one query.
+
+    The batch form of :func:`holds_permission` with the same rules: roles are
+    held directly or through a team in the account, a custom role from
+    another account never counts, and the system owner role grants
+    everything.
+
+    Args:
+        db: Database session.
+        account_id: The members' account.
+        user_ids: The members to check.
+        permission_name: The permission to look for.
+
+    Returns:
+        The ids from ``user_ids`` that hold the permission.
+    """
+    if not user_ids:
+        return set()
+    direct = select(
+        models.UserRole.user_id.label("user_id"),
+        models.UserRole.role_id.label("role_id"),
+    ).where(models.UserRole.user_id.in_(user_ids))
+    teams = (
+        select(
+            models.TeamMembership.user_id.label("user_id"),
+            models.TeamRole.role_id.label("role_id"),
+        )
+        .join(
+            models.TeamRole,
+            models.TeamRole.team_id == models.TeamMembership.team_id,
+        )
+        .join(models.Team, models.Team.id == models.TeamRole.team_id)
+        .where(
+            models.TeamMembership.user_id.in_(user_ids),
+            models.Team.account_id == account_id,
+        )
+    )
+    held = union(direct, teams).subquery()
+    grants = (
+        select(models.RolePermission.id)
+        .join(
+            models.Permission,
+            models.Permission.id == models.RolePermission.permission_id,
+        )
+        .where(
+            models.RolePermission.role_id == models.Role.id,
+            models.Permission.name == permission_name,
+            models.Permission.is_active.is_(True),
+        )
+        .exists()
+    )
+    query = (
+        select(held.c.user_id)
+        .join(models.Role, models.Role.id == held.c.role_id)
+        .where(
+            or_(
+                and_(
+                    models.Role.account_id.is_(None),
+                    models.Role.is_system_role.is_(True),
+                ),
+                and_(
+                    models.Role.account_id == account_id,
+                    models.Role.is_system_role.is_(False),
+                ),
+            ),
+            or_(
+                and_(models.Role.name == "owner", models.Role.is_system_role.is_(True)),
+                grants,
+            ),
+        )
+        .distinct()
+    )
+    return set(db.scalars(query).all())
+
+
 def permission_names(
     db: Session, current_user: models.User, *, unrestricted: bool
 ) -> list[str]:
