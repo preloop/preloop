@@ -37,6 +37,8 @@ class ConsoleAccountPreference(Base):
     revealed: Mapped[list[str]] = mapped_column(
         JSONB, default=list, server_default="[]"
     )
+    # Entries this person moved to More, sorted. Only the person changes it.
+    hidden: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
     show_everything: Mapped[bool] = mapped_column(default=False, server_default="false")
     sections: Mapped[dict[str, bool]] = mapped_column(
         JSONB, default=dict, server_default="{}"

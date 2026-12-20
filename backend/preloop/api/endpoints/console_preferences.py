@@ -54,6 +54,7 @@ class ConsolePreferenceUpdate(BaseModel):
     revision: str = Field(min_length=64, max_length=64)
     new_console: StrictBool | None = None
     revealed: list[Entry] = Field(default_factory=list, max_length=11)
+    hidden: dict[Entry, StrictBool] = Field(default_factory=dict, max_length=11)
     show_everything: StrictBool = False
     sections: dict[Section, StrictBool] = Field(default_factory=dict)
     home_tab: HomeTab | None = None
@@ -69,6 +70,7 @@ class ConsolePreferences(BaseModel):
     impersonating: bool
     new_console: bool | None
     revealed: list[str]
+    hidden: list[str]
     show_everything: bool
     sections: dict[str, bool]
     home_tab: HomeTab | None
@@ -230,6 +232,7 @@ def _response(
         impersonating=impersonating,
         new_console=state.frame.new_console if state.frame else None,
         revealed=[entry for entry in row.revealed if entry in allowed] if row else [],
+        hidden=list(row.hidden or []) if row else [],
         show_everything=row.show_everything if row else False,
         sections=row.sections if row else {},
         home_tab=_home_tab(row.home_tab if row else None, allowed),
@@ -273,7 +276,8 @@ def update_preferences(
     if operator is not None:
         raise HTTPException(403, "Changes during impersonation are session-only.")
     allowed = permitted_children(db, user)
-    if set(patch.revealed) - allowed.keys():
+    moved = {entry for entry, hide in patch.hidden.items() if hide}
+    if (set(patch.revealed) | moved) - allowed.keys():
         raise HTTPException(403, "This destination is unavailable.")
     current = preferences.get(db, user)
     enabled = current.frame and current.frame.new_console
