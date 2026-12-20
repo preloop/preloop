@@ -13,6 +13,7 @@ import {
   type Outcome,
 } from './navigation-growth';
 import { pageResults } from './console-launchers';
+import { consolePage } from './console-page';
 import { OUTCOME_CARDS } from '../utils/plan-catalogue';
 
 const full: NavAccess = {
@@ -693,5 +694,57 @@ describe('entries moved to More', () => {
     expect(all.additions).to.eql([]);
     const pinned = growNavigation(tree, mask, { ...moved, hidden: [] });
     expect(ids(pinned.visible)).to.include('reports');
+  });
+});
+
+describe('Single sign-on in the Settings group', () => {
+  const SSO = '/console/settings/account?tab=sso';
+  const settings = (a: NavAccess, m: NavigationMask = mask): string[] => {
+    const entry = growNavigation(navigationFoot(a), m, empty).visible.find(
+      (e) => e.id === 'settings'
+    );
+    return entry?.links.map((link) => link.label) ?? [];
+  };
+
+  it('follows Sub-accounts for an account manager with the feature on', () => {
+    const labels = settings(full);
+    expect(labels[labels.indexOf('Sub-accounts') + 1]).to.equal(
+      'Single sign-on'
+    );
+    const link = navigationFoot(full)
+      .find((e) => e.id === 'settings')!
+      .links.find((l) => l.label === 'Single sign-on')!;
+    expect(link.href).to.equal(SSO);
+    expect(
+      consolePage('/console/settings/account', 'tab=sso', full).title
+    ).to.equal('Single sign-on');
+  });
+
+  it('is absent without manage_account or without the feature', () => {
+    const noManage: NavAccess = {
+      ...full,
+      can: (names) => !names.includes('manage_account'),
+    };
+    const noFeature: NavAccess = {
+      ...full,
+      feature: (name) => name !== 'enterprise_sso',
+    };
+    expect(settings(noManage)).not.to.include('Single sign-on');
+    expect(settings(noFeature)).not.to.include('Single sign-on');
+  });
+
+  it('needs Account in the mask: a personal-only Settings has no link', () => {
+    const personal = {
+      ...mask,
+      children: { ...mask.children, settings: ['personal'] },
+    };
+    expect(settings(full, personal)).not.to.include('Single sign-on');
+    expect(settings(full, personal)).to.include('Security');
+  });
+
+  it('lists the section once on the Account page', () => {
+    const page = consolePage('/console/settings/account', '', full);
+    const labels = (page.sections ?? []).map((s) => s.label);
+    expect(labels.filter((l) => l === 'Single sign-on')).to.have.length(1);
   });
 });

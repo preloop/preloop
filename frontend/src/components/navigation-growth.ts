@@ -52,7 +52,8 @@ function revealable(entry: NavEntry): entry is NavEntry & { id: Revealable } {
 
 /** Group permissions apply to children, including detail and legacy routes. */
 function child(id: NavEntryId, href: string): string {
-  const path = legacyConsolePath(href);
+  // A section link such as `account?tab=sso` belongs to its page's child.
+  const path = legacyConsolePath(href.split(/[?#]/)[0]!);
   switch (id) {
     case 'people':
       if (path === '/console/settings/roles') return 'roles';

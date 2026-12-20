@@ -396,6 +396,14 @@ const FOOT: readonly EntrySpec[] = [
         allowed: (a) => a.capability('account_hierarchy'),
       },
       {
+        // A section of the Account page, linked here so sign-on is found
+        // where the second factor and keys are. The section checks again.
+        label: 'Single sign-on',
+        href: '/console/settings/account?tab=sso',
+        allowed: (a) =>
+          a.feature('enterprise_sso') && a.can(['manage_account']),
+      },
+      {
         label: 'API keys',
         href: '/console/settings/integrations/api-keys',
         allowed: always,

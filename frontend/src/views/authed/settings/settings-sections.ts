@@ -17,7 +17,10 @@ import {
 import { REST_API_PREFIX } from '../../../api-path';
 import { consoleSessionReady } from '../../../console-session';
 import type { NavLink } from '../../../components/console-navigation';
-import { mfaRequest } from '../../../services/mfa';
+import { mfaRequest, needsBrowserSignIn } from '../../../services/mfa';
+
+/** The second factor row for a session that is not a browser sign-in. */
+export const BROWSER_SIGN_IN_NEEDED = 'Browser sign-in needed';
 import { ssoApi } from '../../../services/sso-api';
 import { countLinkedChatConnections } from '../../../services/chat-api';
 import { isNewConsole } from '../../../utils/console-preferences';
@@ -263,7 +266,15 @@ export class SettingsSections implements ReactiveController {
         return;
       }
       read('Security', async () => {
-        const status = await mfaRequest('status');
+        let status;
+        try {
+          status = await mfaRequest('status');
+        } catch (error) {
+          // A signed-in session that is not a browser sign-in: say so and
+          // keep the person signed in; any other failure stays Unknown.
+          if (needsBrowserSignIn(error)) return BROWSER_SIGN_IN_NEEDED;
+          throw error;
+        }
         if (
           !status.totp_enabled &&
           (await getFeatures()).features.mfa_totp === false
@@ -336,16 +347,18 @@ export class SettingsSections implements ReactiveController {
   }
 
   security(): TemplateResult {
-    const restricted = this.state('Single sign-on') === 'Restricted';
+    const sso = this.state('Single sign-on');
+    const closed = sso === 'Restricted' || sso === 'Unavailable';
+    const browserOnly = this.state('Security') === BROWSER_SIGN_IN_NEEDED;
     const rows = [
       [
         'Single sign-on',
-        restricted ? '' : '/console/settings/account?tab=sso',
+        closed ? '' : '/console/settings/account?tab=sso',
         'Single sign-on',
       ],
       [
         'Second factor',
-        '/console/settings/personal/security#second-factor',
+        browserOnly ? '' : '/console/settings/personal/security#second-factor',
         'Security',
       ],
       ['API keys', '/console/settings/integrations/api-keys', 'API keys'],

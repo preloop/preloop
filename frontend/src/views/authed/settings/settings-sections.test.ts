@@ -176,6 +176,80 @@ describe('Settings in the new console', () => {
     expect(summary()?.querySelector('a[href*="second-factor"]')).to.exist;
   });
 
+  it('says Browser sign-in needed for a session that is not a browser sign-in', async () => {
+    localStorage.setItem('accessToken', 'synthetic-access');
+    localStorage.setItem('refreshToken', 'synthetic-refresh');
+    const calls: string[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes('api-keys/count')) return response({ active: 2 });
+      if (url.includes('/mfa/status'))
+        return response(
+          {
+            detail: {
+              code: 'console_session_required',
+              message:
+                'Sign in to the console in a browser to manage your second factor.',
+            },
+          },
+          403
+        );
+      if (url.includes('/users/me') || url.includes('/auth/me'))
+        return response({ permissions: [], account_id: 'account' });
+      return response({}, 503);
+    });
+    const el = await fixture(html`<security-view></security-view>`);
+    const root = el.shadowRoot!;
+    const summary = () => root.querySelector('[aria-label="Security summary"]');
+    await waitUntil(() =>
+      summary()?.textContent?.includes('Browser sign-in needed')
+    );
+    await waitUntil(() => summary()?.textContent?.includes('2 active'));
+    // The row is not a link; the other two rows still show their states.
+    expect(summary()?.querySelector('a[href*="second-factor"]')).to.equal(null);
+    expect(summary()?.querySelector('a[href*="api-keys"]')).to.exist;
+    await waitUntil(() => summary()?.textContent?.includes('Restricted'));
+    // The second factor card shows one sentence and no controls.
+    const card = root.querySelector('mfa-card')!;
+    await waitUntil(() =>
+      card.shadowRoot?.textContent?.includes(
+        'Sign in to the console in a browser to change your second factor.'
+      )
+    );
+    expect(card.shadowRoot!.querySelectorAll('sl-button')).to.have.length(0);
+    // The person stays signed in: no refresh was tried.
+    expect(calls.some((url) => url.includes('/refresh'))).to.equal(false);
+    expect(localStorage.getItem('accessToken')).to.equal('synthetic-access');
+    expect(window.location.pathname).not.to.contain('login');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+  });
+
+  it('shows sign-on as Unavailable without a link when the plugin is off', async () => {
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const url = String(input);
+      if (url.includes('api-keys/count')) return response({ active: 1 });
+      if (url.includes('/mfa/status')) return response({ totp_enabled: true });
+      if (url.includes('/features'))
+        return response({ plugins: [], features: { enterprise_sso: false } });
+      if (url.includes('/users/me') || url.includes('/auth/me'))
+        return response({
+          permissions: ['manage_account'],
+          account_id: 'account',
+        });
+      return response({}, 503);
+    });
+    const el = await fixture(html`<security-view></security-view>`);
+    const summary = () =>
+      el.shadowRoot?.querySelector('[aria-label="Security summary"]');
+    await waitUntil(() => summary()?.textContent?.includes('Unavailable'));
+    await waitUntil(() => summary()?.textContent?.includes('1 active'));
+    expect(summary()?.querySelector('a[href*="tab=sso"]')).to.equal(null);
+    expect(summary()?.querySelector('a[href*="second-factor"]')).to.exist;
+    expect(summary()?.querySelector('a[href*="api-keys"]')).to.exist;
+  });
+
   it('keeps column and density preferences on the windowed inventory', async () => {
     sinon.stub(window, 'fetch').callsFake(async (input) => {
       const url = String(input);

@@ -101,6 +101,24 @@ export function storeMfaTokens(data: MfaTokens): void {
   localStorage.setItem('refreshToken', data.refresh_token);
 }
 
+/**
+ * The server's refusal for a signed-in session that is not a browser
+ * sign-in (an API token or a command line session). It is a 403, so the
+ * person stays signed in; the page says what this session cannot do.
+ */
+export const CONSOLE_SESSION_REQUIRED = 'console_session_required';
+export const BROWSER_SIGN_IN_SENTENCE =
+  'Sign in to the console in a browser to change your second factor.';
+
+/** Whether an error is the refusal for a session that is not a browser sign-in. */
+export function needsBrowserSignIn(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 403 &&
+    error.code === CONSOLE_SESSION_REQUIRED
+  );
+}
+
 /** Authenticated MFA calls never put a proof in a URL or browser storage. */
 export async function mfaRequest(path: string, body?: object): Promise<any> {
   const response = await fetchWithAuth(`${REST_API_PREFIX}/auth/mfa/${path}`, {
