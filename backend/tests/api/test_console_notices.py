@@ -154,6 +154,25 @@ def test_model_failures_group_per_model_with_samples(
     assert counts["by_kind"]["failures"] == 1
 
 
+def test_model_failure_samples_are_bounded_per_model(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Each model has its own five newest examples and complete count."""
+    for status in range(500, 507):
+        failed_request(db_session, test_user, status=status)
+        failed_request(db_session, test_user, model="other", status=status - 100)
+    entries = notices.model_failure_entries(
+        db_session, test_user, EVERYTHING, datetime.now(UTC)
+    )
+    assert len(entries) == 2
+    for entry in entries:
+        assert entry.evidence["count"] == 7
+        latest = 406 if entry.id == "model:other" else 506
+        assert [row["status_code"] for row in entry.evidence["failures"]] == list(
+            range(latest, latest - 5, -1)
+        )
+
+
 def test_model_failures_need_cost_access(
     db_session: Session, test_user: models.User
 ) -> None:

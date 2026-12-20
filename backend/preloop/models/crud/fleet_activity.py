@@ -212,7 +212,7 @@ def flow_runs(
 def _missing_cost(usage: Any, *, lookup_budget: bool) -> Any:
     """Identify unpriced receipts before aggregating their narrow fields."""
     # Only a legacy zero without a resolved source can be an unpriced
-    # estimate. Keep wide JSON off the direct-principal covering scan.
+    # estimate. Keep wide JSON off both Fleet covering scans.
     source = aliased(models.ApiUsage) if lookup_budget else usage
     unavailable = source.meta_data["budget"][
         "pricing_available"
@@ -314,6 +314,9 @@ def usage_totals(
             usage.flow_id.is_(None),
         ]
     else:
+        # The execution join already excludes unlinked receipts. State the
+        # condition up front so the partial Fleet index can drive the scan.
+        conditions.append(usage.flow_execution_id.is_not(None))
         statement = statement.join(
             x,
             (x.execution_id == usage.flow_execution_id)
@@ -340,7 +343,7 @@ def usage_totals(
             usage.cache_creation_tokens,
             usage.currency,
             usage.estimated_cost,
-            _missing_cost(usage, lookup_budget=grouping == "principal").label(
+            _missing_cost(usage, lookup_budget=grouping != "user").label(
                 "missing_cost"
             ),
         )

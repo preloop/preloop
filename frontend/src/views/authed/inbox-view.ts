@@ -698,8 +698,20 @@ export class InboxView extends LitElement {
         text-align: center;
         color: var(--console-meta-color);
       }
-      .list[aria-busy] {
-        min-height: 100vh;
+      .loading-label {
+        padding-block: var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .state .stroke {
+        max-inline-size: 19ch;
+      }
+      .skeleton-row .stroke:first-child {
+        inline-size: min(41ch, 82%);
+      }
+      .skeleton-row .stroke:last-child {
+        inline-size: min(26ch, 60%);
+        height: 0.8em;
       }
       .finding .stroke,
       .skeleton-row .stroke,
@@ -2365,6 +2377,10 @@ export class InboxView extends LitElement {
       aria-busy="true"
       aria-label="Loading the Inbox"
     >
+      <div class="loading-label">
+        Loading
+        ${this.filters.state === 'decided' ? 'decision history' : 'waiting items'}…
+      </div>
       ${[0, 1, 2].map(
         () =>
           html`<div class="skeleton-row" data-skeleton-row>

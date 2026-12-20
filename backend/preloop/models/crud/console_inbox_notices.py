@@ -16,7 +16,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, select
+from sqlalchemy import Text, cast, func, literal_column, select
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
@@ -276,38 +277,57 @@ def model_failure_entries(
     usage = models.ApiUsage
     since = (now - NOTICE_WINDOW).replace(tzinfo=None)
     model_key: Any = func.coalesce(usage.model_alias, usage.provider_name)
-    failed = (
-        usage.account_id == user.account_id,
-        usage.timestamp >= since,
-        usage.status_code >= 400,
-        model_key.isnot(None),
-    )
+    # Rank once across the authorized week. Filtering the sample aggregates
+    # keeps their size bounded without dropping old failures from the totals.
+    ranked = (
+        select(
+            model_key.label("model_key"),
+            usage.timestamp,
+            usage.status_code,
+            usage.error_class,
+            usage.provider_name,
+            usage.ai_model_id,
+            func.row_number()
+            .over(
+                partition_by=model_key,
+                order_by=(usage.timestamp.desc(), usage.id.desc()),
+            )
+            .label("position"),
+        )
+        .where(
+            usage.account_id == user.account_id,
+            usage.timestamp >= since,
+            usage.status_code >= literal_column("400"),
+            model_key.isnot(None),
+        )
+        .subquery()
+    ).c
+
+    def sample(column: Any) -> Any:
+        return func.array_agg(aggregate_order_by(column, ranked.position)).filter(
+            ranked.position <= MODEL_FAILURE_SAMPLES
+        )
+
     groups = db.execute(
         select(
-            model_key,
-            func.count(usage.id),
-            func.max(usage.timestamp),
-            func.min(usage.timestamp),
-            func.max(cast(usage.ai_model_id, Text)),
+            ranked.model_key,
+            func.count(),
+            func.max(ranked.timestamp),
+            func.min(ranked.timestamp),
+            func.max(cast(ranked.ai_model_id, Text)),
+            sample(ranked.timestamp),
+            sample(ranked.status_code),
+            sample(ranked.error_class),
+            sample(ranked.provider_name),
         )
-        .where(*failed)
-        .group_by(model_key)
-        .order_by(func.max(usage.timestamp).desc())
+        .group_by(ranked.model_key)
+        .order_by(func.max(ranked.timestamp).desc(), ranked.model_key)
         .limit(SOURCE_LIMIT + 1)
     ).all()
     entries = []
-    for key, count, newest, oldest, model_id in bounded(groups, SOURCE_LIMIT, coverage):
-        samples = db.execute(
-            select(
-                usage.timestamp,
-                usage.status_code,
-                usage.error_class,
-                usage.provider_name,
-            )
-            .where(*failed, model_key == key)
-            .order_by(usage.timestamp.desc())
-            .limit(MODEL_FAILURE_SAMPLES)
-        ).all()
+    for row in bounded(groups, SOURCE_LIMIT, coverage):
+        key, count, newest, oldest, model_id, times, codes, errors, providers = row
+        samples = zip(times, codes, errors, providers, strict=True)
         last = _iso(newest)
         entries.append(
             InboxEntry(
@@ -539,16 +559,19 @@ def notice_entries(
     access: InboxAccess,
     now: datetime,
     coverage: InboxCoverage | None = None,
+    *,
+    prefixes: set[str] | None = None,
 ) -> list[InboxEntry]:
-    """Every notice source, core and registered, for one caller."""
+    """Read relevant core notices and all plugins, whose IDs are open-ended."""
     entries: list[InboxEntry] = []
-    for read in (
-        policy_entries,
-        spend_outlier_entries,
-        report_entries,
-        model_failure_entries,
+    for prefix, read in (
+        ("policy", policy_entries),
+        ("spend", spend_outlier_entries),
+        ("delivery_report", report_entries),
+        ("model", model_failure_entries),
     ):
-        entries.extend(read(db, user, access, now, coverage))
+        if prefixes is None or prefix in prefixes:
+            entries.extend(read(db, user, access, now, coverage))
     if not _SOURCES:
         return entries
     seen = {entry.id for entry in entries}

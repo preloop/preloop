@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 from uuid import UUID
-from sqlalchemy import ColumnElement, Text, and_, cast, false, func, or_
+from sqlalchemy import ColumnElement, Text, and_, cast, false, func, literal_column, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Query, Session, selectinload
@@ -894,11 +894,17 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
                 func.avg(
                     func.extract("epoch", model.resolved_at - model.requested_at)
                 ).filter(decided, model.resolved_at.isnot(None)),
-                func.count(model.id).filter(
-                    model.tool_args["_preloop_native_delivery_warning"].astext.isnot(
-                        None
-                    )
-                ),
+                # Probe the partial index once. Reading tool_args for every
+                # request otherwise decompresses the whole account's payloads.
+                select(model.id)
+                .where(
+                    *scope,
+                    model.tool_args.op("->>")(
+                        literal_column("'_preloop_native_delivery_warning'")
+                    ).is_not(None),
+                )
+                .correlate(None)
+                .exists(),
             )
             .filter(*scope)
             .one()

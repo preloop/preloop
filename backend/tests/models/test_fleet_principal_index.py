@@ -1,5 +1,6 @@
-"""Verify the concurrent Fleet principal index against the mapped PostgreSQL definition."""
+"""Verify concurrent Fleet indexes against their mapped PostgreSQL definitions."""
 
+from types import ModuleType
 from uuid import uuid4
 
 import pytest
@@ -10,11 +11,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.alembic.versions import fleet_principal_index as migration
+from preloop.models.alembic.versions import fleet_linked_index, fleet_principal_index
 from preloop.models.crud import crud_api_usage
 
 
-def _index(connection: Connection) -> tuple[int, bool, str]:
+def _index(connection: Connection, migration: ModuleType) -> tuple[int, bool, str]:
     """Read identity, validity and normalized DDL in the test schema."""
     oid, valid, definition = connection.execute(
         text(
@@ -26,16 +27,37 @@ def _index(connection: Connection) -> tuple[int, bool, str]:
     return oid, valid, definition
 
 
-def test_fleet_principal_index_repair_replay_and_rollback(db_engine: Engine) -> None:
+@pytest.mark.parametrize(
+    "migration",
+    [fleet_principal_index, fleet_linked_index],
+    ids=["principal", "linked"],
+)
+def test_fleet_index_repair_replay_and_rollback(
+    db_engine: Engine, migration: ModuleType
+) -> None:
     """Retry a real failed concurrent build without editing system catalogs."""
     table = models.ApiUsage.__table__
     assert isinstance(table, Table)
     model = next(i for i in table.indexes if i.name == migration.INDEX)
     options = model.dialect_options["postgresql"]
     assert model.columns.keys() == ["account_id", "timestamp"]
+    linked = migration is fleet_linked_index
+    extra = (
+        [
+            "flow_id",
+            "flow_execution_id",
+            "runtime_session_id",
+            "api_key_id",
+            "ai_model_id",
+            "user_id",
+        ]
+        if linked
+        else []
+    )
     assert options["include"] == [
         "runtime_principal_type",
         "runtime_principal_id",
+        *extra,
         "prompt_tokens",
         "completion_tokens",
         "cache_read_tokens",
@@ -45,7 +67,12 @@ def test_fleet_principal_index_repair_replay_and_rollback(db_engine: Engine) -> 
         "cost_source",
         "id",
     ]
-    assert "flow_execution_id IS NULL" in str(options["where"])
+    predicate = (
+        "flow_id IS NOT NULL OR flow_execution_id IS NOT NULL"
+        if linked
+        else "flow_execution_id IS NULL"
+    )
+    assert predicate in str(options["where"])
 
     schema = f"Principal_{uuid4().hex}"
     with db_engine.connect() as connection:
@@ -68,13 +95,14 @@ def test_fleet_principal_index_repair_replay_and_rollback(db_engine: Engine) -> 
                             status_code=200,
                             duration=0.1,
                             action_type=source,
+                            flow_execution_id=uuid4() if linked else None,
                             runtime_principal_type="\U0001f600" * 64,
                             runtime_principal_id="\U0001f600" * 255,
                             account_id=uuid4(),
                         ),
                     )
             model.create(connection)
-            _, _, expected = _index(connection)
+            _, _, expected = _index(connection, migration)
             connection.execute(
                 text(f"ALTER INDEX {migration.INDEX} RENAME TO sentinel")
             )
@@ -90,14 +118,14 @@ def test_fleet_principal_index_repair_replay_and_rollback(db_engine: Engine) -> 
                             "ON api_usage (endpoint)"
                         )
                     )
-                assert _index(connection)[1] is False
+                assert _index(connection, migration)[1] is False
                 migration.upgrade()
-                original = _index(connection)
+                original = _index(connection, migration)
                 assert original[1:] == (True, expected)
                 migration.upgrade()
-                assert _index(connection) == original
+                assert _index(connection, migration) == original
                 migration.downgrade()
-                assert _index(connection) == original
+                assert _index(connection, migration) == original
                 assert (
                     connection.scalar(text("SELECT to_regclass('sentinel')"))
                     is not None

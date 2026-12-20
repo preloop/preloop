@@ -93,6 +93,14 @@ class ApprovalRequest(Base):
             "requested_at",
             postgresql_ops={"requested_at": "DESC"},
         ),
+        Index(
+            "ix_approval_request_native_warning",
+            "account_id",
+            "id",
+            postgresql_where=text(
+                "(tool_args ->> '_preloop_native_delivery_warning') IS NOT NULL"
+            ),
+        ),
         # The live activity worker reads decided approvals incrementally
         # across every account by decision time (#1889).
         Index(

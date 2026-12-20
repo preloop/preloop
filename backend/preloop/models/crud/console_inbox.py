@@ -901,6 +901,8 @@ def _limit_entries(
     access: InboxAccess,
     now: datetime,
     coverage: InboxCoverage | None = None,
+    *,
+    include_price_gaps: bool = True,
 ) -> list[InboxEntry]:
     """Budgets past their soft warning or hard stop in the current period."""
     if not access.view_cost:
@@ -1021,7 +1023,9 @@ def _limit_entries(
                 fingerprint=revision,
             )
         )
-    entries.extend(price_gap_entries(db, user, access, coverage=coverage))
+    # Price gaps use personal dismissals, outside the shared Restore list.
+    if include_price_gaps:
+        entries.extend(price_gap_entries(db, user, access, coverage=coverage))
     return entries
 
 
@@ -1756,12 +1760,18 @@ def read_dismissed(
     if not dismissals:
         return []
     entries: list[InboxEntry] = []
-    if access.manage_agents and any(
-        row.item_id.startswith("agent:") for row in dismissals
-    ):
+    prefixes = {row.item_id.partition(":")[0] for row in dismissals}
+    if access.manage_agents and "agent" in prefixes:
         entries.extend(agent_entries(db, user, access, moment))
-    for read in (_failure_entries, _limit_entries, _governor_entries, notice_entries):
-        entries.extend(read(db, user, access, moment))
+    if "failure" in prefixes:
+        entries.extend(_failure_entries(db, user, access, moment))
+    if prefixes & {"limit", "limit-test"}:
+        entries.extend(
+            _limit_entries(db, user, access, moment, include_price_gaps=False)
+        )
+    if "governor-hold" in prefixes:
+        entries.extend(_governor_entries(db, user, access, moment))
+    entries.extend(notice_entries(db, user, access, moment, prefixes=prefixes))
     by_id = {entry.id: entry for entry in entries}
     hidden = []
     for row in dismissals:

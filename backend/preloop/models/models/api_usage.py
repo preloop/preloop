@@ -374,6 +374,37 @@ class ApiUsage(Base):
                 "AND flow_execution_id IS NULL"
             ),
         ),
+        # Fleet needs identity and visibility columns on flow-linked receipts.
+        # Its replay-only exclusion differs from the customer spend reports.
+        Index(
+            "ix_api_usage_fleet_linked",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "flow_id",
+                "flow_execution_id",
+                "runtime_session_id",
+                "api_key_id",
+                "ai_model_id",
+                "user_id",
+                "prompt_tokens",
+                "completion_tokens",
+                "cache_read_tokens",
+                "cache_creation_tokens",
+                "estimated_cost",
+                "currency",
+                "cost_source",
+                "id",
+            ],
+            postgresql_where=text(
+                "(flow_id IS NOT NULL OR flow_execution_id IS NOT NULL) AND "
+                "action_type = 'model_gateway' AND "
+                "((meta_data ->> 'purpose') IS NULL OR "
+                "(meta_data ->> 'purpose') <> 'replay_validation')"
+            ),
+        ),
         # Agents list per-principal totals and latest request (#1694): both
         # LATERAL reads are index-only, so a cold cache does not fetch every
         # usage row from the heap. Migration 20261102_agent_usage_idx.
@@ -535,6 +566,31 @@ class ApiUsage(Base):
             postgresql_where=text(
                 f"{CUSTOMER_GATEWAY_PREDICATE} AND "
                 "(runtime_session_id IS NOT NULL OR flow_execution_id IS NOT NULL)"
+            ),
+        ),
+        Index(
+            "ix_api_usage_model_failures",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "ai_model_id",
+                "model_alias",
+                "provider_name",
+                "status_code",
+                "error_class",
+            ],
+            postgresql_where=text("status_code >= 400"),
+        ),
+        Index(
+            "ix_api_usage_customer_price_gap",
+            "account_id",
+            "timestamp",
+            postgresql_include=["id", "ai_model_id", "model_alias", "provider_name"],
+            postgresql_where=text(
+                "estimated_cost IS NULL AND total_tokens > 0 AND "
+                "cost_source IS DISTINCT FROM 'subscription' AND "
+                f"{CUSTOMER_GATEWAY_PREDICATE}"
             ),
         ),
         # Requests priced at exactly $0 outside a subscription, per model

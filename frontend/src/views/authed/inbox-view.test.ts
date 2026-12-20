@@ -781,7 +781,16 @@ describe('Inbox, the routed queue', () => {
     const view = await mount('/console/inbox/approvals');
     await waitUntil(() => view['pager']?.ready);
     await view.updateComplete;
-    expect(root(view).querySelector('[data-skeleton-row]')).to.exist;
+    const placeholder = root(view).querySelector<HTMLElement>(
+      '[data-skeleton-row]'
+    )!;
+    const list = placeholder.parentElement!;
+    expect(list.getBoundingClientRect().height).to.be.below(window.innerHeight);
+    expect(list.textContent).to.contain('Loading');
+    const [title, detail] = placeholder.querySelectorAll('.stroke');
+    expect(detail.getBoundingClientRect().width).to.be.below(
+      title.getBoundingClientRect().width
+    );
     expect(root(view).querySelector('.empty')).not.to.exist;
     finish(json({ waiting: 0, decided: 5, mine: 0, by_kind: {} }));
     await ready(view);

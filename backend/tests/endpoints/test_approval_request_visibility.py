@@ -112,6 +112,7 @@ def test_private_queue_and_stats(
     stats = client.get(f"{QUEUE}/stats").json()
     assert stats["total"] == stats["pending"] == 2
     assert stats["tools"] == ["ordinary", "owner_consent"]
+    assert stats["has_native_delivery_warning"] is True
     assert hidden.status == "pending"
     assert hidden.resolved_at is None
 

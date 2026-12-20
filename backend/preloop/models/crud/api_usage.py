@@ -580,8 +580,9 @@ def unpriced_execution_condition() -> Any:
     """Match unpriced calls with billable tokens in list and detail totals."""
     return and_(
         ApiUsage.estimated_cost.is_(None),
-        func.coalesce(ApiUsage.cost_source, "") != "subscription",
-        ApiUsage.total_tokens > 0,
+        # Literal predicates also match ix_api_usage_customer_price_gap on generic plans.
+        ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
+        ApiUsage.total_tokens > literal_column("0"),
     )
 
 

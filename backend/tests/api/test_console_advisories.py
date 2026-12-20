@@ -145,7 +145,7 @@ def test_hard_stop_and_quiet_budget(
 
 
 def test_unchanged_snooze_hides_and_new_failure_restores(
-    db_session: Session, test_user: models.User
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A dismissal holds while its fingerprint matches; a newer failure brings it back."""
     target = flow(db_session, test_user)
@@ -162,7 +162,16 @@ def test_unchanged_snooze_hides_and_new_failure_restores(
         commit=False,
     )
     assert items(db_session, test_user, kind="failures") == []
-    hidden = crud.read_dismissed(db_session, test_user, ADVISORY)
+    with monkeypatch.context() as scoped:
+
+        def unrelated(*args: object, **kwargs: object) -> None:
+            pytest.fail("A flow-only dismissal should not scan usage history")
+
+        scoped.setattr(crud, "_limit_entries", unrelated)
+        scoped.setattr(
+            "preloop.models.crud.console_inbox_notices.model_failure_entries", unrelated
+        )
+        hidden = crud.read_dismissed(db_session, test_user, ADVISORY)
     assert [h["id"] for h in hidden] == [row["id"]]
     assert hidden[0]["reason"] == "snoozed"
     fail(db_session, target, "tool_error", ago=timedelta(minutes=1))
