@@ -254,3 +254,24 @@ def test_approval_correlation_id_comes_from_the_created_row(db_session) -> None:
         )
         is None
     )
+
+
+def test_approval_lookup_keeps_index_keys_literal_and_values_bound() -> None:
+    """A generic prepared plan must know which indexed JSON key to search."""
+    from sqlalchemy.dialects import postgresql
+
+    from preloop.models.crud.audit_log import crud_audit_log
+
+    db = MagicMock()
+    account, approval = uuid4(), uuid4()
+    crud_audit_log.get_approval_correlation_id(
+        db, account_id=account, approval_id=approval
+    )
+    statement = db.scalar.call_args.args[0]
+    compiled = statement.compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert "->> 'approval_id'" in sql
+    assert "->> 'correlation_id'" in sql
+    assert sql.index("OFFSET") < sql.index("ORDER BY")
+    assert str(approval) in compiled.params.values()
+    assert str(account) in compiled.params.values()

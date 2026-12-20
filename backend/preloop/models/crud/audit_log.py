@@ -19,7 +19,17 @@ from typing import (
 )
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, case, false, func, or_, select, text
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    false,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
 
@@ -634,18 +644,29 @@ class CRUDAuditLog(CRUDBase[AuditLog]):
         Returns:
             The correlation id, or ``None`` when no such row exists.
         """
-        row = (
-            db.query(AuditLog.details["correlation_id"].astext)
-            .filter(
+        # Keep the JSON keys constant so even a generic prepared plan can
+        # use ix_audit_log_account_approval. Sort only the matching rows,
+        # avoiding an ordered walk over the entire account for a missing ID.
+        approval = AuditLog.details.op("->>", return_type=String())(
+            literal_column("'approval_id'")
+        )
+        correlation = AuditLog.details.op("->>", return_type=String())(
+            literal_column("'correlation_id'")
+        )
+        hits = (
+            select(AuditLog.timestamp, correlation.label("correlation"))
+            .where(
                 AuditLog.account_id == str(account_id),
                 AuditLog.action == "approval_created",
-                AuditLog.details["approval_id"].astext == str(approval_id),
-                AuditLog.details["correlation_id"].astext.isnot(None),
+                approval == str(approval_id),
+                correlation.isnot(None),
             )
-            .order_by(AuditLog.timestamp.asc())
-            .first()
+            .offset(0)
+            .subquery()
         )
-        return row[0] if row else None
+        return db.scalar(
+            select(hits.c.correlation).order_by(hits.c.timestamp.asc()).limit(1)
+        )
 
     def get_by_user(
         self,
