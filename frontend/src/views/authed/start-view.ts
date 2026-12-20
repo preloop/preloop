@@ -14,8 +14,12 @@ import {
   dismissStart,
   fetchOutcomes,
   mergeOutcomes,
+  PREVIEW_GIVE_UP_MS,
+  readPlanPreview,
   type ConsoleOutcomes,
   type OutcomeChoice,
+  type PlanPreview,
+  type PlanStep,
 } from '../../console-plan-api';
 import {
   getConsolePreferences,
@@ -41,7 +45,38 @@ import { findWords } from '../../components/agent-ask';
 import { DOCS_SITE } from '../../console-docs-search';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
-import { OUTCOME_CARDS } from '../../utils/plan-catalogue';
+import {
+  OUTCOME_CARDS,
+  STATE_LABEL,
+  TEAM_STEPS,
+} from '../../utils/plan-catalogue';
+
+/** The six team steps in plan order, from the page's own words. */
+const TEAM_ORDER = Object.keys(TEAM_STEPS);
+
+/** Only a well-formed preview may paint state. */
+export function validPreview(value: unknown): value is PlanPreview {
+  const preview = value as PlanPreview | null;
+  return (
+    !!preview &&
+    Array.isArray(preview.team?.steps) &&
+    typeof preview.team?.progress?.total === 'number' &&
+    Array.isArray(preview.rails)
+  );
+}
+
+/** "N of M already in place" for a card that is not chosen, or nothing. */
+export function inPlace(
+  preview: PlanPreview | undefined,
+  choice: OutcomeChoice
+): string {
+  const progress =
+    choice === 'team'
+      ? preview?.team.progress
+      : preview?.rails.find((rail) => rail.outcome === choice)?.progress;
+  if (!progress || progress.verified < 1) return '';
+  return `${progress.verified} of ${progress.total} already in place`;
+}
 
 /** Where Continue goes: the team plan for the team card or several choices. */
 export function continueTarget(choices: OutcomeChoice[]): string {
@@ -103,6 +138,9 @@ export class StartView extends LitElement {
   @state() private scopeLost = false;
   @state() private pending?: 'access' | 'choices';
   @state() private reloadStart?: () => void;
+  @state() private preview?: PlanPreview;
+  @state() private previewFailed = false;
+  private previewAbort?: AbortController;
   private abort = new AbortController();
   private unwatch?: () => void;
   private cleanup: (() => void)[] = [];
@@ -144,27 +182,92 @@ export class StartView extends LitElement {
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: var(--sl-spacing-medium);
       }
+      .outcome {
+        background: var(--console-surface);
+        border: 1px solid transparent;
+        border-radius: var(--sl-border-radius-large);
+        padding: var(--sl-spacing-large);
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      .outcome:last-child {
+        grid-column: 1 / -1;
+      }
+      .outcome:hover {
+        background: var(--console-hover-tint);
+      }
+      .outcome.selected {
+        border-color: var(--sl-color-primary-600);
+      }
       .card {
         display: block;
         width: 100%;
         text-align: left;
         font: inherit;
         color: inherit;
-        background: var(--console-surface);
-        border: 1px solid transparent;
-        border-radius: var(--sl-border-radius-large);
-        padding: var(--sl-spacing-large);
+        background: none;
+        border: 0;
+        padding: 0;
         cursor: pointer;
         box-sizing: border-box;
       }
-      .card:last-child {
-        grid-column: 1 / -1;
+      .steps {
+        list-style: none;
+        margin: var(--sl-spacing-medium) 0 0;
+        padding: 0;
+        font-size: var(--console-text-meta);
       }
-      .card:hover {
-        background: var(--console-hover-tint);
+      .steps li {
+        display: grid;
+        grid-template-columns: 3ch minmax(10ch, 1fr) minmax(0, 1.5fr) minmax(
+            0,
+            1.5fr
+          );
+        gap: var(--sl-spacing-medium);
+        padding: var(--sl-spacing-small) 0;
+        border-top: 1px solid var(--console-hairline);
+        overflow-wrap: anywhere;
       }
-      .card[aria-pressed='true'] {
-        border-color: var(--sl-color-primary-600);
+      .steps .number,
+      .steps .need,
+      .steps .label {
+        color: var(--console-meta-color);
+      }
+      .steps .title {
+        font-weight: 600;
+        font-size: var(--console-text-body);
+      }
+      .steps .label.done {
+        color: var(--sl-color-success-600);
+      }
+      .steps .label.needs_you {
+        color: var(--sl-color-warning-600);
+      }
+      .preview-error {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+        align-items: center;
+        margin-top: var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 var(--sl-spacing-large);
+        margin-top: var(--sl-spacing-small);
+        font-size: var(--console-text-meta);
+      }
+      .links a,
+      .links button {
+        color: var(--console-link-color);
+        background: none;
+        border: 0;
+        padding: 0;
+        font: inherit;
+        cursor: pointer;
+        text-decoration: none;
       }
       .card:focus-visible {
         outline: 2px solid var(--sl-color-primary-600);
@@ -240,6 +343,20 @@ export class StartView extends LitElement {
         .cards {
           grid-template-columns: minmax(0, 1fr);
         }
+        .steps li {
+          grid-template-columns: 3ch minmax(0, 1fr);
+          gap: 2px var(--sl-spacing-small);
+        }
+        .steps .need,
+        .steps .state {
+          grid-column: 2;
+        }
+        .links a,
+        .links button {
+          min-height: 44px;
+          display: inline-flex;
+          align-items: center;
+        }
         header {
           flex-direction: column;
         }
@@ -271,6 +388,7 @@ export class StartView extends LitElement {
     super.disconnectedCallback();
     this.unwatch?.();
     this.abort.abort();
+    this.previewAbort?.abort();
     this.clearPlan();
     for (const release of this.cleanup.splice(0)) release();
   }
@@ -375,7 +493,50 @@ export class StartView extends LitElement {
     this.scopeLost = false;
   }
 
+  /** One request after first paint; the cards never wait for it. */
+  private async loadPreview(): Promise<void> {
+    this.previewAbort?.abort();
+    const controller = new AbortController();
+    this.previewAbort = controller;
+    const page = this.abort.signal;
+    page.addEventListener('abort', () => controller.abort(), { once: true });
+    const timer = window.setTimeout(
+      () => controller.abort(),
+      PREVIEW_GIVE_UP_MS
+    );
+    this.previewFailed = false;
+    try {
+      const { hit, refresh } = readPlanPreview(
+        currentConsoleSession()?.cache,
+        controller.signal
+      );
+      if (validPreview(hit)) this.preview = hit;
+      const preview = await Promise.race([
+        refresh,
+        new Promise<never>((_, reject) =>
+          controller.signal.addEventListener(
+            'abort',
+            () => reject(new Error('gave up')),
+            { once: true }
+          )
+        ),
+      ]);
+      if (page.aborted || this.previewAbort !== controller) return;
+      if (!validPreview(preview)) throw new Error('Unexpected preview.');
+      this.preview = preview;
+    } catch (error) {
+      if (page.aborted || this.previewAbort !== controller) return;
+      // An editor without the read simply sees no state; never an error.
+      if (readStatus(error) === 403) return;
+      this.preview = undefined;
+      this.previewFailed = true;
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
   protected firstUpdated(): void {
+    void this.loadPreview();
     document.title = pageTitle('Start');
     const page = this.renderRoot.querySelector<HTMLElement>('.page');
     if (page) this.cleanup.push(enterConsolePage(page));
@@ -471,25 +632,92 @@ export class StartView extends LitElement {
     if (!findWords('')) window.open(DOCS_SITE, '_blank', 'noopener,noreferrer');
   }
 
+  private renderStepState(step: PlanStep | undefined): unknown {
+    if (!step) return nothing;
+    const need = TEAM_STEPS[step.key]?.need ?? '';
+    const sentence =
+      step.state === 'todo' && step.evidence.trim() === need.trim()
+        ? ''
+        : step.evidence;
+    return html`<span class="label ${step.state}"
+        >${STATE_LABEL[step.state]}</span
+      >${sentence ? html` · ${sentence}` : nothing}`;
+  }
+
+  /** The six steps, always listed; state fills in when the preview returns. */
+  private renderSteps(): unknown {
+    const derived = new Map(
+      (this.preview?.team.steps ?? []).map((step) => [step.key, step])
+    );
+    return html`<ol class="steps" aria-label="Rollout steps">
+        ${TEAM_ORDER.map((key, index) => {
+          const words = TEAM_STEPS[key];
+          return html`<li data-step=${key}>
+            <span class="number">${index + 1}</span>
+            <span class="title">${words.title}</span>
+            <span class="need">${words.need}</span>
+            <span class="state">${this.renderStepState(derived.get(key))}</span>
+          </li>`;
+        })}
+      </ol>
+      ${
+        this.previewFailed
+          ? html`<div class="preview-error" role="status">
+              Could not check what is already set up.
+              <sl-button
+                size="small"
+                @click=${this.scoped(() => void this.loadPreview())}
+                >Retry</sl-button
+              >
+            </div>`
+          : nothing
+      }`;
+  }
+
+  private renderLinks(choice: OutcomeChoice): unknown {
+    const plan = this.outcomes?.plan;
+    return html`<div class="links">
+      ${
+        plan
+          ? html`<a href="/console/plan">Open plan</a>`
+          : html`<a href=${'/console?outcome=' + choice}>Open on Home</a>`
+      }
+    </div>`;
+  }
+
   private renderCard(card: (typeof OUTCOME_CARDS)[number]): unknown {
     const pressed = this.selected.has(card.choice);
     const running = this.chosen(card.choice);
-    return html`<button
-      class="card"
-      type="button"
-      aria-pressed=${pressed ? 'true' : 'false'}
-      data-choice=${card.choice}
-      @click=${this.scoped(() => this.toggle(card.choice))}
+    const count = running ? '' : inPlace(this.preview, card.choice);
+    return html`<div
+      class=${pressed ? 'outcome selected' : 'outcome'}
+      data-outcome=${card.choice}
     >
-      <div class="card-title">
-        <sl-icon name=${card.icon} aria-hidden="true"></sl-icon>
-        <span>${card.title}</span>
-        ${running ? html`<span class="chip">Already chosen</span>` : nothing}
-      </div>
-      <div class="line">${card.line}</div>
-      <div class="needs">${card.needs}</div>
-      <div class="excludes">${card.excludes}</div>
-    </button>`;
+      <button
+        class="card"
+        type="button"
+        aria-pressed=${pressed ? 'true' : 'false'}
+        data-choice=${card.choice}
+        @click=${this.scoped(() => this.toggle(card.choice))}
+      >
+        <div class="card-title">
+          <sl-icon name=${card.icon} aria-hidden="true"></sl-icon>
+          <span>${card.title}</span>
+          ${
+            running
+              ? html`<span class="chip">Already chosen</span>`
+              : count
+                ? html`<span class="chip count">${count}</span>`
+                : nothing
+          }
+        </div>
+        <div class="line">${card.line}</div>
+        <div class="needs">${card.needs}</div>
+        <div class="excludes">${card.excludes}</div>
+      </button>
+      ${card.choice === 'team' ? this.renderSteps() : nothing}
+      ${running ? this.renderLinks(card.choice) : nothing}
+    </div>`;
   }
 
   render() {

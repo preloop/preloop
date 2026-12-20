@@ -520,6 +520,45 @@ def read_plan(
     return read(db, user, provider_offset)
 
 
+@router.get("/plan/preview")
+def preview_plan(
+    user: models.User = Depends(get_current_active_user),
+    _operator: Any = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """What Start can say before anything is chosen. Writes nothing.
+
+    The six team steps are derived as the plan read would derive them once
+    the team choice is saved, every step required. Each single outcome the
+    caller may target is counted account-wide, or against its saved target
+    when it is already chosen, so both reads agree.
+    """
+    if not can_edit_outcomes(db, user):
+        raise HTTPException(403, "Only an admin can change account setup.")
+    chosen = outcomes.list_outcomes(db, user.account_id)
+    can = _can(db, user)
+    refs = {row.choice: row.targets for row in chosen}
+    rail_for = _rails(db, user, can, chosen)
+    steps = [
+        {k: v for k, v in row.items() if k != "optional"}
+        for row in derive_team(db, user, can, ["team"], refs, lambda c: rail_for(c)[1])
+    ]
+    rails = []
+    for choice in RAIL_ORDER:
+        if not can_target(db, user, choice):
+            continue
+        derived = (
+            rail_for(choice)[1]
+            if choice in refs
+            else setup.rail(db, user.account_id, choice, can, None, user.id)
+        )
+        rails.append({"outcome": choice, "progress": setup.progress(derived)})
+    return {
+        "team": {"steps": steps, "progress": _team_progress(steps)},
+        "rails": rails,
+    }
+
+
 @router.patch("/plan/steps/{key}")
 def change_step(
     key: str,

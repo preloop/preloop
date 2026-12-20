@@ -150,6 +150,33 @@ export interface PlanPerson {
   email: string;
 }
 
+/** What Start shows before anything is chosen. Derived; nothing is saved. */
+export interface PlanPreview {
+  team: { steps: PlanStep[]; progress: Progress };
+  rails: { outcome: Exclude<OutcomeChoice, 'team'>; progress: Progress }[];
+}
+
+/** Start never waits for the preview: it gives up after this long. */
+export const PREVIEW_GIVE_UP_MS = 5000;
+
+export function fetchPlanPreview(signal?: AbortSignal): Promise<PlanPreview> {
+  return call('/plan/preview', { signal });
+}
+
+/** Paint the cached preview at once and refresh it, like the plan read. */
+export function readPlanPreview(
+  cache: ConsoleReadCache | undefined,
+  signal?: AbortSignal
+): { hit?: PlanPreview; refresh: Promise<PlanPreview> } {
+  if (!cache || cache.disposed) return { refresh: fetchPlanPreview(signal) };
+  const { hit, refresh } = cache.read<PlanPreview>(
+    { resource: 'console.plan.preview' },
+    (inner) => fetchPlanPreview(inner),
+    signal
+  );
+  return { hit: hit?.value, refresh };
+}
+
 /** Fired after any outcome or step change so every Home view rereads. */
 export const PLAN_CHANGED_EVENT = 'console-plan-changed';
 
@@ -302,6 +329,7 @@ export function announcePlanChange(cache?: ConsoleReadCache): void {
   if (cache?.disposed) return;
   cache?.invalidate(
     'console.plan',
+    'console.plan.preview',
     'console.inbox',
     'console.inbox.count',
     'console.home.inbox'

@@ -25693,6 +25693,40 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/console/plan/preview:
+    get:
+      tags:
+      - Console
+      summary: Preview Plan
+      description: 'What Start can say before anything is chosen. Writes nothing.
+
+
+        The six team steps are derived as the plan read would derive them once
+
+        the team choice is saved, every step required. Each single outcome the
+
+        caller may target is counted account-wide, or against its saved target
+
+        when it is already chosen, so both reads agree.'
+      operationId: preview_plan_api_v1_console_plan_preview_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Plan Api V1 Console Plan Preview Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/console/plan/steps/{key}:
     patch:
       tags:

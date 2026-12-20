@@ -541,3 +541,100 @@ def as_member(app: FastAPI) -> Iterator[Any]:
         yield use
     finally:
         console_outcomes.has_permission = original  # type: ignore[assignment]
+
+
+# --------------------------------------------------------------------------
+# Start: the read-only preview
+# --------------------------------------------------------------------------
+
+PREVIEW = "/api/v1/console/plan/preview"
+
+
+def test_preview_agrees_with_the_plan_read_after_saving(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 2: same state word and sentence as the saved plan."""
+    member(db_session, test_user.account_id)
+    invitation(db_session, test_user)
+    report_flow(db_session, test_user)
+    preview = client.get(PREVIEW)
+    assert preview.status_code == 200, preview.text
+    team = preview.json()["team"]
+    assert [s["number"] for s in team["steps"]] == [1, 2, 3, 4, 5, 6]
+    assert team["progress"]["total"] == 6
+    assert all("owner" not in s and "revision" not in s for s in team["steps"])
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    saved = client.get(PLAN).json()["team"]["steps"]
+    assert [(s["key"], s["state"], s["evidence"]) for s in team["steps"]] == [
+        (s["key"], s["state"], s["evidence"]) for s in saved
+    ]
+
+
+def test_preview_writes_nothing(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 3: no outcome row and no plan step row afterwards."""
+    assert client.get(PREVIEW).status_code == 200
+    db_session.expire_all()
+    account = test_user.account_id
+    assert (
+        db_session.query(models.ConsoleOutcome).filter_by(account_id=account).count()
+        == 0
+    )
+    assert (
+        db_session.query(models.ConsolePlanStep).filter_by(account_id=account).count()
+        == 0
+    )
+
+
+def test_preview_counts_each_outcome_it_may_target(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 6: the four single outcomes carry their progress."""
+    tracker(db_session, test_user)
+    rails = {r["outcome"]: r["progress"] for r in client.get(PREVIEW).json()["rails"]}
+    assert set(rails) == {"approve", "review", "govern", "automate"}
+    assert rails["review"]["verified"] >= 1
+    assert rails["review"]["total"] == 3
+
+
+def test_preview_needs_the_permission_to_change_outcomes(
+    client: TestClient, as_member: Any, test_viewer_user: models.User
+) -> None:
+    """Acceptance 4."""
+    as_member(test_viewer_user)
+    refused = client.get(PREVIEW)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Only an admin can change account setup."
+
+
+# --------------------------------------------------------------------------
+# Find
+# --------------------------------------------------------------------------
+
+NAVIGATION = "/api/v1/console/navigation"
+
+
+def test_find_lists_the_plan_only_when_the_person_can_read_it(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    as_member: Any,
+) -> None:
+    """Acceptance 39."""
+    assert "plan" not in client.get(NAVIGATION).json()["children"]["home"]
+    client.put(OUTCOMES, json={"choices": ["approve"]})
+    assert "plan" not in client.get(NAVIGATION).json()["children"]["home"]
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    assert "plan" in client.get(NAVIGATION).json()["children"]["home"]
+    colleague = member(db_session, test_user.account_id)
+    as_member(colleague)
+    assert "plan" not in client.get(NAVIGATION).json()["children"]["home"]
+    row = (
+        db_session.query(models.ConsolePlanStep)
+        .filter_by(account_id=test_user.account_id, step_key="agents")
+        .one()
+    )
+    row.owner_id = colleague.id
+    db_session.flush()
+    assert "plan" in client.get(NAVIGATION).json()["children"]["home"]

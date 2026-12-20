@@ -361,6 +361,26 @@ def route_accepted_invitation(
     return moved
 
 
+def owned_by(db: Session, user: models.User) -> list[str]:
+    """Keys of the steps this member owns, in no particular order.
+
+    Args:
+        db: Active session.
+        user: The member.
+
+    Returns:
+        Step keys.
+    """
+    step = models.ConsolePlanStep
+    return list(
+        db.scalars(
+            select(step.step_key).where(
+                step.account_id == user.account_id, step.owner_id == user.id
+            )
+        ).all()
+    )
+
+
 def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     """Steps someone else handed to this member and that are not skipped.
 

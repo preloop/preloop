@@ -165,6 +165,19 @@ describe('plain-text matching', () => {
     expect(findGroups('briefing', pageResults([], foot, a), [])).to.be.empty;
   });
 
+  it('lists Rollout plan only when the account has a plan the person can read', () => {
+    const a = access();
+    const { tree, foot } = launchers(a);
+    const without = pageResults(tree, foot, a, false, true, false);
+    expect(without.some((p) => p.href === '/console/plan')).to.be.false;
+    const withPlan = pageResults(tree, foot, a, false, true, true);
+    const row = withPlan.find((p) => p.href === '/console/plan')!;
+    expect(row.label).to.equal('Rollout plan');
+    expect(findGroups('rollout', withPlan, [])[0].results[0].href).to.equal(
+      '/console/plan'
+    );
+  });
+
   it('keeps exact titles and exact object names ahead of activity aliases', () => {
     const a = access();
     const { tree, foot } = launchers(a);

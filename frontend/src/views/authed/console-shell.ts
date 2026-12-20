@@ -3658,6 +3658,7 @@ export class ConsoleShell extends LitElement {
     const navigation = this._scope ? getNavigation() : null;
     const sessions = this._findSessions;
     const mapAvailable = navigation?.children.home?.includes('map') ?? false;
+    const planAvailable = navigation?.children.home?.includes('plan') ?? false;
     return html`<button
         class="frame-menu"
         slot="nav-toggle"
@@ -3674,7 +3675,7 @@ export class ConsoleShell extends LitElement {
         @find-open=${(event: CustomEvent<string>) => {
           this._findTarget = { href: event.detail, scope: this._scope };
         }}
-        .pages=${pageResults(tree, foot, access, navigation?.preview_access, mapAvailable)}
+        .pages=${pageResults(tree, foot, access, navigation?.preview_access, mapAvailable, planAvailable)}
         .actions=${findActions}
         .supportEnabled=${!!navigation && access.feature('cloud_support')}
         .warm=${this._warmLink}
