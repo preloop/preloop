@@ -2617,6 +2617,22 @@ describe('DashboardView', () => {
       expect(fold).to.have.length(2);
       expect(fold.every((query) => query.get('sort') === 'started')).to.be.true;
 
+      expect(
+        sessionReads.every(
+          (query) => query.get('include_prompt_previews') === 'false'
+        )
+      ).to.be.true;
+      const approvals = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/approval-requests');
+      expect(approvals.length).to.be.at.least(2);
+      expect(
+        approvals.every(
+          (url) => url.searchParams.get('include_total') === 'false'
+        )
+      ).to.be.true;
+
       const strip = element.shadowRoot?.querySelector(
         '.audit-trail'
       ) as HTMLElement;

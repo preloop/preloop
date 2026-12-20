@@ -94,6 +94,7 @@ export function beginOverviewLoad(
               attributed_flows_only: 'true',
               defer_agent_estimates: 'true',
               defer_flow_breakdown: 'true',
+              lean_lists: 'true',
             }
           : {}),
       })
@@ -128,52 +129,59 @@ function createLoad(endpoint: string): OverviewLoad {
       // unrelated ordinary reads from canceled snapshot reads.
       let input = key(url);
       if (!manifestKeys.has(input)) {
-        // Older servers already compute the full breakdown. Join that
+        // Older servers compute the full response. Join that
         // read only when every selector except the optional hint matches.
         const legacy = new URL(url, window.location.origin);
         const params = legacy.searchParams;
-        const sections = params.getAll('breakdown');
-        if (
+        const hint =
+          legacy.pathname === REST_API_PREFIX + '/runtime-sessions'
+            ? 'include_prompt_previews'
+            : legacy.pathname === REST_API_PREFIX + '/approval-requests'
+              ? 'include_total'
+              : legacy.pathname ===
+                  REST_API_PREFIX + '/account/gateway-usage/rate-limits'
+                ? 'include_breakdown'
+                : null;
+        if (hint) {
+          if (params.getAll(hint).join(',') !== 'false') return null;
+          params.delete(hint);
+        } else if (
           legacy.pathname ===
-          REST_API_PREFIX + '/account/gateway-usage/rate-limits'
-        ) {
-          if (
-            params.getAll('include_breakdown').length !== 1 ||
-            params.get('include_breakdown') !== 'false'
-          )
-            return null;
-          params.delete('include_breakdown');
-        } else if (
-          legacy.pathname !==
           REST_API_PREFIX + '/account/gateway-usage/summary'
-        )
-          return null;
-        else if (
-          sections.join(',') === 'models,tool_invocations,days' ||
-          (sections.length === 1 &&
-            sections[0] === 'flows' &&
-            params.get('attributed_flows_only') === 'true')
         ) {
-          // A previous server dispatched both halves together. Only reuse
-          // that exact manifest entry, retaining every date and scope filter.
-          params.delete('breakdown');
-          for (const section of ['models', 'flows', 'tool_invocations', 'days'])
-            params.append('breakdown', section);
-          params.set('attributed_flows_only', 'true');
-          if (!manifestKeys.has(key(legacy.href)))
+          const sections = params.getAll('breakdown');
+          if (
+            sections.join(',') === 'models,tool_invocations,days' ||
+            (sections.length === 1 &&
+              sections[0] === 'flows' &&
+              params.get('attributed_flows_only') === 'true')
+          ) {
+            // A previous server dispatched both halves together. Only reuse
+            // that exact manifest entry, retaining every date and scope filter.
+            params.delete('breakdown');
+            for (const section of [
+              'models',
+              'flows',
+              'tool_invocations',
+              'days',
+            ])
+              params.append('breakdown', section);
+            params.set('attributed_flows_only', 'true');
+            if (!manifestKeys.has(key(legacy.href)))
+              params.delete('attributed_flows_only');
+          } else if (
+            params.get('defer_agent_estimates') === 'true' &&
+            sections.length === 1 &&
+            sections[0] === 'agents'
+          )
+            params.delete('defer_agent_estimates');
+          else if (
+            params.get('attributed_flows_only') === 'true' &&
+            sections.includes('flows')
+          )
             params.delete('attributed_flows_only');
-        } else if (
-          params.get('defer_agent_estimates') === 'true' &&
-          sections.length === 1 &&
-          sections[0] === 'agents'
-        )
-          params.delete('defer_agent_estimates');
-        else if (
-          params.get('attributed_flows_only') === 'true' &&
-          sections.includes('flows')
-        )
-          params.delete('attributed_flows_only');
-        else return null;
+          else return null;
+        } else return null;
         input = key(legacy.href);
         if (!manifestKeys.has(input)) return null;
       }

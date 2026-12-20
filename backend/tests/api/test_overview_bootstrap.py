@@ -735,3 +735,22 @@ def test_rate_limit_totals_only_for_updated_overview() -> None:
             path + "&include_breakdown=false" if "/rate-limits?" in path else path
             for path in original
         ]
+
+
+def test_lean_lists_preserve_all_overview_selectors() -> None:
+    """Only session previews and approval totals change in the full phase."""
+    args = ("start", "prior", "end", datetime.now(timezone.utc))
+    original = overview_reads(*args)
+    expected = [
+        path + "&include_prompt_previews=false"
+        if path.startswith("/api/v1/runtime-sessions?")
+        else path + "&include_total=false"
+        if path.startswith("/api/v1/approval-requests?")
+        else path
+        for path in original
+    ]
+    assert len(set(expected) - set(original)) == 4
+    assert overview_reads(*args, lean_lists=True) == expected
+    assert overview_reads(*args, phase="gateway", lean_lists=True) == overview_reads(
+        *args, phase="gateway"
+    )

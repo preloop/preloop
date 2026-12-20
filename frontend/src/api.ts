@@ -1669,11 +1669,14 @@ function buildGatewayUsageQuery(params: GatewayUsageSearchParams = {}): string {
 }
 
 function buildRuntimeSessionListQuery(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  includePromptPreviews = true
 ): string {
   const queryParams = new URLSearchParams();
   if (params.nameOnly) queryParams.set('name_only', 'true');
 
+  if (!includePromptPreviews)
+    queryParams.set('include_prompt_previews', 'false');
   if (params.sort) queryParams.set('sort', params.sort);
   if (params.startDate) {
     queryParams.set('start_date', params.startDate);
@@ -2992,12 +2995,16 @@ export async function getAccountGatewayUsageSearch(
 }
 
 export async function getAccountRuntimeSessions(
-  params: RuntimeSessionListParams = {},
+  params: RuntimeSessionListParams & { includePromptPreviews?: boolean } = {},
   signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
-  const { query, ...filters } = params;
+  const { query, includePromptPreviews, ...filters } = params;
+  const search = buildRuntimeSessionListQuery(
+    filters,
+    query ? true : includePromptPreviews
+  );
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/runtime-sessions${buildRuntimeSessionListQuery(filters)}`,
+    `${REST_API_PREFIX}/runtime-sessions${search}`,
     query
       ? {
           method: 'POST',

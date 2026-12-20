@@ -88,6 +88,13 @@ paths:
           type: boolean
           default: false
           title: Defer Flow Breakdown
+      - name: lean_lists
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Lean Lists
       responses:
         '200':
           description: Successful Response
@@ -10885,6 +10892,15 @@ paths:
           title: Owner User Id
         description: Only sessions of managed agents this user owns; a user who owns
           no agent matches no session
+      - name: include_prompt_previews
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include opening prompts on lists without a search query
+          default: true
+          title: Include Prompt Previews
+        description: Include opening prompts on lists without a search query
       responses:
         '200':
           description: Successful Response
@@ -19100,19 +19116,20 @@ paths:
       summary: List Approval Requests
       description: "List approval requests for the current account, newest first.\n\
         \nThe body stays a plain list for existing clients; the number of rows the\n\
-        filter matches is in the ``X-Total-Count`` header, so a pager can say\n\"\
-        51-100 of 40,000\" without loading them.\n\nArgs:\n    response: Carries the\
-        \ ``X-Total-Count`` header.\n    status: A request status or \"decided\" for\
-        \ final outcomes and the\n        caller's votes on requests still pending\
-        \ for other approvers.\n    execution_id: Filter by execution ID\n    runtime_session_id:\
-        \ Filter by a validated runtime session ID\n        (agent conversation)\n\
-        \    tool_name: Filter by tool name\n    q: Text search\n    uncollected_human_items:\
-        \ Only answered human items awaiting later delivery.\n    inbox: Limit the\
-        \ pending preview to the current recipient.\n    awaiting_me: Leave out requests\
-        \ the caller already voted on\n    limit: Maximum number of results\n    skip:\
-        \ Number of results to skip\n    current_user: Current authenticated user\n\
-        \nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException: 422\
-        \ when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
+        filter matches is by default in the ``X-Total-Count`` header, so a pager can\
+        \ say\n\"51-100 of 40,000\" without loading them.\n\nArgs:\n    response:\
+        \ Carries the ``X-Total-Count`` header.\n    status: A request status or \"\
+        decided\" for final outcomes and the\n        caller's votes on requests still\
+        \ pending for other approvers.\n    execution_id: Filter by execution ID\n\
+        \    runtime_session_id: Filter by a validated runtime session ID\n      \
+        \  (agent conversation)\n    tool_name: Filter by tool name\n    q: Text search\n\
+        \    uncollected_human_items: Only answered human items awaiting later delivery.\n\
+        \    inbox: Limit the pending preview to the current recipient.\n    include_total:\
+        \ Include the matching count for paginated clients.\n    awaiting_me: Leave\
+        \ out requests the caller already voted on\n    limit: Maximum number of results\n\
+        \    skip: Number of results to skip\n    current_user: Current authenticated\
+        \ user\n\nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException:\
+        \ 422 when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
         \ rather than string-matched so a typo returns an\n        explicit validation\
         \ error instead of an empty list that reads as\n        \"this session needs\
         \ nothing\"."
@@ -19224,6 +19241,15 @@ paths:
           default: 0
           title: Skip
         description: Number of results to skip
+      - name: include_total
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Return the matching row count in X-Total-Count
+          default: true
+          title: Include Total
+        description: Return the matching row count in X-Total-Count
       responses:
         '200':
           description: Successful Response

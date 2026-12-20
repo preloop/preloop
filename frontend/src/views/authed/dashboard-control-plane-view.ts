@@ -281,7 +281,12 @@ const FLOW_EXECUTIONS_PAGE_SIZE = 100;
  * Ordering by start skips ranking every session by its most recent usage.
  * Keep the bootstrap manifest in sync. Attention reads its own activity page.
  */
-const FOLD_SESSIONS = { status: 'all', sort: 'started', limit: 1 } as const;
+const FOLD_SESSIONS = {
+  status: 'all',
+  sort: 'started',
+  limit: 1,
+  includePromptPreviews: false,
+} as const;
 /**
  * A full reload within this long of the last pulse read keeps its figures:
  * the pulse is a window's counts, not a live feed, and the cards' rows have
@@ -4618,6 +4623,7 @@ export class DashboardView extends AuthedElement {
   ): Promise<ApprovalRequest[]> {
     const params = new URLSearchParams();
     params.set('limit', String(limit));
+    params.set('include_total', 'false');
     if (status) {
       params.set('status', status);
     }

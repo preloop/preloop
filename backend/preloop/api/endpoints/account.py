@@ -4676,6 +4676,10 @@ async def list_account_runtime_sessions(
             "no agent matches no session"
         ),
     ),
+    include_prompt_previews: Annotated[
+        bool,
+        Query(description="Include opening prompts on lists without a search query"),
+    ] = True,
 ) -> AccountRuntimeSessionListResponse:
     """List sessions. Without cost access, cost sorting uses last activity."""
     if session_ids and query is not None:
@@ -4699,7 +4703,9 @@ async def list_account_runtime_sessions(
         listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
-            include_opening_prompts=include_opening_prompts(db, current_user, query),
+            # Search uses the same permission gate for matching and previews.
+            include_opening_prompts=(include_prompt_previews or bool(query))
+            and include_opening_prompts(db, current_user, query),
             include_related=include_related,
             session_ids=[str(value) for value in session_ids] if session_ids else None,
             session_source_type=session_source_type,

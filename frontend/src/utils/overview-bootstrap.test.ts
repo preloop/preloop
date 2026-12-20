@@ -63,6 +63,41 @@ describe('Overview response stream', () => {
       .null;
   });
 
+  it('reuses legacy list pages only for the same scope and reader', async () => {
+    expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
+      'lean_lists=true'
+    );
+    const sessions = '/api/v1/runtime-sessions?limit=1&start_date=2026-03-01';
+    const approvals = '/api/v1/approval-requests?limit=100';
+    send({ paths: [sessions, approvals] });
+    for (const [url, hint] of [
+      [sessions, 'include_prompt_previews'],
+      [approvals, 'include_total'],
+    ]) {
+      send({ url, status: 403, body: '{}', headers: {} });
+      const lean = url + '&' + hint + '=false';
+      expect((await load.read(lean, 'tenant-a'))?.status).to.equal(403);
+      expect(await load.read(lean, 'tenant-b')).to.be.null;
+      for (const selector of [
+        'end_date=2026-04-01',
+        'inbox=true',
+        'awaiting_me=true',
+        'status=pending',
+        hint + '=true',
+      ])
+        expect(await load.read(lean + '&' + selector, 'tenant-a')).to.be.null;
+    }
+  });
+
+  it('never serves a reduced list to a caller expecting a full page', async () => {
+    const full = '/api/v1/approval-requests?limit=100';
+    const lean = full + '&include_total=false';
+    send({ paths: [lean] });
+    send({ url: lean, status: 200, body: '[]', headers: {} });
+    expect(await load.read(full, 'tenant-a')).to.be.null;
+    expect((await load.read(lean, 'tenant-a'))?.status).to.equal(200);
+  });
+
   it('reuses an older combined manifest without widening scope or dates', async () => {
     expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
       'defer_flow_breakdown=true'

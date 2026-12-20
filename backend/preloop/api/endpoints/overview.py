@@ -109,6 +109,7 @@ def overview_reads(
     defer_agent_estimates: bool = False,
     rate_limit_totals_only: bool = False,
     defer_flow_breakdown: bool = False,
+    lean_lists: bool = False,
 ) -> list[str]:
     """Build only the reads used by Overview; callers cannot supply paths.
 
@@ -120,6 +121,7 @@ def overview_reads(
         phase: ``full`` or ``gateway``.
         defer_agent_estimates: Return subscription counts for Inventory.
         rate_limit_totals_only: Skip unused session, model and snapshot reads.
+        lean_lists: Omit unused session previews and approval totals.
         defer_flow_breakdown: Leave Inventory flow spend for its tab.
         attributed_flows_only: Omit the unassigned flow group in Inventory.
         price_overrides: False when the account's plan has no custom model
@@ -162,6 +164,8 @@ def overview_reads(
             )
         ]
 
+    sessions = {"include_prompt_previews": "false"} if lean_lists else {}
+    approvals = {"include_total": "false"} if lean_lists else {}
     # These reads lead the bootstrap queue. Inventory can show identities
     # before the comparison, rate-limit and detailed usage aggregates finish.
     return [
@@ -177,9 +181,10 @@ def overview_reads(
             start_date=start_date,
             status="all",
             limit=1,
+            **sessions,
         ),
-        url("approval-requests", limit=100, status="pending"),
-        url("approval-requests", limit=100),
+        url("approval-requests", limit=100, status="pending", **approvals),
+        url("approval-requests", limit=100, **approvals),
         url("fleet/device-fleet"),
         url("users", skip=0, limit=100),
         url("audit-logs/overview", start_date=start_date, exceptions_limit=12),
@@ -223,6 +228,7 @@ def overview_reads(
             start_date=iso(now - timedelta(days=7)),
             status="all",
             limit=100,
+            **sessions,
         ),
         url("policies/notices/summary", days=7, include_blocks="true"),
         url("attention/extension-items", include_delivery_reports="true"),
@@ -278,6 +284,7 @@ async def overview_bootstrap(
     defer_agent_estimates: bool = False,
     rate_limit_totals_only: bool = False,
     defer_flow_breakdown: bool = False,
+    lean_lists: bool = False,
 ) -> StreamingResponse:
     """Stream independently authorized results, with no cross-request cache.
 
@@ -300,6 +307,7 @@ async def overview_bootstrap(
         defer_agent_estimates=defer_agent_estimates,
         rate_limit_totals_only=rate_limit_totals_only,
         defer_flow_breakdown=defer_flow_breakdown,
+        lean_lists=lean_lists,
     )
     return stream_reads(request, paths)
 
