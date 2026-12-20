@@ -171,7 +171,7 @@ export class RecordList<T extends { id: string }> {
   count(): unknown {
     const count = this.pager?.count;
     return html`<span role="status" class="record-count" data-skeleton-count
-      >${count ? (count.matched === count.total ? count.total.toLocaleString() + ' results' : count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' results') : html`<span class="pending-count"></span>`}</span
+      >${this.pager?.countFailed ? 'Count unavailable' : count ? (count.matched === count.total ? count.total.toLocaleString() + ' results' : count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' results') : html`<span class="pending-count"></span>`}</span
     >`;
   }
 
@@ -187,7 +187,7 @@ export class RecordList<T extends { id: string }> {
         An admin can grant the required access. <a href="/console">Go back</a>
       </p>`;
     const failed = pager?.pageFailed || pager?.countFailed;
-    return html` ${failed ? html`<p role="alert">${pager?.staleSince ? 'Last updated ' + new Date(pager.staleSince).toLocaleTimeString() + '. ' : ''}Could not load ${pager?.pageFailed ? title : 'the count'}. <button @click=${() => pager?.retry()}>Retry</button></p>` : nothing}
+    return html` ${failed ? html`<p role="alert">${pager?.staleSince ? 'Last updated ' + new Date(pager.staleSince).toLocaleTimeString() + '. ' : ''}${pager?.pageTimedOut ? title + ' timed out.' : pager?.pageFailed ? 'Could not load ' + title + '.' : 'Count unavailable.'} <button @click=${() => pager?.retry()}>Retry</button></p>` : nothing}
     ${
       pager?.ready && !pager.rows.length
         ? empty

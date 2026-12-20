@@ -121,6 +121,7 @@ const columns = [
 ];
 const usd = (n?: number | null): string =>
   n == null ? '—' : formatUsdExact(n);
+const spent = (n?: number | null): string => (n == null ? '—' : formatUsd(n));
 const date = (v?: string | null): string =>
   v
     ? new Date(v).toLocaleString('en-GB', {
@@ -846,7 +847,7 @@ export class BudgetsView extends LitElement {
                 ? 'neutral'
                 : 'warning'
         ),
-        usd(row.current_spend_usd),
+        spent(row.current_spend_usd),
         usd(row.soft_limit_usd),
         usd(row.hard_limit_usd),
         row.period_end
@@ -918,7 +919,7 @@ export class BudgetsView extends LitElement {
     return html`<div class="summary">
       <div>
         ${periods[row.period]} · ${row.name}<b
-          >${usd(row.current_spend_usd)} est.</b
+          >${spent(row.current_spend_usd)} est.</b
         >
       </div>
       <div>Warn at<b>${usd(row.soft_limit_usd)}</b></div>
@@ -955,7 +956,7 @@ export class BudgetsView extends LitElement {
                 est. by
                 ${forecastEndLabel(row.period, forecast.end, forecast.endBasis)}
               </summary>
-              ${usd(row.current_spend_usd)} divided by
+              ${spent(row.current_spend_usd)} divided by
               ${(forecast.elapsedFraction * 100).toFixed(1)}% of the period
               elapsed.
               ${forecast.tone === 'danger' ? 'At this pace, spend could exceed the limit.' : ''}
@@ -1009,8 +1010,8 @@ export class BudgetsView extends LitElement {
                             ${r.email} · Mobile ${r.mobile}
                           </div>
                           <small
-                            >${date(r.created_at + 'Z')} · ${usd(r.spent)} est.
-                            at the time
+                            >${date(r.created_at + 'Z')} · ${spent(r.spent)}
+                            est. at the time
                             ${r.projected != null ? ' · ' + usd(r.projected) + ' projected' : ''}
                             ${r.refused ? ' · Call refused.' : ''}
                             ${r.advance_impossible ? 'Both thresholds crossed at once. Advance warning was impossible.' : ''}</small

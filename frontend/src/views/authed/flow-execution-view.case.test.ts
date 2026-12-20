@@ -1207,6 +1207,18 @@ describe('FlowExecutionView in the new console', () => {
     ).to.equal('/console/flow-conversations/conv-1/talk');
   });
 
+  it('requests a failed run case even with a mixed-case route id', async () => {
+    stubFetch(execution({ id: 'EXEC-1', status: 'FAILED' }), 500);
+    const { frame } = await mount();
+    expect(frame.error).to.equal('Case details could not load.');
+    expect(
+      fetchStub
+        .getCalls()
+        .filter((c) => String(c.args[0]).endsWith('/cases/run/exec-1'))
+    ).to.have.length(1);
+    expect(frame.shadowRoot!.textContent).to.include('Retry');
+  });
+
   it('keeps the run when the case read fails', async () => {
     stubFetch(execution(), 500);
     document.title = 'Previous page';

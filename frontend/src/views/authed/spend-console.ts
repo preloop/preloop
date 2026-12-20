@@ -627,6 +627,7 @@ export class SpendConsole extends LitElement {
   @state() private series: Region<SpendSeries> = { status: 'loading' };
   @state() private attention: Region<SpendAttention> = { status: 'loading' };
   @state() private groups: Region<SpendGroups> = { status: 'loading' };
+  @state() private countFailed = false;
   @state() private count: number | null = null;
   @state() private selection = readSelection(location.search);
   @state() private openKey: string | undefined;
@@ -817,7 +818,19 @@ export class SpendConsole extends LitElement {
         if (generation === this.groupGeneration) this.groups = region;
       }
     );
-    const countFilters = { ...filters, offset: 0, sort: '' };
+    this.loadCount(generation);
+  }
+
+  private loadCount(generation: number): void {
+    const query = this.groupQuery;
+    const countFilters = {
+      ...this.periodFilters(),
+      dimension: query.dimension,
+      search: query.search ?? '',
+      offset: 0,
+      sort: '',
+    };
+    this.countFailed = false;
     this.count = null;
     this.cached(
       'spend.groups.count',
@@ -825,6 +838,7 @@ export class SpendConsole extends LitElement {
       (signal) => countSpendGroups(query, signal),
       (region) => {
         if (generation !== this.groupGeneration) return;
+        this.countFailed = region.status === 'error';
         this.count = region.status === 'ready' ? region.value : null;
       }
     );
@@ -1412,7 +1426,10 @@ export class SpendConsole extends LitElement {
       </button>
       ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
       <div class="pager" aria-live="polite">
-        <span>${rangeLabel(offset, shown, this.count, info.plural)}</span>
+        <span
+          >${rangeLabel(offset, shown, this.count, info.plural)}
+          ${this.countFailed ? html`Count unavailable. <button @click=${() => this.loadCount(this.groupGeneration)}>Retry</button>` : nothing}</span
+        >
         <button
           class="icon-button"
           aria-label="Previous page"

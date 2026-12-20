@@ -1,3 +1,5 @@
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -354,6 +356,71 @@ describe('CostView', () => {
     localStorage.clear();
     sessionStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('puts the pricing panel before the chart on the Inbox link', async () => {
+    history.replaceState({}, '', '/console/spend?panel=pricing');
+    featuresPayload = { billing: true, model_price_overrides: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.querySelector('#panel-pricing')
+      );
+      expect(
+        element.shadowRoot!.querySelector('#pricing-target #panel-pricing')
+      ).to.exist;
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('opens only the selected run from Open Spend', async () => {
+    history.replaceState({}, '', '/console/spend?flow_execution_id=run-1');
+    const cache = new ConsoleReadCache({
+      person: 'self',
+      effectivePerson: 'self',
+      scope: 'scope',
+      accessRevision: '1',
+      account: 'account',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    setNewConsoleForTest(true);
+    try {
+      fetchStub.withArgs(sinon.match(/cases\/run\/run-1$/)).resolves(
+        new Response(
+          JSON.stringify({
+            id: 'run-1',
+            flow_name: 'Review',
+            status: 'FAILED',
+            cost: {
+              estimated_cost: 106.061393,
+              metered: true,
+              api_requests: 42,
+              total_tokens: 12000,
+            },
+            publications: [
+              { repository: 'example/project', pull_request: '42' },
+            ],
+          })
+        )
+      );
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.textContent?.includes('$106.06')
+      );
+      expect(element.shadowRoot!.textContent).to.include('example/project');
+      expect(element.shadowRoot!.querySelector('spend-console')).to.equal(null);
+      expect(
+        fetchStub
+          .getCalls()
+          .filter((c) => String(c.args[0]).endsWith('/cases/run/run-1'))
+      ).to.have.length(1);
+    } finally {
+      cache.dispose();
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('opens no upgrade dialog when the override list is gated', async () => {
