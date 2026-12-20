@@ -72,6 +72,7 @@ describe('DashboardView', () => {
   let breakdownGate: Promise<void> | null;
   let agentUsageGate: Promise<void> | null;
   let breakdownCalls = 0;
+  let flowAnswer: Promise<Response> | null;
   let denyModelBreakdown = false;
   let pulseGate: Promise<void> | null;
   let pulseStatus: number;
@@ -113,6 +114,7 @@ describe('DashboardView', () => {
     breakdownGate = null;
     agentUsageGate = null;
     breakdownCalls = 0;
+    flowAnswer = null;
     denyModelBreakdown = false;
     pulseGate = null;
     pulseStatus = 200;
@@ -533,6 +535,8 @@ describe('DashboardView', () => {
           }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
+            if (flowAnswer && url.includes('breakdown=flows'))
+              return flowAnswer;
             if (denyModelBreakdown && url.includes('breakdown=models'))
               return new Response('', { status: 403 });
             if (breakdownGate) {
@@ -3525,7 +3529,112 @@ describe('DashboardView', () => {
       ).to.contain('$0.00');
     });
 
-    it('requests only attributable flows and ignores a legacy unassigned bucket', async () => {
+    const flowRequests = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) =>
+          url.searchParams.getAll('breakdown').includes('flows')
+        );
+
+    it('defers flow spend until Flows opens and shares it across tab switches', async () => {
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => inventory.flowToolUsageAvailable === true);
+      expect(flowRequests()).to.have.length(0);
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      try {
+        inventory['selectTab']('flows');
+        await waitUntil(() => flowRequests().length === 1);
+        const query = flowRequests()[0].searchParams;
+        expect(query.getAll('breakdown')).to.deep.equal(['flows']);
+        expect(query.get('attributed_flows_only')).to.equal('true');
+        expect(inventory.usageLoadingFlowCost).to.equal(true);
+        expect(inventory.usageLoadingTools).to.equal(false);
+        inventory['selectTab']('tools');
+        await inventory.updateComplete;
+        inventory['selectTab']('flows');
+        await inventory.updateComplete;
+        expect(flowRequests()).to.have.length(1);
+      } finally {
+        release(new Response('{}', { status: 503 }));
+      }
+      await waitUntil(() => !inventory.usageLoadingFlowCost);
+      expect(inventory.flowCostAvailable).to.equal(false);
+      expect(
+        inventory
+          .shadowRoot!.querySelector('[data-label="Spend"]')
+          ?.textContent?.trim()
+      ).to.equal('—');
+    });
+
+    it('drops old range responses and clears saved flow spend after denial', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => flowRequests().length === 1);
+      const old = flowRequests()[0].searchParams.get('start_date');
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: 'flow-1', estimated_cost: 3 },
+      ];
+      flowAnswer = null;
+      element['gatewayTimeRange'] = 'last-7';
+      element['changeUsageRange']();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 3);
+      expect(flowRequests()).to.have.length(2);
+      expect(flowRequests()[1].searchParams.get('start_date')).not.to.equal(
+        old
+      );
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowRows'][0].cost).to.equal(3);
+      flowAnswer = Promise.resolve(new Response('{}', { status: 403 }));
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      await waitUntil(() => !inventory.flowCostAvailable);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+      expect(inventory.flowToolUsageAvailable).to.equal(true);
+    });
+
+    it('retires a pending flow read when the account breakdown is refused', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      await waitUntil(() => flowRequests().length === 1);
+      denyModelBreakdown = true;
+      await element['fetchGatewayBreakdown'](element['getGatewayStartDate']());
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('does not request flow spend with a narrowed cost permission', async () => {
+      const element = await mountLoaded();
+      element['permissions'] = ['view_flows'];
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      inventory['selectTab']('flows');
+      await inventory.updateComplete;
+      expect(flowRequests()).to.have.length(0);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('restores a saved Flows tab and ignores a legacy unassigned bucket', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
       gatewaySummaryResponse.usage_by_flow = [
         { flow_id: null, estimated_cost: 300 },
         {
@@ -3535,6 +3644,7 @@ describe('DashboardView', () => {
         },
       ];
       const element = await mountLoaded();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 2.5);
       const urls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -4073,7 +4183,7 @@ describe('DashboardView', () => {
           summaryQueries
             .find((query) => query.get('include_breakdown') === 'true')
             ?.getAll('breakdown')
-        ).to.deep.equal(['models', 'flows', 'tool_invocations', 'days']);
+        ).to.deep.equal(['models', 'tool_invocations', 'days']);
         expect(
           summaryQueries.filter(
             (query) => query.getAll('breakdown').join(',') === 'agents'

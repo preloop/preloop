@@ -2997,7 +2997,23 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ),
             *cache_split_columns(),
         )
-        if limit is None:
+        visible: ColumnElement[bool]
+        if limit is None and attributed_flows_only:
+            # Named flows touch a subset of the account's sessions. Probe
+            # each distinct ancestor by id, using its full receipt history.
+            # That check includes the linked receipt itself. Only a receipt
+            # with no session needs its own key lookup and direct checks.
+            approved = spend_visibility.ordinary_sessions(
+                account_id, _usage_session_ids(*window), scope_history=True
+            )
+            visible = case(
+                (
+                    ApiUsage.runtime_session_id.is_(None),
+                    spend_visibility._direct(account_id, ApiUsage, lookup_key=True),
+                ),
+                else_=ApiUsage.runtime_session_id.in_(approved),
+            )
+        elif limit is None:
             receipts, visible = spend_visibility.report_usage(account_id, and_(*window))
             base_query = base_query.select_from(receipts)
         else:

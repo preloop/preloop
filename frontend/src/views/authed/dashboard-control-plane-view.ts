@@ -348,7 +348,7 @@ type OverviewToolUsage = Pick<
 
 type OverviewInventoryUsage = Pick<
   AccountGatewayUsageSummaryResponse,
-  'usage_by_flow' | 'tool_invocations_truncated'
+  'tool_invocations_truncated'
 > & {
   usage_by_model?: Array<
     Omit<
@@ -378,6 +378,7 @@ interface OverviewSnapshots {
   };
   devices: { rows: InventoryDeviceRow[]; total: number };
   usage: OverviewInventoryUsage;
+  flowUsage: AccountGatewayUsageSummaryResponse['usage_by_flow'];
   agentUsage: OverviewAgentUsage;
   modelUsage: AIModelUsageOverviewItem[];
   pulse: OverviewPulse;
@@ -401,6 +402,7 @@ const OVERVIEW_SNAPSHOT_PERMISSIONS: Record<keyof OverviewSnapshots, string> = {
   users: 'view_users',
   devices: 'view_device_fleet',
   usage: 'view_cost',
+  flowUsage: 'view_cost',
   agentUsage: 'view_cost',
   modelUsage: 'view_ai_models',
   pulse: 'view_audit_logs',
@@ -702,6 +704,10 @@ export class DashboardView extends AuthedElement {
     data: OverviewAgentUsage;
   } | null = null;
   @state() private fetchingAgentUsage = false;
+  private flowTabActive = false;
+  private flowWindow?: { start: string; range: string; requested: boolean };
+  @state() private flowCosts?: OverviewSnapshots['flowUsage'];
+  @state() private fetchingFlowCosts = false;
   @state() private gatewayUsageRange: string | null = null;
   @state() private modelUsageRange: string | null = null;
   @state() private modelSpendWithheld = true;
@@ -2008,6 +2014,7 @@ export class DashboardView extends AuthedElement {
       this.ownerEmail = '';
       ++this.ownerRequest;
       this.snapshots = {};
+      this.resetFlowCosts();
       this.gatewayAgentUsage = null;
       this.estimateFailed = this.estimateRequest = undefined;
       this.fetchingAgentUsage = false;
@@ -2034,6 +2041,10 @@ export class DashboardView extends AuthedElement {
       const scope = this.snapshotScope;
       void scope.then((identity) => {
         if (identity && this.isConnected && this.snapshotScope === scope) {
+          this.offerFlowCosts(
+            this.getGatewayStartDate(),
+            this.gatewayTimeRange
+          );
           void this.fetchModelUsage(this.getGatewayStartDate());
           if (!this.briefing || !this.stepsOnly)
             void this.fetchAgentUsage(
@@ -2136,6 +2147,7 @@ export class DashboardView extends AuthedElement {
     super.disconnectedCallback();
     this.cancelAttentionPreload();
     this.overviewLoad?.close();
+    this.resetFlowCosts();
     ++this.pulseTicket;
     this.pulseInFlight?.controller.abort();
     this.pulseInFlight = null;
@@ -2229,6 +2241,7 @@ export class DashboardView extends AuthedElement {
     this.snapshots = {
       ...this.snapshots,
       usage: undefined,
+      flowUsage: undefined,
       agentUsage: undefined,
       modelUsage: undefined,
       pulse: undefined,
@@ -2236,6 +2249,7 @@ export class DashboardView extends AuthedElement {
     const range = this.gatewayTimeRange;
     await Promise.all([
       this.restoreSnapshot('usage', range),
+      this.restoreSnapshot('flowUsage', range),
       this.restoreSnapshot('agentUsage', range),
       this.restoreSnapshot('modelUsage', range),
       this.restoreSnapshot('pulse', range),
@@ -3142,6 +3156,7 @@ export class DashboardView extends AuthedElement {
     const range = this.gatewayTimeRange;
     markOverviewTiming('overview-usage-range-change');
     ++this.rangeRevision;
+    this.resetFlowCosts();
     void this.restoreRangeSnapshots();
     this.usageSummaryRange = null;
     this.priorGatewaySummary = null;
@@ -4209,11 +4224,84 @@ export class DashboardView extends AuthedElement {
     // Home embeds only Next steps. None of its guide inputs use the
     // Inventory or top-model breakdowns, including on background refresh.
     if (this.briefing && this.stepsOnly) return;
+    this.offerFlowCosts(gatewayStartDate, range);
     await Promise.all([
       this.fetchGatewayBreakdown(gatewayStartDate, range),
       this.fetchModelUsage(gatewayStartDate, range),
       this.fetchAgentUsage(gatewayStartDate, range),
     ]);
+  }
+
+  private resetFlowCosts(): void {
+    this.flowWindow = undefined;
+    this.flowCosts = undefined;
+    this.fetchingFlowCosts = false;
+  }
+
+  private offerFlowCosts(start: string, range: string): void {
+    if (
+      range !== this.gatewayTimeRange ||
+      this.fetchingFlowCosts ||
+      this.guideOnly
+    )
+      return;
+    this.flowWindow = { start, range, requested: false };
+    void this.loadFlowCosts();
+  }
+
+  private onInventoryTab = (event: CustomEvent<InventoryTab>): void => {
+    this.flowTabActive = event.detail === 'flows';
+    if (this.flowTabActive) void this.loadFlowCosts();
+  };
+
+  private get inventoryFlowCosts(): OverviewSnapshots['flowUsage'] | undefined {
+    if (!hasPermission(this.permissions, 'view_cost')) return undefined;
+    return this.flowCosts ?? this.snapshots.flowUsage;
+  }
+
+  /** Share one read for this refresh, independent of the model and tool columns. */
+  private async loadFlowCosts(): Promise<void> {
+    const current = this.flowWindow;
+    if (
+      !this.flowTabActive ||
+      !current ||
+      current.requested ||
+      !this.isConnected ||
+      !hasPermission(this.permissions, 'view_cost')
+    )
+      return;
+    current.requested = true;
+    const { start, range } = current;
+    this.fetchingFlowCosts = true;
+    try {
+      const result = await getAccountGatewayUsageSummary({
+        startDate: start,
+        includeBreakdown: true,
+        breakdowns: ['flows'],
+        attributedFlowsOnly: true,
+      });
+      if (
+        current !== this.flowWindow ||
+        !this.isConnected ||
+        range !== this.gatewayTimeRange ||
+        !hasPermission(this.permissions, 'view_cost')
+      )
+        return;
+      if (!Array.isArray(result.usage_by_flow)) return;
+      this.flowCosts = result.usage_by_flow;
+      this.saveSnapshot('flowUsage', this.flowCosts, range, start);
+    } catch (error) {
+      if (current !== this.flowWindow) return;
+      if (
+        overviewSnapshotDenied(error) ||
+        !hasPermission(this.permissions, 'view_cost')
+      ) {
+        this.flowCosts = undefined;
+        this.saveSnapshot('flowUsage', null, range, start);
+      }
+    } finally {
+      if (current === this.flowWindow) this.fetchingFlowCosts = false;
+    }
   }
 
   private async fetchGatewayBreakdown(
@@ -4228,8 +4316,7 @@ export class DashboardView extends AuthedElement {
         startDate: gatewayStartDate,
         includeBreakdown: true,
         // Include only the sections read by the Usage card and Inventory.
-        breakdowns: ['models', 'flows', 'tool_invocations', 'days'],
-        attributedFlowsOnly: true,
+        breakdowns: ['models', 'tool_invocations', 'days'],
       });
       if (
         !detailed ||
@@ -4243,17 +4330,12 @@ export class DashboardView extends AuthedElement {
       this.modelBreakdown = 'allowed';
       this.gatewaySummary = detailed;
       this.gatewayUsageRange = range;
-      const {
-        usage_by_model,
-        usage_by_flow,
-        usage_by_tool,
-        tool_invocations_truncated,
-      } = detailed;
+      const { usage_by_model, usage_by_tool, tool_invocations_truncated } =
+        detailed;
       this.saveSnapshot(
         'usage',
         {
           usage_by_model: usage_by_model?.map(withoutModelSpend),
-          usage_by_flow,
           usage_by_tool: usage_by_tool?.map(
             ({ tool_name, invocation_count, failed_invocations }) => ({
               tool_name,
@@ -4275,6 +4357,8 @@ export class DashboardView extends AuthedElement {
       ) {
         if (error instanceof ApiError && [401, 403].includes(error.status))
           this.modelBreakdown = 'denied';
+        this.resetFlowCosts();
+        this.saveSnapshot('flowUsage', null, range, gatewayStartDate);
         this.saveSnapshot('usage', null, range, gatewayStartDate);
         if (this.gatewayUsageRange === range) this.gatewayUsageRange = null;
       }
@@ -5677,7 +5761,7 @@ export class DashboardView extends AuthedElement {
     // Tokens come from the same per-flow aggregate as the cost, so the row
     // states the volume that earned the dollar figure over the same range.
     const tokens = new Map<string, GatewayTokenUsage | null>();
-    for (const flow of this.inventoryGatewayUsage?.usage_by_flow || []) {
+    for (const flow of this.inventoryFlowCosts ?? []) {
       if (flow.flow_id) {
         costs.set(flow.flow_id, flow.estimated_cost || 0);
         tokens.set(flow.flow_id, flow.token_usage || null);
@@ -5982,6 +6066,7 @@ export class DashboardView extends AuthedElement {
       (saved.users !== undefined && this.fetchingUsers) ||
       (saved.runs !== undefined && this.fetchingFlowUsage) ||
       (saved.usage !== undefined && this.fetchingUsageBreakdown) ||
+      (saved.flowUsage !== undefined && this.fetchingFlowCosts) ||
       (saved.agentUsage !== undefined && this.fetchingAgentUsage) ||
       (saved.modelUsage !== undefined && this.fetchingModelUsage)
     );
@@ -5995,6 +6080,7 @@ export class DashboardView extends AuthedElement {
     const source = this.inventoryAgentUsage;
     return html`
       <inventory-card
+        @inventory-tab=${this.onInventoryTab}
         ?refreshing=${this.inventorySnapshotRefreshing}
         .agentRows=${this.inventoryAgentRows}
         .flowRows=${this.inventoryFlowRows}
@@ -6046,7 +6132,8 @@ export class DashboardView extends AuthedElement {
         .modelUsageAvailable=${this.modelUsageRange === this.gatewayTimeRange || this.snapshots.modelUsage !== undefined}
         ?usageLoading=${!this.inventoryAgentUsage && (this.fetchingAgentUsage || this.fetchingGatewaySummary || this.updatingUsage)}
         .usageLoadingFlows=${this.flowUsagePending}
-        .usageLoadingFlowCost=${this.usageColumnsPending}
+        .flowCostAvailable=${!!this.inventoryFlowCosts}
+        .usageLoadingFlowCost=${!this.inventoryFlowCosts && (this.fetchingFlowCosts || (!this.flowWindow && this.usageColumnsPending))}
         .usageLoadingModels=${this.modelUsagePending}
         .usageLoadingTools=${this.usageColumnsPending}
       ></inventory-card>

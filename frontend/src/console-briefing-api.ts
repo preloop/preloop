@@ -9,7 +9,7 @@
 import { ApiError, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
-import type { ConsoleReadCache } from './console-read-cache';
+import type { ConsoleQuery, ConsoleReadCache } from './console-read-cache';
 import { getConsolePreferences } from './utils/console-preferences';
 
 export const BRIEFING_SECTIONS = [
@@ -311,6 +311,19 @@ export async function fetchSection<T extends BriefingSection<object, object>>(
   return data;
 }
 
+/** Match only the exact scoped projection used by the section reader. */
+export function sectionCacheKey(
+  path: string,
+  range: BriefingRange,
+  filters: SectionFilters
+): ConsoleQuery {
+  return {
+    resource: 'console.briefing.' + path,
+    range,
+    filters: { ...filters, projection: 2 },
+  };
+}
+
 /**
  * Paint the cached answer at once and share one background refresh. A
  * continuation (cursor) is never cached: it is frozen to its first page.
@@ -326,11 +339,7 @@ export function readSection<T extends BriefingSection<object, object>>(
     fetchSection<T>(path, range, filters, null, inner);
   if (!cache) return { refresh: load(signal) };
   const { hit, refresh } = cache.read<T>(
-    {
-      resource: 'console.briefing.' + path,
-      range,
-      filters: { ...filters, projection: 2 },
-    },
+    sectionCacheKey(path, range, filters),
     load,
     signal
   );

@@ -46,6 +46,28 @@ describe('Overview response stream', () => {
     sinon.restore();
   });
 
+  it('reuses an older combined manifest without widening scope or dates', async () => {
+    expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
+      'defer_flow_breakdown=true'
+    );
+    const prefix =
+      '/api/v1/account/gateway-usage/summary?start_date=2026-03-01&include_breakdown=true';
+    const old =
+      prefix +
+      '&breakdown=models&breakdown=flows&breakdown=tool_invocations&breakdown=days&attributed_flows_only=true';
+    const lean =
+      prefix + '&breakdown=models&breakdown=tool_invocations&breakdown=days';
+    const flows = prefix + '&breakdown=flows&attributed_flows_only=true';
+    send({ paths: [old] });
+    send({ url: old, status: 403, body: '{}', headers: {} });
+    for (const url of [lean, flows]) {
+      expect((await load.read(url, 'tenant-a'))?.status).to.equal(403);
+      expect(await load.read(url + '&end_date=2026-04-01', 'tenant-a')).to.be
+        .null;
+      expect(await load.read(url, 'tenant-b')).to.be.null;
+    }
+  });
+
   it('matches an older flow manifest only for the same dates, selector and reader', async () => {
     expect((window.fetch as sinon.SinonStub).firstCall.args[0]).to.include(
       'attributed_flows_only=true'

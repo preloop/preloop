@@ -387,6 +387,7 @@ export class InventoryCard extends LitElement {
   /** Whether the usage belongs to the range in the header. */
   @property({ type: Boolean }) usageAvailable = true;
   @property({ type: Boolean }) flowToolUsageAvailable: boolean | null = null;
+  @property({ type: Boolean }) flowCostAvailable: boolean | null = null;
   @property({ type: Boolean }) modelUsageAvailable = true;
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
@@ -924,6 +925,11 @@ export class InventoryCard extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated(changed);
+    // Include the first render: connectedCallback may have restored Flows.
+    if (changed.has('tab'))
+      this.dispatchEvent(
+        new CustomEvent('inventory-tab', { detail: this.activeTab })
+      );
     // A live refresh can replace a snapshot while the tooltip stays open.
     const previous = changed.get('deferredEstimate') as
       DeferredEstimate | undefined;
@@ -1646,7 +1652,8 @@ export class InventoryCard extends LitElement {
                                 total-only
                                 .usage=${row.tokenUsage}
                               ></token-figures>`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                           <td class="num" data-label="Spend">
@@ -1654,7 +1661,8 @@ export class InventoryCard extends LitElement {
                               html`<span title=${formatUsdExact(row.cost)}
                                 >${formatUsd(row.cost)}</span
                               >`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                         </tr>

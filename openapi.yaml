@@ -74,6 +74,13 @@ paths:
           type: boolean
           default: false
           title: Defer Agent Estimates
+      - name: defer_flow_breakdown
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Flow Breakdown
       responses:
         '200':
           description: Successful Response

@@ -89,7 +89,11 @@ export function beginOverviewLoad(
         ...params,
         phase,
         ...(phase === 'full'
-          ? { attributed_flows_only: 'true', defer_agent_estimates: 'true' }
+          ? {
+              attributed_flows_only: 'true',
+              defer_agent_estimates: 'true',
+              defer_flow_breakdown: 'true',
+            }
           : {}),
       })
   );
@@ -134,6 +138,20 @@ function createLoad(endpoint: string): OverviewLoad {
         const params = legacy.searchParams;
         const sections = params.getAll('breakdown');
         if (
+          sections.join(',') === 'models,tool_invocations,days' ||
+          (sections.length === 1 &&
+            sections[0] === 'flows' &&
+            params.get('attributed_flows_only') === 'true')
+        ) {
+          // A previous server dispatched both halves together. Only reuse
+          // that exact manifest entry, retaining every date and scope filter.
+          params.delete('breakdown');
+          for (const section of ['models', 'flows', 'tool_invocations', 'days'])
+            params.append('breakdown', section);
+          params.set('attributed_flows_only', 'true');
+          if (!manifestKeys.has(key(legacy.href)))
+            params.delete('attributed_flows_only');
+        } else if (
           params.get('defer_agent_estimates') === 'true' &&
           sections.length === 1 &&
           sections[0] === 'agents'

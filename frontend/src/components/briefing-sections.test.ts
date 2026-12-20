@@ -3,7 +3,7 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../api';
 import { ConsoleReadCache } from '../console-read-cache';
 import { router } from '../router';
-import { setConsoleSession } from '../console-session';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import {
   updateConsolePreferences,
   resetConsolePreferencesForTest,
@@ -497,6 +497,98 @@ describe('Home Briefing sections', () => {
     expect(last).to.deep.equal({ asOf: at, settled: true, shown: 0 });
     await el.updateComplete;
     expect(el.hidden).to.equal(true);
+  });
+
+  it('shares one passive minute across focus, visibility and the timer', async () => {
+    const clock = sinon.useFakeTimers({
+      now: Date.now(),
+      shouldClearNativeTimers: true,
+      toFake: [
+        'Date',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+      ],
+    });
+    let hidden = false;
+    sinon.stub(document, 'hidden').get(() => hidden);
+    const visibility = () =>
+      document.dispatchEvent(new Event('visibilitychange'));
+    const focus = () => window.dispatchEvent(new Event('focus'));
+    const reads = () =>
+      fetch.args.filter(([u]) => String(u).includes('/console/briefing/'))
+        .length;
+    try {
+      const el = await fixture<BriefingSections>(
+        html`<briefing-sections></briefing-sections>`
+      );
+      await clock.tickAsync(0);
+      expect(reads()).to.equal(6);
+      focus();
+      visibility();
+      await clock.tickAsync(59_999);
+      expect(reads()).to.equal(6);
+      await clock.tickAsync(1);
+      expect(reads()).to.equal(12);
+      hidden = true;
+      visibility();
+      await clock.tickAsync(85_000);
+      focus();
+      expect(reads()).to.equal(12);
+      hidden = false;
+      visibility();
+      focus();
+      await clock.tickAsync(0);
+      expect(reads()).to.equal(18);
+      await clock.tickAsync(59_999);
+      expect(reads()).to.equal(18);
+      await clock.tickAsync(1);
+      expect(reads()).to.equal(24);
+      el.remove();
+      visibility();
+      focus();
+      await clock.tickAsync(60_000);
+      expect(reads()).to.equal(24);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('recovers failed or invalidated sections immediately and stops on scope changes', async () => {
+    answers.usage = () => json({}, 503);
+    const el = await mount();
+    answers.usage = () => json(section('usage'));
+    const calls = sinon.spy(el, 'load');
+    window.dispatchEvent(new Event('focus'));
+    expect(calls.args).to.deep.equal([['usage']]);
+    await calls.firstCall.returnValue;
+    calls.resetHistory();
+    invalidateApiCaches();
+    window.dispatchEvent(new Event('focus'));
+    expect(calls.callCount).to.equal(6);
+    await Promise.all(calls.returnValues);
+    calls.resetHistory();
+    session([]);
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await el.updateComplete;
+    expect(calls.called).to.be.false;
+    expect(rows(el)).to.deep.equal([]);
+  });
+
+  it('rechecks a revoked section during the passive minute and withdraws its scope', async () => {
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    cache.invalidate('console.briefing.activity');
+    answers.activity = () => json({}, 403);
+    const calls = sinon.spy(el, 'load');
+    window.dispatchEvent(new Event('focus'));
+    expect(calls.args).to.deep.equal([['activity']]);
+    await calls.firstCall.returnValue;
+    await el.updateComplete;
+    expect(cache.disposed).to.be.true;
+    expect(rows(el)).to.deep.equal([]);
   });
 
   it('keeps in-flight sections on a background refresh', async () => {

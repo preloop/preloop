@@ -681,6 +681,10 @@ def test_cost_visibility_keeps_older_ancestor_evidence(
         assert [row["runtime_session_id"] for row in hits["items"]] == (
             [str(child.id)] if visible else []
         )
+        linked = usage.get_gateway_usage_by_flow(
+            db, **window, limit=None, attributed_flows_only=True
+        )
+        assert [row["request_count"] for row in linked] == ([1] if visible else [])
         assert usage.count_gateway_sessions(db, **window) == int(visible)
         page = usage.get_gateway_usage_by_session(db, **window, session_offset=0)
         assert [row["runtime_session_id"] for row in page] == (
@@ -919,6 +923,13 @@ def test_cross_account_links(db_session: Session, history: dict[str, Any]) -> No
     scope: dict[str, Any] = dict(start_date=START, end_date=END, session_limit=10)
     ours = service.get_account_summary(account=history["account"], **scope)
     assert (ours.total_requests, ours.total_sessions) == (10, 2)
+    linked = service.get_account_summary(
+        account=history["account"],
+        **scope,
+        breakdowns={"flows"},
+        attributed_flows_only=True,
+    )
+    assert linked.usage_by_flow == [row for row in ours.usage_by_flow if row.flow_id]
     assert "Foreign" not in ours.model_dump_json()
     assert service.search_account_interactions(account=history["account"]).total == 2
     theirs = service.get_account_summary(account=other, **scope)
@@ -1247,3 +1258,33 @@ def test_inventory_flow_selection_keeps_all_age_vetoes(
     )
     restricted = service.get_account_summary(**args, attributed_flows_only=True)
     assert [row.request_count for row in restricted.usage_by_flow] == [1]
+
+
+def test_inventory_veto_looks_up_history_by_ancestor(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Probe only named candidates without a primary-key join for linked rows."""
+    db = db_session
+    account_id = str(history["account"].id)
+    statements: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    connection = db.connection()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        rows = crud.crud_api_usage.get_gateway_usage_by_flow(
+            db,
+            account_id=account_id,
+            start_date=START,
+            end_date=END,
+            limit=None,
+            attributed_flows_only=True,
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert [row["request_count"] for row in rows] == [1]
+    (statement,) = statements
+    assert "api_usage.runtime_session_id = runtime_session.id" in statement
+    assert "CASE WHEN (api_usage.runtime_session_id IS NULL)" in statement

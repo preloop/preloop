@@ -463,6 +463,30 @@ def test_inventory_flow_selector_only_changes_the_flow_read() -> None:
     ]
 
 
+def test_deferred_flow_breakdown_preserves_every_other_overview_read() -> None:
+    """A new client selects the lean breakdown. Legacy selectors stay intact."""
+    args = (
+        PARAMS["start_date"],
+        PARAMS["prior_start"],
+        PARAMS["prior_end"],
+        datetime(2026, 10, 28, tzinfo=timezone.utc),
+    )
+    previous = overview_reads(
+        *args, attributed_flows_only=True, defer_agent_estimates=True
+    )
+    lean = overview_reads(
+        *args,
+        attributed_flows_only=True,
+        defer_agent_estimates=True,
+        defer_flow_breakdown=True,
+    )
+    assert sum("breakdown=flows" in path for path in previous) == 1
+    assert lean == [
+        path.replace("&breakdown=flows", "").replace("&attributed_flows_only=true", "")
+        for path in previous
+    ]
+
+
 def test_inventory_estimates_are_deferred_only_on_request() -> None:
     """The previous bundle still gets one matching full agent read."""
     args = (
