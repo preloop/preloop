@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from collections.abc import Mapping
 from typing import Any
 
@@ -262,3 +263,68 @@ def approval_context_for_request(
 def escape_chat_markdown(value: str) -> str:
     """Escape markup that could add links, blocks or mentions to a prompt."""
     return re.sub(r"([\\`<>\[\]*~])", lambda match: "\\" + match[0], value)
+
+
+@dataclass(frozen=True)
+class ApprovalArgument:
+    """A redacted argument in decision order, before surface-specific layout."""
+
+    name: str
+    value: str
+    compared: bool
+    withheld: bool
+
+    @property
+    def shortened(self) -> bool:
+        """Whether a short preview would omit part of the argument."""
+        return len(self.value) > 300 or len(self.name) > 300
+
+
+def approval_arguments(request: models.ApprovalRequest) -> list[ApprovalArgument]:
+    """Return literal, content-safe values with stored rule references first."""
+    context = request.rule_context or {}
+    if (
+        is_reference_record(request.tool_args)
+        or context.get("reference_only")
+        or context.get("tool_args_redacted")
+    ):
+        return [ApprovalArgument("Arguments (reference only)", "", False, True)]
+    args = omit_preloop_markers(request.tool_args or {})
+    safe = _hide_content(redact_dict(redact_agent_config(args)))
+    refs = context.get("referenced_args") or []
+    amounts = dict(amount_phrases(request.tool_name, safe))
+    targets = {
+        "amount",
+        "currency",
+        "method",
+        "path",
+        "target",
+        "resource",
+        "id",
+        "destination",
+    }
+
+    def order(name: str) -> int:
+        return (
+            refs.index(name)
+            if name in refs
+            else len(refs) + int(name.lower() not in targets and name not in amounts)
+        )
+
+    result = []
+    for key in sorted(safe, key=order):
+        value = safe[key]
+        text = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        )
+        hidden = _is_content_field(key) or "hidden, open in Preloop" in text
+        if _is_content_field(key):
+            text = ""
+        else:
+            for path, phrase in amounts.items():
+                if path.split(".")[0] == key:
+                    text += f" ({phrase})"
+        result.append(ApprovalArgument(key, text, key in refs, hidden))
+    return result

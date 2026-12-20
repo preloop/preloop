@@ -53,11 +53,13 @@ KINDS = (
     "assignments",
 )
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
+# Requests a person asked for (approvals, questions, access) come before
+# every notice, so an approver lands on what needs their decision (#3355).
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
-    "limits_hard": 1,
-    "access": 2,
+    "access": 1,
+    "limits_hard": 2,
     "discoveries": 3,
     "failures": 4,
     "limits": 5,
@@ -65,6 +67,9 @@ PRIORITY = {
     "mine": 9,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
+# Kinds a person asked for and someone must decide. Everything else in the
+# Inbox is a notice: discoveries, failures, limits and assignments.
+DECISION_KINDS = ("approvals", "questions", "access")
 # Grouped sources are one aggregate row per decision identity, flow and
 # cause, or budget, so counts stay exact well past large accounts; the bound
 # only guards a runaway account.
@@ -270,6 +275,46 @@ def _routed(db: Session, user: models.User) -> Any:
     return or_(workflow_route, request.tool_name == "desktop_control")
 
 
+def _named_route(db: Session, user: models.User) -> Any:
+    """Requests whose rule names this person or one of their teams.
+
+    The narrower twin of ``_routed``: a workflow that names no approvers
+    reaches every decider on the account and is not "routed to me". An
+    escalation counts once it has fired. Private owner consent always names
+    its owner, so the caller adds it separately.
+    """
+    workflow = models.ApprovalWorkflow
+    request = models.ApprovalRequest
+    ids = ARRAY(PG_UUID(as_uuid=True))
+    people = cast([user.id], ids)
+    teams = cast(_team_ids(db, user), ids)
+    return (
+        select(workflow.id)
+        .where(
+            workflow.account_id == user.account_id,
+            workflow.id == request.approval_workflow_id,
+            or_(
+                workflow.approver_user_ids.contains(people),
+                workflow.approver_team_ids.overlap(teams),
+                and_(
+                    request.escalation_triggered_at.is_not(None),
+                    or_(
+                        workflow.escalation_user_ids.contains(people),
+                        workflow.escalation_team_ids.overlap(teams),
+                    ),
+                ),
+            ),
+        )
+        .exists()
+    )
+
+
+def _routed_to_me(db: Session, user: models.User) -> Any:
+    """Named routes plus the caller's own private consent requests."""
+    private, owner = owner_consent.approval_scope(user.id)
+    return or_(and_(private, owner), _named_route(db, user))
+
+
 def _approval_access(
     db: Session, user: models.User, access: InboxAccess
 ) -> tuple[Any, Any, Any]:
@@ -402,8 +447,14 @@ def _approvals_query(
     now: datetime,
     history_status: str | None = None,
     tool: str | None = None,
+    routed_to_me: bool = False,
 ) -> tuple[Query[models.ApprovalRequest], Any, Any] | None:
-    """Return authorized rows with the requester and effective expiry predicates."""
+    """Return authorized rows with the requester and effective expiry predicates.
+
+    With ``routed_to_me`` only requests whose rule names the caller (or one of
+    their teams), and their own private consent requests, remain. The
+    authorization above is unchanged: this only narrows it.
+    """
     if not (access.view_approvals or access.view_owner_consent) or not user.is_active:
         return None
     model = models.ApprovalRequest
@@ -440,7 +491,35 @@ def _approvals_query(
         query = query.filter(~_is_question())
     elif kind == "questions":
         query = query.filter(_is_question())
+    if routed_to_me:
+        query = query.filter(routed, _routed_to_me(db, user))
     return query, mine, expired
+
+
+def _requesters(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, str]:
+    """Name the person behind each request's credential, in one read.
+
+    Only members of the caller's account are named; a key without a person
+    (an agent's own credential) names nobody.
+    """
+    keys = {row.api_key_id for row in rows if row.api_key_id is not None}
+    if not keys:
+        return {}
+    found = db.execute(
+        select(models.ApiKey.id, models.User.full_name, models.User.username)
+        .join(models.User, models.User.id == models.ApiKey.user_id)
+        .where(
+            models.ApiKey.id.in_(keys),
+            models.User.account_id == user.account_id,
+        )
+    ).all()
+    return {
+        key: (full_name or "").strip() or username
+        for key, full_name, username in found
+        if (full_name or "").strip() or username
+    }
 
 
 def _approval_vote(vote: dict[str, Any]) -> bool | None:
@@ -460,8 +539,13 @@ def _approval_entry(
     expired: bool,
     state: str,
     now: datetime,
+    requester: str | None = None,
 ) -> InboxEntry:
-    """Project one request with complete arguments for the decision view."""
+    """Project one request with complete arguments for the decision view.
+
+    ``requester`` names the person whose credential made the call, so a row
+    can say who asked as well as which agent.
+    """
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
     from preloop.services.sensitive_data.reference import (
@@ -490,6 +574,7 @@ def _approval_entry(
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
         "agent": agent,
+        "requester": requester,
         "tool": row.tool_name,
         "server": row.server_name,
         "arguments": arguments,
@@ -498,6 +583,8 @@ def _approval_entry(
         "rule": rule_context.get("rule_description")
         or rule_context.get("description")
         or rule_context.get("rule_name"),
+        "rule_name": rule_context.get("rule_name"),
+        "why": rule_context.get("explanation"),
         "compared": rule_context.get("matched_conditions")
         or rule_context.get("conditions"),
         "workflow": workflow.name if workflow is not None else None,
@@ -1573,6 +1660,7 @@ def read_page(
     cursor: str | None = None,
     limit: int = 50,
     now: datetime | None = None,
+    routed_to_me: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Return one page of the routed queue in tab order and the next cursor.
 
@@ -1591,6 +1679,9 @@ def read_page(
         cursor: Opaque cursor from a previous page.
         limit: Page size.
         now: Clock for tests.
+        routed_to_me: Only requests whose rule names the caller, and their
+            own private consent requests. Other kinds are not routed to a
+            named person and are left out.
 
     Returns:
         Serialized rows and the cursor of the next page, or ``None``.
@@ -1616,6 +1707,7 @@ def read_page(
                 period,
                 status,
                 tool,
+                routed_to_me,
             ],
             sort_keys=True,
         ).encode()
@@ -1639,11 +1731,14 @@ def read_page(
             now=moment,
             history_status=status,
             tool=tool,
+            routed_to_me=routed_to_me,
         )
         if query is not None:
-            for row, own, can_approve, expired in _approval_rows(
+            rows = _approval_rows(
                 *query, user, state=state, after=after, limit=limit + 1
-            ):
+            )
+            names = _requesters(db, user, [row for row, *_ in rows])
+            for row, own, can_approve, expired in rows:
                 candidates.append(
                     _approval_entry(
                         row,
@@ -1653,17 +1748,18 @@ def read_page(
                         expired=expired,
                         state=state,
                         now=moment,
+                        requester=names.get(row.api_key_id) if row.api_key_id else None,
                     )
                 )
-    if not history_filter and kind in (None, "access"):
+    if not routed_to_me and not history_filter and kind in (None, "access"):
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
-    if state == WAITING and kind not in ("approvals", "questions"):
+    if not routed_to_me and state == WAITING and kind not in ("approvals", "questions"):
         candidates.extend(
             _grouped(db, user, access, kind=kind, search=search, now=moment)
         )
-    if not history_filter and kind in (None, "discoveries"):
+    if not routed_to_me and not history_filter and kind in (None, "discoveries"):
         from . import discovery_review
 
         candidates.extend(
@@ -1729,7 +1825,11 @@ def read_counts(
     """Count routed items independently of paging.
 
     ``waiting`` counts only items this person can act on: their own requests
-    waiting on others are listed but never counted.
+    waiting on others are listed but never counted. ``decisions`` is the part
+    of ``waiting`` that a person asked for (approvals, questions and access
+    requests), so a page can count it apart from notices. ``routed_to_me`` is
+    the part of the waiting approvals and questions whose rule names the
+    caller or one of their teams.
     """
     moment = now or datetime.now(UTC)
     by_kind: dict[str, int] = {kind: 0 for kind in KINDS}
@@ -1749,6 +1849,7 @@ def read_counts(
     preview_count = 0
     tools: list[str] = []
     mine_by_kind: dict[str, int] = {}
+    routed_to_me = 0
     if waiting_query is not None:
         model = models.ApprovalRequest
         approvals, mine_flag, _ = waiting_query
@@ -1774,6 +1875,25 @@ def read_counts(
                 if deadline and (next_expiry is None or deadline < next_expiry):
                     next_expiry = deadline
                 by_kind["questions" if is_question else "approvals"] += int(count)
+        named = _approvals_query(
+            db,
+            user,
+            access,
+            state=WAITING,
+            kind=None,
+            search=search,
+            since=None,
+            now=moment,
+            routed_to_me=True,
+        )
+        if named is not None:
+            named_query, named_own, _ = named
+            routed_to_me = int(
+                named_query.filter(~named_own)
+                .with_entities(func.count(model.id))
+                .scalar()
+                or 0
+            )
         decided_query = _approvals_query(
             db,
             user,
@@ -1824,6 +1944,8 @@ def read_counts(
     waiting = sum(by_kind.values())
     return {
         "waiting": waiting,
+        "decisions": sum(by_kind[k] for k in DECISION_KINDS),
+        "routed_to_me": routed_to_me,
         "count": preview_count,
         "next_expiry": next_expiry,
         "partial": coverage.partial,

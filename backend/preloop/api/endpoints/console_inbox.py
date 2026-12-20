@@ -57,6 +57,8 @@ class InboxCount(BaseModel):
     count: int
     next_expiry: datetime | None
     waiting: int
+    decisions: int = 0
+    routed_to_me: int = 0
     partial: bool = False
     decided: int
     mine: int
@@ -157,6 +159,7 @@ def read_inbox(
     range_: Range = Query("30d", alias="range"),
     cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
+    routed: Literal["me"] | None = None,
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
@@ -164,6 +167,8 @@ def read_inbox(
     """Return one page of the caller's routed queue.
 
     Authorization and routing apply before sorting, counting and paging.
+    ``routed=me`` keeps only requests whose rule names the caller or one of
+    their teams.
     """
     _check_search(q)
     try:
@@ -181,6 +186,7 @@ def read_inbox(
             period=range_,
             cursor=cursor,
             limit=limit,
+            routed_to_me=routed == "me",
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error

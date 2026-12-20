@@ -1213,9 +1213,9 @@ describe('FlowView summary strip (F-02)', () => {
       const text = (strip.textContent || '').replace(/\s+/g, ' ').trim();
       expect(text).to.contain('2K runs');
       expect(text).to.contain('1 running');
-      expect(text).to.contain('$42.50 est.');
+      expect(text).to.contain('Lifetime spend $42.50 est.');
       // Four finished runs in the sample: one failed.
-      expect(text).to.contain('25% failed');
+      expect(text).to.contain('25% failed in 4 recent finished runs');
       expect(text).to.contain('avg 2m 40s');
       expect(text).to.contain('last success 1h ago');
       const sample = strip.querySelector(

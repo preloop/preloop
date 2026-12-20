@@ -3000,7 +3000,8 @@ export class TalkComposer extends LitElement {
       this.sendMessage || this.herdr ? '' : attachmentAccept(this.agent);
     return html`
       ${
-        !this.sendMessage && !this.docked
+        !this.sendMessage &&
+        (!this.docked || (this.sessionId && this.sessionDrivable))
           ? html`<div
               class="delivery-target"
               data-testid="talk-delivery-target"
@@ -3195,7 +3196,7 @@ export class TalkComposer extends LitElement {
               : nothing
             : this.docked
               ? html`<div class="helptext" role="status">
-                  ${this.sessionControlFailed ? 'Could not check delivery.' : this.sessionControl ? 'Sending is unavailable for this session.' : 'Checking delivery…'}${this.sessionControlFailed ? html`<sl-button size="small" @click=${() => this.loadSessionControl()}>Retry</sl-button>` : nothing}
+                  ${this.sessionControlFailed ? 'Could not check delivery.' : this.sessionControl ? 'The control channel could not be verified. Reconnect the agent and retry.' : 'Checking delivery…'}${this.sessionControlFailed ? html`<sl-button size="small" @click=${() => this.loadSessionControl()}>Retry</sl-button>` : nothing}
                 </div>`
               : this.renderDisabledHelp()
       }

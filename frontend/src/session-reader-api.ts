@@ -34,6 +34,7 @@ export interface SessionControl {
   can_release: boolean;
   queued_prompts: number;
   owner: boolean;
+  blocked_reason?: string | null;
   offline_reason: string | null;
   remaining_turns: number | null;
   idle_deadline: string | null;
@@ -90,6 +91,8 @@ export interface SessionPage {
 }
 
 export interface ReaderTurn {
+  last_gateway_id?: string | null;
+  next_timestamp?: string | null;
   currency?: string | null;
   unpriced_requests?: number | null;
   id: string;

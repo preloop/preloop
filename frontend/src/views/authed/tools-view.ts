@@ -4238,14 +4238,33 @@ export class ToolsView extends LitElement {
               >${policy.name}</sl-button
             >
             ${policy.timeout_decision === 'approve' ? html`<span>Approves on timeout</span>` : nothing}
-            <sl-button
-              size="small"
-              variant="danger"
-              outline
-              data-workflow-delete=${policy.id}
-              @click=${() => this._handleDeletePolicy(policy)}
-              >Delete</sl-button
-            >
+            ${
+              isNewConsole()
+                ? html`<sl-button
+                    size="small"
+                    variant="danger"
+                    outline
+                    data-workflow-delete=${policy.id}
+                    @click=${() => this._handleDeletePolicy(policy)}
+                    >Delete</sl-button
+                  >`
+                : html`<sl-dropdown hoist placement="bottom-end">
+                    <sl-button
+                      slot="trigger"
+                      size="small"
+                      caret
+                      aria-label=${`Actions for ${policy.name}`}
+                      >Actions</sl-button
+                    >
+                    <sl-menu>
+                      <sl-menu-item
+                        data-workflow-delete=${policy.id}
+                        @click=${() => this._handleDeletePolicy(policy)}
+                        >Delete workflow</sl-menu-item
+                      >
+                    </sl-menu>
+                  </sl-dropdown>`
+            }
           </div>`
       )}
     </section>`;
@@ -4412,6 +4431,7 @@ export class ToolsView extends LitElement {
         .toolStats=${Object.fromEntries(this._getToolStatsMap())}
         .canManageDiscovery=${this.memberAccess?.can_manage === true && !this.toolsContextLoading && !this.refreshing}
         .mcpServers=${detail ? [detail] : this.visibleServers}
+        .serverStatusLoading=${!isNewConsole() && this.toolsContextLoading}
         .approvalPolicies=${this.approvalPolicies}
         .features=${this.features}
         .hasDefaultAIModel=${this.hasDefaultAIModel}

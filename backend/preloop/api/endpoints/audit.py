@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_account_for_user
-from preloop.models.crud import audit_events, crud_audit_log
+from preloop.models.crud import audit_events, console_read, crud_audit_log
 from preloop.services.evidence_selection import EventSelection, event_page
 from preloop.services.record_expiry import require_console
 from preloop.models.db.session import get_db_session as get_db
@@ -1059,7 +1059,13 @@ def read_events(
     limit: int = Query(50, ge=1, le=50),
 ) -> dict[str, Any]:
     """Read one grouped window. Counts settle independently."""
-    return event_page(db, account, current_user, selection, cursor=cursor, limit=limit)
+    try:
+        with console_read.bounded(db, 8000):
+            return event_page(
+                db, account, current_user, selection, cursor=cursor, limit=limit
+            )
+    except TimeoutError as exc:
+        raise HTTPException(504, "Audit read timed out. Retry.") from exc
 
 
 @router.post("/audit-logs/events/count", dependencies=[Depends(require_console)])
@@ -1071,17 +1077,21 @@ def count_events(
 ) -> dict[str, int]:
     """Count groups in the requested interval, before and after filters."""
     base = EventSelection(start=selection.start, end=selection.end)
-    matched = audit_events.read(
-        db, current_user.account_id, selection.model_dump(), count=True
-    )
-    total = (
-        matched
-        if selection == base
-        else audit_events.read(
-            db, current_user.account_id, base.model_dump(), count=True
-        )
-    )
-    return {"matched": matched, "total": total}
+    try:
+        with console_read.bounded(db, 2000):
+            matched = audit_events.read(
+                db, current_user.account_id, selection.model_dump(), count=True
+            )
+            total = (
+                matched
+                if selection == base
+                else audit_events.read(
+                    db, current_user.account_id, base.model_dump(), count=True
+                )
+            )
+            return {"matched": matched, "total": total}
+    except TimeoutError as exc:
+        raise HTTPException(504, "Audit read timed out. Retry.") from exc
 
 
 @router.get("/audit-logs/events/group", dependencies=[Depends(require_console)])

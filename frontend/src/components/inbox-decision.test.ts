@@ -173,6 +173,81 @@ describe('inbox-decision', () => {
     expect(consequence).to.contain('Without a decision it expires in 4 min.');
   });
 
+  it('names the person and agent, the rule and why it held the call (#3355)', async () => {
+    const el = await mount(
+      row({
+        requester: 'Jane Doe',
+        rule_name: 'Large refunds',
+        why: 'amount 240.00 exceeds 100.00',
+      })
+    );
+    const facts = Array.from(el.shadowRoot!.querySelectorAll('.fact')).map(
+      (fact) => fact.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(facts).to.include('Asked by Jane Doe via Example agent');
+    expect(facts).to.include(
+      'Rule Large refunds: amount 240.00 exceeds 100.00'
+    );
+  });
+
+  it('offers Rule from this call beside Approve and Deny while waiting (#3355)', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: [
+        'view_approvals',
+        'decide_approvals',
+        'manage_tools',
+        'manage_policies',
+      ],
+    });
+    try {
+      const el = await mount(row());
+      const actions = el.shadowRoot!.querySelector('.actions')!;
+      expect(actions.querySelector('sl-button[data-decide]')).to.exist;
+      expect(actions.querySelector('a[data-rule]')!.textContent).to.equal(
+        'Rule from this call'
+      );
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
+  it('summarises forty arguments on Home and never approves from the summary (#3355)', async () => {
+    const args: Record<string, string> = {};
+    for (let n = 0; n < 40; n++) args[`field_${n}`] = 'f'.repeat(64) + n;
+    const el = await fixture<InboxDecision>(
+      html`<inbox-decision
+        compact
+        .row=${row({ arguments: args })}
+      ></inbox-decision>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('approval-request-content')).not.to.exist;
+    const more = root.querySelector<HTMLButtonElement>('[data-all-arguments]')!;
+    expect(more.textContent!.trim()).to.equal('+37 more');
+    expect(root.textContent).not.to.contain('field_10');
+    expect(root.querySelector('.consequence')!.textContent).to.contain(
+      'the arguments above'
+    );
+    button(el, 'Approve').click();
+    await el.updateComplete;
+    expect(posts).to.have.length(0);
+    expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
+      'Review every argument'
+    );
+    expect(root.querySelector('approval-request-content')).to.exist;
+    button(el, 'Approve').click();
+    await waitUntil(() => posts.length === 1);
+  });
+
   it('offers the separate case suggestion only to a decider without direct authority', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

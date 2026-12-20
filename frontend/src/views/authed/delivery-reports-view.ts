@@ -743,6 +743,11 @@ function deliveryTime(when: string, zone: string): string {
   });
 }
 
+/** The report week as Classic names it: "7 Dec to 14 Dec" (#3357). */
+export function weekName(from: string | null, to: string | null): string {
+  return to ? `${day(from)} to ${day(to)}` : 'Week of ' + day(from);
+}
+
 class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
   private range = 'all';
   private preference?: boolean;
@@ -1026,8 +1031,11 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       receipts = data?.receipts ?? [];
     const status = s
       ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
-      : // The empty table carries the pitch; the header states the fact.
-        'No weekly report is scheduled.';
+      : data?.failing.length
+        ? // A failed week below came from a schedule that is gone now (#3357).
+          'No weekly report is scheduled now. Weeks from an earlier schedule are listed below.'
+        : // The empty table carries the pitch; the header states the fact.
+          'No weekly report is scheduled.';
     const filters = html`${pinControl('reports', { days: this.range, state: this.filters.state, restricted: !!this.filters.project })}${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
       <details class="advanced">
         <summary>Filters</summary>
@@ -1070,7 +1078,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
           const href = '/console/reports/delivery/' + r.id;
           return {
             id: r.id,
-            name: 'Week of ' + day(r.window.from ?? r.started_at),
+            name: weekName(r.window.from ?? r.started_at, r.window.to),
             href,
             warm: () =>
               warm(this.session, '/delivery-reports/' + r.id + '/summary'),

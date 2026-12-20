@@ -25329,7 +25329,11 @@ paths:
       description: 'Return one page of the caller''s routed queue.
 
 
-        Authorization and routing apply before sorting, counting and paging.'
+        Authorization and routing apply before sorting, counting and paging.
+
+        ``routed=me`` keeps only requests whose rule names the caller or one of
+
+        their teams.'
       operationId: read_inbox_api_v1_console_inbox_get
       security:
       - bearerAuth: []
@@ -25423,6 +25427,15 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: routed
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - const: me
+            type: string
+          - type: 'null'
+          title: Routed
       responses:
         '200':
           description: Successful Response
@@ -49103,13 +49116,13 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
-  /api/v1/chat/connections/{connection_id}/slack-link:
+  /api/v1/chat/connections/{connection_id}/slack-link/preview:
     post:
       tags:
       - Chat
-      summary: Accept Slack Link
-      description: Consume an ephemeral Slack offer after explicit console confirmation.
-      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      summary: Preview Slack Link
+      description: Describe the signed offer before the member consents.
+      operationId: preview_slack_link_api_v1_chat_connections__connection_id__slack_link_preview_post
       security:
       - bearerAuth: []
       parameters:
@@ -49133,8 +49146,53 @@ paths:
             application/json:
               schema:
                 type: object
-                additionalProperties:
-                  type: boolean
+                additionalProperties: true
+                title: Response Preview Slack Link Api V1 Chat Connections  Connection
+                  Id  Slack Link Preview Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/chat/connections/{connection_id}/slack-link:
+    post:
+      tags:
+      - Chat
+      summary: Accept Slack Link
+      description: Consume an ephemeral Slack offer after explicit console confirmation.
+      operationId: accept_slack_link_api_v1_chat_connections__connection_id__slack_link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: connection_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Connection Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SlackConfirmation'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
                 title: Response Accept Slack Link Api V1 Chat Connections  Connection
                   Id  Slack Link Post
         '422':
@@ -85956,6 +86014,14 @@ components:
         waiting:
           type: integer
           title: Waiting
+        decisions:
+          type: integer
+          title: Decisions
+          default: 0
+        routed_to_me:
+          type: integer
+          title: Routed To Me
+          default: 0
         partial:
           type: boolean
           title: Partial
@@ -106417,6 +106483,11 @@ components:
           type: boolean
           title: Herdr
           default: false
+        blocked_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Blocked Reason
         offline_reason:
           anyOf:
           - type: string
@@ -109153,6 +109224,27 @@ components:
       - source
       title: SkillsSource
       description: Policy-only skills-directory marker.
+    SlackConfirmation:
+      properties:
+        slack_user_id:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Slack User Id
+        proof:
+          type: string
+          maxLength: 64
+          minLength: 40
+          title: Proof
+        approval_notifications:
+          type: boolean
+          title: Approval Notifications
+          default: false
+      type: object
+      required:
+      - slack_user_id
+      - proof
+      title: SlackConfirmation
     SlackLink:
       properties:
         slack_user_id:
@@ -113904,6 +113996,18 @@ components:
           type: string
           format: date-time
           title: Timestamp
+        last_gateway_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Last Gateway Id
+        next_timestamp:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Next Timestamp
         prompt:
           anyOf:
           - type: string

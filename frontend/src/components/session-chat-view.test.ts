@@ -1438,6 +1438,38 @@ describe('session-chat-view terminal-ordered turns', () => {
     return found;
   }
 
+  it('shows the native argument summary in Classic instead of the rule decision', async () => {
+    const el = await fixture<SessionChatView>(html`
+      <session-chat-view
+        .liveEnabled=${false}
+        .activity=${[
+          activityItem({
+            activity_type: 'tool_call',
+            timestamp: '2026-08-06T10:00:05Z',
+            title: 'Review change',
+            tool_name: 'review_change',
+            status: 'denied',
+            summary: 'The review rule denied the call.',
+            metadata: {
+              origin: 'native_hook',
+              arguments_summary: 'project (7 chars)',
+            },
+          }),
+        ]}
+      ></session-chat-view>
+    `);
+    const [card] = await cards(el);
+    const toggle = card.shadowRoot!.querySelector<HTMLButtonElement>(
+      'button[aria-expanded]'
+    )!;
+    toggle.click();
+    await card.updateComplete;
+    const args = card.shadowRoot!.querySelector(
+      '[data-testid="tool-arguments"]'
+    );
+    expect(args?.textContent?.trim()).to.equal('project (7 chars)');
+  });
+
   it('a tool call is one row with a three-line preview and an expand control', async () => {
     const el = await fixture<SessionChatView>(html`
       <session-chat-view

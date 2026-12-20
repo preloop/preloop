@@ -5416,25 +5416,36 @@ export class PreloopFlowForm extends LitElement {
       !this.hasGitLabProjects &&
       !this.flow.trigger_event_source
     ) {
-      const tracker = this.trackers[this.trackers.length - 1];
-      this.flow.trigger_event_source = tracker.id;
+      const events = this.flow.trigger_event_types ?? [];
+      const tracker = [...this.trackers].reverse().find((candidate) => {
+        if (this.newEditor) return true;
+        const supported = new Set(
+          getTrackerEventOptions(candidate.tracker_type).map(
+            (event) => event.value
+          )
+        );
+        return events.every((event: string) => supported.has(event));
+      });
+      if (tracker) {
+        this.flow.trigger_event_source = tracker.id;
 
-      const generation = this.presetGeneration;
-      await this.loadOrganizations(tracker.id);
-      if (generation !== this.presetGeneration || !this.isConnected) return;
-      if (this.flow.trigger_event_source !== tracker.id) return;
-      const org = this.organizations[0];
-      if (org && !this.flow.trigger_organization_id) {
-        this.flow.trigger_organization_id = org.id;
-        await this.loadProjects(org.id);
+        const generation = this.presetGeneration;
+        await this.loadOrganizations(tracker.id);
         if (generation !== this.presetGeneration || !this.isConnected) return;
-        if (
-          this.projects.length &&
-          this.flow.trigger_organization_id === org.id
-        ) {
-          this.flow.trigger_project_ids = this.projects.map(
-            (project) => project.id
-          );
+        if (this.flow.trigger_event_source !== tracker.id) return;
+        const org = this.organizations[0];
+        if (org && !this.flow.trigger_organization_id) {
+          this.flow.trigger_organization_id = org.id;
+          await this.loadProjects(org.id);
+          if (generation !== this.presetGeneration || !this.isConnected) return;
+          if (
+            this.projects.length &&
+            this.flow.trigger_organization_id === org.id
+          ) {
+            this.flow.trigger_project_ids = this.projects.map(
+              (project) => project.id
+            );
+          }
         }
       }
     }

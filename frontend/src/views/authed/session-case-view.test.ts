@@ -16,6 +16,7 @@ import {
   EMPTY_SESSION,
   hostedReadOnlyReason,
   hostedTalkPath,
+  isHostedThread,
   NO_ACCESS,
   NO_ACCESS_HELP,
   readOnlyReason,
@@ -291,6 +292,48 @@ describe('session-case-view', () => {
     expect(paths).not.to.include('/api/v1/sessions/query');
     expect(paths).not.to.include('/api/v1/runtime-sessions');
   });
+
+  for (const queued of [true, false]) {
+    it(
+      queued
+        ? 'offers a queued terminal prompt without takeover'
+        : 'shows the resumable preview before sending',
+      async () => {
+        summary = () =>
+          json(
+            row({
+              control: {
+                ...row().control,
+                delivery: queued ? 'queue' : 'send',
+              },
+            })
+          );
+        extra = (url) =>
+          url.pathname.endsWith('/control')
+            ? json({
+                runtime_session_id: ID,
+                managed_agent_id: AGENT,
+                mode: queued ? 'note' : 'command',
+                reason_code: queued ? 'terminal_session' : null,
+                delivery_preview: {
+                  state: queued ? 'next_step' : 'resumes_session',
+                  description: queued
+                    ? 'Delivered at the next step'
+                    : 'Resumes this session',
+                },
+              })
+            : null;
+        const el = await mount();
+        await waitUntil(() =>
+          shadow(el, 'talk-composer')?.shadowRoot?.textContent?.includes(
+            queued ? 'queued as the next prompt' : 'Resumes this session'
+          )
+        );
+        if (queued)
+          expect(shadow(el, '[data-testid=takeover-notice]')).to.equal(null);
+      }
+    );
+  }
 
   it('docks one Send in writable Live with the takeover notice below', async () => {
     const el = await mount();
@@ -1582,6 +1625,27 @@ describe('session-case-view', () => {
     );
     return el;
   };
+
+  it('keeps owner admission when a hosted conversation binds a runtime', () => {
+    const bound = hostedRow({ runtime_session_id: ID });
+    expect(isHostedThread(bound)).to.equal(true);
+    expect(
+      hostedReadOnlyReason(bound, ['execute_flows'], thread() as never)
+    ).to.equal('');
+    bound.control.owner = false;
+    expect(
+      hostedReadOnlyReason(bound, ['execute_flows'], thread() as never)
+    ).to.contain('started');
+  });
+
+  it('explains who can unblock a session', () => {
+    const blocked = row();
+    blocked.control.delivery = 'blocked';
+    blocked.control.blocked_reason = 'ownership';
+    expect(readOnlyReason(blocked, null, null)).to.contain('Resume');
+    blocked.control.controller = 'other';
+    expect(readOnlyReason(blocked, null, null)).to.contain('release');
+  });
 
   it('opens a hosted thread in Live without leaving for the old reader', async () => {
     const render = sinon.spy(router, 'render');

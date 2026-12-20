@@ -184,7 +184,7 @@ export function serverTabs(
     <div class="links">
       <a href="/console/tools/tool-sets">Tool sets</a>
       ${agents ? html`<a href="/console/agents">Agents</a>` : nothing}
-      <a href="/console/rules">Rules</a
+      <a href="/console/rules">All rules</a
       ><a href="/console/agents/connections">Agent connections</a>
     </div>`;
 }

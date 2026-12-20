@@ -186,6 +186,27 @@ describe('Shared rule page', () => {
     ).to.include('TypeScript');
     expect(root.textContent).to.match(/POST \/first[\s\S]*PUT \/second/);
   });
+  it('starts Classic approval drafts with all call arguments unchecked', async () => {
+    setNewConsoleForTest(false);
+    approval.tool_args = {
+      amount: 0,
+      revision: '0123456789abcdef',
+      reference: 'sample-reference',
+    };
+    const page = await mount('from_approval=call&select_arguments=none');
+    const root = page.shadowRoot!;
+    await waitUntil(
+      () => root.querySelectorAll('.argument input').length === 3
+    );
+    const fields = [
+      ...root.querySelectorAll<HTMLInputElement>('.argument input'),
+    ];
+    expect(fields.every((field) => !field.checked)).to.be.true;
+    fields[0].click();
+    await page.updateComplete;
+    expect(fields[0].checked).to.be.true;
+    expect(fields.slice(1).every((field) => !field.checked)).to.be.true;
+  });
   it('pins an approval before its deciding rule and keeps JSON intact when dropping one argument', async () => {
     const page = await fixture<ToolRulePage>(
       html`<tool-rule-page></tool-rule-page>`

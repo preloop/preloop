@@ -620,6 +620,19 @@ describe('shared session approval controller', () => {
         .filter((c) => String(c.args[0]).includes('/approval-requests'))
     ).to.have.length(0);
   });
+  it('never says Reconnecting on a finished run (#3357)', async () => {
+    rows = [];
+    const element = await fixture<SessionLiveActivity>(
+      html`<session-live-activity
+        ended
+        .sessionId=${'session-a'}
+      ></session-live-activity>`
+    );
+    stateCallback(ConnectionState.DISCONNECTED);
+    await element.updateComplete;
+    expect(element.shadowRoot!.textContent).not.to.include('Reconnecting');
+  });
+
   it('reconciles reconnect and suspends observed processing after transport loss', async () => {
     rows = [];
     const element = await fixture<SessionLiveActivity>(

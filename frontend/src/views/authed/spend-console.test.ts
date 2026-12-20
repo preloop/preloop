@@ -251,6 +251,20 @@ describe('spend-console', () => {
   const text = (element: SpendConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
+  it('retries a timed out count without replacing the groups', async () => {
+    routes['/cost/spend/groups/count'] = () => json({}, 504);
+    const element = await mount();
+    expect(text(element)).to.contain('Count unavailable');
+    routes['/cost/spend/groups/count'] = () =>
+      json({ dimension: 'person', count: 348 });
+    const retry = [...element.shadowRoot!.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Retry'
+    )!;
+    retry.click();
+    await waitUntil(() => text(element).includes('of 348'));
+    expect(calls('/cost/spend/groups')).to.have.length(1);
+  });
+
   it('reads series, notice, groups and count independently', async () => {
     await mount();
     for (const path of [

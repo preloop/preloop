@@ -3748,6 +3748,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Jump to start"
               title="Jump to start"
               ?disabled=${!messages.length || this.replayIndex <= 0}
               @click=${() => this.jumpReplayToBoundary('start')}
@@ -3760,6 +3761,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Previous event"
               title="Previous event"
               ?disabled=${
                 !messages.length ||
@@ -3773,6 +3775,7 @@ export class SessionReplayPanel extends LitElement {
               class="transport-button"
               size="medium"
               variant=${this.headerTransport ? 'default' : 'primary'}
+              aria-label=${this.replayActive ? 'Pause' : 'Play'}
               title=${this.replayActive ? 'Pause' : 'Play'}
               ?disabled=${messages.length === 0}
               @click=${() =>
@@ -3786,6 +3789,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Next event"
               title="Next event"
               ?disabled=${
                 !messages.length || this.replayIndex >= messages.length - 1
@@ -3797,6 +3801,7 @@ export class SessionReplayPanel extends LitElement {
             <sl-button
               class="transport-button"
               size="medium"
+              aria-label="Jump to end"
               title="Jump to end"
               ?disabled=${
                 !messages.length || this.replayIndex >= messages.length - 1
@@ -5945,7 +5950,7 @@ export class SessionReplayPanel extends LitElement {
         aria-label="Session cost summary"
       >
         ${
-          this.hideCost
+          this.hideCost || this.headerTransport
             ? nothing
             : mostExpensiveTurnId
               ? html`<button

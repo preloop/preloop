@@ -1567,6 +1567,18 @@ describe('who pays for a turn', () => {
     allowance: { remaining_usd: remaining, held_usd: held, coverage },
   });
 
+  it('tells an owner the account is not in the rollout, not that their role refuses (#3357)', () => {
+    const rollout = unavailableCopy(
+      access({ available: false, reason: 'rollout' })
+    );
+    expect(rollout.title).to.contain('not available for this account yet');
+    expect(rollout.body).to.contain('Your role is not the reason');
+    const denied = unavailableCopy(
+      access({ available: false, reason: 'no_access' })
+    );
+    expect(denied.body).to.contain('view and run flows');
+  });
+
   it('no longer treats an allowance reason as a known state', () => {
     const copy = unavailableCopy(
       access({ available: false, reason: 'allowance' })

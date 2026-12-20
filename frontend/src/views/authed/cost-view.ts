@@ -9,6 +9,8 @@ import {
   consoleSessionReady,
   consoleSessionResolving,
 } from '../../console-session';
+import { bindSpendScope } from '../../spend-api';
+import { readRunCase, type RunCase } from '../../work-case-api';
 import { isNewConsole } from '../../utils/console-preferences';
 import { downloadBlob } from '../../utils/records-format';
 import {
@@ -1019,7 +1021,88 @@ export class CostView extends AuthedElement {
     }
   }
 
+  private releaseRun?: () => void;
+  private runRead?: AbortController;
+  @state() private selectedRun?: RunCase;
+  @state() private runError = false;
+  @state() private runDenied = false;
+
+  private async loadRunSpend(id: string): Promise<void> {
+    this.runRead?.abort();
+    const read = (this.runRead = new AbortController());
+    this.runError = false;
+    this.loading = true;
+    try {
+      const row = await readRunCase(id, read.signal).refresh;
+      if (read.signal.aborted) return;
+      if (row.id.toLowerCase() !== id.toLowerCase())
+        throw new Error('Unexpected run');
+      this.selectedRun = row;
+    } catch {
+      if (!read.signal.aborted) this.runError = true;
+    } finally {
+      if (!read.signal.aborted) this.loading = false;
+    }
+  }
+
+  private renderRunSpend(id: string) {
+    const run = this.selectedRun;
+    const cost = run?.cost;
+    return html`<div class="page console-page-body">
+      <view-header headerText="Spend for this run"></view-header>
+      <a href="/console/spend">All Spend</a>
+      ${
+        this.runDenied
+          ? html`<p>Spend is unavailable.</p>`
+          : this.runError
+            ? html`<p role="alert">
+                Could not load run costs.
+                <button @click=${() => this.loadRunSpend(id)}>Retry</button>
+              </p>`
+            : !run
+              ? html`<p role="status">Loading run costs…</p>`
+              : html` <section>
+                  <h2>${run.flow_name}</h2>
+                  <p>Run ${run.id} · ${run.status}</p>
+                  ${
+                    !cost
+                      ? html`<p>Cost unavailable</p>`
+                      : !cost.metered
+                        ? html`<p>Not metered</p>`
+                        : html` <h3>
+                              ${cost.estimated_cost == null ? 'Unknown cost' : formatUsd(cost.estimated_cost) + ' est.'}
+                            </h3>
+                            ${cost.partial ? html`<p>Partial spend · ${cost.unpriced_requests} unpriced requests</p>` : nothing}
+                            <p>
+                              ${cost.api_requests?.toLocaleString() ?? '—'}
+                              requests ·
+                              ${cost.total_tokens?.toLocaleString() ?? '—'}
+                              tokens
+                            </p>`
+                  }
+                  ${run.publications.map((pr) => html`<p>Pull request · ${pr.repository} ${pr.pull_request}</p>`)}
+                </section>`
+      }
+    </div>`;
+  }
+
   private openSpend(): void {
+    const run = new URLSearchParams(location.search).get('flow_execution_id');
+    if (isNewConsole() && run && /^[\w-]+$/.test(run)) {
+      this.releaseRun = bindSpendScope(
+        () => {
+          this.runDenied = false;
+          void this.loadRunSpend(run);
+        },
+        () => {
+          this.runRead?.abort();
+          this.selectedRun = undefined;
+          this.runDenied = true;
+          this.loading = false;
+        }
+      );
+      return;
+    }
     if (
       isNewConsole() &&
       new URLSearchParams(location.search).has('conversation_id')
@@ -1165,6 +1248,9 @@ export class CostView extends AuthedElement {
     this.pendingHealth = undefined;
     this.unsubscribeSnapshotReset?.();
     this.unsubscribeSnapshotReset = undefined;
+    this.runRead?.abort();
+    this.releaseRun?.();
+    this.selectedRun = undefined;
     window.removeEventListener('popstate', this.restoreUrlPeriod);
     window.removeEventListener('keydown', this.onExpandedKeydown);
     super.disconnectedCallback();
@@ -4698,7 +4784,7 @@ export class CostView extends AuthedElement {
         ${this.contextError ? html`<sl-alert variant="warning" open>${this.contextError}<sl-button @click=${() => void this.loadContext()}>Retry</sl-button></sl-alert>` : nothing}
         ${this.contextLoading ? html`<div role="status"><sl-spinner></sl-spinner> Loading cost settings…</div>` : nothing}
         ${this.budgetContextReady ? this.renderBudgets() : nothing}
-        ${this.pricingContextReady && this.modelPriceOverridesEnabled ? this.renderPricing() : nothing}
+        ${this.pricingContextReady && this.modelPriceOverridesEnabled && !(isNewConsole() && new URLSearchParams(location.search).get('panel') === 'pricing') ? this.renderPricing() : nothing}
       </div>
     `;
   }
@@ -5090,6 +5176,9 @@ export class CostView extends AuthedElement {
     if (consoleSessionResolving() && !this.breakdownsStarted)
       return html`<view-header headerText="Spend"></view-header>`;
     const params = new URLSearchParams(location.search);
+    const run = params.get('flow_execution_id');
+    if (isNewConsole() && run && /^[\w-]+$/.test(run))
+      return this.renderRunSpend(run);
     if (isNewConsole() && params.has('conversation_id'))
       return html`<conversation-activity
         section="spend"
@@ -5318,6 +5407,33 @@ export class CostView extends AuthedElement {
             >Set a budget</sl-button
           >
         </view-header>
+        ${
+          params.get('panel') === 'pricing'
+            ? html`<section id="pricing-target">
+                <h2>Pricing</h2>
+                ${
+                  this.contextError
+                    ? html`<p role="alert">
+                        ${this.contextError}<button
+                          @click=${() => this.loadContext()}
+                        >
+                          Retry
+                        </button>
+                      </p>`
+                    : this.error
+                      ? html`<p role="alert">
+                          Could not load pricing.
+                          <button @click=${() => this.load()}>Retry</button>
+                        </p>`
+                      : !this.pricingContextReady
+                        ? html`<p role="status">Loading pricing…</p>`
+                        : this.modelPriceOverridesEnabled
+                          ? this.renderPricing()
+                          : html`<p>Price overrides are unavailable.</p>`
+                }
+              </section>`
+            : nothing
+        }
         <spend-console .canManageBudgets=${canBudget}></spend-console>
         <details
           class="console-breakdowns"

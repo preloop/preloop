@@ -125,9 +125,9 @@ export function sessionTabs(optimize: boolean, hosted = false): CaseTab[] {
   return tabs;
 }
 
-/** A hosted thread that has no runtime session (yet). */
+/** A runtime binding does not transfer conversation ownership. */
 export function isHostedThread(row: SessionRow | null): boolean {
-  return !!row && !row.runtime_session_id && !!row.conversation_id;
+  return !!row?.conversation_id;
 }
 
 /** Read-only reason for a hosted thread, or '' when this person may send. */
@@ -137,17 +137,21 @@ export function hostedReadOnlyReason(
   thread: FlowConversation | null
 ): string {
   if (!hasPermission(permissions, 'execute_flows'))
-    return 'You can read this conversation. Sending needs permission to run flows.';
+    return 'You can read this conversation. Sending needs permission to run flows. Ask an administrator for access.';
   if (!row.control.owner)
-    return 'Only the person who started this conversation can send in it.';
+    return 'Only the person who started this conversation can send in it. Start your own conversation from the flow.';
   if (
     row.state === 'ended' ||
     thread?.state === 'ended' ||
     thread?.state === 'failed'
   )
     return 'This conversation has ended. Start a new conversation from the flow.';
-  if (thread && !thread.can_write)
-    return 'Only the person who started this conversation can send in it.';
+  if (!thread)
+    return 'Checking the conversation. Reload if it does not connect.';
+  if (thread.turns >= thread.max_turns)
+    return 'This conversation reached its turn limit. Start a new one from the flow.';
+  if (!thread.can_write)
+    return 'Only the person who started this conversation can send in it. Start your own conversation from the flow.';
   return '';
 }
 
@@ -205,14 +209,31 @@ export function readOnlyReason(
   agent: ManagedAgentSummary | null
 ): string {
   if (!hasPermission(permissions, 'control_managed_agent'))
-    return 'You can read this session. Sending needs permission to control this agent.';
+    return 'You can read this session. Sending needs permission to control this agent. Ask an administrator for access.';
   if (!row.agent_id || !row.runtime_session_id)
-    return 'No managed agent runs this session, so it is read-only.';
+    return 'No managed agent runs this session. Start a session on a managed agent to send prompts.';
   if (row.state === 'ended')
     return 'This session has ended. Start a new session to continue.';
   if (row.control.controller === 'other')
-    return 'Another person has control of this session.';
+    return 'Another person has control of this session. Ask them to release it.';
   if (row.control.delivery === 'blocked') {
+    const reason = row.control.blocked_reason;
+    if (reason === 'sidecar_update_required')
+      return 'Update the agent control plugin and reconnect the agent to send prompts.';
+    if (reason === 'permission')
+      return 'Ask an administrator for permission to control this agent.';
+    if (reason === 'subagent')
+      return 'This is a worker session. Send a prompt in the parent session.';
+    if (reason === 'pane_closed' || reason === 'herdr_unavailable')
+      return 'The terminal pane closed. Open a new session to continue.';
+    if (
+      reason === 'ownership' ||
+      reason === 'session_owner_unknown' ||
+      reason === 'session_directory_unknown'
+    )
+      return 'Control of this session could not be verified. Resume it locally in its original directory, then retry.';
+    if (reason === 'unreachable' || reason === 'session_unavailable')
+      return 'The agent cannot reach this session. Resume it locally, then retry.';
     const code = row.control.offline_reason;
     const why = offlineReasonText(code);
     if (code === 'not_installed')
@@ -222,8 +243,8 @@ export function readOnlyReason(
     if (code === 'agent_inactive')
       return (why ?? '') + ' Reactivate the agent to send messages.';
     return why
-      ? 'Sending is unavailable. ' + why
-      : 'Sending is unavailable for this session.';
+      ? 'Sending is unavailable. ' + why + ' Reconnect the agent and retry.'
+      : 'Sending is unavailable because the control channel could not be verified. Reconnect the agent and retry.';
   }
   if (!agent) return 'Checking whether this agent can receive a prompt.';
   return '';
@@ -766,7 +787,8 @@ export class SessionCaseView extends LitElement {
     this.watchAlias(row);
     this.loadCase(row);
     if (isHostedThread(row)) {
-      if (this.query.mode !== 'live') this.selectMode('live');
+      if (!row.runtime_session_id && this.query.mode !== 'live')
+        this.selectMode('live');
       void this.loadThread(row);
       void this.focusOnAdmission();
     } else void this.loadAgent(row);
@@ -938,6 +960,7 @@ export class SessionCaseView extends LitElement {
       (HTMLElement & { delta(): Promise<void> }) | null;
   }
 
+  @state() private agentFailed = false;
   private agentFor = '';
 
   private async loadAgent(row: SessionRow): Promise<void> {
@@ -953,6 +976,7 @@ export class SessionCaseView extends LitElement {
       return;
     }
     this.agent = null;
+    this.agentFailed = false;
     this.agentFor = row.agent_id;
     const generation = this.generation;
     try {
@@ -964,6 +988,7 @@ export class SessionCaseView extends LitElement {
         return;
       if (agent.id !== row.agent_id || this.row?.agent_id !== agent.id) {
         this.agentFor = '';
+        this.agentFailed = true;
         return;
       }
       this.agent = agent;
@@ -972,6 +997,7 @@ export class SessionCaseView extends LitElement {
         return;
       this.agent = null;
       this.agentFor = '';
+      this.agentFailed = true;
     }
     void this.focusOnAdmission();
   }
@@ -1104,6 +1130,8 @@ export class SessionCaseView extends LitElement {
         currentConsoleSession()?.permissions ?? null,
         this.thread
       );
+    if (this.agentFailed && this.row.control.delivery !== 'blocked')
+      return 'Could not load the managed agent. Reload this page to retry.';
     return readOnlyReason(
       this.row,
       currentConsoleSession()?.permissions ?? null,
@@ -1326,7 +1354,7 @@ export class SessionCaseView extends LitElement {
                 .transportDisabled=${!!thread && !conversationCanSend(thread)}
                 .transportPlaceholder=${thread ? conversationPlaceholder(thread) : ''}
                 .transportLabel=${thread?.flow_name || row.agent_name || 'the agent'}
-                .transportNotice=${''}
+                .transportNotice=${thread && !conversationCanSend(thread) ? conversationPlaceholder(thread) : 'Sends the next turn to this conversation.'}
                 .sessionSubject=${sessionTitle(row)}
                 sourceContext=${new URLSearchParams(location.search).get('source') || 'session-case'}
               ></talk-composer>
@@ -1345,12 +1373,13 @@ export class SessionCaseView extends LitElement {
     const row = this.row;
     const reason = this.reason;
     const live = this.query.mode === 'live';
-    if (row && this.hosted)
+    if (row && this.hosted && live)
       return html`<div class="reader" slot="reader">
         ${this.renderHosted(row)}
       </div>`;
     const showNotice =
-      !row?.control.herdr &&
+      row?.control.delivery === 'send' &&
+      !row.control.herdr &&
       !this.claimed &&
       row?.control.controller !== 'you' &&
       !this.sentHere;
@@ -1517,7 +1546,7 @@ export class SessionCaseView extends LitElement {
         .links=${row ? sessionLinks(row) : []}
         .record=${this.caseData?.record}
         ?recordFailed=${this.caseFailed}
-        .tabs=${sessionTabs(this.optimize, this.hosted)}
+        .tabs=${sessionTabs(this.optimize, this.hosted && !row?.runtime_session_id)}
         .tab=${this.query.mode}
         .loading=${this.loading}
         .error=${this.error}
