@@ -232,3 +232,77 @@ def test_rate_snapshot_failure(
     assert result["coverage"]["limits"] == "unavailable"
     assert result["details"]["planes"]["model"]["served"]
     assert result["headline"] == 1
+
+
+@pytest.mark.parametrize("period", ["24h", "30d", "1y"])
+def test_model_buckets_cover_only_the_requested_interval(
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+    period: str,
+) -> None:
+    """One bounded aggregate per bucket, including both partial UTC edges."""
+    from unittest.mock import patch
+
+    from preloop.models.crud.briefing_traffic import _models
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 14, 11, 23, 45, 600, tzinfo=UTC)
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), period, now
+    )
+    window = read.window
+    tick = timedelta(microseconds=1)
+    first = _seed(db_session, test_user, "free")
+    first.timestamp = window.since
+    first.prompt_tokens, first.completion_tokens, first.total_tokens = 8, 3, 5
+    first.cache_read_tokens, first.cache_creation_tokens, first.reasoning_tokens = (
+        4,
+        2,
+        1,
+    )
+    edge = _seed(db_session, test_user, "paid")
+    edge.timestamp = window.starts[1]
+    edge.status_code = 429
+    edge.currency = "EUR"
+    last = _seed(db_session, test_user, "paid")
+    last.timestamp = window.until - tick
+    last.total_tokens = 7
+    last.estimated_cost = 2.5
+    for at in (window.since - tick, window.until):
+        _seed(db_session, test_user, "paid").timestamp = at
+    for purpose in ("replay_validation", "governance_analysis"):
+        internal = _seed(db_session, test_user, "paid")
+        internal.timestamp = window.since
+        internal.meta_data = {"purpose": purpose}
+    ordinary = _seed(db_session, test_user, "paid")
+    ordinary.timestamp = window.since
+    ordinary.action_type = "other"
+    _seed(db_session, test_viewer_user, "paid").timestamp = window.since
+    db_session.flush()
+
+    with patch.object(db_session, "execute", wraps=db_session.execute) as execute:
+        facts = _models(read, window)
+    execute.assert_called_once()
+    sql = str(execute.call_args.args[0].compile(dialect=db_session.get_bind().dialect))
+    assert "LATERAL" in sql and "GROUP BY" not in sql
+    empty = [None] * (len(window.starts) - 3)
+    assert facts == {
+        "requests": 3,
+        "failed": 1,
+        "rate_limited": 1,
+        "unpriced": 1,
+        "zero_priced": 1,
+        "missing_tokens": 1,
+        "input": 8,
+        "output": 3,
+        "cache_read": 4,
+        "cache_creation": 2,
+        "reasoning": 1,
+        "tokens": 18,
+        "dollars": 2.5,
+        "requests_series": [1, 1, *empty, 1],
+        "dollars_series": [0, None, *empty, 2.5],
+        "tokens_series": [11, None, *empty, 7],
+    }

@@ -1,3 +1,4 @@
+import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
   ClassicPrices,
   priceAdviceStyles,
@@ -800,6 +801,7 @@ export class AttentionView extends AuthedElement {
     this.permissions = null;
     this.permissionsError = null;
     this.refreshQueued = false;
+    this.activity.reset();
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
       window.clearTimeout(this.refreshTimer);
@@ -811,6 +813,8 @@ export class AttentionView extends AuthedElement {
     }
   }
 
+  private activity = new ActivityRefresh(() => void this.fetchAll());
+
   private connectRealtime(): void {
     const scheduleRefresh = () => this.scheduleRefresh();
     const onDecision = (): void => {
@@ -820,9 +824,15 @@ export class AttentionView extends AuthedElement {
     const unsubscribers = [
       () => window.removeEventListener(APPROVAL_DECIDED, onDecision),
       unifiedWebSocketManager.subscribe('approvals', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('managed_agents', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('managed_agents', (message) => {
+        if (isAgentActivity(message)) this.activity.request();
+        else scheduleRefresh();
+      }),
       unifiedWebSocketManager.subscribe('flow_executions', scheduleRefresh),
-      unifiedWebSocketManager.subscribe('gateway_activity', scheduleRefresh),
+      unifiedWebSocketManager.subscribe(
+        'gateway_activity',
+        this.activity.request
+      ),
       unifiedWebSocketManager.subscribe('budget_health', scheduleRefresh),
     ];
     this.unsubscribeRealtime = () => {
@@ -862,11 +872,13 @@ export class AttentionView extends AuthedElement {
       this.refreshTimer = null;
     }
     this.refreshQueued = false;
+    const finish = this.activity.begin();
     const pending = this.performFetchAll(++this.refreshGeneration);
     this.refreshInFlight = pending;
     try {
       await pending;
     } finally {
+      finish();
       if (this.refreshInFlight === pending) this.refreshInFlight = null;
       if (this.refreshQueued && this.isConnected) {
         this.refreshQueued = false;

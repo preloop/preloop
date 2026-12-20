@@ -296,7 +296,9 @@ describe('attention count parity', () => {
     it(`uses the fold and dismissals when ${first} finishes first`, async () => {
       if (first === 'inventory') setNewConsoleForTest(false);
       const budget = holdRead('/api/v1/budget/policies');
-      const decisions = holdRead('/api/v1/approval-requests?limit=100');
+      const decisions = holdRead(
+        '/api/v1/approval-requests?limit=100&include_total=false'
+      );
       const runs = holdRead(/\/flows\/executions\?.*limit=100/);
       const search = holdRead(/gateway-usage\/search\?.*limit=100/);
       const dismissals = holdRead('/api/v1/attention/dismissals');
@@ -375,8 +377,8 @@ describe('attention count parity', () => {
         expect(
           urls.filter((url) => url.includes('/approval-requests?'))
         ).to.eql([
-          '/api/v1/approval-requests?limit=100&status=pending',
-          '/api/v1/approval-requests?limit=100',
+          '/api/v1/approval-requests?limit=100&include_total=false&status=pending',
+          '/api/v1/approval-requests?limit=100&include_total=false',
         ]);
         expect(urls.filter((url) => url.includes('/agents?'))).to.have.length(
           1
@@ -385,7 +387,7 @@ describe('attention count parity', () => {
           .filter((url) => url.includes('/runtime-sessions?'))
           .map((url) => new URL(url, location.href).searchParams);
         expect(sessions.map((query) => query.get('limit'))).to.eql([
-          '20',
+          '1',
           '100',
         ]);
         expect(urls.filter((url) => url.includes('/flows/executions?'))).to.eql(
@@ -409,9 +411,13 @@ describe('attention count parity', () => {
 
     it(`keeps independent answers on failed and empty pages with ${first} first`, async () => {
       const budget = holdRead('/api/v1/budget/policies');
-      const inventory = holdRead('/api/v1/approval-requests?limit=100');
+      const inventory = holdRead(
+        '/api/v1/approval-requests?limit=100&include_total=false'
+      );
       fetchStub
-        .withArgs('/api/v1/approval-requests?limit=100&status=pending')
+        .withArgs(
+          '/api/v1/approval-requests?limit=100&include_total=false&status=pending'
+        )
         .rejects(new Error('403'));
       fetchStub
         .withArgs(sinon.match(/\/flows\/executions\?/))
@@ -463,7 +469,9 @@ describe('attention count parity', () => {
 
   it('revokes an already visible strip if access changes before Inventory finishes', async () => {
     session('first');
-    const inventory = holdRead('/api/v1/approval-requests?limit=100');
+    const inventory = holdRead(
+      '/api/v1/approval-requests?limit=100&include_total=false'
+    );
     const dashboard = await mount();
     try {
       await waitUntil(() => dashboard['attentionInputs'] !== null);
@@ -485,7 +493,7 @@ describe('attention count parity', () => {
 
   it('keeps the load open after a section rejects until Attention settles', async () => {
     const pending = holdRead(
-      '/api/v1/approval-requests?limit=100&status=pending'
+      '/api/v1/approval-requests?limit=100&include_total=false&status=pending'
     );
     const dismissals = holdRead('/api/v1/attention/dismissals');
     const dashboard = await mount();

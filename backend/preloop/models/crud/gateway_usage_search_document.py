@@ -6,7 +6,7 @@ import hashlib
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from sqlalchemy import String, and_, case, cast, func, or_, select, tuple_
+from sqlalchemy import String, and_, case, cast, func, or_, select, true, tuple_
 from sqlalchemy.orm import Session, defer
 
 from preloop.models.crud.report_visibility import ordinary_usage
@@ -277,38 +277,41 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             if withhold_cost
             else indexed_text
         )
+        document_columns = (
+            GatewayUsageSearchDocument.id.label("document_id"),
+            func.substring(text, 1, 1000).label("text_preview"),
+            GatewayUsageSearchDocument.meta_data.label("document_meta_data"),
+        )
+        columns = (
+            ApiUsage,
+            Flow.name.label("flow_name"),
+            ApiKey.name.label("api_key_name"),
+            RuntimeSession.id.label("resolved_runtime_session_id"),
+            resolved_session_source_type.label("resolved_session_source_type"),
+            resolved_session_source_id.label("resolved_session_source_id"),
+            resolved_session_reference.label("resolved_session_reference"),
+            *extra_columns,
+        )
         base_query = (
             db.query(
+                ApiUsage.id,
+                ApiUsage.runtime_session_id,
                 GatewayUsageSearchDocument.id.label("document_id"),
-                func.substring(text, 1, 1000).label("text_preview"),
-                GatewayUsageSearchDocument.meta_data.label("document_meta_data"),
-                ApiUsage,
-                Flow.name.label("flow_name"),
-                ApiKey.name.label("api_key_name"),
-                RuntimeSession.id.label("resolved_runtime_session_id"),
-                resolved_session_source_type.label("resolved_session_source_type"),
-                resolved_session_source_id.label("resolved_session_source_id"),
-                resolved_session_reference.label("resolved_session_reference"),
-                *extra_columns,
+                ApiUsage.timestamp,
             )
-            .join(ApiUsage, GatewayUsageSearchDocument.api_usage_id == ApiUsage.id)
-            .outerjoin(Flow, ApiUsage.flow_id == Flow.id)
-            .outerjoin(ApiKey, ApiUsage.api_key_id == ApiKey.id)
-            .outerjoin(FlowExecution, ApiUsage.flow_execution_id == FlowExecution.id)
-            .outerjoin(RuntimeSession, ApiUsage.runtime_session_id == RuntimeSession.id)
+            .join(
+                GatewayUsageSearchDocument,
+                GatewayUsageSearchDocument.api_usage_id == ApiUsage.id,
+            )
             .filter(
                 ApiUsage.action_type == "model_gateway",
                 ApiUsage.account_id == account_id,
-                ordinary_interaction(account_id)
-                if api_usage_ids is not None
-                else ordinary_usage(account_id),
             )
         )
-
-        if session_scope is not None:
-            base_query = base_query.filter(session_scope.condition(account_id))
-        if slim_usage_meta is not None:
-            base_query = base_query.options(defer(ApiUsage.meta_data))
+        if session_source_type:
+            base_query = base_query.outerjoin(
+                RuntimeSession, ApiUsage.runtime_session_id == RuntimeSession.id
+            )
         if start_date:
             base_query = base_query.filter(ApiUsage.timestamp >= start_date)
         if end_date:
@@ -382,19 +385,110 @@ class CRUDGatewayUsageSearchDocument(CRUDBase[GatewayUsageSearchDocument]):
             base_query = base_query.filter(ApiUsage.id.in_(list(api_usage_ids)))
             include_total = False
 
-        total = (
-            base_query.with_entities(func.count(GatewayUsageSearchDocument.id)).scalar()
-            if include_total
-            else None
-        )
-        rows = (
-            base_query.order_by(
-                ApiUsage.timestamp.desc(), GatewayUsageSearchDocument.id.desc()
+        order = (ApiUsage.timestamp.desc(), GatewayUsageSearchDocument.id.desc())
+        bounded = not include_total and api_usage_ids is None
+        total = None
+        if not bounded:
+            base_query = base_query.filter(
+                ordinary_interaction(account_id)
+                if api_usage_ids is not None
+                else ordinary_usage(account_id)
             )
-            .limit(limit if include_total else limit + 1)
-            .offset(offset)
-            .all()
-        )
+            if session_scope is not None:
+                base_query = base_query.filter(session_scope.condition(account_id))
+            if include_total:
+                total = base_query.with_entities(
+                    func.count(GatewayUsageSearchDocument.id)
+                ).scalar()
+
+        # Search only a prefix of narrow document keys for a lookahead page.
+        # Each expansion independently authorizes, pages and hydrates in one
+        # snapshot. No IDs or permissions carry over from an earlier attempt.
+        size = offset + limit + 1
+        while True:
+            if bounded:
+                prefix = (
+                    base_query.order_by(*order).limit(size).cte("gateway_candidates")
+                )
+                candidates = select(prefix.c.runtime_session_id).where(
+                    prefix.c.runtime_session_id.is_not(None)
+                )
+                # Keep the eligibility and document probes keyed. Without
+                # OFFSET 0, PostgreSQL can flatten the subqueries into merge
+                # joins that walk the entire receipt or document table.
+                permitted = select(ApiUsage.id).where(
+                    ApiUsage.id == prefix.c.id,
+                    ordinary_usage(account_id, candidates=candidates),
+                )
+                if session_scope is not None:
+                    permitted = permitted.where(
+                        session_scope.condition(account_id, session_ids=candidates)
+                    )
+                page = (
+                    select(prefix.c.id)
+                    .where(permitted.correlate(prefix).offset(0).exists())
+                    .order_by(prefix.c.timestamp.desc(), prefix.c.document_id.desc())
+                    .offset(offset)
+                    .limit(limit + 1)
+                    .subquery()
+                )
+                # Retain the prefix size even when every hit is private.
+                extent = (
+                    select(func.count().label("size")).select_from(prefix).subquery()
+                )
+                document = (
+                    select(*document_columns)
+                    .where(GatewayUsageSearchDocument.api_usage_id == page.c.id)
+                    .correlate(page)
+                    .offset(0)
+                    .lateral()
+                )
+                query_rows = (
+                    db.query(*document.c, *columns, extent.c.size)
+                    .select_from(extent)
+                    .outerjoin(page, true())
+                    .outerjoin(ApiUsage, ApiUsage.id == page.c.id)
+                    .outerjoin(document, true())
+                )
+                page_order = (ApiUsage.timestamp.desc(), document.c.document_id.desc())
+            else:
+                page = (
+                    base_query.order_by(*order)
+                    .limit(limit if include_total else limit + 1)
+                    .offset(offset)
+                    .subquery()
+                )
+                query_rows = (
+                    db.query(*document_columns, *columns)
+                    .select_from(page)
+                    .join(ApiUsage, ApiUsage.id == page.c.id)
+                    .join(
+                        GatewayUsageSearchDocument,
+                        GatewayUsageSearchDocument.api_usage_id == ApiUsage.id,
+                    )
+                )
+                page_order = order
+            query_rows = (
+                query_rows.outerjoin(Flow, ApiUsage.flow_id == Flow.id)
+                .outerjoin(ApiKey, ApiUsage.api_key_id == ApiKey.id)
+                .outerjoin(
+                    FlowExecution, ApiUsage.flow_execution_id == FlowExecution.id
+                )
+                .outerjoin(
+                    RuntimeSession, ApiUsage.runtime_session_id == RuntimeSession.id
+                )
+            )
+            if slim_usage_meta is not None:
+                query_rows = query_rows.options(defer(ApiUsage.meta_data))
+            rows = query_rows.order_by(*page_order).all()
+            if not bounded:
+                break
+            scanned = rows[0].size
+            if rows[0].ApiUsage is None:
+                rows = []
+            if len(rows) > limit or scanned < size:
+                break
+            size *= 2
         has_more = (
             offset + len(rows) < total if total is not None else len(rows) > limit
         )

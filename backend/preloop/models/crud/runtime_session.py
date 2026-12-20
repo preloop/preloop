@@ -3085,30 +3085,33 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
         if not model_ids:
             return {}
 
-        query = (
-            db.query(
-                ApiUsage.ai_model_id.label("ai_model_id"),
-                func.count(func.distinct(ApiUsage.runtime_session_id)).label(
-                    "session_count"
-                ),
-            )
-            .join(self.model, self.model.id == ApiUsage.runtime_session_id)
-            .filter(
-                self.model.account_id == account_id,
-                ApiUsage.account_id == account_id,
-                self.model.ended_at.is_(None),
-                *_private_aliases(db, account_id),
-                ApiUsage.runtime_session_id.isnot(None),
-                gateway_action_condition(),
-                ApiUsage.ai_model_id.in_(model_ids),
-            )
+        # Collapse repeated requests before joining sessions. The account,
+        # model and timestamp bounds plus the session id are all covered by
+        # ix_api_usage_account_model_ts. Keep the same all-history visibility
+        # rules as the session list, including the verified owner exception.
+        requests = select(ApiUsage.ai_model_id, ApiUsage.runtime_session_id).where(
+            ApiUsage.account_id == account_id,
+            ApiUsage.runtime_session_id.is_not(None),
+            gateway_action_condition(),
+            ApiUsage.ai_model_id.in_(model_ids),
         )
         if start_date is not None:
-            query = query.filter(ApiUsage.timestamp >= start_date)
+            requests = requests.where(ApiUsage.timestamp >= start_date)
         if end_date is not None:
-            query = query.filter(ApiUsage.timestamp < end_date)
+            requests = requests.where(ApiUsage.timestamp < end_date)
 
-        rows = query.group_by(ApiUsage.ai_model_id).all()
+        pairs = requests.distinct().subquery()
+        rows = (
+            db.query(pairs.c.ai_model_id, func.count().label("session_count"))
+            .join(self.model, self.model.id == pairs.c.runtime_session_id)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.ended_at.is_(None),
+                *_private_aliases(db, account_id),
+            )
+            .group_by(pairs.c.ai_model_id)
+            .all()
+        )
         return {str(row.ai_model_id): int(row.session_count or 0) for row in rows}
 
     def get_latest_by_principal(

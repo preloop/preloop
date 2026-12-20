@@ -748,6 +748,30 @@ class WebSocketManager:
         """
         return sum(1 for acc in self.connection_accounts.values() if acc == account_id)
 
+    def _accepts_event(
+        self,
+        key: str,
+        data: dict,
+        account_id: str | None,
+        topic: str | None,
+    ) -> bool:
+        """Check local routing only. A match never replaces authorization."""
+        if account_id is not None and self.connection_accounts.get(key) != account_id:
+            return False
+        if not self._accepts_topic(key, topic):
+            return False
+        if topic == "approvals":
+            if not self.approval_visibility.get(key, False):
+                return False
+            owner = data.get("consent_owner_id")
+            if owner is not None or data.get("tool_name") == "owner_consent":
+                if not owner or self.approval_recipients.get(key) != owner:
+                    return False
+        if topic == ACCOUNT_TOPIC_PRESENCE and not self._accepts_presence(key, data):
+            return False
+        stream = self.session_streams.get(key)
+        return stream is None or stream.accepts(data, topic)
+
     async def broadcast_json(self, data: dict, account_id: str | None = None) -> None:
         """
         Broadcasts a JSON message to connected clients, optionally filtered by account_id.
@@ -763,11 +787,27 @@ class WebSocketManager:
                 logger.debug("No active realtime connections")
             return
         msg_type = data.get("type", "unknown")
-        # Freeze the audience before routing can yield to another login.
+        # Every replica hears every account. Freeze only local listeners
+        # before the first await so an unrelated connection cannot trigger
+        # event-history queries, or a late subscription join this broadcast.
+        if any(
+            data.get(k) is not None and not isinstance(data[k], str)
+            for k in ("topic", "type")
+        ):
+            return
+        topic = self.resolve_topic(data)
         connections = [
-            (key, socket, self.execution_recipients.get(key))
+            (
+                key,
+                socket,
+                self.execution_recipients.get(key),
+                self.session_streams.get(key),
+            )
             for key, socket in self.active_connections.items()
+            if self._accepts_event(key, data, account_id, topic)
         ]
+        if not connections:
+            return
         scope = await delivery_scope(data, account_id)
         if scope is None:
             return
@@ -814,36 +854,17 @@ class WebSocketManager:
                 f"Broadcasting {msg_type} to all {len(self.active_connections)} connections"
             )
 
-        topic = self.resolve_topic(data)
         sent_count = 0
         encoded = json.dumps(data)
         public = without_live_usage(data)
         masked = None
-        for connection_id, connection, recipient in connections:
-            if self.active_connections.get(connection_id) is not connection:
-                continue
-            if account_id is not None:
-                conn_account = self.connection_accounts.get(connection_id)
-                if conn_account != account_id:
-                    continue
-            if topic == "approvals":
-                if not self.approval_visibility.get(connection_id, False):
-                    continue
-                owner = data.get("consent_owner_id")
-                if owner is not None or data.get("tool_name") == "owner_consent":
-                    if (
-                        not owner
-                        or self.approval_recipients.get(connection_id) != owner
-                    ):
-                        continue
-            if topic == ACCOUNT_TOPIC_PRESENCE and not self._accepts_presence(
-                connection_id, data
+        for connection_id, connection, recipient, stream in connections:
+            if (
+                self.active_connections.get(connection_id) is not connection
+                or self.execution_recipients.get(connection_id) is not recipient
+                or self.session_streams.get(connection_id) is not stream
+                or not self._accepts_event(connection_id, data, account_id, topic)
             ):
-                continue
-            if not self._accepts_topic(connection_id, topic):
-                continue
-            stream = self.session_streams.get(connection_id)
-            if stream is not None and not stream.accepts(data, topic):
                 continue
             message = encoded
             if scope.execution_id or scope.account_notice or stream is not None:
@@ -861,7 +882,7 @@ class WebSocketManager:
                     or self.connection_accounts.get(connection_id) != account_id
                     or self.execution_recipients.get(connection_id) is not recipient
                     or self.session_streams.get(connection_id) is not stream
-                    or not self._accepts_topic(connection_id, topic)
+                    or not self._accepts_event(connection_id, data, account_id, topic)
                 ):
                     continue
                 if decision is Delivery.PROJECT:

@@ -226,6 +226,7 @@ export async function loadAttentionInputs(
       : getAccountRuntimeSessions({
           status: 'all',
           limit: ATTENTION_QUERY.sessionsLimit,
+          includePromptPreviews: false,
           startDate: sessionsStart,
         }),
     prefetched.executions

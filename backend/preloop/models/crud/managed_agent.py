@@ -22,6 +22,7 @@ from sqlalchemy import (
     literal_column,
     or_,
     select,
+    text,
     true,
     tuple_,
     values,
@@ -32,7 +33,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.gateway_usage import GATEWAY_USAGE_PURPOSES
+from preloop.models.gateway_usage import (
+    AGENT_GATEWAY_INDEX_PREDICATE,
+    GATEWAY_USAGE_PURPOSES,
+)
 from preloop.utils.agent_kind import normalize_agent_kind
 from preloop.utils.agent_name import short_hostname
 
@@ -198,9 +202,8 @@ def _latest_agent_models(
     """Return the model of each agent's newest own call, in two statements.
 
     One rule for every read: the newest call the agent made itself, under its
-    principal or in a session it owns, whichever is newer. Each scope is one
-    index-backed ``LIMIT 1`` probe (a LATERAL per principal and per owned
-    session), so the statement count does not grow with the number of agents.
+    principal or in a session it owns, whichever is newer. Probe each base
+    principal once, then rank all owned sessions together by owner.
 
     Args:
         db: Active database session.
@@ -276,39 +279,68 @@ def _latest_agent_models(
         for session_id in session_ids
     ]
     if owned_pairs:
+        # A missing principal winner must not open the entire account's
+        # history for every other owner. Keep its bound with each session.
         owned = _owned_sessions_from(
             owned_pairs,
             ("owned_session_id", "owner_type", "owner_id"),
             "model_owned_sessions",
+            cutoffs=[
+                newest[(kind, key)][0] if (kind, key) in newest else None
+                for _, kind, key in owned_pairs
+            ],
         )
-        # A session call must strictly beat the principal's own timestamp.
-        # Bound all probes by the oldest winner only when every owner has one.
-        owners = {(kind, key) for _, kind, key in owned_pairs}
-        newer = []
-        if owners <= newest.keys():
-            newer.append(ApiUsage.timestamp > min(newest[key][0] for key in owners))
-        session_latest = (
-            select(*_own_call_columns())
+        owner = (owned.c.owner_type, owned.c.owner_id)
+        # OFFSET 0 separates the account/session/timestamp range scan from
+        # the outer limit. Keep the published partial-index predicate here
+        # and defer the current JSON purpose check until after base-principal
+        # exclusions. Ties at the cutoff still lose to the principal in offer.
+        scope = (
+            select(*_own_call_columns(), ApiUsage.meta_data)
             .where(
                 ApiUsage.runtime_session_id == owned.c.owned_session_id,
+                ApiUsage.timestamp
+                >= func.coalesce(
+                    owned.c.cutoff, literal_column("'-infinity'::timestamp")
+                ),
                 *_session_usage_filter(
                     account_id=account_id,
                     known_principals=ownership.known_principals,
                     start_date=start_date,
                     end_date=end_date,
                 ),
-                _agent_traffic_condition(),
-                *newer,
+                text(AGENT_GATEWAY_INDEX_PREDICATE),
             )
-            .order_by(ApiUsage.timestamp.desc(), ApiUsage.id.desc())
-            .limit(1)
-            .lateral("session_latest_own_call")
+            .order_by(ApiUsage.timestamp.desc())
+            .offset(literal_column("0"))
+            .correlate(owned)
+            .subquery("bounded_usage")
         )
-        for row in db.execute(
-            select(owned.c.owner_type, owned.c.owner_id, session_latest).select_from(
-                owned.join(session_latest, true())
+        # The session index orders by time only. Keep all ties so the
+        # final owner ranking can break them by request id.
+        latest = (
+            select(
+                scope.c.own_call_id,
+                scope.c.own_call_at,
+                scope.c.own_model_alias,
+                scope.c.own_provider_name,
             )
-        ):
+            .where(
+                func.coalesce(scope.c.meta_data["purpose"].astext, "").notin_(
+                    sorted(GATEWAY_USAGE_PURPOSES)
+                )
+            )
+            .order_by(scope.c.own_call_at.desc())
+            .fetch(1, with_ties=True)
+            .lateral("session_candidate")
+        )
+        session_latest = (
+            select(*owner, latest)
+            .select_from(owned.join(latest, true()))
+            .distinct(*owner)
+            .order_by(*owner, latest.c.own_call_at.desc(), latest.c.own_call_id.desc())
+        )
+        for row in db.execute(session_latest):
             offer((row.owner_type, row.owner_id), row, 1)
     return {key: (value[3], value[4]) for key, value in newest.items()}
 
@@ -818,8 +850,8 @@ def _session_usage_filter(
     return conditions
 
 
-def _subscription_columns() -> list[Any]:
-    """Sums of subscription-routed rows, as the Cost page computes them.
+def _subscription_rows(*owner: Any) -> Any:
+    """Project the numeric price once per subscription request.
 
     Subscription rows (``cost_source='subscription'``) record $0 marginal
     spend and carry ``meta_data.api_equivalent_cost``, an ESTIMATE of the
@@ -829,22 +861,35 @@ def _subscription_columns() -> list[Any]:
     """
     # Strict mode does not unwrap arrays; silent mode treats absent keys and
     # non-object metadata like the original JSON key lookup. The type filter
-    # yields SQL NULL for every nonnumeric price, so count and sum can use the
-    # same expression without a separate coverage CASE and third extraction.
+    # yields SQL NULL for every nonnumeric price. OFFSET 0 prevents PostgreSQL
+    # from flattening this projection and extracting large JSON metadata
+    # twice, once for coverage and again for the sum.
     equivalent = func.jsonb_path_query_first(
         ApiUsage.meta_data,
         cast('strict $.api_equivalent_cost ? (@.type() == "number")', JSONPATH),
         literal_column("'{}'::jsonb", JSONB),
         True,
     )
+    return select(
+        *owner,
+        ApiUsage.prompt_tokens,
+        ApiUsage.completion_tokens,
+        ApiUsage.total_tokens,
+        ApiUsage.estimated_cost,
+        equivalent.label("equivalent"),
+    ).offset(literal_column("0"))
+
+
+def _subscription_columns(rows: Any) -> list[Any]:
+    """Sum a projected subscription scope, counting zero prices as covered."""
     return [
-        func.count(ApiUsage.id).label("sub_requests"),
-        func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("sub_prompt"),
-        func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label("sub_completion"),
-        func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("sub_total"),
-        func.count(equivalent).label("sub_covered"),
+        func.count().label("sub_requests"),
+        func.coalesce(func.sum(rows.c.prompt_tokens), 0).label("sub_prompt"),
+        func.coalesce(func.sum(rows.c.completion_tokens), 0).label("sub_completion"),
+        func.coalesce(func.sum(rows.c.total_tokens), 0).label("sub_total"),
+        func.count(rows.c.equivalent).label("sub_covered"),
         func.coalesce(
-            func.sum(cast(equivalent, Float)),
+            func.sum(cast(rows.c.equivalent, Float)),
             0.0,
         ).label("sub_equivalent"),
     ]
@@ -1100,27 +1145,39 @@ def _session_ids_param(session_ids: list[Any]) -> Any:
 
 
 def _owned_sessions_from(
-    owned_pairs: list[tuple[Any, str, str]], names: tuple[str, str, str], name: str
+    owned_pairs: list[tuple[Any, str, str]],
+    names: tuple[str, str, str],
+    name: str,
+    *,
+    cutoffs: Optional[list[Optional[datetime]]] = None,
 ) -> Any:
-    """``(session, owner_type, owner_id)`` rows as ``unnest`` of three arrays.
+    """Expand session-owner arrays and optional per-session time bounds.
 
     A VALUES list bound three parameters per owned session, so an agent with
-    more than 21,845 sessions failed to load. Three array parameters keep the
+    more than 21,845 sessions failed to load. Array parameters keep the
     statement the same size however many sessions an agent owns.
     """
     session_ids, owner_types, owner_ids = (
         list(part) for part in zip(*owned_pairs, strict=False)
     )
+    dates = (
+        [bindparam(None, value=cutoffs, type_=ARRAY(DateTime))]
+        if cutoffs is not None
+        else []
+    )
+    columns = [column("cutoff", DateTime)] if cutoffs is not None else []
     return (
         func.unnest(
             bindparam(None, value=session_ids, type_=ARRAY(PG_UUID(as_uuid=True))),
             bindparam(None, value=owner_types, type_=ARRAY(String)),
             bindparam(None, value=owner_ids, type_=ARRAY(String)),
+            *dates,
         )
         .table_valued(
             column(names[0], PG_UUID(as_uuid=True)),
             column(names[1], String),
             column(names[2], String),
+            *columns,
         )
         .render_derived(name=name)
     )
@@ -1137,6 +1194,7 @@ def _usage_aggregates_for_principals(
     include_subscription_usage: bool = True,
     use_stored_totals: bool = False,
     include_latest_model: bool = True,
+    defer_agent_estimates: bool = False,
 ) -> dict[tuple[str, str], dict[str, Any]]:
     """Return principal-scoped usage totals for many agents in few queries.
 
@@ -1152,6 +1210,8 @@ def _usage_aggregates_for_principals(
             Disable for list reads to avoid parsing historical request metadata.
         use_stored_totals: Use complete stored counters for an all-time list.
         include_latest_model: Resolve the latest model for windowed reads.
+        defer_agent_estimates: Inventory only. Count subscription traffic
+            without computing the price or internal unpriced counter.
 
     Returns:
         Mapping from principal tuple to the same aggregate shape produced by
@@ -1180,7 +1240,12 @@ def _usage_aggregates_for_principals(
             and (upper is None or (started_at is not None and started_at <= upper))
         )
 
-    if use_stored_totals and start_date is None and end_date is None:
+    if (
+        use_stored_totals
+        and not defer_agent_estimates
+        and start_date is None
+        and end_date is None
+    ):
         return _read_stored_usage(
             db,
             account_id=account_id,
@@ -1227,25 +1292,64 @@ def _usage_aggregates_for_principals(
         .where(*_principal_usage_filter())
         .lateral("principal_usage_totals")
     )
-    covered = (
-        select(_covered_null_cost_column())
-        .where(
-            *_principal_usage_filter(),
-            ApiUsage.cost_source == literal_column("'subscription'"),
-            ApiUsage.estimated_cost.is_(None),
-            ApiUsage.total_tokens > 0,
+    # Detailed reads already visit every subscription row for the estimate.
+    # Count covered NULL costs in that pass. The list needs only those rows
+    # and must never read the pricing metadata.
+    subscription_filters = [
+        *_principal_usage_filter(),
+        ApiUsage.cost_source == literal_column("'subscription'"),
+    ]
+    if defer_agent_estimates:
+        # The Inventory needs only the presence of a tooltip. The partial
+        # index can count these rows without reading pricing metadata.
+        include_subscription_usage = False
+        subscription = (
+            select(func.count().label("deferred_subscription_requests"))
+            .where(*subscription_filters)
+            .lateral("principal_subscription_counts")
         )
-        .lateral("principal_covered_null_cost")
-    )
+    elif include_subscription_usage:
+        priced = (
+            _subscription_rows()
+            .where(*subscription_filters)
+            .correlate(principal_rows)
+            .subquery()
+        )
+        subscription = select(
+            *_subscription_columns(priced),
+            func.count()
+            .filter(priced.c.estimated_cost.is_(None), priced.c.total_tokens > 0)
+            .label("covered_null_cost"),
+        ).lateral("principal_subscription_totals")
+    else:
+        subscription = (
+            select(_covered_null_cost_column())
+            .where(
+                *subscription_filters,
+                ApiUsage.estimated_cost.is_(None),
+                ApiUsage.total_tokens > 0,
+            )
+            .lateral("principal_covered_null_cost")
+        )
     usage_query = select(
         principal_rows.c.principal_type,
         principal_rows.c.principal_id,
         totals,
-        (totals.c.null_cost_requests - covered.c.covered_null_cost).label(
-            "unpriced_requests"
-        ),
+        subscription,
     )
-    usage_from = principal_rows.join(totals, true()).join(covered, true())
+    if defer_agent_estimates:
+        # This counter is internal and omitted from usage_by_agent. Keep
+        # unknown coverage explicit until the full price pass.
+        usage_query = usage_query.add_columns(
+            totals.c.null_cost_requests.label("unpriced_unknown")
+        )
+    else:
+        usage_query = usage_query.add_columns(
+            (totals.c.null_cost_requests - subscription.c.covered_null_cost).label(
+                "unpriced_requests"
+            )
+        )
+    usage_from = principal_rows.join(totals, true()).join(subscription, true())
     if include_latest_model:
         # Recency includes internal calls; the model comes from the agent's own calls.
         latest = (
@@ -1266,18 +1370,6 @@ def _usage_aggregates_for_principals(
         )
         usage_query = usage_query.add_columns(latest, own_call)
         usage_from = usage_from.outerjoin(latest, true()).outerjoin(own_call, true())
-    # Detailed readers include the API-equivalent price of subscription traffic.
-    if include_subscription_usage:
-        subscription = (
-            select(*_subscription_columns())
-            .where(
-                *_principal_usage_filter(),
-                ApiUsage.cost_source == literal_column("'subscription'"),
-            )
-            .lateral("principal_subscription_totals")
-        )
-        usage_query = usage_query.add_columns(subscription)
-        usage_from = usage_from.join(subscription, true())
     usage_rows = db.execute(usage_query.select_from(usage_from)).all()
     own_calls: dict[tuple[str, str], Any] = {}
     for row in usage_rows:
@@ -1289,7 +1381,11 @@ def _usage_aggregates_for_principals(
         if int(row.request_count or 0):
             _add_usage_totals(results[key], row)
         results[key]["last_request_at"] = row.last_request_at
-        if include_subscription_usage:
+        if defer_agent_estimates:
+            results[key]["deferred_subscription_requests"] = (
+                row.deferred_subscription_requests
+            )
+        elif include_subscription_usage:
             _add_subscription(results[key], row)
 
     # Rows in the agent's own sessions written under another principal (a
@@ -1306,11 +1402,18 @@ def _usage_aggregates_for_principals(
             ("owned_session_id", "owner_type", "owner_id"),
             "agent_owned_sessions",
         )
+        session_columns = _usage_total_columns()
+        if defer_agent_estimates:
+            session_columns.append(
+                func.count()
+                .filter(ApiUsage.cost_source == "subscription")
+                .label("deferred_subscription_requests")
+            )
         session_rows = db.execute(
             select(
                 owned.c.owner_type,
                 owned.c.owner_id,
-                *_usage_total_columns(),
+                *session_columns,
                 func.max(ApiUsage.timestamp).label("last_request_at"),
             )
             .select_from(
@@ -1333,14 +1436,18 @@ def _usage_aggregates_for_principals(
             if key not in results or not int(row.request_count or 0):
                 continue
             _add_usage_totals(results[key], row)
+            if defer_agent_estimates:
+                results[key]["deferred_subscription_requests"] += (
+                    row.deferred_subscription_requests
+                )
             current = results[key]["last_request_at"]
             if current is None or (
                 row.last_request_at is not None and row.last_request_at > current
             ):
                 results[key]["last_request_at"] = row.last_request_at
         if include_subscription_usage:
-            for row in db.execute(
-                select(owned.c.owner_type, owned.c.owner_id, *_subscription_columns())
+            session_prices = (
+                _subscription_rows(owned.c.owner_type, owned.c.owner_id)
                 .select_from(
                     owned.join(
                         ApiUsage,
@@ -1356,7 +1463,11 @@ def _usage_aggregates_for_principals(
                     ),
                     ApiUsage.cost_source == literal_column("'subscription'"),
                 )
-                .group_by(owned.c.owner_type, owned.c.owner_id)
+                .subquery()
+            )
+            owner = (session_prices.c.owner_type, session_prices.c.owner_id)
+            for row in db.execute(
+                select(*owner, *_subscription_columns(session_prices)).group_by(*owner)
             ).all():
                 key = (row.owner_type, row.owner_id)
                 if key in results:
@@ -3027,6 +3138,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         include_latest_model: bool = True,
+        defer_agent_estimates: bool = False,
     ) -> list[dict[str, Any]]:
         """Return every own agent's usage in a window, by the agent rule.
 
@@ -3041,6 +3153,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date: Inclusive lower bound on the usage timestamp.
             end_date: Inclusive upper bound on the usage timestamp.
             include_latest_model: Resolve the latest model for windowed reads.
+            defer_agent_estimates: Count subscriptions without pricing them.
 
         Returns:
             One dict per agent with traffic: ``agent_id`` plus the aggregate.
@@ -3063,6 +3176,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             start_date=start_date,
             end_date=end_date,
             include_latest_model=include_latest_model,
+            defer_agent_estimates=defer_agent_estimates,
             use_stored_totals=(
                 start_date is None and end_date is None and _stored_totals_ready(db)
             ),

@@ -271,6 +271,8 @@ class ModelGatewayUsageService:
         session_limit: Optional[int] = None,
         session_offset: int = 0,
         session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
+        defer_agent_estimates: bool = False,
     ) -> AccountGatewayUsageSummaryResponse:
         """Totals and the selected breakdowns of the account's gateway usage.
 
@@ -330,6 +332,8 @@ class ModelGatewayUsageService:
                 session_limit=session_limit,
                 session_offset=session_offset,
                 session_scope=session_scope,
+                attributed_flows_only=attributed_flows_only,
+                defer_agent_estimates=defer_agent_estimates,
             ),
         )
 
@@ -345,6 +349,8 @@ class ModelGatewayUsageService:
         session_limit: Optional[int],
         session_offset: int,
         session_scope: ModelSessionScope | None = None,
+        attributed_flows_only: bool = False,
+        defer_agent_estimates: bool = False,
     ) -> dict[str, Any]:
         """Read selected groups for an already history-restricted window."""
         # None preserves the historical full response. An explicit selection
@@ -375,6 +381,7 @@ class ModelGatewayUsageService:
                 start_date=start_date,
                 end_date=end_date,
                 runtime_principal_id=runtime_principal_id,
+                attributed_flows_only=attributed_flows_only,
                 # These are full per-flow totals for Cost and Inventory,
                 # including flows outside the recent-session/top-flow lists.
                 limit=None,
@@ -440,6 +447,9 @@ class ModelGatewayUsageService:
                     estimated_cost=row["estimated_cost"],
                     last_request_at=row["last_request_at"],
                     subscription_usage=row["subscription_usage"],
+                    deferred_subscription_requests=row.get(
+                        "deferred_subscription_requests"
+                    ),
                 )
                 for row in crud_managed_agent.get_usage_by_agent_for_account(
                     self.db,
@@ -447,6 +457,7 @@ class ModelGatewayUsageService:
                     start_date=start_date,
                     end_date=end_date,
                     include_latest_model=False,
+                    defer_agent_estimates=defer_agent_estimates,
                 )
             ]
         else:
@@ -839,6 +850,7 @@ class ModelGatewayUsageService:
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         runtime_principal_id: Optional[str] = None,
+        include_breakdown: bool = True,
     ) -> AccountRateLimitReportResponse:
         """Build the account rate-limit telemetry and headroom report (#136).
 
@@ -855,6 +867,7 @@ class ModelGatewayUsageService:
             end_date: Exclusive window end; defaults to now.
             runtime_principal_id: Restrict the 429 aggregation to one
                 principal (snapshots stay account-wide).
+            include_breakdown: Include model, session and headroom details.
 
         Returns:
             The report response.
@@ -869,10 +882,14 @@ class ModelGatewayUsageService:
             start_date=start_date,
             end_date=end_date,
             runtime_principal_id=runtime_principal_id,
+            breakdown_limit=25 if include_breakdown else 0,
         )
-        snapshots = crud_api_usage.get_latest_rate_limit_snapshots(
-            self.db,
-            account_id=str(account.id),
+        snapshots = (
+            crud_api_usage.get_latest_rate_limit_snapshots(
+                self.db, account_id=str(account.id)
+            )
+            if include_breakdown
+            else []
         )
         return AccountRateLimitReportResponse(
             period_start=start_date,

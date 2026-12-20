@@ -69,6 +69,12 @@ export function withoutSubscriptionsFigure(
   return `${estimate.partial ? '≥ ' : ''}${formatUsd(estimate.value)} without subscriptions`;
 }
 
+export interface DeferredEstimate {
+  source: object;
+  state: 'idle' | 'refreshing' | 'loading' | 'failed';
+  load: () => void;
+}
+
 /**
  * A spend figure in a table cell, with the without-subscriptions fact on a
  * tooltip instead of a second line. Only an agent (or person) with
@@ -83,22 +89,31 @@ export function withoutSubscriptionsFigure(
 export function renderWithoutSubscriptionsTooltip(
   cost: number | null | undefined,
   estimate: SubscriptionEstimate | null | undefined,
-  subscription: SubscriptionUsageSummary | number | null | undefined
+  subscription: SubscriptionUsageSummary | number | null | undefined,
+  deferred?: DeferredEstimate
 ): TemplateResult {
   const requests =
     typeof subscription === 'number'
       ? subscription
       : (subscription?.request_count ?? 0);
   const exact = formatUsdExact(cost);
-  if (!estimate || !requests)
+  if ((!estimate && !deferred) || !requests)
     return html`<span class="cost-figure" title=${exact}
       >${formatUsd(cost)}</span
     >`;
-  const figure = withoutSubscriptionsFigure(estimate);
-  const sentence = `${exact}. ${figure}. ${estimate.title}`;
+  const figure = estimate
+    ? withoutSubscriptionsFigure(estimate)
+    : deferred?.state === 'failed'
+      ? 'Estimate unavailable. Reopen to retry.'
+      : 'Loading estimate without subscriptions…';
+  const sentence = estimate
+    ? `${exact}. ${figure}. ${estimate.title}`
+    : `${exact}. ${figure}`;
   return html`<sl-tooltip
     class="cost-tooltip"
     trigger="hover focus click"
+    ?data-deferred=${!estimate}
+    @sl-show=${!estimate ? deferred?.load : nothing}
     placement="top"
     hoist
     @keydown=${(event: KeyboardEvent) => {
@@ -112,10 +127,10 @@ export function renderWithoutSubscriptionsTooltip(
       }
     }}
   >
-    <div slot="content" class="cost-tooltip-content">
+    <div slot="content" class="cost-tooltip-content" aria-live="polite">
       <div>${exact}</div>
       <div>${figure}</div>
-      <div>${estimate.title}</div>
+      <div>${estimate?.title}</div>
     </div>
     <button
       type="button"

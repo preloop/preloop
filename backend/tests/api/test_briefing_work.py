@@ -82,6 +82,19 @@ def test_activity(
         next(item for item in data["items"] if item["kind"] == "audit")["object_name"]
         == "example"
     )
+    lean = client.get(
+        path + "?limit=1", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert lean["details"]["totals_deferred"] is True
+    assert lean["details"]["counts"] == {"work": 3, "calls": 4, "errors": 1}
+    assert set(lean["details"]["histogram"]) == {"work", "calls", "errors"}
+    assert lean["items"] == data["items"][:1]
+    # The presentation option does not change membership or invalidate cursors.
+    assert client.get(path, params={"cursor": lean["next_cursor"]}).status_code == 200
+    filtered = client.get(
+        path + "?kind=tool", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert filtered["details"]["counts"]["total"] == 4
     assert data["details"]["counts"]["work"] == 3
     assert data["details"]["counts"]["errors"] == 1
     first = client.get(path + "?limit=1&kind=tool").json()
@@ -438,3 +451,295 @@ def test_bounded_activity_and_delivery(
     outputs = client.get(ROOT + "delivery").json()
     assert outputs["coverage"]["floor"] and outputs["headline"] == 2
     assert outputs["prior"] is None and outputs["details"]["per_output_usd"] is None
+
+
+def test_activity_held_call_resolution(
+    db_session: Session, test_user: models.User, test_viewer_user: models.User
+) -> None:
+    """Merge each call's matches once, preserving time and tenant boundaries."""
+    from preloop.models.crud.briefing_activity import activity
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime.now(UTC)
+    account = test_user.account_id
+    for seconds, action, status, cid, aid in (
+        (90000, "approval_created", "success", "old", "bridge"),
+        (89000, "approval_created", "success", "old", "bridge"),
+        # A non-creation carrying both keys cannot bridge a held call.
+        (88500, "approval_notification_sent", "success", "future", "bridge"),
+        (88000, "approval_created", "success", "future", ""),
+        (0, "approval_created", "success", "future", "bridge"),
+        (50, "approval_expired", "success", "future", "direct"),
+        (40, "tool_call", "pending_approval", "old", ""),
+        (39, "tool_call", "pending_approval", "same", "direct"),
+        (38, "tool_call", "pending_approval", "future", ""),
+        (37, "tool_call", "pending_approval", "", ""),
+        (30, "approval_denied", "success", "same", "direct"),
+        (20, "approval_tool_executed", "executed", "", "direct"),
+        (10, "approval_denied", "success", "", "bridge"),
+        (5, "approval_expired", "success", "", ""),
+        (0, "approval_expired", "success", "future", ""),
+    ):
+        _audit(
+            db_session,
+            account,
+            action,
+            status,
+            now - timedelta(seconds=seconds),
+            {"correlation_id": cid, "approval_id": aid},
+            cid or "empty",
+        )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "approval_created",
+        "success",
+        now - timedelta(seconds=45),
+        {"correlation_id": "future", "approval_id": "bridge"},
+    )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "approval_denied",
+        "success",
+        now - timedelta(seconds=1),
+        {"correlation_id": "future"},
+    )
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"audit"}, InboxAccess(), "24h", now
+    )
+    result = activity(read, "tool", None, "all")
+    assert result.headline == 4
+    assert result.details["counts"]["errors"] == 1
+    assert {row["subject"]: row["status"] for row in result.items} == {
+        "old": "declined",
+        "same": "executed",
+        "future": "pending_approval",
+        "empty": "pending_approval",
+    }
+
+
+def test_activity_session_ancestry(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Old vetoes and foreign ancestors stay out of both histogram and preview."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    at = now.replace(tzinfo=None) - timedelta(days=1)
+    account = test_user.account_id
+    visible = _session(db_session, account, "ordinary")
+    parent = _session(db_session, account, "outside window")
+    child = _session(db_session, account, "old veto")
+    foreign = _session(db_session, test_viewer_user.account_id, "foreign")
+    orphan = _session(db_session, account, "foreign root")
+    visible.started_at = child.started_at = foreign.started_at = orphan.started_at = at
+    parent.started_at = at - timedelta(days=60)
+    child.parent_session_id = parent.id
+    orphan.root_session_id = foreign.id
+    receipt = _seed(db_session, test_user, "paid")
+    receipt.runtime_session_id = parent.id
+    receipt.timestamp = now - timedelta(days=60)
+    receipt.runtime_principal_type = "flow_execution"
+    receipt.runtime_principal_id = "malformed"
+    db_session.flush()
+
+    fallback = client.get(
+        ROOT + "activity?range=30d", headers={"X-Preloop-Lean-Activity": "1"}
+    ).json()
+    assert fallback["unit"] == "cases"
+    assert fallback["details"]["counts"]["sessions"] == 1
+    assert "totals_deferred" not in fallback["details"]
+    response = client.get(ROOT + "activity?range=30d&kind=session")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["details"]["counts"]["sessions"] == 1
+    assert sum(value or 0 for value in data["details"]["histogram"]["total"]) == 1
+    assert [item["id"] for item in data["items"]] == [str(visible.id)]
+
+
+def test_activity_preview_keeps_ties_and_full_counts(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The preview cutoff never truncates the histogram or filtered history."""
+    from preloop.models.crud import briefing_activity
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    monkeypatch.setattr(briefing_activity, "MAX_EVENTS", 2)
+    now = datetime.now(UTC)
+    for seconds in (1, 2, 2, 2, 50):
+        _audit(
+            db_session,
+            test_user.account_id,
+            "tool_call",
+            "failed" if seconds == 50 else "executed",
+            now - timedelta(seconds=seconds),
+            {},
+            "same",
+        )
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"audit"}, InboxAccess(), "24h", now
+    )
+    first = briefing_activity.activity(read, None, None, "all")
+    unbounded = briefing_activity.activity(read, "tool", None, "all")
+    assert first.items == unbounded.items
+    assert first.details["counts"]["calls"] == 5
+    assert first.details["counts"]["errors"] == 1
+    assert first.coverage["fold_capped"]
+    assert first.next_cursor is not None
+    errors = briefing_activity.activity(read, None, None, "errors")
+    assert [row["status"] for row in errors.items] == ["failed"]
+
+
+def test_error_activity_keeps_effective_failures_across_pages(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Early source filters retain denials, resolved calls and decision times."""
+    _save(client, new_console=True)
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC) - timedelta(minutes=1)
+    for offset, (action, status, key) in enumerate(
+        (
+            ("tool_call", "pending_approval", "refused"),
+            ("tool_call", "pending_approval", "allowed"),
+            ("approval_denied", "success", "refused"),
+            ("approval_tool_executed", "executed", "allowed"),
+            ("policy_deny", "success", ""),
+            ("tool_call", "FAILED", ""),
+            ("tool_call", "executed", ""),
+        )
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            stamp + timedelta(seconds=offset),
+            {"correlation_id": key},
+            "example",
+        )
+    _audit(db_session, test_viewer_user.account_id, "tool_call", "failed", stamp)
+    for status in ("expired", "declined", "approved"):
+        db_session.add(
+            models.ApprovalRequest(
+                account_id=test_user.account_id,
+                approval_workflow_id=workflow.id,
+                tool_name="example",
+                status=status,
+                requested_at=(stamp - timedelta(days=31)).replace(tzinfo=None),
+                resolved_at=stamp.replace(tzinfo=None),
+            )
+        )
+    db_session.flush()
+    path = ROOT + "activity"
+    params = {"range": "30d", "filter": "errors"}
+    whole = client.get(path, params=params).json()
+    assert whole["details"]["counts"] == {
+        "total": 6,
+        "calls": 2,
+        "errors": 2,
+        "work": 0,
+        "sessions": 0,
+        "decided": 2,
+        "audit": 4,
+    }
+    assert sorted(row["status"] for row in whole["items"]) == [
+        "FAILED",
+        "declined",
+        "declined",
+        "denied",
+        "denied",
+        "expired",
+    ]
+    first = client.get(path, params={**params, "limit": 3}).json()
+    second = client.get(path, params={**params, "cursor": first["next_cursor"]}).json()
+    assert first["details"] == second["details"]
+    assert first["items"] + second["items"] == whole["items"]
+    assert client.get(path, params={"cursor": first["next_cursor"]}).status_code == 409
+
+
+def test_account_tool_buckets(
+    db_session: Session, test_user: models.User, test_viewer_user: models.User
+) -> None:
+    """Count each event once, classifying held outcomes at the call's time."""
+    from preloop.models.crud.briefing_activity import activity
+    from preloop.models.crud.briefing_traffic import gateway
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    for hours, action, status, key in (
+        (96, "tool_call", "pending_approval", "ok"),
+        (96, "tool_call", "pending_approval", "deny"),
+        (96, "tool_call", "pending_approval", "open"),
+        (72, "approval_tool_executed", "success", "ok"),
+        (72, "approval_denied", "success", "deny"),
+        (24, "tool_call", "FAILED", ""),
+        (24, "tool_call", "succeeded", ""),
+        (0, "tool_call", "failed", ""),
+    ):
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            now - timedelta(hours=hours),
+            {"correlation_id": key},
+            "create_issue",
+        )
+    _audit(
+        db_session,
+        test_viewer_user.account_id,
+        "tool_call",
+        "failed",
+        now - timedelta(hours=12),
+    )
+    db_session.flush()
+    read = Read(
+        db_session,
+        test_user,
+        "scope",
+        None,
+        {"audit"},
+        InboxAccess(),
+        "30d",
+        now,
+        limit=1,
+    )
+    result = activity(read, None, None, "all")
+    assert result.details["counts"]["audit"] == 7
+    histogram = result.details["histogram"]
+    assert histogram["calls"][-4:] == [3, 0, None, 2]
+    assert histogram["errors"][-4:] == [1, 0, None, 1]
+    assert histogram["work"][-4:] == [1, 0, None, 1]
+    assert histogram["total"][-4:] == [3, 2, None, 2]
+    assert result.next_cursor
+    page = Read(
+        db_session,
+        test_user,
+        "scope",
+        None,
+        {"audit"},
+        InboxAccess(),
+        "30d",
+        now,
+        limit=1,
+        cursor=result.next_cursor,
+    )
+    following = activity(page, None, None, "all")
+    assert following.details == result.details
+    assert following.items[0]["id"] != result.items[0]["id"]
+    plane = gateway(read).details["planes"]["tool"]
+    assert plane["requests_series"][-4:] == [3, None, None, 2]
+    assert plane["requests"] == 5
+    # Gateway counts the declined call but does not classify uppercase FAILED.
+    assert plane["failed"] == 1

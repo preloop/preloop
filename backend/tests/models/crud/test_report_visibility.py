@@ -617,6 +617,21 @@ def test_cost_visibility_candidates_follow_filters(
     (group,) = usage.get_cost_attribution(db, **window, exclude_retries=False)
     assert group["key"] != "other" and group["request_count"] == 2
 
+    # The rate-limit report also excludes successful calls from its history
+    # candidates, even inside the same time and principal selection.
+    _usage(
+        db,
+        account_id,
+        1,
+        runtime_session_id=old.id,
+        runtime_principal_id="selected",
+        status_code=200,
+    )
+    limits = usage.get_rate_limit_summary(db, **window)
+    (limited,) = limits["by_session"]
+    assert limited["runtime_session_id"] == str(selected)
+    assert limited["rate_limited_requests"] == 2
+
 
 @pytest.mark.parametrize("evidence", ["receipt", "history_alias"])
 def test_cost_visibility_keeps_older_ancestor_evidence(
@@ -660,6 +675,16 @@ def test_cost_visibility_keeps_older_ancestor_evidence(
 
     def check(visible: bool) -> None:
         """Page, count and named attribution must all follow the current links."""
+        hits = crud.crud_gateway_usage_search_document.search_account_documents(
+            db, **window, limit=12, include_total=False, withhold_cost=True
+        )
+        assert [row["runtime_session_id"] for row in hits["items"]] == (
+            [str(child.id)] if visible else []
+        )
+        linked = usage.get_gateway_usage_by_flow(
+            db, **window, limit=None, attributed_flows_only=True
+        )
+        assert [row["request_count"] for row in linked] == ([1] if visible else [])
         assert usage.count_gateway_sessions(db, **window) == int(visible)
         page = usage.get_gateway_usage_by_session(db, **window, session_offset=0)
         assert [row["runtime_session_id"] for row in page] == (
@@ -670,6 +695,11 @@ def test_cost_visibility_keeps_older_ancestor_evidence(
             f"flow:{history['visible'].flow_id}" if visible else "other"
         )
         assert group["estimated_cost"] == 1.25
+        limits = usage.get_rate_limit_summary(db, **window)
+        assert limits["totals"]["rate_limited_requests"] == 1
+        assert [row["runtime_session_id"] for row in limits["by_session"]] == (
+            [str(child.id)] if visible else []
+        )
 
     check(True)
     if evidence == "receipt":
@@ -720,6 +750,42 @@ def test_cost_and_rate_limit_breakdowns(
     assert not usage.get_gateway_usage_by_execution(
         db_session, flow_id=str(history["hidden"].flow_id), **filters
     )
+
+
+def test_fleet_flow_receipt_veto(db_session: Session, history: dict[str, Any]) -> None:
+    """An old conflicting receipt still vetoes a windowed execution-only link."""
+    account_id = history["account"].id
+    plain = history["plain"].id
+    _usage(
+        db_session,
+        account_id,
+        5,
+        flow_execution_id=history["visible"].id,
+        runtime_session_id=plain,
+    )
+
+    def requests() -> list[int]:
+        return [
+            row["request_count"]
+            for row in fleet_activity.usage_totals(
+                db_session,
+                account_id=account_id,
+                grouping="flow",
+                since=START,
+                until=END,
+                limit=10,
+            )
+        ]
+
+    assert requests() == [2]
+    _usage(
+        db_session,
+        account_id,
+        120,
+        flow_execution_id=history["hidden"].id,
+        runtime_session_id=plain,
+    )
+    assert requests() == [1]
 
 
 def test_fleet_sources_and_totals(
@@ -893,6 +959,13 @@ def test_cross_account_links(db_session: Session, history: dict[str, Any]) -> No
     scope: dict[str, Any] = dict(start_date=START, end_date=END, session_limit=10)
     ours = service.get_account_summary(account=history["account"], **scope)
     assert (ours.total_requests, ours.total_sessions) == (10, 2)
+    linked = service.get_account_summary(
+        account=history["account"],
+        **scope,
+        breakdowns={"flows"},
+        attributed_flows_only=True,
+    )
+    assert linked.usage_by_flow == [row for row in ours.usage_by_flow if row.flow_id]
     assert "Foreign" not in ours.model_dump_json()
     assert service.search_account_interactions(account=history["account"]).total == 2
     theirs = service.get_account_summary(account=other, **scope)
@@ -1146,3 +1219,174 @@ def test_cached_breakdown_tracks_resource_visibility(
     assert after.estimated_cost == before.estimated_cost == 1.25
     assert not after.usage_by_session
     assert str(run.flow_id) not in after.model_dump_json()
+
+
+def test_search_lookahead_limits_history_to_ordered_candidates(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Hidden hits can exhaust a probe without filling the visible page."""
+    search = crud.crud_gateway_usage_search_document.search_account_documents
+    account_id = str(history["account"].id)
+    statements: list[str] = []
+
+    def record(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        page = search(db_session, account_id=account_id, include_total=False, limit=1)
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert page["has_more"] and page["total"] is None
+    assert [row["api_usage_id"] for row in page["items"]] == [str(history["first"].id)]
+    assert "gateway_candidates" in statements[0].split("LIMIT")[0]
+    assert "JOIN LATERAL" in statements[0]
+    assert "api_usage.id = gateway_candidates.id" in statements[0]
+
+    assert "api_usage.runtime_session_id = runtime_session.id" in statements[0]
+
+    last = search(
+        db_session, account_id=account_id, include_total=False, limit=1, offset=1
+    )
+    assert not last["has_more"]
+    assert [row["api_usage_id"] for row in last["items"]] == [str(history["second"].id)]
+    denied = search(
+        db_session,
+        account_id=account_id,
+        include_total=False,
+        limit=1,
+        session_scope=ModelSessionScope(allowed=False),
+    )
+    assert denied["items"] == [] and not denied["has_more"]
+
+
+def test_inventory_flow_selection_keeps_all_age_vetoes(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Only the unattributed group is omitted, including for mixed sessions."""
+    db = db_session
+    account = history["account"]
+    service = ModelGatewayUsageService(db)
+    args: dict[str, Any] = dict(
+        account=account, start_date=START, end_date=END, breakdowns={"flows"}
+    )
+    plain = history["plain"].id
+    _usage(
+        db, account.id, 5, flow_id=history["visible"].flow_id, runtime_session_id=plain
+    )
+    full = service.get_account_summary(**args)
+    assert any(row.flow_id is None for row in full.usage_by_flow)
+    linked = service.get_account_summary(**args, attributed_flows_only=True)
+    assert linked.usage_by_flow == [row for row in full.usage_by_flow if row.flow_id]
+    assert [row.request_count for row in linked.usage_by_flow] == [2]
+    assert linked.model_dump(exclude={"usage_by_flow"}) == full.model_dump(
+        exclude={"usage_by_flow"}
+    )
+
+    # No flow_id and outside the report, but still a veto for a named flow.
+    _usage(
+        db,
+        account.id,
+        120,
+        flow_execution_id=history["hidden"].id,
+        runtime_session_id=plain,
+    )
+    restricted = service.get_account_summary(**args, attributed_flows_only=True)
+    assert [row.request_count for row in restricted.usage_by_flow] == [1]
+
+
+def test_inventory_veto_looks_up_history_by_ancestor(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Probe only named candidates without a primary-key join for linked rows."""
+    db = db_session
+    account_id = str(history["account"].id)
+    statements: list[str] = []
+
+    def capture(conn: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement)
+
+    connection = db.connection()
+    event.listen(connection, "before_cursor_execute", capture)
+    try:
+        rows = crud.crud_api_usage.get_gateway_usage_by_flow(
+            db,
+            account_id=account_id,
+            start_date=START,
+            end_date=END,
+            limit=None,
+            attributed_flows_only=True,
+        )
+    finally:
+        event.remove(connection, "before_cursor_execute", capture)
+    assert [row["request_count"] for row in rows] == [1]
+    (statement,) = statements
+    assert "api_usage.runtime_session_id = runtime_session.id" in statement
+    assert "CASE WHEN (api_usage.runtime_session_id IS NULL)" in statement
+
+
+def test_named_fleet_gateway_edges_keep_history_before_the_cap(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Exclude unusable edges before the cap and retain older ancestor vetoes."""
+    account_id = history["account"].id
+    plain = history["plain"]
+    args: dict[str, Any] = dict(account_id=account_id, since=START, until=END)
+    _usage(db_session, account_id, 0, ai_model_id=history["model"].id)
+    _usage(db_session, account_id, 0, flow_id=history["visible"].flow_id)
+    _usage(
+        db_session,
+        account_id,
+        2,
+        runtime_session_id=plain.id,
+        flow_execution_id=history["visible"].id,
+        ai_model_id=history["model"].id,
+    )
+    (ordinary,) = fleet_activity.gateway_edges(db_session, **args, limit=1)
+    assert ordinary.flow_id == history["visible"].flow_id
+    assert ordinary.ai_model_id == history["model"].id
+    assert ordinary.requests == 2
+
+    _usage(
+        db_session,
+        account_id,
+        120,
+        runtime_session_id=plain.id,
+        flow_execution_id=history["hidden"].id,
+    )
+    (remaining,) = fleet_activity.gateway_edges(db_session, **args, limit=1)
+    assert remaining.flow_id == ordinary.flow_id and remaining.requests == 1
+    all_edges = fleet_activity.gateway_edges(
+        db_session, **args, limit=100, named_flows=False
+    )
+    assert sum(row.requests for row in all_edges) == 10
+
+
+def test_fleet_identity_reads_defer_configuration(
+    db_session: Session, history: dict[str, Any]
+) -> None:
+    """Map labels and flow authorization do not require encrypted webhook values."""
+    from sqlalchemy import inspect
+
+    from preloop.models.crud import fleet_map
+
+    account_id = str(history["account"].id)
+    flow = history["visible"].flow
+    model = history["model"]
+    flow_id, model_id = str(flow.id), model.id
+    db_session.expunge(flow)
+    db_session.expunge(model)
+
+    (host,) = fleet_activity.flows_by_ids(
+        db_session, account_id=account_id, flow_ids={flow_id}
+    )
+    assert "webhook_config" in inspect(host).unloaded
+    (label,) = fleet_map.models_by_id(
+        db_session, account_id=account_id, model_ids={model_id}
+    )
+    assert set(inspect(label).dict) - {"_sa_instance_state"} == {
+        "id",
+        "model_identifier",
+        "name",
+    }

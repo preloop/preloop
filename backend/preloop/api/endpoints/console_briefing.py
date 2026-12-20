@@ -1,12 +1,13 @@
 """Independently refreshable Home sections for the selected membership."""
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
@@ -17,6 +18,7 @@ from preloop.api.endpoints.console_navigation import operator_id, permitted_chil
 from preloop.api.endpoints.console_preferences import UsageUnit, view_scope
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.api.managed_credentials import is_managed_execution_credential
+from preloop.api.read_checkpoint import read_checkpoint
 from preloop.models import models
 from preloop.models.crud import (
     briefing_activity,
@@ -25,9 +27,9 @@ from preloop.models.crud import (
     briefing_inventory,
     briefing_traffic,
     console_preference,
-    delivery_definition as definitions,
     delivery_results,
 )
+from preloop.models.crud import delivery_definition as definitions
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
 from preloop.models.crud.overview_pulse import aware
 from preloop.models.db.session import get_db_session
@@ -355,14 +357,24 @@ def briefing_compliance(
 
 @router.get("/activity", response_model_exclude_unset=True)
 def briefing_activity_page(
-    query: Annotated[ActivityQuery, Query()], ctx: Context = Depends(_context)
+    query: Annotated[ActivityQuery, Query()],
+    lean: Annotated[bool, Header(alias="X-Preloop-Lean-Activity")] = False,
+    ctx: Context = Depends(_context),
+    checkpoint: Callable[[], None] = Depends(read_checkpoint),
 ) -> BriefingSection:
     """Read a filtered histogram, record totals and folded evidence."""
     read = ctx.request("activity", query)
     try:
         return _response(
             read,
-            briefing_activity.activity(read, query.kind, query.agent_id, query.filter),
+            briefing_activity.activity(
+                read,
+                query.kind,
+                query.agent_id,
+                query.filter,
+                lean=lean,
+                checkpoint=checkpoint,
+            ),
         )
     except StalePageError as exc:
         raise HTTPException(409, "Refresh this section.") from exc

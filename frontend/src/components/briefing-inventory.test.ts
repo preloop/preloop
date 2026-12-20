@@ -1,5 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { setConsoleSession } from '../console-session';
+import { ConsoleReadCache } from '../console-read-cache';
 import { invalidateApiCaches } from '../api';
 import type {
   BriefingSection,
@@ -100,6 +102,77 @@ describe('Home Inventory body', () => {
     sinon.restore();
     localStorage.clear();
     invalidateApiCaches();
+  });
+
+  it('keeps restored counts but waits for the panel before reading the latest rows', async () => {
+    const data = env({ counts: { agents: 10 }, sorts: { agents: ['name'] } });
+    const el = await fixture<BriefingInventory>(
+      html`<briefing-inventory
+        style="position:fixed;top:300vh;left:0;width:500px;display:block"
+        defer-rows
+        .data=${data}
+      ></briefing-inventory>`
+    );
+    expect(el.shadowRoot!.querySelector('[data-tab=agents]')).to.exist;
+    el.range = '7d';
+    await el.updateComplete;
+    expect(fetch.called).to.be.false;
+    el.style.top = '0';
+    await waitUntil(() => fetch.called);
+    expect(fetch.calledOnce).to.be.true;
+    expect(String(fetch.firstCall.args[0])).to.include('range=7d');
+  });
+
+  for (const pinned of [false, true]) {
+    it(`loads an offscreen ${pinned ? 'pinned' : 'explicitly opened'} list immediately`, async () => {
+      await fixture<BriefingInventory>(
+        html`<briefing-inventory
+          style="position:fixed;top:300vh;width:500px"
+          ?defer-rows=${pinned}
+          .selection=${pinned ? { tab: 'agents', sort: 'name', direction: 'asc' } : undefined}
+          .data=${env({ counts: { agents: 10 }, sorts: { agents: ['name'] } })}
+        ></briefing-inventory>`
+      );
+      expect(fetch.calledOnce).to.be.true;
+    });
+  }
+
+  it('shares an unfinished read when refreshed parent data arrives', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch.callsFake(async () => {
+      await held;
+      return json({}, 503);
+    });
+    try {
+      const el = await fixture<BriefingInventory>(
+        html`<briefing-inventory
+          .data=${env({ counts: { agents: 2 }, sorts: { agents: ['requests'] } })}
+        ></briefing-inventory>`
+      );
+      await waitUntil(() => fetch.called);
+      const signal = fetch.firstCall.args[1].signal as AbortSignal;
+      el.data = { ...el.data! };
+      await el.updateComplete;
+      expect(signal.aborted).to.equal(false);
+      expect(fetch.callCount).to.equal(1);
+      el.remove();
+      expect(signal.aborted).to.equal(true);
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
   });
 
   it('keeps the six priority orders', () => {

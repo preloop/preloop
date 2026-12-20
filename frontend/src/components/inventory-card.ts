@@ -4,6 +4,7 @@ import { formatUsd, formatUsdExact } from '../utils/money';
 import {
   renderWithoutSubscriptionsTooltip,
   type SubscriptionEstimate,
+  type DeferredEstimate,
 } from '../utils/subscription-estimate';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -382,9 +383,11 @@ export class InventoryCard extends LitElement {
    * answer, not a slow one.
    */
   @property({ type: Boolean }) usageLoading = false;
+  @property({ attribute: false }) deferredEstimate?: DeferredEstimate;
   /** Whether the usage belongs to the range in the header. */
   @property({ type: Boolean }) usageAvailable = true;
   @property({ type: Boolean }) flowToolUsageAvailable: boolean | null = null;
+  @property({ type: Boolean }) flowCostAvailable: boolean | null = null;
   @property({ type: Boolean }) modelUsageAvailable = true;
   /**
    * Per-tab overrides for {@link usageLoading}. The tabs do not share one
@@ -922,6 +925,21 @@ export class InventoryCard extends LitElement {
 
   protected updated(changed: Map<PropertyKey, unknown>): void {
     super.updated(changed);
+    // Include the first render: connectedCallback may have restored Flows.
+    if (changed.has('tab'))
+      this.dispatchEvent(
+        new CustomEvent('inventory-tab', { detail: this.activeTab })
+      );
+    // A live refresh can replace a snapshot while the tooltip stays open.
+    const previous = changed.get('deferredEstimate') as
+      DeferredEstimate | undefined;
+    if (
+      this.deferredEstimate?.state === 'idle' &&
+      (this.deferredEstimate.source !== previous?.source ||
+        previous?.state === 'refreshing') &&
+      this.renderRoot.querySelector('sl-tooltip[data-deferred][open]')
+    )
+      this.deferredEstimate.load();
     // Counts land after the first paint and widen the tabs, so keep the
     // active tab in view on every update until the reader scrolls the strip.
     if (changed.has('tab') || !this.tabStripTouched)
@@ -1317,7 +1335,8 @@ export class InventoryCard extends LitElement {
     return renderWithoutSubscriptionsTooltip(
       cost,
       estimate,
-      subscriptionRequests
+      subscriptionRequests,
+      this.deferredEstimate
     );
   }
 
@@ -1633,7 +1652,8 @@ export class InventoryCard extends LitElement {
                                 total-only
                                 .usage=${row.tokenUsage}
                               ></token-figures>`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                           <td class="num" data-label="Spend">
@@ -1641,7 +1661,8 @@ export class InventoryCard extends LitElement {
                               html`<span title=${formatUsdExact(row.cost)}
                                 >${formatUsd(row.cost)}</span
                               >`,
-                              this.isFlowCostLoading()
+                              this.isFlowCostLoading(),
+                              this.flowCostAvailable ?? undefined
                             )}
                           </td>
                         </tr>

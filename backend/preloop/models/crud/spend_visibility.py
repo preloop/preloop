@@ -16,10 +16,12 @@ from sqlalchemy import (
     or_,
     outerjoin,
     select,
+    true,
 )
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import ColumnElement, Join, Select
+from sqlalchemy.sql.selectable import FromClause
 
 from preloop.models import models
 
@@ -127,13 +129,13 @@ def _has_reference(usage: type[models.ApiUsage]) -> ColumnElement[bool]:
 
 
 def _refused_sessions(
-    account_id: UUID | str, eligible: Select[tuple[UUID]]
+    account_id: UUID | str, eligible: Select[tuple[UUID]], *, per_session: bool
 ) -> Select[tuple[UUID | None]]:
     """Find one veto per eligible node, including receipts from outside the report."""
     usage = models.ApiUsage
     # Keep every input to _direct together. Repeated links have the same
     # verdict in this statement, even when their charges differ.
-    links = (
+    references = (
         select(
             usage.runtime_session_id,
             usage.api_key_id,
@@ -144,16 +146,33 @@ def _refused_sessions(
         )
         .where(
             usage.account_id == account_id,
-            usage.runtime_session_id.in_(eligible),
             _has_reference(usage),
         )
         .distinct()
-        .correlate(None)
-        .subquery()
     )
+    links: FromClause
+    source: FromClause
+    if per_session:
+        # Keep distinct links local to each session on a bounded page.
+        # The session visibility index supplies all direct references.
+        nodes = eligible.subquery()
+        links = (
+            references.where(usage.runtime_session_id == nodes.c.id)
+            .correlate(nodes)
+            .lateral()
+        )
+        source = nodes.join(links, true())
+    else:
+        links = (
+            references.where(usage.runtime_session_id.in_(eligible))
+            .correlate(None)
+            .subquery()
+        )
+        source = links
     history = aliased(usage, links)
     return (
         select(history.runtime_session_id)
+        .select_from(source)
         .where(~_direct(account_id, history))
         .distinct()
         .correlate(None)
@@ -174,7 +193,8 @@ def ordinary_sessions(
     with both its thread and run. A missing or foreign ancestor fails closed.
     For a bounded selection, check each distinct node once and apply the
     result to every origin that reaches it. Reports join all-age refusals
-    to the ancestry pairs before grouping by origin.
+    to the ancestry pairs before grouping by origin. With scope_history,
+    a report probes all-age links separately for each eligible session.
     """
     session, binding = models.RuntimeSession, models.SessionBinding
     thread, run, flow = models.FlowConversation, models.FlowExecution, models.Flow
@@ -225,7 +245,12 @@ def ordinary_sessions(
         ancestor_ids = select(nodes.c.id)
     ordinary = and_(
         session.id.is_not(None),
-        ordinary_session_id(session.id, account_id, ancestor_ids=ancestor_ids),
+        ordinary_session_id(
+            session.id,
+            account_id,
+            ancestor_ids=ancestor_ids,
+            probe_usage=scope_history and not report,
+        ),
         _ordinary_source(
             account_id, session.session_source_type, session.session_source_id
         ),
@@ -278,12 +303,21 @@ def ordinary_sessions(
             .correlate(None)
         )
         if not report:
-            return origins.having(func.bool_and(tree.c.id.in_(visible)))
+            # Probe each distinct candidate ancestor before checking its
+            # all-age receipts. A flattened semijoin can check the history
+            # of every session in the account first.
+            authorized = (
+                visible.where(session.id == nodes.c.id).correlate(nodes).offset(0)
+            )
+            approved = select(nodes.c.id).where(authorized.exists())
+            return origins.having(func.bool_and(tree.c.id.in_(approved)))
 
         # Require positive evidence and no veto for each non-null node.
         # Neither lookup depends on the number of paths reaching the node.
         eligible = visible.cte()
-        refused = _refused_sessions(account_id, select(eligible.c.id)).subquery()
+        refused = _refused_sessions(
+            account_id, select(eligible.c.id), per_session=scope_history
+        ).subquery()
         accepted = and_(
             eligible.c.id.is_not(None), refused.c.runtime_session_id.is_(None)
         )

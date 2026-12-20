@@ -75,6 +75,49 @@ describe('Home Activity and Delivery bodies', () => {
     invalidateApiCaches();
   });
 
+  it('shares an unfinished read when refreshed parent data arrives', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: [],
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    fetch.callsFake(async () => {
+      await held;
+      return json({}, 503);
+    });
+    try {
+      const el = await fixture<BriefingActivity>(
+        html`<briefing-activity
+          .data=${activity([item({})])}
+        ></briefing-activity>`
+      );
+      const kind = el.shadowRoot!.querySelector<HTMLSelectElement>(
+        'select[aria-label="Kind"]'
+      )!;
+      kind.value = 'tool';
+      kind.dispatchEvent(new Event('change'));
+      await waitUntil(() => fetch.called);
+      const signal = fetch.firstCall.args[1].signal as AbortSignal;
+      el.data = { ...el.data! };
+      await el.updateComplete;
+      expect(signal.aborted).to.equal(false);
+      expect(fetch.callCount).to.equal(1);
+      el.remove();
+      expect(signal.aborted).to.equal(true);
+    } finally {
+      release();
+      setConsoleSession(null);
+    }
+  });
+
   it('caps the feed at three rows on narrow and six elsewhere', () => {
     expect(visibleRows(390)).to.equal(3);
     expect(visibleRows(820)).to.equal(6);
@@ -129,6 +172,98 @@ describe('Home Activity and Delivery bodies', () => {
       ...extra,
     }) as unknown as BriefingSection;
 
+  const leanActivity = () =>
+    activity([item({})], {
+      details: {
+        totals_deferred: true,
+        counts: { calls: 14, errors: 1, work: 2 },
+        histogram: { calls: [6, 8], errors: [0, 1], work: [1, 1] },
+      },
+    });
+  const fullActivity = () =>
+    activity([item({ subject: 'replacement' })], {
+      details: {
+        counts: {
+          calls: 14,
+          errors: 1,
+          work: 2,
+          total: 25,
+          decided: 3,
+          sessions: 2,
+          audit: 20,
+        },
+      },
+    });
+  const totalsButton = (root: ShadowRoot) =>
+    [...root.querySelectorAll('button')].find(
+      (button) => button.textContent!.trim() === 'Show event totals'
+    )!;
+
+  it('loads event totals only on demand without replacing the visible feed', async () => {
+    fetch.resolves(json(fullActivity()));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity .data=${leanActivity()}></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.textContent).to.contain('14 calls');
+    expect(root.textContent).not.to.contain('0 sessions');
+    expect(root.querySelector('pulse-histogram')).to.exist;
+    expect(fetch.called).to.be.false;
+    totalsButton(root).click();
+    totalsButton(root).click();
+    await waitUntil(() => root.textContent!.includes('25 events'));
+    expect(root.textContent).to.contain('3 decisions');
+    expect(root.textContent).not.to.contain('replacement');
+    expect(fetch.callCount).to.equal(1);
+    expect(String(fetch.firstCall.args[0])).not.to.include('lean=');
+    expect(fetch.firstCall.args[1].headers.has('X-Preloop-Lean-Activity')).to.be
+      .false;
+    el.data = { ...el.data! };
+    await el.updateComplete;
+    expect(totalsButton(root)).to.exist;
+    expect(root.textContent).not.to.contain('25 events');
+    expect(fetch.callCount).to.equal(1);
+  });
+
+  it('uses the same cursor to request exact totals on a later page', async () => {
+    fetch.onFirstCall().resolves(json(leanActivity()));
+    fetch.onSecondCall().resolves(json(fullActivity()));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${{ ...leanActivity(), next_cursor: 'frozen' }}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    [...root.querySelectorAll('button')]
+      .find((b) => b.textContent!.trim() === 'Show more')!
+      .click();
+    await waitUntil(() => root.textContent!.includes('Previous'));
+    totalsButton(root).click();
+    await waitUntil(() => root.textContent!.includes('25 events'));
+    expect(fetch.callCount).to.equal(2);
+    expect(String(fetch.secondCall.args[0])).to.include('cursor=frozen');
+    expect(fetch.secondCall.args[1].headers.has('X-Preloop-Lean-Activity')).to
+      .be.false;
+  });
+
+  it('discards late event totals after a new feed arrives', async () => {
+    let finish!: (response: Response) => void;
+    fetch.returns(new Promise<Response>((resolve) => (finish = resolve)));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity .data=${leanActivity()}></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    totalsButton(root).click();
+    await waitUntil(() => fetch.called);
+    el.data = { ...el.data! };
+    await el.updateComplete;
+    expect(fetch.firstCall.args[1].signal.aborted).to.be.true;
+    finish(json(fullActivity()));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(totalsButton(root)).to.exist;
+    expect(root.textContent).not.to.contain('25 events');
+  });
+
   it('refreshes without restoring an old activity projection', async () => {
     const cache = new ConsoleReadCache({
       person: 'reader',
@@ -148,6 +283,9 @@ describe('Home Activity and Delivery bodies', () => {
       expect((await read.refresh).items).to.deep.equal([
         item({ id: 'shared' }),
       ]);
+      expect(
+        fetch.firstCall.args[1].headers.get('X-Preloop-Lean-Activity')
+      ).to.equal('1');
     } finally {
       cache.dispose();
     }
@@ -305,6 +443,8 @@ describe('Home Activity and Delivery bodies', () => {
     expect(url.pathname).to.contain('/console/briefing/activity');
     expect(url.searchParams.get('kind')).to.equal('tool');
     expect(url.searchParams.get('agent_id')).to.equal('a1');
+    expect(fetch.lastCall.args[1].headers.has('X-Preloop-Lean-Activity')).to.be
+      .false;
   });
 
   it('offers Clear filters when nothing matches', async () => {
@@ -350,6 +490,9 @@ describe('Home Activity and Delivery bodies', () => {
         location.origin
       ).searchParams.get('cursor')
     ).to.equal('cur1');
+    expect(
+      fetch.firstCall.args[1].headers.get('X-Preloop-Lean-Activity')
+    ).to.equal('1');
   });
 
   it('says personal activity is personal and hides the account audit links', async () => {

@@ -30,7 +30,7 @@ from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
 )
-from preloop.models.crud.fleet_activity import _naive, _totals
+from preloop.models.crud.fleet_activity import _missing_cost, _naive, _totals
 from preloop.models.crud.fleet_map import WORK_REF_STATUSES
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
 
@@ -194,7 +194,7 @@ def contributor_usage(
             usage.runtime_principal_id.label("principal_id"),
             func.max(usage.runtime_principal_name).label("principal_name"),
             func.sum(usage.total_tokens).label("total_tokens"),
-            *_totals(usage),
+            *_totals(usage, missing_cost=_missing_cost(usage, lookup_budget=False)),
         )
         .select_from(usage)
         .outerjoin(execution, execution.id == usage.flow_execution_id)

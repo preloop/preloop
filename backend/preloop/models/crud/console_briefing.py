@@ -181,14 +181,14 @@ class Read:
             condition &= flow.created_by_user_id == self.owner
         return condition
 
-    def sessions(self, column: Any, *conditions: Any) -> Any:
+    def sessions(self, column: Any, *conditions: Any, report: bool = False) -> Any:
         """Resolve the aliases in this report's window before counts and limits."""
         candidates = select(column).where(column.is_not(None), *conditions)
         if self.owner:
             candidates = candidates.where(
                 column.in_(_owned_sessions(str(self.account), self.owner))
             )
-        return ordinary_sessions(self.account, candidates)
+        return ordinary_sessions(self.account, candidates, report=report)
 
     def history(
         self,

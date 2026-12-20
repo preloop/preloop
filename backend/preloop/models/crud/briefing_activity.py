@@ -1,5 +1,6 @@
 """One newest-first activity stream with caller filtering before aggregation."""
 
+from collections.abc import Callable
 from typing import Any
 from uuid import UUID
 
@@ -23,6 +24,7 @@ from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
     priced,
+    tool_buckets,
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
@@ -30,6 +32,7 @@ from preloop.models.crud.spend_visibility import ordinary_usage
 
 MAX_EVENTS = 500
 ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "refused")
+DENIED_ACTIONS = ("approval_denied", "policy_deny")
 AGENT = models.ManagedAgent
 
 
@@ -155,7 +158,14 @@ def _callers(read: Read, rows: list[Any]) -> dict[str, str]:
     return names
 
 
-def _events(read: Read, agent_id: UUID | None) -> Any:
+def _events(
+    read: Read,
+    agent_id: UUID | None,
+    *,
+    preview: bool = False,
+    count_audit: bool = False,
+    errors_only: bool = False,
+) -> Any:
     log, approval = models.AuditLog, models.ApprovalRequest
     session, flow = models.RuntimeSession, models.Flow
     run: Any = models.FlowExecution
@@ -171,21 +181,51 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         ),
     )
     personal = "audit" not in read.rights or read.owner is not None
+    since: Any = w.since
+    if preview and not personal and agent_id is None:
+        # Every in-scope audit row appears in the unfiltered feed. Once we
+        # have a full page plus its sentinel, no source can contribute older
+        # rows. Keep timestamp ties for the final kind/id sort. The bound
+        # and page share one database snapshot, including concurrent deletes.
+        boundary = (
+            select(log.timestamp)
+            .where(
+                log.account_id == read.account,
+                log.timestamp >= w.since,
+                log.timestamp < w.until,
+            )
+            .order_by(log.timestamp.desc())
+            .offset(MAX_EVENTS)
+            .limit(1)
+            .correlate(None)
+            .cte()
+        )
+        since = func.coalesce(select(boundary.c.timestamp).scalar_subquery(), w.since)
     own = select(AGENT.id.cast(String)).where(
         read.agents(), AGENT.owner_user_id == read.user.id
     )
     scope = [
         log.account_id == read.account,
-        log.timestamp >= w.since,
+        log.timestamp >= since,
         log.timestamp < w.until,
     ]
+    if errors_only:
+        # Keep the action/status indexes available before resolving outcomes.
+        # The final filter still checks effective status: a held call can be
+        # declined later, and a denial can itself be logged as successful.
+        scope.append(
+            or_(
+                log.status.in_(ERROR_STATES),
+                log.action.in_(DENIED_ACTIONS),
+                and_(log.action == "tool_call", log.status == pulse.HELD_STATUS),
+            )
+        )
     if personal:
         scope.append(
             or_(
                 log.user_id == read.user.id, and_(log.user_id.is_(None), agent.in_(own))
             )
         )
-    kind = case((log.action == "tool_call", "tool"), else_="audit")
     # Search writers keep agent identity in a different field. Resolve that
     # hint only after scoping, never as evidence of ownership.
     display_agent = agent
@@ -218,9 +258,20 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         (log.action.in_(AUDIT_ACTIONS), log.action),
         else_="audit",
     )
-    status = case(
-        (log.action.in_(("approval_denied", "policy_deny")), "denied"),
-        else_=log.status if personal else tool_status(w),
+    # For the unfiltered histogram, every audit row counts once. Tool
+    # outcomes are grouped separately using the partial covering index.
+    kind = (
+        literal("audit")
+        if count_audit
+        else case((log.action == "tool_call", "tool"), else_="audit")
+    )
+    status = (
+        literal(None, String)
+        if count_audit
+        else case(
+            (log.action.in_(DENIED_ACTIONS), "denied"),
+            else_=log.status if personal else tool_status(read, w),
+        )
     )
     event = select(
         log.id.cast(String).label("id"),
@@ -236,6 +287,15 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         literal(None, String).label("flow_id"),
         _audit_object(read).label("object_name"),
     ).where(*scope)
+    if count_audit:
+        # PostgreSQL may keep otherwise unused preview expressions when
+        # UNION ALL coerces types. Only the timestamp needs an audit column.
+        event = event.with_only_columns(
+            *(
+                col if col.key in {"at", "kind", "status"} else null().label(col.key)
+                for col in event.selected_columns
+            )
+        )
     sources = [event]
     if read.inbox.view_approvals or read.inbox.view_owner_consent:
         visible, routed, requester = console_inbox._approval_access(
@@ -245,9 +305,20 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
         conditions = [
             approval.account_id == read.account,
             visible,
-            stamp >= w.since,
-            stamp < w.until,
+            # Keep each time range indexable. A decision replaces the
+            # request time even when it falls outside the chosen window.
+            or_(
+                and_(approval.resolved_at >= since, approval.resolved_at < w.until),
+                and_(
+                    approval.resolved_at.is_(None),
+                    approval.requested_at >= since,
+                    approval.requested_at < w.until,
+                ),
+            ),
         ]
+        if errors_only:
+            # Compare the native enum before the UNION casts it to text.
+            conditions.append(approval.status.in_(("declined", "expired")))
         if personal:
             conditions.append(or_(routed, requester, console_inbox._voted(read.user)))
         if agent_id:
@@ -285,9 +356,10 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
                 null(),
             )
             .join(flow, flow.id == run.flow_id)
-            .where(read.flows(), run.start_time >= w.since, run.start_time < w.until)
+            .where(read.flows(), run.start_time >= since, run.start_time < w.until)
         )
-    if "sessions" in read.rights:
+    # Session events are always active or ended.
+    if "sessions" in read.rights and not errors_only:
         at = func.coalesce(session.last_activity_at, session.started_at)
         sessions = select(
             session.id.cast(String),
@@ -307,8 +379,11 @@ def _events(read: Read, agent_id: UUID | None) -> Any:
                 read.sessions(
                     session.id,
                     session.account_id == read.account,
-                    at >= w.since,
+                    at >= since,
                     at < w.until,
+                    # Check all-age vetoes once per distinct ancestor, even
+                    # when many sessions share the same parent or root.
+                    report=True,
                 )
             )
         )
@@ -389,9 +464,13 @@ def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
     return approvals, executions
 
 
-def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> Result:
-    """Count raw events, then fold adjacent matching tools for the preview."""
-    events = _events(read, agent_id)
+def _histogram(
+    read: Read, kind: str | None, agent_id: UUID | None, mode: str, account_feed: bool
+) -> tuple[Result, Any]:
+    """Return full counts and the matching evidence query."""
+    events = _events(
+        read, agent_id, count_audit=account_feed, errors_only=mode == "errors"
+    )
     c = events.c
     failed = c.status.in_(ERROR_STATES)
     tool = c.kind == "tool"
@@ -406,26 +485,35 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
     if mode != "all":
         query = query.where(failed if mode == "errors" else work)
     bucket = func.date_trunc(read.window.granularity, c.at)
-    hist = (
-        read.db.execute(
-            query.with_only_columns(
-                bucket.label("at"),
-                func.count().label("total"),
-                func.count().filter(tool).label("calls"),
-                func.count().filter(tool & failed).label("errors"),
-                func.count().filter(work).label("work"),
-                func.count().filter(c.kind == "session").label("sessions"),
-                func.count()
-                .filter(
-                    (c.kind == "approval") & c.status.in_(console_inbox.DECIDED_STATES)
-                )
-                .label("decided"),
-                func.count().filter(c.kind.in_(("audit", "tool"))).label("audit"),
-            ).group_by(bucket)
+    base = query.with_only_columns(
+        bucket.label("at"),
+        func.count().label("total"),
+        func.count().filter(c.kind == "session").label("sessions"),
+        func.count()
+        .filter((c.kind == "approval") & c.status.in_(console_inbox.DECIDED_STATES))
+        .label("decided"),
+        func.count().filter(c.kind.in_(("audit", "tool"))).label("audit"),
+    ).group_by(bucket)
+    if account_feed:
+        # Every tool is already an audit event. Join after grouping to preserve
+        # empty buckets, non-tool-only buckets and a single statement snapshot.
+        totals = base.subquery()
+        tools = tool_buckets(
+            read, read.window, ERROR_STATES, include_work=True
+        ).subquery()
+        histogram = select(
+            totals,
+            func.coalesce(tools.c.calls, 0).label("calls"),
+            func.coalesce(tools.c.errors, 0).label("errors"),
+            func.coalesce(tools.c.work, 0).label("work"),
+        ).outerjoin(tools, totals.c.at == tools.c.at)
+    else:
+        histogram = base.add_columns(
+            func.count().filter(tool).label("calls"),
+            func.count().filter(tool & failed).label("errors"),
+            func.count().filter(work).label("work"),
         )
-        .mappings()
-        .all()
-    )
+    hist = read.db.execute(histogram).mappings().all()
     counts = {
         key: sum(row[key] for row in hist)
         for key in ("total", "calls", "errors", "work", "sessions", "decided", "audit")
@@ -446,6 +534,70 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
         },
     }
     result.series = result.details["histogram"][metric]
+    return result, query
+
+
+def _call_chart(read: Read) -> Result | None:
+    """Defer secondary totals only when the chart represents tool calls."""
+    rows = (
+        read.db.execute(
+            tool_buckets(read, read.window, ERROR_STATES, include_work=True)
+        )
+        .mappings()
+        .all()
+    )
+    if not rows:
+        return None
+    keys = ("calls", "errors", "work")
+    counts = {key: sum(row[key] for row in rows) for key in keys}
+    by_time = {row["at"]: row for row in rows}
+    histogram = {
+        key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
+        for key in keys
+    }
+    return Result(
+        "calls",
+        counts["calls"],
+        visible=True,
+        series=histogram["calls"],
+        details={
+            "counts": counts,
+            "histogram": histogram,
+            "personal": False,
+            "totals_deferred": True,
+        },
+    )
+
+
+def activity(
+    read: Read,
+    kind: str | None,
+    agent_id: UUID | None,
+    mode: str,
+    *,
+    lean: bool = False,
+    checkpoint: Callable[[], None] | None = None,
+) -> Result:
+    """Count raw events, then fold adjacent matching tools for the preview."""
+    if checkpoint is not None:
+        checkpoint()
+    account_feed = (
+        kind is None
+        and agent_id is None
+        and mode == "all"
+        and "audit" in read.rights
+        and read.owner is None
+    )
+    result = _call_chart(read) if lean and account_feed else None
+    if result is None:
+        if lean and account_feed and checkpoint is not None:
+            checkpoint()
+        result, query = _histogram(read, kind, agent_id, mode, account_feed)
+    if checkpoint is not None:
+        checkpoint()
+    if account_feed:
+        query = select(_events(read, agent_id, preview=read.anchor is None))
+    c = query.selected_columns
     if read.anchor is not None:
         source, _, identifier = read.anchor.partition(":")
         found = read.db.execute(
@@ -462,6 +614,8 @@ def activity(read: Read, kind: str | None, agent_id: UUID | None, mode: str) -> 
             )
         )
     )
+    if checkpoint is not None:
+        checkpoint()
     approvals, runs = _links(read, rows)
     callers = _callers(read, rows)
     agents = {}

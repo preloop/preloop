@@ -41,6 +41,14 @@ class RuntimeSessionActivity(Base):
             "runtime_session_id",
             text("timestamp DESC"),
         ),
+        # Visibility checks inspect every linked execution, regardless of timestamp.
+        Index(
+            "ix_rsa_account_session_execution",
+            "account_id",
+            "runtime_session_id",
+            "flow_execution_id",
+            postgresql_where=text("flow_execution_id IS NOT NULL"),
+        ),
         Index(
             "ix_rsa_session_opening_prompt",
             "account_id",

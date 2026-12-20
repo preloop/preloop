@@ -1,11 +1,25 @@
 """Authorized model, tool and budget facts shared by Usage and Gateway."""
 
 from datetime import datetime
+from itertools import pairwise
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, true
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    String,
+    and_,
+    case,
+    column,
+    func,
+    literal_column,
+    or_,
+    select,
+    true,
+    union_all,
+    values,
+)
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import aliased
 
 from preloop.models import models
 from preloop.models.crud import budget
@@ -22,14 +36,23 @@ AUDIT = models.AuditLog
 ERRORS = (*pulse.ERROR_STATUSES, "failure", "error", "denied", "blocked")
 
 
-def model_scope(read: Read, window: pulse.Window) -> Any:
+def model_scope(read: Read, window: pulse.Window) -> ColumnElement[bool]:
+    """Limit model traffic to the authorized account and reporting window."""
+    return _model_range(read, window.since, window.until)
+
+
+def _model_range(
+    read: Read,
+    since: datetime | ColumnElement[datetime],
+    until: datetime | ColumnElement[datetime],
+) -> ColumnElement[bool]:
     """Match the customer gateway's reporting scope, excluding internal usage."""
     return and_(
         USAGE.account_id == read.account,
         gateway_action_condition(),
         exclude_customer_overhead_condition(),
-        USAGE.timestamp >= window.since,
-        USAGE.timestamp < window.until,
+        USAGE.timestamp >= since,
+        USAGE.timestamp < until,
     )
 
 
@@ -55,29 +78,48 @@ def tokens() -> Any:
 
 
 def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
-    at = func.date_trunc(w.granularity, USAGE.timestamp)
+    """Aggregate disjoint UTC ranges without sorting all receipts in the window."""
+    # Keep the first bucket's display label even when its lower bound is clipped.
+    # The exclusive end of the last bucket is the exact request cutoff.
+    buckets = values(
+        column("bucket", DateTime()),
+        column("lo", DateTime()),
+        column("hi", DateTime()),
+        name="buckets",
+    ).data(
+        [
+            (start, max(start, w.since), stop)
+            for start, stop in pairwise((*w.starts, w.until))
+        ]
+    )
+    totals = (
+        select(
+            func.count().label("requests"),
+            func.count().filter(USAGE.status_code >= 400).label("failed"),
+            func.count().filter(USAGE.status_code == 429).label("rate_limited"),
+            func.sum(tokens()).label("tokens"),
+            func.sum(USAGE.prompt_tokens).label("input"),
+            func.sum(USAGE.completion_tokens).label("output"),
+            func.sum(USAGE.cache_read_tokens).label("cache_read"),
+            func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
+            func.sum(USAGE.reasoning_tokens).label("reasoning"),
+            func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
+            func.count().filter(~priced()).label("unpriced"),
+            func.count().filter(tokens().is_(None)).label("missing_tokens"),
+            func.count()
+            .filter(priced() & (USAGE.estimated_cost == 0))
+            .label("zero_priced"),
+        )
+        .where(_model_range(read, buckets.c.lo, buckets.c.hi))
+        .correlate(buckets)
+        .lateral()
+    )
+    # A scalar aggregate returns a row even for an empty range. Preserve gaps.
     rows = (
         read.db.execute(
-            select(
-                at.label("bucket"),
-                func.count().label("requests"),
-                func.count().filter(USAGE.status_code >= 400).label("failed"),
-                func.count().filter(USAGE.status_code == 429).label("rate_limited"),
-                func.sum(tokens()).label("tokens"),
-                func.sum(USAGE.prompt_tokens).label("input"),
-                func.sum(USAGE.completion_tokens).label("output"),
-                func.sum(USAGE.cache_read_tokens).label("cache_read"),
-                func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
-                func.sum(USAGE.reasoning_tokens).label("reasoning"),
-                func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
-                func.count().filter(~priced()).label("unpriced"),
-                func.count().filter(tokens().is_(None)).label("missing_tokens"),
-                func.count()
-                .filter(priced() & (USAGE.estimated_cost == 0))
-                .label("zero_priced"),
-            )
-            .where(model_scope(read, w))
-            .group_by(at)
+            select(buckets.c.bucket, totals)
+            .select_from(buckets.join(totals, true()))
+            .where(totals.c.requests > 0)
         )
         .mappings()
         .all()
@@ -118,81 +160,156 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     return facts
 
 
-def tool_status(window: pulse.Window) -> Any:
-    """Classify a held call by its recorded resolution inside this read."""
-    outcome = aliased(models.AuditLog)
-    related = or_(
-        *(
-            func.nullif(AUDIT.details[key].astext, "") == outcome.details[key].astext
-            for key in ("correlation_id", "approval_id")
-        )
+def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
+    """Resolve held calls in batches, preserving the latest timestamp/id tie-break.
+
+    Join the three matching paths separately so a held call never needs
+    to scan every later outcome and re-scan creation history per outcome.
+    A creation link may predate the selected window.
+    """
+    within = (
+        AUDIT.account_id == read.account,
+        AUDIT.timestamp >= window.since,
+        AUDIT.timestamp < window.until,
     )
-    # Some clients knew only a correlation id when the call was held.
-    created = aliased(models.AuditLog)
-    linked = (
-        select(created.id)
-        .where(
-            created.account_id == AUDIT.account_id,
-            created.action == "approval_created",
-            created.timestamp < window.until,
-            func.nullif(AUDIT.details["correlation_id"].astext, "")
-            == created.details["correlation_id"].astext,
-            func.nullif(outcome.details["approval_id"].astext, "")
-            == created.details["approval_id"].astext,
-        )
-        .correlate(AUDIT, outcome)
-        .exists()
+    keys = (
+        func.nullif(AUDIT.details["correlation_id"].astext, "").label("cid"),
+        func.nullif(AUDIT.details["approval_id"].astext, "").label("aid"),
+    )
+    held = (
+        select(AUDIT.id, AUDIT.timestamp, AUDIT.resource_id, *keys)
+        .where(*within, AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS)
+        .cte()
     )
     status = case(
-        (outcome.action == "approval_denied", "declined"),
-        (outcome.action == "approval_expired", "expired"),
-        else_=outcome.status,
+        (AUDIT.action == "approval_denied", "declined"),
+        (AUDIT.action == "approval_expired", "expired"),
+        else_=AUDIT.status,
     )
-    result = (
-        select(status)
+    outcomes = (
+        select(AUDIT.id, AUDIT.timestamp, status.label("status"), *keys)
         .where(
-            outcome.account_id == AUDIT.account_id,
-            outcome.action.in_(
+            *within,
+            AUDIT.action.in_(
                 ("approval_tool_executed", "approval_denied", "approval_expired")
             ),
-            outcome.timestamp >= AUDIT.timestamp,
-            outcome.timestamp < window.until,
-            or_(related, linked),
         )
-        .order_by(outcome.timestamp.desc(), outcome.id.desc())
-        .correlate(AUDIT)
-        .limit(1)
-        .scalar_subquery()
+        .cte()
     )
+    # Resolve only the outcome ids in this window. A creation may be
+    # arbitrarily old, so probe the account/approval expression index without
+    # a lower time bound. Keep the key literal even on generic plans.
+    approval_id = AUDIT.details.op("->>", return_type=String())(
+        literal_column("'approval_id'")
+    )
+    # Keep action and timestamp outside the keyed lookup. Flattening it
+    # lets PostgreSQL bitmap-scan the entire approval_created action index
+    # again for each outcome. OFFSET 0 retains all rows, including ties.
+    found = (
+        select(keys[0], AUDIT.action, AUDIT.timestamp)
+        .where(AUDIT.account_id == read.account, approval_id == outcomes.c.aid)
+        .correlate(outcomes)
+        .offset(0)
+        .subquery()
+    )
+    created = (
+        select(found.c.cid)
+        .where(found.c.action == "approval_created", found.c.timestamp < window.until)
+        .distinct()
+        .lateral()
+    )
+    linked = (
+        select(created.c.cid, outcomes.c.id, outcomes.c.timestamp, outcomes.c.status)
+        .select_from(outcomes.join(created, true()))
+        .where(outcomes.c.aid.is_not(None))
+        .cte()
+        .prefix_with("MATERIALIZED")
+    )
+    match = select(
+        held.c.id.label("call_id"),
+        outcomes.c.id,
+        outcomes.c.timestamp,
+        outcomes.c.status,
+    ).where(outcomes.c.timestamp >= held.c.timestamp)
+    matches = union_all(
+        match.where(held.c.cid == outcomes.c.cid),
+        match.where(held.c.aid == outcomes.c.aid),
+        select(held.c.id, linked.c.id, linked.c.timestamp, linked.c.status).where(
+            held.c.cid == linked.c.cid, linked.c.timestamp >= held.c.timestamp
+        ),
+    ).subquery()
+    m = matches.c
+    resolved = (
+        select(m.call_id, m.status)
+        .distinct(m.call_id)
+        .order_by(m.call_id, m.timestamp.desc(), m.id.desc())
+        .subquery()
+    )
+    return held, resolved
+
+
+def tool_status(read: Read, window: pulse.Window) -> Any:
+    """Resolve held calls for event lists without multiplying rows."""
+    _, resolved = _held_outcomes(read, window)
+    # This uncorrelated scalar is computed once, even if PostgreSQL estimates
+    # a single match and would otherwise rescan every result per audit row.
+    statuses = select(
+        func.jsonb_object_agg(resolved.c.call_id, resolved.c.status)
+    ).scalar_subquery()
     return case(
         (
             and_(AUDIT.action == "tool_call", AUDIT.status == pulse.HELD_STATUS),
-            func.coalesce(result, AUDIT.status),
+            func.coalesce(statuses.op("->>")(AUDIT.id.cast(String)), AUDIT.status),
         ),
         else_=AUDIT.status,
     )
 
 
+def tool_buckets(
+    read: Read, w: pulse.Window, errors: tuple[str, ...], *, include_work: bool
+) -> Any:
+    """Read ordinary calls from the covering index and resolve only held calls."""
+    within = (
+        AUDIT.account_id == read.account,
+        # Keep the partial index available to a generic plan.
+        AUDIT.action == literal_column("'tool_call'"),
+        AUDIT.timestamp >= w.since,
+        AUDIT.timestamp < w.until,
+    )
+    ordinary = select(AUDIT.timestamp, AUDIT.resource_id, AUDIT.status).where(
+        *within, AUDIT.status != pulse.HELD_STATUS
+    )
+    held, resolved = _held_outcomes(read, w)
+    outcomes = select(
+        held.c.timestamp,
+        held.c.resource_id,
+        func.coalesce(resolved.c.status, pulse.HELD_STATUS),
+    ).outerjoin(resolved, held.c.id == resolved.c.call_id)
+    calls = union_all(ordinary, outcomes).subquery()
+    bucket = func.date_trunc(w.granularity, calls.c.timestamp)
+    counts = select(
+        bucket.label("at"),
+        func.count().label("calls"),
+        func.count().filter(calls.c.status.in_(errors)).label("errors"),
+    ).group_by(bucket)
+    if include_work:
+        counts = counts.add_columns(
+            func.count()
+            .filter(
+                calls.c.status.in_(("executed", "success", "succeeded")),
+                calls.c.resource_id.in_(pulse.WORK_TOOLS),
+            )
+            .label("work")
+        )
+    return counts
+
+
 def _tools(read: Read, w: pulse.Window) -> dict[str, Any]:
-    bucket = func.date_trunc(w.granularity, AUDIT.timestamp)
-    rows = read.db.execute(
-        select(
-            bucket.label("at"),
-            func.count().label("calls"),
-            func.count().filter(tool_status(w).in_(ERRORS)).label("failed"),
-        )
-        .where(
-            AUDIT.account_id == read.account,
-            AUDIT.action == "tool_call",
-            AUDIT.timestamp >= w.since,
-            AUDIT.timestamp < w.until,
-        )
-        .group_by(bucket)
-    ).all()
+    rows = read.db.execute(tool_buckets(read, w, ERRORS, include_work=False)).all()
     found = {row.at: row.calls for row in rows}
     return {
         "requests": sum(row.calls for row in rows),
-        "failed": sum(row.failed for row in rows),
+        "failed": sum(row.errors for row in rows),
         "requests_series": [found.get(t) for t in w.starts],
     }
 

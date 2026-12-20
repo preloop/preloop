@@ -781,7 +781,16 @@ describe('Inbox, the routed queue', () => {
     const view = await mount('/console/inbox/approvals');
     await waitUntil(() => view['pager']?.ready);
     await view.updateComplete;
-    expect(root(view).querySelector('[data-skeleton-row]')).to.exist;
+    const placeholder = root(view).querySelector<HTMLElement>(
+      '[data-skeleton-row]'
+    )!;
+    const list = placeholder.parentElement!;
+    expect(list.getBoundingClientRect().height).to.be.below(window.innerHeight);
+    expect(list.textContent).to.contain('Loading');
+    const [title, detail] = placeholder.querySelectorAll('.stroke');
+    expect(detail.getBoundingClientRect().width).to.be.below(
+      title.getBoundingClientRect().width
+    );
     expect(root(view).querySelector('.empty')).not.to.exist;
     finish(json({ waiting: 0, decided: 5, mine: 0, by_kind: {} }));
     await ready(view);
@@ -1064,18 +1073,37 @@ describe('Inbox, the routed queue', () => {
     );
     const view = host.querySelector('inbox-view') as InboxView;
     await ready(view);
+    // Mount the shell after the list has settled. No pending render or
+    // resize of the Inbox itself should be needed to discover the port.
+    await waitUntil(() => !view['frame'] && view['heights'].size > 0);
     const shadow = host.attachShadow({ mode: 'open' });
-    shadow.innerHTML =
-      '<div class="main-content" style="overflow:auto;height:540px"><slot></slot></div>';
+    shadow.innerHTML = `
+      <style>.main-content { overflow: auto; height: 540px; }</style>
+      <div class="main-content"><slot></slot></div>
+      <div class="main-content"><slot name="next"></slot></div>
+    `;
     const port = shadow.querySelector<HTMLElement>('.main-content')!;
-    await nextFrame();
-    await nextFrame();
-    await waitUntil(() => view['scroller'] === port);
-    port.scrollTop = port.scrollHeight;
+    await waitUntil(() => view['scroller'] === port, 'late shell port');
+    expect(port.style.scrollPaddingTop).not.to.equal('');
+    await waitUntil(() => !view['frame']);
+    // Keep both ports mounted and the same size. Only assignment changes.
+    view.slot = 'next';
+    const replacement = shadow.querySelector<HTMLElement>(
+      '.main-content:last-child'
+    )!;
+    await waitUntil(() => view['scroller'] === replacement, 'replacement port');
+    expect(port.style.scrollPaddingTop).to.equal('');
+    replacement.scrollTop = replacement.scrollHeight;
     await waitUntil(() =>
       root(view).querySelector('article[data-id="approval:req-49"]')
     );
     expect(root(view).querySelectorAll('article').length).to.be.lessThan(25);
+    replacement.scrollTop = 0;
+    await waitUntil(() =>
+      root(view).querySelector('article[data-id="approval:req-0"]')
+    );
+    view.remove();
+    expect(replacement.style.scrollPaddingTop).to.equal('');
   });
 
   it('reads the next cursor on scroll without taking focus or losing the anchor', async () => {

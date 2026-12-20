@@ -1669,11 +1669,14 @@ function buildGatewayUsageQuery(params: GatewayUsageSearchParams = {}): string {
 }
 
 function buildRuntimeSessionListQuery(
-  params: RuntimeSessionListParams = {}
+  params: RuntimeSessionListParams = {},
+  includePromptPreviews = true
 ): string {
   const queryParams = new URLSearchParams();
   if (params.nameOnly) queryParams.set('name_only', 'true');
 
+  if (!includePromptPreviews)
+    queryParams.set('include_prompt_previews', 'false');
   if (params.sort) queryParams.set('sort', params.sort);
   if (params.startDate) {
     queryParams.set('start_date', params.startDate);
@@ -1780,6 +1783,8 @@ export async function getAccountGatewayUsageSummary(
       | 'agents'
     )[];
     sessionPage?: SessionPage;
+    attributedFlowsOnly?: boolean;
+    deferAgentEstimates?: boolean;
   } = {}
 ): Promise<AccountGatewayUsageSummaryResponse> {
   const query = new URLSearchParams(
@@ -1787,6 +1792,8 @@ export async function getAccountGatewayUsageSummary(
   );
   for (const section of params.breakdowns || [])
     query.append('breakdown', section);
+  if (params.attributedFlowsOnly) query.set('attributed_flows_only', 'true');
+  if (params.deferAgentEstimates) query.set('defer_agent_estimates', 'true');
   appendSessionPage(query, params.sessionPage);
   const queryString = query.size ? `?${query.toString()}` : '';
   const response = await fetchWithAuth(
@@ -2988,12 +2995,16 @@ export async function getAccountGatewayUsageSearch(
 }
 
 export async function getAccountRuntimeSessions(
-  params: RuntimeSessionListParams = {},
+  params: RuntimeSessionListParams & { includePromptPreviews?: boolean } = {},
   signal?: AbortSignal
 ): Promise<AccountRuntimeSessionListResponse> {
-  const { query, ...filters } = params;
+  const { query, includePromptPreviews, ...filters } = params;
+  const search = buildRuntimeSessionListQuery(
+    filters,
+    query ? true : includePromptPreviews
+  );
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/runtime-sessions${buildRuntimeSessionListQuery(filters)}`,
+    `${REST_API_PREFIX}/runtime-sessions${search}`,
     query
       ? {
           method: 'POST',
@@ -8969,9 +8980,11 @@ export interface ClassifierStatusResponse {
   local_models: string[];
 }
 
-export async function getClassifierStatus(): Promise<ClassifierStatusResponse> {
+export async function getClassifierStatus(
+  options: { attention?: boolean } = {}
+): Promise<ClassifierStatusResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/policies/classifiers/status`
+    `${REST_API_PREFIX}/policies/classifiers/status${options.attention ? '?attention=true' : ''}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch classifier status');

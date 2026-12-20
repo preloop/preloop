@@ -1,6 +1,6 @@
-import { expect, fixture, html } from '@open-wc/testing';
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
-import { useFakeTimers } from 'sinon';
+import { stub, useFakeTimers } from 'sinon';
 import './fleet-map';
 import type { FleetMap } from './fleet-map';
 import { sampleFleetMap } from '../test-helpers/fleet-map-graph';
@@ -1104,6 +1104,69 @@ describe('fleet-map usage totals', () => {
     partial: false,
     ...extra,
   });
+  it('loads totals only for an open panel, shares the request and ignores old windows', async () => {
+    const el = await map();
+    const requests: { url: string; resolve: (value: Response) => void }[] = [];
+    const fetch = stub(window, 'fetch').callsFake(async (url) => {
+      if (!String(url).includes('/fleet/usage'))
+        return new Response(null, { status: 503 });
+      return new Promise<Response>((resolve) =>
+        requests.push({ url: String(url), resolve })
+      );
+    });
+    const pick = async (id: string) => {
+      el.shadowRoot!.querySelector<HTMLElement>(`[data-node="${id}"]`)!.click();
+      await el.updateComplete;
+    };
+    localStorage.setItem('accessToken', 'test-token');
+    try {
+      el.live = true;
+      el.graph = { ...sampleFleetMap(), active_within_minutes: 43200 };
+      el.activityWindow = '30d';
+      await el.updateComplete;
+      await waitUntil(() => fetch.called);
+      expect(requests).to.have.length(0);
+      await pick('runner:r2');
+      expect(requests).to.have.length(0);
+      await pick('model:sonnet');
+      await pick('model:gpt');
+      expect(requests).to.have.length(1);
+      expect(requests[0].url).to.contain('active_within_minutes=43200');
+      el.graph = { ...sampleFleetMap(), active_within_minutes: 60 };
+      el.activityWindow = '1h';
+      await el.updateComplete;
+      expect(requests).to.have.length(2);
+      expect(requests[1].url).to.contain('active_within_minutes=60');
+      requests[0].resolve(Response.json({ models: {}, providers: {} }));
+      requests[1].resolve(new Response(null, { status: 503 }));
+      await waitUntil(
+        () =>
+          !!el.shadowRoot!.querySelector('[data-testid="fleet-usage-retry"]')
+      );
+      expect(el.usage).to.equal(null);
+      el.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="fleet-usage-retry"]'
+      )!.click();
+      expect(requests).to.have.length(3);
+      requests[2].resolve(
+        Response.json({ models: { 'model:sonnet': totals() }, providers: {} })
+      );
+      await waitUntil(() => !!el.usage);
+      await pick('model:sonnet');
+      expect(el.usage?.models['model:sonnet'].request_count).to.equal(12);
+      expect(requests).to.have.length(3);
+      el.graph = { ...sampleFleetMap(), active_within_minutes: 60 };
+      await el.updateComplete;
+      expect(requests).to.have.length(4);
+      expect(el.usage).to.equal(null);
+      requests[3].resolve(Response.json({ models: {}, providers: {} }));
+    } finally {
+      el.remove();
+      fetch.restore();
+      localStorage.removeItem('accessToken');
+    }
+  });
+
   it('shows window totals for a selected model or provider, with the estimate said', async () => {
     const el = await map({ positionsScope: 'usage' });
     el.usage = {

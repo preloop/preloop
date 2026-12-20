@@ -2242,10 +2242,17 @@ export class ConsoleShell extends LitElement {
    * the shared navigation motion; reduced motion switches instantly. A page
    * that animates its own skeleton or sheet body is left alone.
    */
-  protected outletTransitionHook(_path: string): void {
+  protected outletTransitionHook(path: string): void {
     this._cancelOutletMotion?.();
     this._cancelOutletMotion = undefined;
-    if (!this._newFrame) return;
+    // A transform makes the page the containing block for fixed dialogs.
+    // Never replay the entrance on a query change or animate under a modal.
+    if (
+      !this._newFrame ||
+      path === this._scrolledPath ||
+      new URLSearchParams(this._currentSearch).has('dialog')
+    )
+      return;
     const page = this.firstElementChild as HTMLElement | null;
     if (!page || page.localName === 'flows-view') return;
     if ('handlesConsoleEntry' in page && page.handlesConsoleEntry) return;

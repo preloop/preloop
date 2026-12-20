@@ -60,6 +60,41 @@ paths:
           type: string
           default: full
           title: Phase
+      - name: attributed_flows_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Attributed Flows Only
+      - name: defer_agent_estimates
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Agent Estimates
+      - name: rate_limit_totals_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Rate Limit Totals Only
+      - name: defer_flow_breakdown
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Flow Breakdown
+      - name: lean_lists
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Lean Lists
       responses:
         '200':
           description: Successful Response
@@ -8223,7 +8258,16 @@ paths:
       tags:
       - Account
       summary: Get Account Gateway Usage Summary
-      description: Get account-scoped model gateway usage summary.
+      description: 'Get account-scoped model gateway usage summary.
+
+
+        With attributed_flows_only, omit only the unassigned flow group.
+
+        Account totals still include every eligible request.
+
+        With defer_agent_estimates, the agents breakdown returns subscription
+
+        counts in place of API-equivalent estimates. Metered spend is unchanged.'
       operationId: get_account_gateway_usage_summary_api_v1_account_gateway_usage_summary_get
       security:
       - bearerAuth: []
@@ -8329,6 +8373,20 @@ paths:
           default: 0
           title: Session Offset
         description: Sessions to skip when session_limit is set.
+      - name: attributed_flows_only
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Attributed Flows Only
+      - name: defer_agent_estimates
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Defer Agent Estimates
       responses:
         '200':
           description: Successful Response
@@ -8870,6 +8928,15 @@ paths:
           - type: string
           - type: 'null'
           title: Runtime Principal Id
+      - name: include_breakdown
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include model and session breakdowns and latest snapshots.
+          default: true
+          title: Include Breakdown
+        description: Include model and session breakdowns and latest snapshots.
       responses:
         '200':
           description: Successful Response
@@ -10825,6 +10892,15 @@ paths:
           title: Owner User Id
         description: Only sessions of managed agents this user owns; a user who owns
           no agent matches no session
+      - name: include_prompt_previews
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Include opening prompts on lists without a search query
+          default: true
+          title: Include Prompt Previews
+        description: Include opening prompts on lists without a search query
       responses:
         '200':
           description: Successful Response
@@ -19040,19 +19116,20 @@ paths:
       summary: List Approval Requests
       description: "List approval requests for the current account, newest first.\n\
         \nThe body stays a plain list for existing clients; the number of rows the\n\
-        filter matches is in the ``X-Total-Count`` header, so a pager can say\n\"\
-        51-100 of 40,000\" without loading them.\n\nArgs:\n    response: Carries the\
-        \ ``X-Total-Count`` header.\n    status: A request status or \"decided\" for\
-        \ final outcomes and the\n        caller's votes on requests still pending\
-        \ for other approvers.\n    execution_id: Filter by execution ID\n    runtime_session_id:\
-        \ Filter by a validated runtime session ID\n        (agent conversation)\n\
-        \    tool_name: Filter by tool name\n    q: Text search\n    uncollected_human_items:\
-        \ Only answered human items awaiting later delivery.\n    inbox: Limit the\
-        \ pending preview to the current recipient.\n    awaiting_me: Leave out requests\
-        \ the caller already voted on\n    limit: Maximum number of results\n    skip:\
-        \ Number of results to skip\n    current_user: Current authenticated user\n\
-        \nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException: 422\
-        \ when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
+        filter matches is by default in the ``X-Total-Count`` header, so a pager can\
+        \ say\n\"51-100 of 40,000\" without loading them.\n\nArgs:\n    response:\
+        \ Carries the ``X-Total-Count`` header.\n    status: A request status or \"\
+        decided\" for final outcomes and the\n        caller's votes on requests still\
+        \ pending for other approvers.\n    execution_id: Filter by execution ID\n\
+        \    runtime_session_id: Filter by a validated runtime session ID\n      \
+        \  (agent conversation)\n    tool_name: Filter by tool name\n    q: Text search\n\
+        \    uncollected_human_items: Only answered human items awaiting later delivery.\n\
+        \    inbox: Limit the pending preview to the current recipient.\n    include_total:\
+        \ Include the matching count for paginated clients.\n    awaiting_me: Leave\
+        \ out requests the caller already voted on\n    limit: Maximum number of results\n\
+        \    skip: Number of results to skip\n    current_user: Current authenticated\
+        \ user\n\nReturns:\n    List of approval requests\n\nRaises:\n    HTTPException:\
+        \ 422 when ``runtime_session_id`` is not a UUID. The\n        filter is typed\
         \ rather than string-matched so a typo returns an\n        explicit validation\
         \ error instead of an empty list that reads as\n        \"this session needs\
         \ nothing\"."
@@ -19164,6 +19241,15 @@ paths:
           default: 0
           title: Skip
         description: Number of results to skip
+      - name: include_total
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Return the matching row count in X-Total-Count
+          default: true
+          title: Include Total
+        description: Return the matching row count in X-Total-Count
       responses:
         '200':
           description: Successful Response
@@ -24141,6 +24227,13 @@ paths:
             format: uuid
           - type: 'null'
           title: Agent Id
+      - name: X-Preloop-Lean-Activity
+        in: header
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: X-Preloop-Lean-Activity
       responses:
         '200':
           description: Successful Response
@@ -45919,8 +46012,20 @@ paths:
 
         Reads decision audit rows'' detector summaries (metadata only) from the
 
-        last day; calls no model.'
+        last day by default. Attention needs only the last hour. Calls no model.'
       operationId: get_classifier_status_api_v1_policies_classifiers_status_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: attention
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Limit activity and latency to the last hour for Attention.
+          default: false
+          title: Attention
+        description: Limit activity and latency to the last hour for Attention.
       responses:
         '200':
           description: Successful Response
@@ -45928,14 +46033,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ClassifierStatusResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/tools/registry/directory:
     get:
@@ -82923,6 +83032,13 @@ components:
             format: date-time
           - type: 'null'
           title: Last Request At
+        deferred_subscription_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Deferred Subscription Requests
+          description: Only when defer_agent_estimates=true. Subscription request
+            count in place of subscription_usage.
         subscription_usage:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'

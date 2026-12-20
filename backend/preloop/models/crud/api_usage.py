@@ -580,8 +580,9 @@ def unpriced_execution_condition() -> Any:
     """Match unpriced calls with billable tokens in list and detail totals."""
     return and_(
         ApiUsage.estimated_cost.is_(None),
-        func.coalesce(ApiUsage.cost_source, "") != "subscription",
-        ApiUsage.total_tokens > 0,
+        # Literal predicates also match ix_api_usage_customer_price_gap on generic plans.
+        ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
+        ApiUsage.total_tokens > literal_column("0"),
     )
 
 
@@ -1999,6 +2000,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             .one()
         )
 
+        totals = {
+            "rate_limited_requests": int(totals_row.rate_limited_requests or 0),
+            "blocked_ms": int(totals_row.blocked_ms or 0),
+            "last_rate_limited_at": totals_row.last_rate_limited_at,
+            "quota_exhausted_count": int(totals_row.quota_exhausted_count or 0),
+            "transient_count": int(totals_row.transient_count or 0),
+        }
+        if breakdown_limit == 0:
+            return {"totals": totals, "by_model": [], "by_session": []}
+
         by_model_rows = (
             db.query(
                 ApiUsage.model_alias,
@@ -2028,7 +2039,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ),
                 func.max(ApiUsage.timestamp).label("last_rate_limited_at"),
             )
-            .filter(*base_filters, ordinary_usage(account_id))
+            # Start the history walk only at sessions with matching provider
+            # 429s. Their ancestors and conflicting links still span all time.
+            .filter(*base_filters, _cost_visibility(account_id, base_filters, None))
             .group_by(ApiUsage.runtime_session_id)
             .order_by(func.count(ApiUsage.id).desc())
             .limit(breakdown_limit)
@@ -2036,13 +2049,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         )
 
         return {
-            "totals": {
-                "rate_limited_requests": int(totals_row.rate_limited_requests or 0),
-                "blocked_ms": int(totals_row.blocked_ms or 0),
-                "last_rate_limited_at": totals_row.last_rate_limited_at,
-                "quota_exhausted_count": int(totals_row.quota_exhausted_count or 0),
-                "transient_count": int(totals_row.transient_count or 0),
-            },
+            "totals": totals,
             "by_model": [
                 {
                     "model_alias": row.model_alias,
@@ -2952,11 +2959,13 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         end_date: Optional[datetime] = None,
         runtime_principal_id: Optional[str] = None,
         limit: Optional[int] = 20,
+        attributed_flows_only: bool = False,
     ) -> List[Dict[str, Any]]:
         """Group gateway usage by flow.
 
         Pass ``limit=None`` for complete account totals; the default only
         returns the busiest flows and is appropriate for top-flow lists.
+        With attributed_flows_only, omit the unassigned group.
         """
 
         from .spend_visibility import ordinary_usage as identifiable_usage
@@ -2968,6 +2977,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ApiUsage.account_id == account_id,
             exclude_customer_overhead_condition(),
         ]
+        if attributed_flows_only:
+            # Inventory has no unassigned row. Narrow only the candidates,
+            # never the all-age evidence used to authorize their sessions.
+            window.append(ApiUsage.flow_id.is_not(None))
         if start_date:
             window.append(ApiUsage.timestamp >= start_date)
         if end_date:
@@ -2989,7 +3002,23 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ),
             *cache_split_columns(),
         )
-        if limit is None:
+        visible: ColumnElement[bool]
+        if limit is None and attributed_flows_only:
+            # Named flows touch a subset of the account's sessions. Probe
+            # each distinct ancestor by id, using its full receipt history.
+            # That check includes the linked receipt itself. Only a receipt
+            # with no session needs its own key lookup and direct checks.
+            approved = spend_visibility.ordinary_sessions(
+                account_id, _usage_session_ids(*window), scope_history=True
+            )
+            visible = case(
+                (
+                    ApiUsage.runtime_session_id.is_(None),
+                    spend_visibility._direct(account_id, ApiUsage, lookup_key=True),
+                ),
+                else_=ApiUsage.runtime_session_id.in_(approved),
+            )
+        elif limit is None:
             receipts, visible = spend_visibility.report_usage(account_id, and_(*window))
             base_query = base_query.select_from(receipts)
         else:

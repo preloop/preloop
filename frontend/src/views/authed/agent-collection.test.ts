@@ -6,6 +6,7 @@ import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
 } from '../../utils/console-preferences';
+import { Router } from '../../router';
 import { pageTitle } from '../../utils/page-title';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -1057,6 +1058,60 @@ describe('Agents and connections directories', () => {
       resetConsolePreferencesForTest();
     }
   });
+  it('keeps the agent list and its own source filter while selecting onboarding sources', async () => {
+    api = mockApi({
+      routes: [page(agents, rows), { path: summary, body: {} }],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    setConsoleSession({
+      ...session,
+      permissions: ['view_agents', 'manage_agents', 'manage_own_agents'],
+    });
+    try {
+      const url = '/console/agents?source=cli';
+      history.replaceState({}, '', url);
+      const host = await fixture<import('./agents-view').AgentsView>(
+        html`<agents-view></agents-view>`
+      );
+      const root = host.shadowRoot!;
+      const inventory =
+        root.querySelector<import('./agent-inventory').AgentInventory>(
+          'agent-inventory'
+        )!;
+      await waitUntil(
+        () => !!list(inventory.shadowRoot!)?.querySelector('.name a')
+      );
+      const reads = api.callsTo(agents).length;
+      const go = sinon.stub(Router, 'go').returns(true);
+      const navigate = async (target: string) => {
+        history.replaceState({}, '', target);
+        host.onAfterEnter();
+        await host.updateComplete;
+        await inventory.updateComplete;
+      };
+      inventory.dispatchEvent(
+        new CustomEvent('agents-action', { detail: 'onboard' })
+      );
+      await navigate(go.lastCall.args[0] as string);
+      const wizard = root.querySelector('onboard-agents')!.shadowRoot!;
+      expect(wizard.querySelector('input:checked')).to.equal(null);
+      wizard.querySelector<HTMLInputElement>('input[name=source]')!.click();
+      await navigate(go.lastCall.args[0] as string);
+      expect(inventory.address).to.equal(new URL(url, location.origin).href);
+      expect(api.callsTo(agents)).to.have.length(reads);
+      wizard
+        .querySelector('sl-dialog')!
+        .dispatchEvent(new CustomEvent('sl-after-hide'));
+      expect(go.lastCall.args[0]).to.equal(url);
+      await navigate(url);
+      expect(root.querySelector('preloop-deploy-wizard')).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('opens guided onboarding for ?dialog=onboard and keeps ?onboard= on the classic wizard', async () => {
     api = mockApi({
       routes: [

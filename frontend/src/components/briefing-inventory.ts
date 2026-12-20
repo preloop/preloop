@@ -214,6 +214,9 @@ export class BriefingInventory extends LitElement {
   @property({ attribute: false }) data?: CountsRead;
   @property({ type: String }) range: BriefingRange = '30d';
   @property({ attribute: false }) selection?: Record<string, string>;
+  /** A restored, offscreen panel only needs its counts until approached. */
+  @property({ type: Boolean, attribute: 'defer-rows' }) deferRows = false;
+  private observer?: IntersectionObserver;
   private pinnedTab?: InventoryTab;
   @state() private unavailable = false;
   @state() private tab: InventoryTab | null = null;
@@ -430,11 +433,14 @@ export class BriefingInventory extends LitElement {
       this.directions = { ...this.directions, [tab]: direction };
     }
     window.addEventListener('resize', this.onResize);
+    if (this.hasUpdated) this.requestUpdate('data');
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener('resize', this.onResize);
+    this.observer?.disconnect();
+    this.observer = undefined;
     this.abort?.abort();
   }
 
@@ -498,9 +504,35 @@ export class BriefingInventory extends LitElement {
       const moved = tab !== this.tab;
       this.tab = tab;
       if (moved || changed.has('range')) this.page = undefined;
-      void this.load();
+      if (this.isConnected) this.loadWhenVisible();
     }
     if (changed.has('data') || changed.has('tab')) this.readSetup();
+  }
+
+  private loadWhenVisible(): void {
+    // Explicit opens and pins load immediately. Once the list has been
+    // requested, keep the existing refresh and cancellation behavior.
+    if (
+      !this.deferRows ||
+      this.selection ||
+      this.abort ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
+      void this.load();
+      return;
+    }
+    if (this.observer) return;
+    this.observer = new IntersectionObserver(
+      (entries, observer) => {
+        if (
+          this.observer === observer &&
+          entries.some((entry) => entry.isIntersecting)
+        )
+          void this.load();
+      },
+      { rootMargin: '180px 0px' }
+    );
+    this.observer.observe(this);
   }
 
   private save(): void {
@@ -527,11 +559,14 @@ export class BriefingInventory extends LitElement {
   }
 
   private async load(): Promise<void> {
+    this.observer?.disconnect();
+    this.observer = undefined;
     const tab = this.tab;
-    this.abort?.abort();
+    const previous = this.abort;
     this.failedRead = false;
     this.loading = false;
     if (!tab || !this.data?.details.counts?.[tab]) {
+      previous?.abort();
       this.page = undefined;
       return;
     }
@@ -552,6 +587,9 @@ export class BriefingInventory extends LitElement {
       filters,
       abort.signal
     );
+    // Subscribe before releasing the old observer. A parent refresh can
+    // request the same page while its first fetch is still in flight.
+    previous?.abort();
     this.page = hit ?? this.page;
     try {
       const page = await refresh;

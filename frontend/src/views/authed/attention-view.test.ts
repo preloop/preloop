@@ -789,6 +789,31 @@ describe('AttentionView', () => {
     return el;
   };
 
+  it('keeps approvals live when hidden activity requests are held', async () => {
+    const el = await mount();
+    await (el as any).refreshInFlight;
+    const fetch = sinon.stub(el as any, 'performFetchAll').resolves();
+    const hidden = sinon.stub(document, 'hidden').get(() => true);
+    const clock = sinon.useFakeTimers({ now: Date.now() });
+    const fire = (topic: string) =>
+      subscribeStub
+        .getCalls()
+        .find((call) => call.args[0] === topic)!
+        .args[1]({});
+    try {
+      fire('gateway_activity');
+      await clock.tickAsync(31_000);
+      expect(fetch.called).to.equal(false);
+      fire('approvals');
+      await clock.tickAsync(1500);
+      expect(fetch.calledOnce).to.equal(true);
+    } finally {
+      clock.restore();
+      hidden.restore();
+      fetch.restore();
+    }
+  });
+
   const text = (el: AttentionView) =>
     el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 

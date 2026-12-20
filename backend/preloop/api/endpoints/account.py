@@ -1640,8 +1640,16 @@ def get_account_gateway_usage_summary(
     session_offset: int = Query(
         0, ge=0, description="Sessions to skip when session_limit is set."
     ),
+    attributed_flows_only: bool = False,
+    defer_agent_estimates: bool = False,
 ) -> AccountGatewayUsageSummaryResponse:
-    """Get account-scoped model gateway usage summary."""
+    """Get account-scoped model gateway usage summary.
+
+    With attributed_flows_only, omit only the unassigned flow group.
+    Account totals still include every eligible request.
+    With defer_agent_estimates, the agents breakdown returns subscription
+    counts in place of API-equivalent estimates. Metered spend is unchanged.
+    """
     sections: set[str] | None = set(breakdown) if isinstance(breakdown, list) else None
     session_scope = gateway_usage_scope(
         db,
@@ -1660,6 +1668,8 @@ def get_account_gateway_usage_summary(
         session_scope=session_scope,
         session_limit=session_limit,
         session_offset=session_offset,
+        attributed_flows_only=attributed_flows_only,
+        defer_agent_estimates=defer_agent_estimates,
     )
 
 
@@ -1926,6 +1936,10 @@ def get_account_rate_limit_report(
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
     runtime_principal_id: Optional[str] = Query(None),
+    include_breakdown: Annotated[
+        bool,
+        Query(description="Include model and session breakdowns and latest snapshots."),
+    ] = True,
 ) -> AccountRateLimitReportResponse:
     """Get observed rate-limit telemetry and subscription headroom (#136).
 
@@ -1938,6 +1952,7 @@ def get_account_rate_limit_report(
         start_date=start_date,
         end_date=end_date,
         runtime_principal_id=runtime_principal_id,
+        include_breakdown=include_breakdown,
     )
 
 
@@ -4661,6 +4676,10 @@ async def list_account_runtime_sessions(
             "no agent matches no session"
         ),
     ),
+    include_prompt_previews: Annotated[
+        bool,
+        Query(description="Include opening prompts on lists without a search query"),
+    ] = True,
 ) -> AccountRuntimeSessionListResponse:
     """List sessions. Without cost access, cost sorting uses last activity."""
     if session_ids and query is not None:
@@ -4684,7 +4703,9 @@ async def list_account_runtime_sessions(
         listed = RuntimeSessionExplorerService(db).list_account_sessions(
             account=account,
             query=query,
-            include_opening_prompts=include_opening_prompts(db, current_user, query),
+            # Search uses the same permission gate for matching and previews.
+            include_opening_prompts=(include_prompt_previews or bool(query))
+            and include_opening_prompts(db, current_user, query),
             include_related=include_related,
             session_ids=[str(value) for value in session_ids] if session_ids else None,
             session_source_type=session_source_type,

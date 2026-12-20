@@ -900,11 +900,14 @@ def list_approval_requests(
     skip: int = Query(0, ge=0, description="Number of results to skip"),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    include_total: Annotated[
+        bool, Query(description="Return the matching row count in X-Total-Count")
+    ] = True,
 ) -> list[ApprovalRequestResponse]:
     """List approval requests for the current account, newest first.
 
     The body stays a plain list for existing clients; the number of rows the
-    filter matches is in the ``X-Total-Count`` header, so a pager can say
+    filter matches is by default in the ``X-Total-Count`` header, so a pager can say
     "51-100 of 40,000" without loading them.
 
     Args:
@@ -918,6 +921,7 @@ def list_approval_requests(
         q: Text search
         uncollected_human_items: Only answered human items awaiting later delivery.
         inbox: Limit the pending preview to the current recipient.
+        include_total: Include the matching count for paginated clients.
         awaiting_me: Leave out requests the caller already voted on
         limit: Maximum number of results
         skip: Number of results to skip
@@ -971,13 +975,14 @@ def list_approval_requests(
     rows = crud_approval_request.get_multi_by_account(
         db, skip=skip, limit=limit, **filters
     )
-    # A short first page is its own count; only a full page or a later one
-    # needs the COUNT query.
-    if skip == 0 and len(rows) < limit:
-        total = len(rows)
-    else:
-        total = crud_approval_request.count_by_account(db, **filters)
-    response.headers["X-Total-Count"] = str(total)
+    if include_total:
+        # A short first page is its own count; only a full page or a later one
+        # needs the COUNT query.
+        if skip == 0 and len(rows) < limit:
+            total = len(rows)
+        else:
+            total = crud_approval_request.count_by_account(db, **filters)
+        response.headers["X-Total-Count"] = str(total)
     # One batched pass for the page, not four lookups per row, then convert
     # every row while the request session is still open.
     responses = []

@@ -289,6 +289,7 @@ export class InboxView extends LitElement {
   private observer = new ResizeObserver(() => this.scheduleWindow());
   private heights = new Map<string, number>();
   private scroller?: HTMLElement;
+  private shellRoot?: ShadowRoot;
   private estimate = 56;
 
   private scrolled = false;
@@ -333,6 +334,13 @@ export class InboxView extends LitElement {
 
   /** On a cold route the parent may slot this view after connectedCallback. */
   private bindViewport(): void {
+    // Listen on the root so replacing a slot with an equally sized one
+    // also rebinds the list, even when neither box changes dimensions.
+    const shell = this.parentElement?.shadowRoot;
+    if (shell && !this.shellRoot) {
+      this.shellRoot = shell;
+      shell.addEventListener('slotchange', this.scheduleWindow);
+    }
     const port =
       this.assignedSlot?.closest<HTMLElement>('.main-content') ?? undefined;
     if (port === this.scroller) return;
@@ -379,10 +387,10 @@ export class InboxView extends LitElement {
     if (this.frame || !this.isConnected) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
+      this.bindViewport();
       this.syncHeader();
       const list = this.renderRoot.querySelector<HTMLElement>('.list');
       if (!list || !this.pager) return;
-      this.bindViewport();
       const viewport = this.scroller?.getBoundingClientRect();
       const top = (viewport?.top ?? 0) - list.getBoundingClientRect().top;
       const bottom = top + (viewport?.height ?? window.innerHeight);
@@ -698,8 +706,20 @@ export class InboxView extends LitElement {
         text-align: center;
         color: var(--console-meta-color);
       }
-      .list[aria-busy] {
-        min-height: 100vh;
+      .loading-label {
+        padding-block: var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .state .stroke {
+        max-inline-size: 19ch;
+      }
+      .skeleton-row .stroke:first-child {
+        inline-size: min(41ch, 82%);
+      }
+      .skeleton-row .stroke:last-child {
+        inline-size: min(26ch, 60%);
+        height: 0.8em;
       }
       .finding .stroke,
       .skeleton-row .stroke,
@@ -960,7 +980,13 @@ export class InboxView extends LitElement {
     );
     window.addEventListener('scroll', this.onScroll, { passive: true });
     this.observer.observe(this);
+    // Attaching the shell's shadow root can constrain its height while
+    // leaving the slotted Inbox exactly as tall as before.
+    if (this.parentElement) this.observer.observe(this.parentElement);
     this.cleanup.push(() => {
+      this.shellRoot?.removeEventListener('slotchange', this.scheduleWindow);
+      this.shellRoot = undefined;
+      this.releaseScroller();
       (this.scroller ?? window).removeEventListener('scroll', this.onScroll);
       this.scroller = undefined;
       this.observer.disconnect();
@@ -1005,7 +1031,6 @@ export class InboxView extends LitElement {
     clearTimeout(this.searchTimer);
     this.setFinding(undefined);
     this.permissions = undefined;
-    this.releaseScroller();
     if (this.ownCache) this.cache?.dispose();
   }
 
@@ -2365,6 +2390,10 @@ export class InboxView extends LitElement {
       aria-busy="true"
       aria-label="Loading the Inbox"
     >
+      <div class="loading-label">
+        Loading
+        ${this.filters.state === 'decided' ? 'decision history' : 'waiting items'}…
+      </div>
       ${[0, 1, 2].map(
         () =>
           html`<div class="skeleton-row" data-skeleton-row>

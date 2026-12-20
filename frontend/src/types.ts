@@ -599,6 +599,7 @@ export interface GatewayToolUsageByAgent {
 
 /** One agent's gateway usage in a summary period. */
 export interface GatewayUsageByAgent {
+  deferred_subscription_requests?: number | null;
   agent_id: string;
   session_count: number;
   request_count: number;

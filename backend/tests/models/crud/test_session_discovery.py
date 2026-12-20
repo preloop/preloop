@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event
@@ -257,3 +258,68 @@ def test_family_usage_respects_period_and_plan_cutoff(
     assert row.estimated_cost == 0
     assert row.token_usage.total_tokens == 0
     assert row.last_request_at is None
+
+
+def test_opening_probes(db_session: Session, family: dict[str, Any]) -> None:
+    """Probe each requested session once per source and keep the true first prompt."""
+    parent, child, _, foreign = family["rows"]
+    account_id = str(parent.account_id)
+    ids = [str(row.id) for row in (parent, child, child, foreign)]
+    db_session.query(models.RuntimeSessionActivity).filter(
+        models.RuntimeSessionActivity.runtime_session_id.in_([child.id, foreign.id])
+    ).delete()
+    for index, (session, role, chunk, state, offset, prompt) in enumerate(
+        [
+            (child, "assistant", 0, "clear", 0, "wrong role"),
+            (child, "user", 1, "clear", 0, "wrong chunk"),
+            (child, "user", 0, "blocked", 0, "unsafe"),
+            (child, "user", 0, "redacted", 1, "x" * 1001),
+            (child, "user", 0, "clear", 1, "later id"),
+            (child, "user", 0, "clear", 2, "later prompt"),
+            (parent, "user", 0, "clear", 2, "hidden by transcript"),
+            (foreign, "user", 0, "clear", 2, "foreign"),
+        ],
+        start=1,
+    ):
+        db_session.add(
+            models.SessionSearchDocument(
+                id=UUID(int=index),
+                account_id=session.account_id,
+                runtime_session_id=session.id,
+                source_kind="message",
+                source_id=str(uuid4()),
+                chunk_index=chunk,
+                occurred_at=family["now"].replace(tzinfo=UTC)
+                + timedelta(seconds=offset),
+                role=role,
+                redaction_state=state,
+                content=prompt,
+                content_hash="test",
+            )
+        )
+    db_session.flush()
+    statements: list[str] = []
+
+    def capture(connection: Any, cursor: Any, statement: str, *args: Any) -> None:
+        statements.append(statement.upper())
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        prompts = session_discovery.opening_prompts(
+            db_session, account_id=account_id, session_ids=ids
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert prompts == {ids[0]: "First orchard request", ids[1]: "x" * 1000}
+    assert (
+        session_discovery.opening_prompts(
+            db_session,
+            account_id=account_id,
+            session_ids=ids,
+            since=family["now"] + timedelta(seconds=2),
+        )
+        == {}
+    )
+    assert len(statements) == 2
+    assert all("LATERAL" in sql and "LIMIT" in sql for sql in statements)

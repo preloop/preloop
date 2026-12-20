@@ -126,6 +126,26 @@ export const SAFE_PARAMS = [
   'decision',
 ] as const;
 
+// The existing wizard links and the directory both use 'source'. Park
+// the list filter separately until the wizard closes, including on reload.
+export function onboardingAddress(address: string): URL {
+  const url = new URL(address, location.origin);
+  const q = url.searchParams;
+  if (q.has('source')) q.set('listSource', q.get('source')!);
+  q.delete('source');
+  q.set('dialog', 'onboard');
+  return url;
+}
+
+export function agentListAddress(address: string): URL {
+  const url = new URL(address, location.origin);
+  const q = url.searchParams;
+  for (const k of SAFE_PARAMS) q.delete(k);
+  if (q.has('listSource')) q.set('source', q.get('listSource')!);
+  q.delete('listSource');
+  return url;
+}
+
 @customElement('onboard-agents')
 export class OnboardAgents extends LitElement {
   static styles = [
@@ -496,8 +516,7 @@ export class OnboardAgents extends LitElement {
   }
   private close(): void {
     this.token = '';
-    const url = new URL(this.address || location.href, location.origin);
-    for (const k of SAFE_PARAMS) url.searchParams.delete(k);
+    const url = agentListAddress(this.address || location.href);
     this.dispatchEvent(new CustomEvent('onboard-close'));
     Router.go(url.pathname + url.search + url.hash);
   }

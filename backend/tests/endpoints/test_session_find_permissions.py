@@ -850,3 +850,22 @@ def test_collection_counts_only_searchable_prices_before_hydration(
     assert len(facts.call_args.args[2]) == 1
     excerpt = page["items"][0]["excerpt"]
     assert "74.26" in excerpt and "4.56" not in excerpt and "27.89" not in excerpt
+
+
+def test_skip_prompt_previews_keeps_session_page_and_search(
+    db_session: Session, test_user: models.User, mocker: MockerFixture
+) -> None:
+    """A dashboard read skips prompt lookup without changing search scope."""
+    _session(db_session, test_user, "Example", role="user")
+    client = _reader(db_session, test_user)
+    prompts = mocker.spy(session_discovery, "opening_prompts")
+    params = {"include_prompt_previews": "false"}
+    page = client.get(LIST, params=params).json()
+    prompts.assert_not_called()
+    assert page["items"][0]["first_prompt"] is None
+    ordinary = client.get(LIST).json()
+    assert ordinary["total"] == page["total"]
+    assert ordinary["items"][0]["id"] == page["items"][0]["id"]
+    assert ordinary["items"][0]["first_prompt"] == "quasar sample excerpt"
+    search = client.get(LIST, params={**params, "query": "quasar"}).json()
+    assert search["items"][0]["first_prompt"] == "quasar sample excerpt"

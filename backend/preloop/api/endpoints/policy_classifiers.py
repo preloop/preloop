@@ -18,7 +18,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy.orm import Session
 
@@ -469,11 +469,15 @@ def get_classifier_status(
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    attention: Annotated[
+        bool,
+        Query(description="Limit activity and latency to the last hour for Attention."),
+    ] = False,
 ) -> ClassifierStatusResponse:
     """Locality, latest latency and recent unavailable blocks per classifier.
 
     Reads decision audit rows' detector summaries (metadata only) from the
-    last day; calls no model.
+    last day by default. Attention needs only the last hour. Calls no model.
     """
     enabled = classifier_detector_enabled()
     sensitive = load_sensitive_data_config(db, account.id)
@@ -481,8 +485,11 @@ def get_classifier_status(
     activity: Dict[str, Dict[str, Any]] = {}
     if names:
         now = datetime.now(timezone.utc)
+        # Keep the same newest-first cap and cutoff as summarize_activity.
+        # Older verdicts affect Policies' last latency but never the block count.
+        window = UNAVAILABLE_WINDOW if attention else ACTIVITY_WINDOW
         rows = crud_audit_log.classifier_decision_summaries(
-            db, account_id=account.id, since=now - ACTIVITY_WINDOW
+            db, account_id=account.id, since=now - window
         )
         activity = summarize_activity(rows, now)
     warm = (

@@ -7,6 +7,7 @@ import {
   BRIEFING_SECTIONS,
   DEFAULT_OPEN,
   readSection,
+  sectionCacheKey,
   type ActivityDetails,
   type ActivityItem,
   type BriefingRange,
@@ -65,6 +66,7 @@ const ROOMY: ReadonlySet<BriefingSectionId> = new Set([
 
 /** Today's browser-only unit choice (the old Usage card's key). */
 const LEGACY_UNIT_KEY = 'overview_usage_unit';
+const PASSIVE_REFRESH_MS = 60_000;
 
 const NAMES: Record<BriefingSectionId, string> = {
   usage: 'Usage',
@@ -179,9 +181,35 @@ export class BriefingSections extends LitElement {
   private readonly phone = window.matchMedia('(max-width:767px)');
   private resize = (): void => this.requestUpdate();
 
+  private nextRead = new Map<BriefingSectionId, number>();
+
   private refresh = (): void => {
-    if (!this.abort.signal.aborted && !document.hidden) this.loadAll();
+    window.clearTimeout(this.timer);
+    if (this.abort.signal.aborted || document.hidden) return;
+    const cache = currentConsoleSession()?.cache;
+    const now = Date.now();
+    let delay = PASSIVE_REFRESH_MS;
+    for (const id of this.permitted) {
+      const remaining = (this.nextRead.get(id) ?? 0) - now;
+      // Only a successful answer still present in the current scope can
+      // suppress a focus read. Invalidation and errors get an immediate retry.
+      const current =
+        this.status[id] === 'ready' &&
+        cache?.peek(sectionCacheKey(id, this.range, this.filters(id)))
+          ?.value === this.reads[id];
+      if (
+        remaining > 0 &&
+        remaining <= PASSIVE_REFRESH_MS &&
+        (current || this.pending.has(id))
+      ) {
+        delay = Math.min(delay, remaining);
+      } else if (!this.pending.has(id)) {
+        void this.load(id);
+      }
+    }
+    this.timer = window.setTimeout(this.refresh, delay);
   };
+
   private cleanup: (() => void)[] = [];
 
   static styles = [
@@ -507,15 +535,17 @@ export class BriefingSections extends LitElement {
       })
     );
     this.phone.addEventListener('change', this.resize);
-    this.loadAll();
-    this.timer = window.setInterval(this.refresh, 60_000);
+    this.refresh();
     window.addEventListener('focus', this.refresh);
+    document.addEventListener('visibilitychange', this.refresh);
   }
 
   private stop(): void {
     this.phone.removeEventListener('change', this.resize);
-    window.clearInterval(this.timer);
+    window.clearTimeout(this.timer);
+    this.nextRead.clear();
     window.removeEventListener('focus', this.refresh);
+    document.removeEventListener('visibilitychange', this.refresh);
     this.abort.abort();
     for (const request of this.pending.values()) request.abort();
     this.pending.clear();
@@ -578,6 +608,7 @@ export class BriefingSections extends LitElement {
     this.pending.get(id)?.abort();
     const request = new AbortController();
     this.pending.set(id, request);
+    this.nextRead.set(id, Date.now() + PASSIVE_REFRESH_MS);
     const { signal } = request;
     const range = this.range;
     try {
@@ -780,6 +811,7 @@ export class BriefingSections extends LitElement {
         return html`<briefing-gateway .data=${read}></briefing-gateway>`;
       default:
         return html`<briefing-inventory
+          ?defer-rows=${!this.toggleRevision.has(id) && this.pinned?.tab !== id}
           .selection=${this.pinned?.tab === id ? this.pinned.filters.options : undefined}
           @retry-counts=${() => void this.load('inventory')}
           .data=${read}

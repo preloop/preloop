@@ -72,6 +72,7 @@ describe('DashboardView', () => {
   let breakdownGate: Promise<void> | null;
   let agentUsageGate: Promise<void> | null;
   let breakdownCalls = 0;
+  let flowAnswer: Promise<Response> | null;
   let denyModelBreakdown = false;
   let pulseGate: Promise<void> | null;
   let pulseStatus: number;
@@ -113,6 +114,7 @@ describe('DashboardView', () => {
     breakdownGate = null;
     agentUsageGate = null;
     breakdownCalls = 0;
+    flowAnswer = null;
     denyModelBreakdown = false;
     pulseGate = null;
     pulseStatus = 200;
@@ -533,6 +535,8 @@ describe('DashboardView', () => {
           }
           if (url.includes('include_breakdown=true')) {
             breakdownCalls += 1;
+            if (flowAnswer && url.includes('breakdown=flows'))
+              return flowAnswer;
             if (denyModelBreakdown && url.includes('breakdown=models'))
               return new Response('', { status: 403 });
             if (breakdownGate) {
@@ -912,6 +916,35 @@ describe('DashboardView', () => {
       expect(query.get('prior_end_date')).to.equal(prior.endDate);
     } finally {
       releaseSummary();
+    }
+  });
+
+  it('cancels the pulse on a range change and on leaving Overview', async () => {
+    let release!: () => void;
+    pulseGate = new Promise<void>((resolve) => (release = resolve));
+    try {
+      const element = await mountDashboard();
+      const pulses = () =>
+        fetchStub
+          .getCalls()
+          .filter((call) =>
+            String(call.args[0]).startsWith('/api/v1/overview/pulse')
+          );
+      await waitUntil(() => pulses().length === 1);
+      const signal = () => pulses().at(-1)!.args[1].signal as AbortSignal;
+      const first = signal();
+      const range = element['gatewayTimeRange'];
+      void element['loadPulse'](range);
+      expect(first.aborted).to.equal(false);
+      void element['loadPulse'](range === 'last-7' ? 'last-30' : 'last-7');
+      await waitUntil(() => pulses().length === 2);
+      expect(first.aborted).to.equal(true);
+      const second = signal();
+      expect(second.aborted).to.equal(false);
+      element.remove();
+      expect(second.aborted).to.equal(true);
+    } finally {
+      release();
     }
   });
 
@@ -2570,7 +2603,35 @@ describe('DashboardView', () => {
         },
       ];
 
+      runtimeSessionsResponse.total = 42;
       const element = await mountLoaded();
+      await element['refreshFleet']();
+      const sessionReads = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/runtime-sessions')
+        .map((url) => url.searchParams);
+      // The initial fold and realtime fleet refresh only need the total
+      // and presence. Attention still reads its own page of recent activity.
+      const fold = sessionReads.filter((query) => query.get('limit') === '1');
+      expect(fold).to.have.length(2);
+      expect(fold.every((query) => query.get('sort') === 'started')).to.be.true;
+
+      expect(
+        sessionReads.every(
+          (query) => query.get('include_prompt_previews') === 'false'
+        )
+      ).to.be.true;
+      const approvals = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) => url.pathname === '/api/v1/approval-requests');
+      expect(approvals.length).to.be.at.least(2);
+      expect(
+        approvals.every(
+          (url) => url.searchParams.get('include_total') === 'false'
+        )
+      ).to.be.true;
 
       const strip = element.shadowRoot?.querySelector(
         '.audit-trail'
@@ -2587,7 +2648,7 @@ describe('DashboardView', () => {
       const linkText = (link: HTMLAnchorElement) =>
         (link.textContent ?? '').replace(/\s+/g, ' ').trim();
       expect(linkText(links[0])).to.contain('2 approvals decided');
-      expect(linkText(links[1])).to.contain('1 session');
+      expect(linkText(links[1])).to.contain('42 sessions');
       expect(linkText(links[2])).to.contain('1 audit event');
 
       // It is a line under the Inventory, not a row inside it.
@@ -2944,6 +3005,222 @@ describe('DashboardView', () => {
       );
     });
 
+    async function deferredSpend() {
+      agentsResponse.items[0].owner_user_id = 'user-1';
+      gatewaySummaryResponse.usage_by_agent[0].deferred_subscription_requests = 10;
+      gatewaySummaryResponse.usage_by_agent[0].estimated_cost = 0.34;
+      gatewaySummaryResponse.period_end = '2026-03-31T00:00:00.123456Z';
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector(
+        'inventory-card'
+      ) as any;
+      await inventory.updateComplete;
+      const tooltip = inventory.shadowRoot.querySelector(
+        'td[data-label="Spend"] sl-tooltip'
+      );
+      const detail = fetchStub.withArgs(
+        sinon.match(
+          (url: string) =>
+            url.includes('breakdown=agents') &&
+            !url.includes('defer_agent_estimates=true')
+        )
+      );
+      const priced = () =>
+        new Response(
+          JSON.stringify({
+            ...gatewaySummaryResponse,
+            usage_by_agent: [
+              {
+                ...gatewaySummaryResponse.usage_by_agent[0],
+                deferred_subscription_requests: undefined,
+                subscription_usage: {
+                  request_count: 10,
+                  api_equivalent_cost: 2,
+                  covered_requests: 10,
+                },
+              },
+            ],
+          })
+        );
+      return { element, tooltip, detail, priced };
+    }
+
+    it('defers Inventory pricing until focus and shares the dated result with Users', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      element['accountUsers'] = [
+        { id: 'user-1', username: 'ada', is_active: true, roles: [] },
+      ] as any;
+      expect(element['inventoryUserRows'][0]).to.include({
+        subscriptionRequests: 10,
+        cost: 0.34,
+        withoutSubscriptions: null,
+      });
+      expect(detail.callCount).to.equal(0);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      const button = tooltip.querySelector('button');
+      try {
+        button.focus();
+        await waitUntil(() => detail.called);
+        expect(button.getAttribute('aria-label')).to.include(
+          'Loading estimate'
+        );
+        const params = new URL(detail.firstCall.args[0], location.href)
+          .searchParams;
+        expect(params.get('start_date')).to.equal(
+          gatewaySummaryResponse.period_start
+        );
+        expect(params.get('end_date')).to.equal(
+          gatewaySummaryResponse.period_end
+        );
+        tooltip.dispatchEvent(new CustomEvent('sl-show'));
+        release();
+        await waitUntil(() =>
+          button.title.includes('$2.34 without subscriptions')
+        );
+        expect(button.getAttribute('aria-label')).to.equal(button.title);
+        expect(tooltip.querySelector('button')).to.equal(button);
+        expect(
+          element['inventoryUserRows'][0].withoutSubscriptions?.text
+        ).to.equal('$2.34');
+        button.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+        );
+        await waitUntil(() => !tooltip.open);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    for (const [covered, figure] of [
+      [4, '≥ $2.34 without subscriptions'],
+      [0, 'Unknown without subscriptions'],
+    ] as const) {
+      it(`keeps Inventory coverage explicit with ${covered} priced requests`, async () => {
+        const { element, tooltip, detail, priced } = await deferredSpend();
+        const data = await priced().json();
+        data.usage_by_agent[0].subscription_usage.covered_requests = covered;
+        detail.resolves(new Response(JSON.stringify(data)));
+        const button = tooltip.querySelector('button');
+        button.click();
+        await waitUntil(() => button.title.includes(figure));
+        expect(button.getAttribute('aria-label')).to.include(figure);
+        expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      });
+    }
+
+    it('waits for the refreshed Inventory before pricing an open tooltip', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      agentUsageGate = new Promise<void>((resolve) => (release = resolve));
+      gatewaySummaryResponse.period_end = '2026-03-31T12:00:00Z';
+      detail.callsFake(async () => priced());
+      try {
+        const refreshed = element['fetchAgentUsage'](
+          element['getGatewayStartDate'](),
+          element['gatewayTimeRange']
+        );
+        await element.updateComplete;
+        await tooltip.show();
+        expect(detail.called).to.be.false;
+        release();
+        await refreshed;
+        await waitUntil(() => detail.called);
+        expect(
+          new URL(detail.firstCall.args[0], location.href).searchParams.get(
+            'end_date'
+          )
+        ).to.equal(gatewaySummaryResponse.period_end);
+        expect(detail.callCount).to.equal(1);
+      } finally {
+        release();
+      }
+    });
+
+    it('retries Inventory pricing on another tap and clears spend on denial', async () => {
+      const { element, tooltip, detail } = await deferredSpend();
+      detail.onFirstCall().resolves(new Response('{}', { status: 500 }));
+      detail.onSecondCall().resolves(
+        new Response(
+          JSON.stringify({
+            detail: { code: 'analytics_history_unavailable' },
+          }),
+          { status: 403 }
+        )
+      );
+      const button = tooltip.querySelector('button');
+      button.click();
+      await waitUntil(() => button.title.includes('Reopen to retry'));
+      expect(element['inventoryAgentRows'][0].cost).to.equal(0.34);
+      await tooltip.hide();
+      button.click();
+      await waitUntil(() => !element['inventoryAgentUsage']);
+      expect(detail.callCount).to.equal(2);
+      expect(element['snapshots'].agentUsage).to.be.undefined;
+    });
+
+    it('updates both Inventory figures when a rolling plan cutoff advances', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      const narrowed = await priced().json();
+      narrowed.period_start = '2026-03-02T00:00:00Z';
+      narrowed.usage_by_agent[0].estimated_cost = 0.1;
+      detail.resolves(new Response(JSON.stringify(narrowed)));
+      tooltip.querySelector('button').click();
+      await waitUntil(() => element['inventoryAgentRows'][0].cost === 0.1);
+      expect(
+        element['inventoryAgentRows'][0].withoutSubscriptions?.text
+      ).to.equal('$2.10');
+    });
+
+    it('drops pending Inventory pricing on a login change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        profileAccount = 'different-account';
+        localStorage.setItem('accessToken', 'other-reader');
+        invalidateApiCaches();
+        release();
+        await element['snapshotScope'];
+        await element.updateComplete;
+        expect(element['inventoryAgentUsage']).to.be.undefined;
+      } finally {
+        release();
+      }
+    });
+
+    it('discards late Inventory estimates after a range change', async () => {
+      const { element, tooltip, detail, priced } = await deferredSpend();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      detail.callsFake(async () => {
+        await gate;
+        return priced();
+      });
+      try {
+        tooltip.querySelector('button').click();
+        await waitUntil(() => detail.called);
+        ++element['rangeRevision'];
+        release();
+        await waitUntil(() => !element['estimateRequest']);
+        expect(element['inventoryAgentRows'][0].withoutSubscriptions).to.be
+          .null;
+      } finally {
+        release();
+      }
+    });
+
     it('keeps model counts but no legacy spend without the current grant', async () => {
       mePermissions = ['view_ai_models'];
       const element = await mountLoaded();
@@ -3266,6 +3543,141 @@ describe('DashboardView', () => {
       expect(
         inventory.shadowRoot.querySelector('[data-label="Spend"]').textContent
       ).to.contain('$0.00');
+    });
+
+    const flowRequests = () =>
+      fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin))
+        .filter((url) =>
+          url.searchParams.getAll('breakdown').includes('flows')
+        );
+
+    it('defers flow spend until Flows opens and shares it across tab switches', async () => {
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => inventory.flowToolUsageAvailable === true);
+      expect(flowRequests()).to.have.length(0);
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      try {
+        inventory['selectTab']('flows');
+        await waitUntil(() => flowRequests().length === 1);
+        const query = flowRequests()[0].searchParams;
+        expect(query.getAll('breakdown')).to.deep.equal(['flows']);
+        expect(query.get('attributed_flows_only')).to.equal('true');
+        expect(inventory.usageLoadingFlowCost).to.equal(true);
+        expect(inventory.usageLoadingTools).to.equal(false);
+        inventory['selectTab']('tools');
+        await inventory.updateComplete;
+        inventory['selectTab']('flows');
+        await inventory.updateComplete;
+        expect(flowRequests()).to.have.length(1);
+      } finally {
+        release(new Response('{}', { status: 503 }));
+      }
+      await waitUntil(() => !inventory.usageLoadingFlowCost);
+      expect(inventory.flowCostAvailable).to.equal(false);
+      expect(
+        inventory
+          .shadowRoot!.querySelector('[data-label="Spend"]')
+          ?.textContent?.trim()
+      ).to.equal('—');
+    });
+
+    it('drops old range responses and clears saved flow spend after denial', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      await waitUntil(() => flowRequests().length === 1);
+      const old = flowRequests()[0].searchParams.get('start_date');
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: 'flow-1', estimated_cost: 3 },
+      ];
+      flowAnswer = null;
+      element['gatewayTimeRange'] = 'last-7';
+      element['changeUsageRange']();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 3);
+      expect(flowRequests()).to.have.length(2);
+      expect(flowRequests()[1].searchParams.get('start_date')).not.to.equal(
+        old
+      );
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowRows'][0].cost).to.equal(3);
+      flowAnswer = Promise.resolve(new Response('{}', { status: 403 }));
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      await waitUntil(() => !inventory.flowCostAvailable);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+      expect(inventory.flowToolUsageAvailable).to.equal(true);
+    });
+
+    it('retires a pending flow read when the account breakdown is refused', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      let release!: (response: Response) => void;
+      flowAnswer = new Promise((resolve) => (release = resolve));
+      const element = await mountLoaded();
+      await waitUntil(() => flowRequests().length === 1);
+      denyModelBreakdown = true;
+      await element['fetchGatewayBreakdown'](element['getGatewayStartDate']());
+      release(
+        new Response(
+          JSON.stringify({
+            usage_by_flow: [{ flow_id: 'flow-1', estimated_cost: 99 }],
+          })
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('does not request flow spend with a narrowed cost permission', async () => {
+      const element = await mountLoaded();
+      element['permissions'] = ['view_flows'];
+      const inventory = element.shadowRoot!.querySelector('inventory-card')!;
+      inventory['selectTab']('flows');
+      await inventory.updateComplete;
+      expect(flowRequests()).to.have.length(0);
+      expect(element['inventoryFlowCosts']).to.equal(undefined);
+    });
+
+    it('restores a saved Flows tab and ignores a legacy unassigned bucket', async () => {
+      localStorage.setItem('overview_inventory_tab', 'flows');
+      gatewaySummaryResponse.usage_by_flow = [
+        { flow_id: null, estimated_cost: 300 },
+        {
+          flow_id: 'flow-1',
+          estimated_cost: 2.5,
+          token_usage: { total_tokens: 100 },
+        },
+      ];
+      const element = await mountLoaded();
+      await waitUntil(() => element['inventoryFlowRows'][0]?.cost === 2.5);
+      const urls = fetchStub
+        .getCalls()
+        .map((call) => String(call.args[0]))
+        .filter((url) => url.includes('attributed_flows_only=true'));
+      expect(urls).to.have.length(1);
+      expect(urls[0]).to.include('breakdown=flows');
+      expect(element['inventoryFlowRows']).to.have.length(1);
+      expect(element['inventoryFlowRows'][0]).to.include({
+        id: 'flow-1',
+        cost: 2.5,
+      });
+      expect(element['inventoryFlowRows'][0].tokenUsage?.total_tokens).to.equal(
+        100
+      );
+      expect(element['gatewaySummary']?.estimated_cost).to.equal(
+        gatewaySummaryResponse.estimated_cost
+      );
     });
 
     it('counts flow runs in the range the $ est. column already covers', async () => {
@@ -3787,7 +4199,7 @@ describe('DashboardView', () => {
           summaryQueries
             .find((query) => query.get('include_breakdown') === 'true')
             ?.getAll('breakdown')
-        ).to.deep.equal(['models', 'flows', 'tool_invocations', 'days']);
+        ).to.deep.equal(['models', 'tool_invocations', 'days']);
         expect(
           summaryQueries.filter(
             (query) => query.getAll('breakdown').join(',') === 'agents'
@@ -4553,6 +4965,87 @@ describe('DashboardView', () => {
       await new Promise((resolve) => requestAnimationFrame(resolve));
       return element;
     }
+
+    it('skips checklist reads and realtime subscriptions when Home steps are hidden', async () => {
+      guideResponse = { ...guideResponse!, next_steps_hidden: true };
+      mePermissions = ['view_agents', 'manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await fixture<DashboardView>(
+        html`<dashboard-view briefing steps-only></dashboard-view>`
+      );
+      await waitUntil(() => element['guideResolved'] && !element['loading']);
+      await element.updateComplete;
+      expect(hasNextSteps(element)).to.be.false;
+      expect(element['canOpenFleetMap']).to.be.true;
+      const paths = fetchStub
+        .getCalls()
+        .map((call) => new URL(String(call.args[0]), location.origin).pathname);
+      for (const path of [
+        'agents',
+        'flows/summary',
+        'flows/executions',
+        'tools/summary',
+        'mcp-servers',
+        'budget/policies',
+        'users',
+      ]) {
+        expect(paths, path).not.to.include('/api/v1/' + path);
+      }
+      expect(
+        subscribeStub.getCalls().map((call) => call.args[0])
+      ).not.to.include('managed_agents');
+    });
+
+    it('loads only checklist inputs at /console and keeps guide topics live', async () => {
+      const url = location.href;
+      history.replaceState(history.state, '', '/console');
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      try {
+        const element = await mountHome();
+        expect(stepIdsOf(element)).to.include('grow-second-agent');
+        const paths = fetchStub
+          .getCalls()
+          .map(
+            (call) => new URL(String(call.args[0]), location.origin).pathname
+          );
+        expect(
+          paths.filter((path) => path === '/api/v1/agents')
+        ).to.have.length(1);
+        for (const prefix of [
+          'overview/',
+          'account/gateway-usage/',
+          'runtime-sessions',
+          'audit-logs/',
+          'ai-models',
+          'approval-requests',
+        ]) {
+          expect(paths.filter((path) => path.startsWith('/api/v1/' + prefix)))
+            .to.be.empty;
+        }
+        const topics = subscribeStub.getCalls().map((call) => call.args[0]);
+        expect(topics).to.include.members([
+          'managed_agents',
+          'runtime_sessions',
+          'flow_executions',
+          'budget_health',
+        ]);
+        expect(topics).not.to.include('gateway_activity');
+        expect(element['backgroundTimer']).to.equal(null);
+      } finally {
+        history.replaceState(history.state, '', url);
+      }
+    });
+
+    it('skips hidden Inventory breakdowns on Home load and refresh', async () => {
+      mePermissions = ['manage_agents', 'view_cost'];
+      homeSession(mePermissions);
+      const element = await mountHome();
+      await element['refreshUsageBreakdown'](element['getGatewayStartDate']());
+      const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
+      expect(urls.some((url) => url.includes('breakdown=agents'))).to.be.false;
+      expect(urls.some((url) => url.includes('breakdown=flows'))).to.be.false;
+    });
 
     it('keeps other Home steps when the budget list is forbidden', async () => {
       mePermissions = ['manage_agents', 'manage_budgets'];

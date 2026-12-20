@@ -150,3 +150,21 @@ async def test_periodic_sweep_writes_expiry(
         )
         == 1
     )
+
+
+def test_skip_approval_total_on_full_page(
+    client: TestClient, requests: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dashboard callers can skip counting while preserving the page."""
+    url = "/api/v1/approval-requests?limit=1"
+    ordinary = client.get(url)
+    assert ordinary.headers["X-Total-Count"] == "2"
+
+    def reject_count(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("unrequested approval count")
+
+    monkeypatch.setattr(crud_approval_request, "count_by_account", reject_count)
+    lean = client.get(url + "&include_total=false")
+    assert lean.status_code == 200
+    assert "X-Total-Count" not in lean.headers
+    assert lean.json() == ordinary.json()

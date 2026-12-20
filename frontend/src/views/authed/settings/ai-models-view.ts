@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../../../utils/activity-refresh';
 import {
   focusFormTitle,
   type FormRequest,
@@ -340,7 +341,14 @@ export class AIModelsView extends LitElement {
   private narrowViewport = false;
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
+  private activity = new ActivityRefresh(() => {
+    if (
+      this.isConnected &&
+      !this.directory &&
+      localStorage.getItem('accessToken')
+    )
+      void this.fetchModels({ preserveLoadingState: true });
+  });
   /** When the last load started, for the realtime sign-in check. */
   private lastLoadStartedAt = 0;
   private refreshInFlight = false;
@@ -615,6 +623,7 @@ export class AIModelsView extends LitElement {
     });
     this.narrowViewport = this.narrowViewportSubscription.matches;
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
+      this.activity.reset();
       this.clearSpend();
       const generation = ++this.fetchGeneration;
       if (!localStorage.getItem('accessToken')) {
@@ -689,14 +698,11 @@ export class AIModelsView extends LitElement {
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
     this.unsubscribeRealtime?.();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
+    this.activity.reset();
   }
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const scheduleRefresh = this.activity.request;
     const unsubscribers = [
       unifiedWebSocketManager.subscribe('gateway_activity', scheduleRefresh),
       unifiedWebSocketManager.subscribe('budget_health', scheduleRefresh),
@@ -723,20 +729,11 @@ export class AIModelsView extends LitElement {
     void unifiedWebSocketManager.connect();
   }
 
-  private scheduleRefresh(): void {
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.fetchModels({ preserveLoadingState: true });
-    }, 250);
-  }
-
   async fetchModels(options: { preserveLoadingState?: boolean } = {}) {
     if (this.refreshInFlight) {
       return;
     }
+    const finish = this.activity.begin();
     this.refreshInFlight = true;
     const generation = ++this.fetchGeneration;
     const isCurrent = () =>
@@ -900,6 +897,7 @@ export class AIModelsView extends LitElement {
       this.isLoading = false;
       this.initialLoad = false;
       this.refreshInFlight = false;
+      finish();
     }
   }
 

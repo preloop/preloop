@@ -1,7 +1,7 @@
 """Account-scoped, SQL-grouped usage over a bounded visible model mapping."""
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import String, Uuid, and_, case, column, func, or_, select, values
@@ -20,19 +20,17 @@ def usage_by_node(
     *,
     account_id: UUID,
     model_nodes: list[tuple[UUID, str, str]],
-    grouping: Literal["model", "provider"],
     since: datetime,
     until: datetime,
     principals: list[tuple[str, str]] | None = None,
     user_ids: list[str] | None = None,
 ) -> list[RowMapping]:
-    """Aggregate gateway rows once per grouping, never loading ledger rows.
+    """Aggregate gateway rows for both graph levels in one SQL read.
 
     Args:
         db: Request database session.
         account_id: Tenant whose gateway usage is being read.
         model_nodes: Bounded, authorized model id to model/provider node mapping.
-        grouping: Which graph node identifier to group by.
         since: Inclusive window start in UTC.
         until: Inclusive window end in UTC.
         principals: When set (a people scope), count only rows outside flow
@@ -63,10 +61,15 @@ def usage_by_node(
         column("provider_node", String),
         name="visible_models",
     ).data(model_nodes)
-    node = mapping.c.model_node if grouping == "model" else mapping.c.provider_node
+    # Both mapped ids are non-null. Each grouping set leaves the other
+    # column null, so the node prefix identifies its destination.
+    model, provider = mapping.c.model_node, mapping.c.provider_node
+    node = func.coalesce(model, provider)
     usage = models.ApiUsage
     currency = func.coalesce(usage.currency, "USD")
-    one_currency = func.count(func.distinct(currency)) == 1
+    # The coalesced currency is never null. Comparing extremes avoids
+    # sorting wide receipts for a distinct count in each grouping set.
+    one_currency = func.min(currency) == func.max(currency)
     missing_cost = or_(
         usage.estimated_cost.is_(None),
         usage.cost_source.is_not_distinct_from("unpriced"),
@@ -113,7 +116,7 @@ def usage_by_node(
             usage.timestamp <= until.replace(tzinfo=None),
             *scoped,
         )
-        .group_by(node)
+        .group_by(func.grouping_sets(model, provider))
         .order_by(node)
     )
     return list(db.execute(statement).mappings())

@@ -142,6 +142,13 @@ describe('inbox-summary', () => {
     expect(element.shadowRoot!.querySelector('[data-native-delivery]')).to
       .exist;
     expect(element.shadowRoot!.querySelector('[data-stat-strip]')).not.to.exist;
+    const grantCalls = () =>
+      fetchStub
+        .getCalls()
+        .filter((call) => String(call.args[0]).includes('/runner-flow-grants'));
+    expect(grantCalls()).to.have.length(0);
+    element.mode = 'decided';
+    await waitUntil(() => grantCalls().length === 1);
   });
 
   it('lists and revokes runner flow grants on Decided', async () => {

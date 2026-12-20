@@ -1035,6 +1035,7 @@ export class RuntimeSessionsView extends LitElement {
 
   private stopReader(): void {
     this.initialized = false;
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
     this.loadSequence++;
     this.unsubscribeRealtime?.();
     if (this.refreshTimer !== null) {
@@ -1238,12 +1239,22 @@ export class RuntimeSessionsView extends LitElement {
     this.scheduleRefresh();
   }
 
+  private resumeRefresh = (): void => {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
+    this.scheduleRefresh();
+  };
+
   private scheduleRefresh(): void {
     // Live traffic refreshes the list, not a search: re-running a ranked query
     // on every gateway event would reshuffle results under the reader.
     if (this.isSearching) return;
     if (this.selectedSessionId) {
       this.refreshAfterReading = true;
+      return;
+    }
+    if (document.hidden) {
+      document.addEventListener('visibilitychange', this.resumeRefresh);
       return;
     }
     // One pending refresh absorbs every event until it fires. On a busy
@@ -1264,7 +1275,7 @@ export class RuntimeSessionsView extends LitElement {
         this.refreshAfterReading = true;
         return;
       }
-      if (this.listLoadInFlight) {
+      if (document.hidden || this.listLoadInFlight) {
         // The list is already on its way; ask again once it lands.
         this.scheduleRefresh();
         return;
@@ -1474,6 +1485,7 @@ export class RuntimeSessionsView extends LitElement {
   }
 
   private async loadSessions(isSoftRefresh = false) {
+    document.removeEventListener('visibilitychange', this.resumeRefresh);
     const started = performance.now();
     const seq = ++this.loadSequence;
     this.refreshAfterReading = false;

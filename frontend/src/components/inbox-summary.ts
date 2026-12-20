@@ -1,4 +1,11 @@
-import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  type PropertyValues,
+  unsafeCSS,
+} from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import {
@@ -190,7 +197,11 @@ export class InboxSummary extends LitElement {
     void readInboxStats().then((stats) => {
       if (this.isConnected && !cache?.disposed) this.stats = stats;
     });
-    void this.loadGrants();
+    if (this.hasUpdated && this.mode === 'decided') void this.loadGrants();
+  }
+
+  protected updated(changed: PropertyValues<this>): void {
+    if (changed.has('mode') && this.mode === 'decided') void this.loadGrants();
   }
 
   private release?: () => void;
