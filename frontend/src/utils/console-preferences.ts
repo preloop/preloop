@@ -70,6 +70,8 @@ export interface ConsoleNavigation {
   scope: string;
   permission_revision: string;
   preview_access?: boolean;
+  /** `personal` when the person cannot set the account up. */
+  basis?: 'account' | 'personal';
   children: Partial<Record<NavigationEntry, string[]>>;
   exists: Partial<Record<NavigationEntry, boolean>>;
   sections: ConsoleSection[];

@@ -3613,6 +3613,7 @@ export class ConsoleShell extends LitElement {
       .tree=${loading ? [] : navigationTree(access)}
       .foot=${loading ? [] : navigationFoot(access)}
       .path=${path}
+      .search=${this._currentSearch}
       .owner=${denied ? null : navOwner(path, this._currentSearch)}
       .canStart=${access.can(['manage_account'])}
       .waiting=${this._pendingApprovalsCount}

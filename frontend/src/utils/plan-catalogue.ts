@@ -44,7 +44,8 @@ export const OUTCOME_CARDS: readonly OutcomeCard[] = [
     needs: 'Needs the CLI on each machine, or a Claude organization.',
     excludes: 'No replacement agent or model setup.',
     icon: 'eye',
-    reveals: ['agents', 'devices', 'rules', 'sessions'],
+    // Devices joins when the first device is known.
+    reveals: ['agents', 'rules', 'sessions'],
   },
   {
     choice: 'automate',

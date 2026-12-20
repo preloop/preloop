@@ -3,32 +3,29 @@ import {
   type RevealableEntry,
 } from '../utils/console-preferences';
 import { OUTCOME_CARDS } from '../utils/plan-catalogue';
+import type { OutcomeChoice } from '../console-plan-api';
 import type { NavEntry, NavEntryId } from './console-navigation';
 import { legacyConsolePath } from '../console-route-aliases';
 
 export type Revealable = RevealableEntry;
+/** An outcome's starting set comes from its Start card: one table, not two. */
+export type Outcome = OutcomeChoice;
 
-const outcomes = {
-  tools: ['agents', 'tools', 'rules'],
-  review: ['flows', 'runs', 'spend'],
-  control: ['agents', 'devices', 'rules', 'sessions'],
-  flows: ['flows', 'runs'],
-  team: [
-    'agents',
-    'people',
-    'devices',
-    'rules',
-    'flows',
-    'runs',
-    'spend',
-    'reports',
-  ],
-} as const satisfies Record<string, readonly Revealable[]>;
-export type Outcome = keyof typeof outcomes;
+/**
+ * A person who cannot set the account up starts here and grows from their
+ * own work. The account's outcomes describe what others chose.
+ */
+export const PERSONAL_START: readonly Revealable[] = [
+  'agents',
+  'tools',
+  'sessions',
+];
 
 /** The server projects existence over readable sources in one scoped read. */
 export interface NavigationMask {
   outcomes?: readonly string[];
+  /** `personal` when the person cannot set the account up. */
+  basis?: 'account' | 'personal';
   scope: string;
   children: Partial<Record<NavEntryId, string[]>>;
   exists: Partial<Record<NavEntryId, boolean>>;
@@ -132,12 +129,17 @@ export function growNavigation(
     owner: null,
   };
   if (!mask || !saved.scope || mask.scope !== saved.scope) return result;
-  const selected = new Set([
-    ...(current.outcomes?.flatMap((key) => outcomes[key]) ?? []),
-    ...OUTCOME_CARDS.filter((card) =>
-      mask.outcomes?.includes(card.choice)
-    ).flatMap((card) => card.reveals),
+  const chosen = new Set<string>([
+    ...(current.outcomes ?? []),
+    ...(mask.outcomes ?? []),
   ]);
+  const selected = new Set<string>(
+    mask.basis === 'personal'
+      ? PERSONAL_START
+      : OUTCOME_CARDS.filter((card) => chosen.has(card.choice)).flatMap(
+          (card) => card.reveals
+        )
+  );
   for (const candidate of tree) {
     const entry = permitted(candidate, mask);
     if (!entry) continue;

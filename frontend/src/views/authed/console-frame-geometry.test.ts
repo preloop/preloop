@@ -774,7 +774,7 @@ describe('console frame in the shell', () => {
     choice = true;
     const el = await mount();
     const navigation = nav(el);
-    navigation.outcomes = ['review', 'tools'];
+    navigation.outcomes = ['review', 'approve'];
     await waitUntil(() => getConsolePreferences().revealed.includes('spend'));
     navigation.outcomes = [];
     await navigation.updateComplete;
@@ -1496,12 +1496,39 @@ describe('console frame in the shell', () => {
     const chevrons = () => [
       ...root.querySelectorAll<HTMLButtonElement>('aside.static .expand'),
     ];
-    // The active branch (Flows) is revealed on arrival.
+    // The group of the current page does not open by itself: the sidebar
+    // keeps its length while the person moves. Closed, the entry is current.
+    const flows = () =>
+      root.querySelector<HTMLElement>('aside.static [data-entry="flows"]')!;
     expect(
       root
         .querySelector('aside.static [data-entry="flows"] + .expand')
         ?.getAttribute('aria-expanded')
-    ).to.equal('true');
+    ).to.equal('false');
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(0);
+    expect(flows().getAttribute('aria-current')).to.equal('page');
+    // Opened, the sub-page carries the marker instead.
+    root
+      .querySelector<HTMLButtonElement>(
+        'aside.static [data-entry="flows"] + .expand'
+      )!
+      .click();
+    await navigation.updateComplete;
+    expect(
+      root
+        .querySelector(
+          'aside.static .more-panel a[href="/console/flows/trackers"]'
+        )
+        ?.getAttribute('aria-current')
+    ).to.equal('page');
+    expect(flows().hasAttribute('aria-current')).to.be.false;
+    root
+      .querySelector<HTMLButtonElement>(
+        'aside.static [data-entry="flows"] + .expand'
+      )!
+      .click();
+    await navigation.updateComplete;
+    expect(flows().getAttribute('aria-current')).to.equal('page');
     const ids = chevrons()
       .filter((b) => b.getAttribute('aria-expanded') === 'false')
       .slice(0, 3)
@@ -1523,7 +1550,7 @@ describe('console frame in the shell', () => {
     };
     for (const id of ids) await toggle(id);
     expect(states()).to.eql([true, true, true]);
-    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(4);
+    expect(root.querySelectorAll('aside.static .more-panel')).to.have.length(3);
     // Each chevron names the panel it controls.
     for (const id of ids) {
       const panel = root.getElementById(
@@ -1541,8 +1568,11 @@ describe('console frame in the shell', () => {
     await sendKeys({ press: 'Enter' });
     await navigation.updateComplete;
     expect(states()).to.eql([false, true, true]);
-    // A route change inside the scope keeps the choices and reveals the
-    // active branch; Back keeps them too.
+    // A route change inside the scope keeps the choices and opens nothing
+    // else, so the sidebar keeps its length; Back keeps them too.
+    const panelLinks = () =>
+      root.querySelectorAll('aside.static .more-panel a').length;
+    const rows = panelLinks();
     window.history.pushState({}, '', '/console/spend/gateway');
     window.dispatchEvent(new Event(LOCATION_CHANGED));
     await el.updateComplete;
@@ -1552,7 +1582,8 @@ describe('console frame in the shell', () => {
       root
         .querySelector('aside.static [data-entry="spend"] + .expand')
         ?.getAttribute('aria-expanded')
-    ).to.equal('true');
+    ).to.equal('false');
+    expect(panelLinks()).to.equal(rows);
     window.history.back();
     await new Promise((r) =>
       window.addEventListener('popstate', r, { once: true })
