@@ -197,6 +197,103 @@ describe('inbox-notice', () => {
     ).to.equal('/console/plan#controls');
   });
 
+  it('says which step was handed over, its need and its place', async () => {
+    const element = await mount(
+      row(
+        'assignments',
+        {
+          step: 'agents',
+          number: 2,
+          sender: 'Jane Doe',
+          state: 'waiting',
+          sentence: '3 machines report. 4 of 6 people have an agent.',
+          back: false,
+        },
+        {
+          title: 'Jane Doe handed you Onboard agents',
+          detail: '',
+          fingerprint: null,
+        }
+      ),
+      ['manage_agents']
+    );
+    expect(text(element)).to.contain(
+      'A Claude organization or the CLI on each machine.'
+    );
+    expect(text(element)).to.contain(
+      'Step 2 of 6 · Waiting · 3 machines report. 4 of 6 people have an agent.'
+    );
+    // A handed step cannot be dismissed; it leaves by itself.
+    expect(text(element)).not.to.contain('Dismiss');
+    expect(text(element)).not.to.contain('Expected');
+  });
+
+  it('keeps a step row without its state when the state cannot be read', async () => {
+    const element = await mount(
+      row(
+        'assignments',
+        { step: 'reports', number: 6, state: null, sentence: null },
+        { fingerprint: null }
+      )
+    );
+    expect(element.shadowRoot!.querySelector('.place')!.textContent).to.equal(
+      'Step 6 of 6'
+    );
+  });
+
+  it('shows a handed-back step with its reason', async () => {
+    const element = await mount(
+      row(
+        'assignments',
+        {
+          step: 'controls',
+          number: 5,
+          state: 'todo',
+          sentence: '1 of 3 in place.',
+          back: true,
+          reason: 'Not my area.',
+        },
+        { fingerprint: null }
+      )
+    );
+    expect(text(element)).to.contain('"Not my area."');
+    expect(text(element)).to.contain('Step 5 of 6 · To do · 1 of 3 in place.');
+  });
+
+  it('lets the editor dismiss a hand-off that did not land', async () => {
+    const element = await mount(
+      row(
+        'assignments',
+        {
+          step: 'agents',
+          number: 2,
+          notice: 'expired',
+          email: 'a@example.com',
+        },
+        {
+          id: 'plan-invite:agents',
+          title: 'The invitation for a@example.com expired.',
+          detail: 'Onboard agents is still with Jane Doe.',
+          fingerprint: 'invite-1',
+        }
+      ),
+      ['manage_agents']
+    );
+    expect(text(element)).to.contain('Onboard agents is still with Jane Doe.');
+    const dismissed = new Promise<CustomEvent>((resolve) =>
+      element.addEventListener(
+        'inbox-notice-dismiss',
+        (e) => resolve(e as CustomEvent),
+        { once: true }
+      )
+    );
+    const button = [
+      ...element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'),
+    ].find((b) => b.textContent!.trim() === 'Dismiss')!;
+    button.click();
+    expect((await dismissed).detail.row.id).to.equal('plan-invite:agents');
+  });
+
   it('opens a delivered week without treating it as a rollout step', async () => {
     const element = await mount(row('assignments', { report_id: 'week-2' }));
     expect(

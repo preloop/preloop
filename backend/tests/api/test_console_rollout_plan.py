@@ -762,3 +762,214 @@ def test_each_plan_change_writes_exactly_one_event(
     }
     assert events[2].details == {"reason": "Later"}
     assert all(e.user_id == test_user.id for e in events)
+
+
+# --------------------------------------------------------------------------
+# Inbox: the step's own row and the editor's notices
+# --------------------------------------------------------------------------
+
+
+def inbox(db: Session, user: models.User) -> list[dict[str, Any]]:
+    """The person's assignment rows."""
+    from preloop.models.crud import console_inbox
+
+    rows, _ = console_inbox.read_page(
+        db, user, console_inbox.InboxAccess(view_flows=True), kind="assignments"
+    )
+    return rows
+
+
+def inbox_count(db: Session, user: models.User) -> int:
+    """The assignments count."""
+    from preloop.models.crud import console_inbox
+
+    counts = console_inbox.read_counts(
+        db, user, console_inbox.InboxAccess(view_flows=True)
+    )
+    return int(counts["by_kind"].get("assignments", 0))
+
+
+def hand(client: TestClient, key: str, to: models.User) -> dict[str, Any]:
+    """Hand a step to a member and return the plan read."""
+    revision = step(client.get(PLAN).json(), key)["revision"]
+    response = client.patch(
+        f"{PLAN}/steps/{key}",
+        json={"action": "hand_off", "revision": revision, "owner_id": str(to.id)},
+    )
+    assert response.status_code == 200, response.text
+    return dict(response.json())
+
+
+def test_inbox_row_carries_the_step_and_leaves_when_verified(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 28: content, and leaving and returning with evidence."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "presets", priya)
+    rows = inbox(db_session, priya)
+    assert [r["id"] for r in rows] == ["assignment:presets"]
+    row = rows[0]
+    assert row["title"] == "Test User handed you More flows from presets"
+    assert row["evidence"]["number"] == 4
+    assert row["evidence"]["sender"] == "Test User"
+    assert row["evidence"]["state"] == "todo"
+    assert row["evidence"]["sentence"] == "Choose what you need."
+    assert row["evidence"]["can_hand_back"] is True
+    assert row["fingerprint"] is None  # cannot be dismissed
+    assert inbox_count(db_session, priya) == 1
+    # Verified: the row leaves by itself.
+    saved = flow(
+        db_session, test_user, source_preset_id=preset(db_session, test_user).id
+    )
+    assert inbox(db_session, priya) == []
+    assert inbox_count(db_session, priya) == 0
+    # It stops being verified: the row comes back.
+    saved.is_enabled = False
+    db_session.flush()
+    back = inbox(db_session, priya)
+    assert [r["evidence"]["state"] for r in back] == ["waiting"]
+
+
+def test_inbox_row_leaves_when_skipped_handed_on_or_stopped(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 28: skipped, handed to someone else, the plan stopped."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    sam = member(db_session, test_user.account_id, "Sam Example")
+    body = hand(client, "presets", priya)
+    skipped = client.patch(
+        f"{PLAN}/steps/presets",
+        json={
+            "action": "skip",
+            "revision": step(body, "presets")["revision"],
+            "reason": "Later",
+        },
+    ).json()
+    assert inbox(db_session, priya) == []
+    restored = client.patch(
+        f"{PLAN}/steps/presets",
+        json={"action": "restore", "revision": step(skipped, "presets")["revision"]},
+    )
+    assert restored.status_code == 200
+    assert len(inbox(db_session, priya)) == 1
+    hand(client, "presets", sam)
+    assert inbox(db_session, priya) == []
+    assert len(inbox(db_session, sam)) == 1
+    # The plan stops: the team choice is removed.
+    db_session.query(models.ConsoleOutcome).filter_by(
+        account_id=test_user.account_id
+    ).delete()
+    db_session.flush()
+    assert inbox(db_session, sam) == []
+    assert inbox_count(db_session, sam) == 0
+
+
+def test_own_step_creates_no_inbox_row(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 29."""
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    assert inbox(db_session, test_user) == []
+
+
+def test_failed_read_keeps_the_row_without_state(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step whose state cannot be read keeps its row, never hidden."""
+    from sqlalchemy.exc import OperationalError
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    priya = member(db_session, test_user.account_id, "Priya Example")
+    hand(client, "presets", priya)
+
+    def broken(*_args: Any, **_kwargs: Any) -> setup.Step:
+        raise OperationalError("select", {}, Exception("timeout"))
+
+    monkeypatch.setattr(setup, "plan_step", broken)
+    rows = inbox(db_session, priya)
+    assert len(rows) == 1
+    assert rows[0]["evidence"]["state"] is None
+
+
+def bind_invitation(
+    client: TestClient, db_session: Session, test_user: models.User, key: str
+) -> models.UserInvitation:
+    """Bind a step to a fresh pending invitation by this editor."""
+    invite = invitation(db_session, test_user)
+    revision = step(client.get(PLAN).json(), key)["revision"]
+    response = client.patch(
+        f"{PLAN}/steps/{key}",
+        json={
+            "action": "hand_off",
+            "revision": revision,
+            "invitation_id": str(invite.id),
+        },
+    )
+    assert response.status_code == 200, response.text
+    return invite
+
+
+def test_expired_invitation_tells_the_editor_once(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Acceptance 30."""
+    from preloop.models.crud.attention_dismissal import crud_attention_dismissal
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    invite = bind_invitation(client, db_session, test_user, "agents")
+    assert inbox(db_session, test_user) == []
+    invite.expires_at = datetime.now(UTC) - timedelta(hours=1)
+    db_session.flush()
+    rows = inbox(db_session, test_user)
+    assert [r["id"] for r in rows] == ["plan-invite:agents"]
+    assert rows[0]["title"] == f"The invitation for {invite.email} expired."
+    assert rows[0]["detail"] == "Onboard agents is still with Test User."
+    assert rows[0]["fingerprint"] == str(invite.id)
+    crud_attention_dismissal.upsert(
+        db_session,
+        account_id=test_user.account_id,
+        item_id="plan-invite:agents",
+        fingerprint=str(invite.id),
+        reason="dismissed",
+        dismissed_by_user_id=test_user.id,
+        commit=False,
+    )
+    assert inbox(db_session, test_user) == []
+    # A later invitation that fails shows a new row.
+    later = bind_invitation(client, db_session, test_user, "agents")
+    later.status = "cancelled"
+    db_session.flush()
+    again = inbox(db_session, test_user)
+    assert [r["fingerprint"] for r in again] == [str(later.id)]
+
+
+def test_joining_without_access_tells_the_editor(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Acceptance 31."""
+    from preloop.models.crud import console_plan
+    from preloop.utils import permissions
+
+    client.put(OUTCOMES, json={"choices": ["team"]})
+    invite = bind_invitation(client, db_session, test_user, "agents")
+    newcomer = member(db_session, test_user.account_id, "New Person")
+    invite.status = "accepted"
+    invite.accepted_by = newcomer.id
+    db_session.flush()
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
+    assert console_plan.route_accepted_invitation(db_session, invite, newcomer) == []
+    monkeypatch.undo()
+    rows = inbox(db_session, test_user)
+    assert [r["id"] for r in rows] == ["plan-access:agents"]
+    assert (
+        rows[0]["title"] == "New Person joined without the access Onboard agents needs."
+    )
+    assert rows[0]["detail"] == "Onboard agents is still with Test User."

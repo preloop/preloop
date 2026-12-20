@@ -19,6 +19,7 @@ from uuid import UUID
 from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session
 
 from preloop.models import models
@@ -863,17 +864,40 @@ def _assignment_entries(
     now: datetime,
     coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
-    """Rollout steps someone handed to this person, one row per step.
+    """Rollout steps handed to this person, and hand-offs that did not land.
 
     Derived from the step's owner, so routing is idempotent: handing the
     same step twice still yields exactly one row, and reassigning moves it.
+    A handed step leaves once it is verified, skipped or the plan stops,
+    and comes back if it stops being verified. Nothing is stored.
     """
-    from preloop.models.crud import console_plan
+    from preloop.models.crud import console_outcome, console_plan
+    from preloop.models.crud import console_setup as setup
 
+    chosen = console_outcome.list_outcomes(db, user.account_id)
+    if not console_plan.plan_active(chosen):
+        return []
+    outcomes = {row.choice: row.targets for row in chosen}
     entries = []
+    can = None
     for step in console_plan.assigned_to(db, user):
         sender = db.get(models.User, step.assigned_by_id)
         name = (sender.full_name or sender.username) if sender else "Someone"
+        state: str | None = None
+        sentence: str | None = None
+        try:
+            with db.begin_nested():
+                can = can or setup.caller_can(db, user)
+                derived = setup.plan_step(db, user, step.step_key, outcomes, can)
+            state, sentence = derived.state, derived.evidence
+        except SQLAlchemyError:
+            # The row stays without its state part; it is never hidden.
+            state = sentence = None
+        if state == setup.DONE:
+            continue
+        last = (step.history or [{}])[-1]
+        back = last.get("action") == "handed_back"
+        title = STEP_TITLES[step.step_key]
         entries.append(
             InboxEntry(
                 id=f"assignment:{step.step_key}",
@@ -883,13 +907,75 @@ def _assignment_entries(
                 requested=_aware(step.updated_at) or now,
                 revision=f"step:{step.step_key}:{step.revision}",
                 eligible=True,
-                title=f"{name} handed you {STEP_TITLES[step.step_key]}",
-                detail="Open the step in the rollout plan.",
+                title=f"{name} handed back {title}"
+                if back
+                else f"{name} handed you {title}",
+                detail=last.get("reason") or "" if back else "",
                 evidence={
                     "step": step.step_key,
+                    "number": console_plan.STEP_KEYS.index(step.step_key) + 1,
                     "sender": name,
+                    "state": state,
+                    "sentence": sentence,
+                    "back": back,
+                    "reason": last.get("reason") if back else None,
+                    "revision": step.revision,
+                    "can_hand_back": console_plan.can_hand_back(step, user),
                     "href": f"/console/plan#{step.step_key}",
                 },
+            )
+        )
+    entries.extend(_handoff_notices(db, user, now))
+    return entries
+
+
+def _handoff_notices(db: Session, user: models.User, now: datetime) -> list[InboxEntry]:
+    """Tell the editor who bound an invitation when the hand-off did not land.
+
+    Dismissible: the fingerprint is the invitation, so a later invitation
+    that fails shows a new row.
+    """
+    from preloop.models.crud import console_plan
+
+    entries = []
+    for step, invitation, kind in console_plan.failed_handoffs(db, user):
+        owner = db.get(models.User, step.owner_id) if step.owner_id else None
+        holder = (
+            (owner.full_name or owner.username)
+            if owner is not None and owner.is_active
+            else "nobody"
+        )
+        title = STEP_TITLES[step.step_key]
+        if kind == "expired":
+            headline = f"The invitation for {invitation.email} expired."
+        else:
+            joined = (
+                db.get(models.User, invitation.accepted_by)
+                if invitation.accepted_by
+                else None
+            )
+            who = (joined.full_name or joined.username) if joined else invitation.email
+            headline = f"{who} joined without the access {title} needs."
+        entries.append(
+            InboxEntry(
+                id=f"plan-{'invite' if kind == 'expired' else 'access'}:"
+                f"{step.step_key}",
+                kind="assignments",
+                priority=PRIORITY["assignments"],
+                deadline=None,
+                requested=_aware(step.updated_at) or now,
+                revision=f"step:{step.step_key}:{step.revision}",
+                eligible=True,
+                title=headline,
+                detail=f"{title} is still with {holder}.",
+                evidence={
+                    "step": step.step_key,
+                    "number": console_plan.STEP_KEYS.index(step.step_key) + 1,
+                    "email": invitation.email,
+                    "notice": kind,
+                    "href": f"/console/plan#{step.step_key}",
+                },
+                fingerprint=str(invitation.id),
             )
         )
     return entries

@@ -1164,6 +1164,100 @@ def team_plan(
     return steps
 
 
+def caller_can(db: Session, user: models.User) -> Can:
+    """Resolve one member's read permissions, as the plan endpoint does.
+
+    For readers outside the API layer (the Inbox). The membership must hold
+    the permission and the account authorizer must allow it; the people
+    permissions also need the people features.
+
+    Args:
+        db: Active session.
+        user: The member.
+
+    Returns:
+        A cached permission check.
+    """
+    from functools import cache
+
+    from preloop.plugins.base import get_plugin_manager
+    from preloop.utils.permissions import user_holds_permission
+
+    context = account_hooks.AuthorizationContext(
+        db=db, user=user, account_id=user.account_id
+    )
+    features = get_plugin_manager().get_enabled_features()["features"]
+    people = any(
+        features.get(k) is True for k in ("user_management", "team_management")
+    )
+
+    @cache
+    def allowed(permission: str) -> bool:
+        if permission in {"invite_users", "view_users"} and not people:
+            return False
+        return (
+            user_holds_permission(db, user, permission)
+            and account_hooks.authorize(context, permission).allowed
+        )
+
+    return allowed
+
+
+def plan_step(
+    db: Session,
+    user: models.User,
+    key: str,
+    outcomes: dict[str, dict[str, str]],
+    can: Can | None = None,
+) -> Step:
+    """Derive one team step for this member, with their own permissions.
+
+    The Inbox uses this for the steps a member owns, at most six, each in
+    its own savepoint. In a plan without the team choice the step of a
+    chosen outcome takes that outcome's rail, against its saved target.
+
+    Args:
+        db: Active session.
+        user: The member reading.
+        key: The step.
+        outcomes: Chosen outcomes and their saved targets.
+        can: Resolved permissions; resolved here when omitted.
+
+    Returns:
+        The derived step.
+    """
+    from preloop.models.crud import console_targets
+
+    check = can or caller_can(db, user)
+    mapped = {OUTCOME_STEPS[c]: c for c in outcomes if c in OUTCOME_STEPS}
+    if "team" not in outcomes and key in mapped:
+        choice = mapped[key]
+        refs = outcomes.get(choice) or {}
+        target = (
+            console_targets.lookup(db, user, choice, refs)
+            if refs and check(console_targets.TARGETS[choice][2])
+            else None
+        )
+        steps = rail(db, user.account_id, choice, check, target, user.id)
+        state, _ = rail_state(steps)
+        verified = sum(1 for s in steps if s.state == DONE)
+        return Step(key, state, f"{verified} of {len(steps)} steps complete.")
+    review_refs = outcomes.get("review") or {}
+    review = (
+        console_targets.lookup(db, user, "review", review_refs)
+        if review_refs and check("view_flows")
+        else None
+    )
+    return team_plan(
+        db,
+        user.account_id,
+        check,
+        review,
+        bool(review_refs) and review is None,
+        {key},
+    )[0]
+
+
 def visible_servers(db: Session, user: models.User, ids: set[UUID]) -> set[UUID]:
     """Apply the same member visibility rule as upstream sign-in."""
     if not ids:

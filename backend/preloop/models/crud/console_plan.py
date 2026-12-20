@@ -425,8 +425,23 @@ def owned_by(db: Session, user: models.User) -> list[str]:
     )
 
 
+def plan_active(rows: list[models.ConsoleOutcome]) -> bool:
+    """A team choice alone, or any two choices, make the six-step plan.
+
+    Args:
+        rows: The account's chosen outcomes.
+
+    Returns:
+        Whether the plan applies; stopped plans route nothing.
+    """
+    return len(rows) > 1 or any(row.choice == "team" for row in rows)
+
+
 def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     """Steps someone else handed to this member and that are not skipped.
+
+    Nothing is routed while the account has no plan, for example after it
+    stopped tracking the team choice.
 
     Args:
         db: Active session.
@@ -435,6 +450,10 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     Returns:
         Their assigned steps.
     """
+    from preloop.models.crud import console_outcome
+
+    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+        return []
     step = models.ConsolePlanStep
     return list(
         db.scalars(
@@ -489,6 +508,65 @@ def can_hand_back(row: models.ConsolePlanStep, user: models.User) -> bool:
         and row.skipped_reason is None
         and not (history and history[-1].get("action") == "handed_back")
     )
+
+
+def failed_handoffs(
+    db: Session, user: models.User
+) -> list[tuple[models.ConsolePlanStep, models.UserInvitation, str]]:
+    """Hand-offs this editor bound to an invitation that did not land.
+
+    ``expired``: the bound invitation expired or was cancelled.
+    ``access``: the invited person joined without the step's permission.
+
+    Args:
+        db: Active session.
+        user: The editor who bound the invitation.
+
+    Returns:
+        ``(step, invitation, kind)`` tuples.
+    """
+    from preloop.models.crud import console_outcome
+
+    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+        return []
+    step, invite = models.ConsolePlanStep, models.UserInvitation
+    rows = db.scalars(
+        select(step).where(
+            step.account_id == user.account_id,
+            step.assigned_by_id == user.id,
+            step.skipped_reason.is_(None),
+        )
+    ).all()
+    wanted: dict[UUID, tuple[models.ConsolePlanStep, str]] = {}
+    for row in rows:
+        last = (row.history or [{}])[-1]
+        if row.invitation_id is not None:
+            wanted[row.invitation_id] = (row, "expired")
+        elif last.get("action") == "insufficient_access" and last.get("invitation"):
+            wanted[UUID(last["invitation"])] = (row, "access")
+    if not wanted:
+        return []
+    invitations = {
+        row.id: row
+        for row in db.scalars(
+            select(invite).where(
+                invite.account_id == user.account_id, invite.id.in_(list(wanted))
+            )
+        ).all()
+    }
+    found = []
+    for ref, (row, kind) in wanted.items():
+        invitation = invitations.get(ref)
+        if invitation is None:
+            continue
+        if kind == "expired" and not (
+            invitation.status == "cancelled"
+            or (invitation.status == "pending" and invitation.is_expired)
+            or invitation.status == "expired"
+        ):
+            continue
+        found.append((row, invitation, kind))
+    return found
 
 
 def recipients(

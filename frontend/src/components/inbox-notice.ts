@@ -36,6 +36,8 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import { POLICY_NOTICE_HREF } from '../utils/attention-policy';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { formatUsd, formatUsdExact } from '../utils/money';
+import type { StepState } from '../console-plan-api';
+import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
 /** What a dismissal records: the same three reasons as everywhere else. */
 export type NoticeDismissal = 'expected' | 'snoozed' | 'fixed';
@@ -333,6 +335,52 @@ export class InboxNotice extends LitElement {
           </div>`
       )}
     </dl>`;
+  }
+
+  /**
+   * A rollout step handed to this person or back to them, or a hand-off
+   * that did not land. The step rows leave by themselves; only the two
+   * notices for the editor can be dismissed.
+   */
+  private renderPlanStep(): unknown {
+    const e = this.row.evidence as {
+      step: string;
+      number?: number;
+      state?: StepState | null;
+      sentence?: string | null;
+      back?: boolean;
+      reason?: string | null;
+      notice?: string;
+    };
+    const open = html`<a href=${`/console/plan#${encodeURIComponent(e.step)}`}
+      >Open step</a
+    >`;
+    if (e.notice)
+      return html`<p>${this.row.detail}</p>
+        <div class="actions">
+          ${open}
+          ${
+            this.mayDismiss && this.row.fingerprint
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => this.dismiss('expected')}
+                  >Dismiss</sl-button
+                >`
+              : nothing
+          }
+        </div>`;
+    const place = [
+      `Step ${e.number ?? '?'} of 6`,
+      ...(e.state ? [STATE_LABEL[e.state]] : []),
+      ...(e.state && e.sentence ? [e.sentence] : []),
+    ].join(' · ');
+    return html`${
+        e.back && e.reason
+          ? html`<p class="reason">"${e.reason}"</p>`
+          : html`<p>${TEAM_STEPS[e.step]?.need ?? ''}</p>`
+      }
+      <p class="place">${place}</p>
+      <div class="actions">${open}</div>`;
   }
 
   private get mayDismiss(): boolean {
@@ -1256,11 +1304,7 @@ export class InboxNotice extends LitElement {
                 >Open delivery report</a
               >
             </div>`;
-        const { step } = this.row.evidence as { step: string };
-        return html`<p>${this.row.detail}</p>
-          <div class="actions">
-            <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
-          </div>`;
+        return this.renderPlanStep();
       }
       case 'governor': {
         const { flow_id, execution_id, held_since } = this.evidence;
