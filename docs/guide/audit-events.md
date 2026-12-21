@@ -61,6 +61,21 @@ https://preloop.example.com/console/audit?event_type=tool_call&event_type=model_
 Each event row has a copy link button. The link opens the timeline with that
 event in focus, so a reviewer lands on the exact row.
 
+## Create a rule from a tool call
+
+Expand a tool call in Classic or open **Show details** in the new console.
+Select **Create a rule from this call** to start a draft with that call's
+arguments. Use **All events** in the editor to return to your filtered timeline.
+
+The action requires View Audit Logs (`view_audit_logs`) and Manage Tools
+(`manage_tools`). To save a rule directly, you also need Manage Policies
+(`manage_policies`) and View Approvals (`view_approvals`). If you can view
+tools and policies but cannot manage policies, the editor opens a proposal.
+
+If the arguments were redacted, held, stored only by reference or are missing,
+the event explains why the call cannot start a rule. It also explains when
+your role lacks access to the editor.
+
 ## Check that the log is intact
 
 When the audit chain is turned on, a strip above the filters shows the sealed

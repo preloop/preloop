@@ -1,5 +1,6 @@
 import { pinControl } from '../../components/pin-view';
 import {
+  type ConsoleSession,
   consoleSessionReady,
   consoleSessionResolving,
   currentConsoleSession,
@@ -52,7 +53,10 @@ import {
   hasPermission,
   PermissionError,
 } from '../../api';
-import { permissionErrorFromResponse } from '../../permissions';
+import {
+  canWriteToolRules,
+  permissionErrorFromResponse,
+} from '../../permissions';
 import { parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
@@ -734,20 +738,20 @@ export class AuditView extends AuthedElement {
     };
   }
 
-  private canCreateRule(event: AuditLog): boolean {
+  private ruleSession(event: AuditLog): ConsoleSession | null {
+    if (event.action !== 'tool_call' || !event.id) return null;
     const session = currentConsoleSession();
-    return (
-      event.action === 'tool_call' &&
-      !!event.id &&
-      !!session &&
+    return session &&
       hasPermission(session.permissions, 'manage_tools') &&
       hasPermission(session.permissions, 'view_audit_logs')
-    );
+      ? session
+      : null;
   }
 
   /** Keep the call id separate from the event that opened a correlated group. */
   private ruleAction(event: AuditLog): unknown {
-    if (!this.canCreateRule(event)) return nothing;
+    const session = this.ruleSession(event);
+    if (!session) return nothing;
     const details = event.details;
     const reason =
       ruleArgumentIssue(details?.tool_args ?? details?.arguments, details) ||
@@ -755,6 +759,24 @@ export class AuditView extends AuthedElement {
         ? 'The original tool was not recorded.'
         : null);
     if (reason) return html`<span class="meta">${reason}</span>`;
+
+    // Direct writers need the workflow list. The editor can also open a
+    // proposal for policy readers who can see the tool.
+    const { permissions } = session;
+    if (canWriteToolRules(permissions)) {
+      if (!hasPermission(permissions, 'view_approvals'))
+        return html`<span class="meta"
+          >You need permission to view approvals to create a rule.</span
+        >`;
+    } else if (
+      !hasPermission(permissions, 'view_policies') ||
+      !hasPermission(permissions, 'view_tools')
+    ) {
+      return html`<span class="meta"
+        >You need permission to manage policies to create a rule.</span
+      >`;
+    }
+
     const params = new URLSearchParams({
       from_activity: event.id,
       back: location.pathname + location.search,
@@ -2568,7 +2590,7 @@ export class AuditView extends AuthedElement {
     return (
       group.sub_events.length > 0 ||
       this._hasExpandableDetails(group.primary_event.details) ||
-      this.canCreateRule(group.primary_event)
+      !!this.ruleSession(group.primary_event)
     );
   }
 

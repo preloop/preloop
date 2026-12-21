@@ -544,7 +544,11 @@ describe('AuditView', () => {
 
     async function expand(
       modern: boolean,
-      permissions: string[] = grants
+      permissions: string[] | null = [
+        ...grants,
+        'manage_policies',
+        'view_approvals',
+      ]
     ): Promise<ShadowRoot> {
       const cache = startTestSession(modern);
       setConsoleSession({ enabled: modern, cache, permissions });
@@ -666,6 +670,32 @@ describe('AuditView', () => {
         expect(
           root.textContent?.match(/original call arguments are unavailable/g)
         ).to.have.length(2);
+      });
+
+      it(`explains missing policy access before opening the editor in ${frame}`, async () => {
+        const root = await expand(modern, grants);
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        expect(root.textContent).to.include('permission to manage policies');
+      });
+
+      it(`explains missing workflow access for direct writers in ${frame}`, async () => {
+        const root = await expand(modern, [...grants, 'manage_policies']);
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        expect(root.textContent).to.include('permission to view approvals');
+      });
+
+      it(`allows the editor’s proposal path in ${frame}`, async () => {
+        const root = await expand(modern, [
+          ...grants,
+          'view_policies',
+          'view_tools',
+        ]);
+        expect(root.querySelector('a[href*="from_activity"]')).to.exist;
+      });
+
+      it(`allows rule creation without RBAC in ${frame}`, async () => {
+        const root = await expand(modern, null);
+        expect(root.querySelector('a[href*="from_activity"]')).to.exist;
       });
 
       for (const grant of grants) {
