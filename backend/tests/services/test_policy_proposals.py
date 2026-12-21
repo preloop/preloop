@@ -1,8 +1,9 @@
 """Management tools propose immutable changes. Only console sessions decide."""
 
+import logging
 from contextlib import nullcontext
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -190,9 +191,74 @@ async def test_invalid(caller: UserContext) -> None:
         {"operations": [dict(ADD, rule={"action": "typo", "expression": "true"})]},
         {"yaml": "{}", "operations": [ADD]},
     ):
-        with pytest.raises(ToolError):
+        with pytest.raises(ToolError) as rejected:
             await mcp._read("propose_policy_change", args, None)
+        assert rejected.value.log_level == logging.WARNING
     assert await mcp._read("list_policy_proposals", {}, None) == []
+
+
+@pytest.mark.asyncio
+async def test_draft_type_mismatch(
+    caller: UserContext, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A bad draft is rejected without reporting two operational failures."""
+    from fastmcp import FastMCP
+    from fastmcp.server.server import logger as server_logger
+
+    from preloop.services.dynamic_fastmcp import DynamicFastMCP
+    from preloop.services.policy_management_tools import register_policy_tools
+
+    server = DynamicFastMCP("test")
+    register_policy_tools(server)
+    operation = dict(
+        ADD,
+        tool="simulate_policy",
+        rule={"action": "deny", "expression": 'args.limit > "draft-sentinel"'},
+    )
+    with (
+        patch.object(server_logger, "log", wraps=server_logger.log) as log,
+        pytest.raises(ToolError, match="argument types"),
+    ):
+        await FastMCP.call_tool(
+            server, "simulate_policy", {"operations": [operation]}, run_middleware=False
+        )
+    log.assert_called_once_with(
+        logging.WARNING, "Error calling tool 'simulate_policy'", exc_info=False
+    )
+    assert "draft-sentinel" not in caplog.text
+    assert "argument types" not in caplog.text
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_cel_probe_and_live_failures(caplog: pytest.LogCaptureFixture) -> None:
+    """Only sample type mismatches are expected. Live CEL failures still alert."""
+    from preloop.services.policy_evaluator import _evaluate_cel_condition
+    from preloop.services.server_rule_suggestions import type_problem
+
+    expression = 'args.limit > "x"'
+    schema = {"type": "object", "properties": {"limit": {"type": "integer"}}}
+    assert type_problem(expression, schema)
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    with pytest.raises(ValueError, match="CEL evaluation failed"):
+        _evaluate_cel_condition(expression, {"limit": 1}, {})
+    assert any(
+        "error_type=CELEvalError" in r.getMessage() and r.levelno == logging.ERROR
+        for r in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_internal_policy_failure(
+    caller: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected ValueError still asks FastMCP to report an error."""
+    monkeypatch.setattr(
+        "preloop.services.policy_proposals.manage",
+        Mock(side_effect=ValueError("internal")),
+    )
+    with pytest.raises(ToolError, match="internal") as failure:
+        await mcp._read("simulate_policy", {}, None)
+    assert failure.value.log_level == logging.ERROR
 
 
 @pytest.mark.parametrize(

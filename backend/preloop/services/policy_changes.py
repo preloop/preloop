@@ -40,6 +40,10 @@ Json = dict[str, Any]
 RANK = {"allow": 0, "require_approval": 1, "deny": 2}
 
 
+class PolicyDraftError(ValueError):
+    """A caller-correctable policy edit rejected before replay or submission."""
+
+
 def canonical(value: Any) -> str:
     """Serialize immutable inputs independently of JSONB key order."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -114,10 +118,10 @@ def inventory_for_review(db: Session, account: UUID) -> ToolInventory:
 def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None:
     """Apply one ordered edit in memory, failing on missing or ambiguous targets."""
     if operation.server in ("agent", "builtin") and not operation.tool:
-        raise ValueError("Select an individual built-in or native tool")
+        raise PolicyDraftError("Select an individual built-in or native tool")
     if operation.defaults:
         if operation.defaults.keys() - DefaultsDefinition.model_fields.keys():
-            raise ValueError("Unknown default")
+            raise PolicyDraftError("Unknown default")
         data.setdefault("defaults", {}).update(operation.defaults)
         return
     rule = operation.rule or {}
@@ -127,32 +131,32 @@ def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None
             None,
         )
         if not target:
-            raise ValueError("Unknown tool set")
+            raise PolicyDraftError("Unknown tool set")
         key = {"server": operation.server, "tool_name": operation.tool}
         rules = target["rules"]
         prior = next(
             (r for r in rules if all(r.get(k) == v for k, v in key.items())), None
         )
         if (prior is None) != (operation.op == "add"):
-            raise ValueError("Tool set rule already exists or is missing")
+            raise PolicyDraftError("Tool set rule already exists or is missing")
         if prior:
             rules.remove(prior)
         if operation.op != "remove":
             if rule.keys() != {"decision"}:
-                raise ValueError("A set rule requires a decision")
+                raise PolicyDraftError("A set rule requires a decision")
             rules.append({**key, **rule})
         return
     server = inventory.servers.get(operation.server or "builtin")
     if not server or not server.tools:
-        raise ValueError("Unknown server or no callable tools")
+        raise PolicyDraftError("Unknown server or no callable tools")
     if operation.rule is not None and (
         "action" not in rule or rule.keys() - ToolCondition.model_fields.keys()
     ):
-        raise ValueError("Provide a tool condition with an explicit action")
+        raise PolicyDraftError("Provide a tool condition with an explicit action")
     tools = data.setdefault("tools", [])
     for name in [operation.tool] if operation.tool else server.tools:
         if name not in server.tools:
-            raise ValueError(f"Unknown tool {name}")
+            raise PolicyDraftError(f"Unknown tool {name}")
         tool = next(
             (t for t in tools if t["source"] == server.name and t["name"] == name), None
         )
@@ -166,7 +170,7 @@ def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None
         if index > len(conditions) or (
             index == len(conditions) and operation.op != "add"
         ):
-            raise ValueError(f"No condition at index {index} on {name}")
+            raise PolicyDraftError(f"No condition at index {index} on {name}")
         if operation.op == "add":
             conditions.insert(index, rule)
         elif operation.op == "replace":
@@ -179,7 +183,7 @@ def parse(text: str) -> PolicyDocument:
     """Use the same parser and CEL validation as console and CLI import."""
     policy, result = load_policy_from_string(text)
     if not policy or not result.is_valid:
-        raise ValueError(
+        raise PolicyDraftError(
             "; ".join(f"{e.path} {e.message}" for e in result.errors)[:1500]
         )
     return policy
@@ -212,7 +216,7 @@ def prepare(
             items = {_identity(section, i): i for i in live.get(section, [])}
             updates = {_identity(section, i): i for i in value}
             if len(updates) != len(value) or len(items) != len(live.get(section, [])):
-                raise ValueError(f"Duplicate {section} identity")
+                raise PolicyDraftError(f"Duplicate {section} identity")
             changed = [v for k, v in updates.items() if items.get(k) != v]
             if changed:
                 patch[section] = changed
@@ -228,19 +232,19 @@ def prepare(
         if entry.get("server_id") and server_ids.get(entry["server_id"]) != entry.get(
             "source", entry["name"]
         ):
-            raise ValueError("Server identity does not match the reviewed name")
+            raise PolicyDraftError("Server identity does not match the reviewed name")
     paths = {(i["name"], i["source"]) for i in live.get("tools", [])}
     if len({f"{name},source={source}" for name, source in paths}) != len(paths):
         raise ValueError("Ambiguous tool diff path")
     effective = parse(canonical(live))
     diff = compute_policy_diff(current, effective)
     if not diff.has_changes:
-        raise ValueError("No policy changes")
+        raise PolicyDraftError("No policy changes")
     if any(
         s.get("auth_config") not in (None, {"redacted": True})
         for s in patch.get("mcp_servers", [])
     ):
-        raise ValueError("Configure credentials separately in the console")
+        raise PolicyDraftError("Configure credentials separately in the console")
     # Keep dependent detectors and model rules together for schema validation.
     if "model_io" in patch and "sensitive_data" in live:
         patch["sensitive_data"] = live["sensitive_data"]
@@ -259,7 +263,7 @@ def prepare(
             if not route or not any(
                 t.upstream_name == binding.tool_name for t in route.tools.values()
             ):
-                raise ValueError(f"Unknown tool set route {binding.tool_name}")
+                raise PolicyDraftError(f"Unknown tool set route {binding.tool_name}")
     examples = []
     for source in sorted({t.source for t in document.tools or []}):
         server = inventory.servers.get(source)
@@ -268,26 +272,28 @@ def prepare(
             raise ValueError(f"No schema available for {source}")
         for tool in tools:
             if tool.name not in server.tools:
-                raise ValueError(f"Unknown tool {tool.name}")
+                raise PolicyDraftError(f"Unknown tool {tool.name}")
             if (
                 tool.upstream_name
                 and tool.upstream_name != server.tools[tool.name].upstream_name
             ):
-                raise ValueError("Tool name does not match upstream route")
+                raise PolicyDraftError("Tool name does not match upstream route")
             for condition in tool.conditions or []:
                 if source == "builtin":
                     for path in condition_arguments(condition.expression):
                         if not _schema_has_path(
                             server.tools[tool.name].input_schema, path.split(".")
                         ):
-                            raise ValueError(f"Unknown argument {path} on {tool.name}")
+                            raise PolicyDraftError(
+                                f"Unknown argument {path} on {tool.name}"
+                            )
                 draft = DraftRule(
                     tool=tool.name,
                     action=cast(Action, condition.action),
                     expression=condition.expression,
                 )
                 if error := rule_problem(draft, server, inventory):
-                    raise ValueError(error)
+                    raise PolicyDraftError(error)
         scope = EditScope(server, [(source.lower(), t.name) for t in tools], broad=True)
         # A non-catalogue tool still gets a sample from its input schema.
         covered = {item.tool for item in server.examples()}

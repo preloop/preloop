@@ -1928,6 +1928,8 @@ def _evaluate_cel_condition(
     expression: str,
     tool_args: Dict[str, Any],
     context: Dict[str, Any],
+    *,
+    type_probe: bool = False,
 ) -> bool:
     """Evaluate a CEL condition expression.
 
@@ -1939,13 +1941,14 @@ def _evaluate_cel_condition(
         expression: CEL expression to evaluate.
         tool_args: Tool arguments to evaluate against.
         context: Additional context for evaluation.
+        type_probe: Whether synthetic arguments are being tried for type checking.
 
     Returns:
         True if condition matches, False otherwise.
     """
-    try:
-        import celpy
+    import celpy
 
+    try:
         # Create CEL environment
         env = celpy.Environment()
         ast = env.compile(expression)
@@ -1959,7 +1962,9 @@ def _evaluate_cel_condition(
         return bool(result)
 
     except Exception as e:
-        logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
+        # A schema probe may deliberately try several incompatible types.
+        if not (type_probe and isinstance(e, celpy.CELEvalError)):
+            logger.error("CEL evaluation failed: error_type=%s", type(e).__name__)
         raise ValueError(f"CEL evaluation failed: {str(e)}")
 
 
