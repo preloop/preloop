@@ -362,3 +362,455 @@ def test_a_group_count_counts_that_group(
     assert (
         audit_events.read(db_session, account, DAY, group="call:none", count=True) == 0
     )
+
+
+# --- Cost of work, work items and agent activity on a large account. ---
+#
+# On a restored copy of a large installation one account had about 330
+# thousand session receipts a month, one per heap page, with a metadata
+# document of about 5 kB. A work item read or a session share selects about a
+# hundred thousand of them, and PostgreSQL estimated a few dozen: it checked
+# the visibility of every receipt again by primary key, compared each one with
+# every visible session, and sorted the wide rows. The reads below fold the
+# receipts into slices first; these tests keep each result identical to the
+# receipt-by-receipt read on a fixture with that mix, and pin the shapes.
+
+
+def _receipt(
+    db: Session,
+    account_id: Any,
+    minutes: int,
+    **fields: Any,
+) -> models.ApiUsage:
+    values: dict[str, Any] = dict(
+        account_id=account_id,
+        action_type="model_gateway",
+        endpoint="/v1/messages",
+        method="POST",
+        status_code=200,
+        duration=0.1,
+        model_alias="example-model",
+        prompt_tokens=8,
+        completion_tokens=2,
+        total_tokens=10,
+        estimated_cost=1.25,
+        currency="USD",
+        cost_source="catalog",
+        timestamp=(NOW - timedelta(minutes=minutes)).replace(tzinfo=None),
+    )
+    values.update(fields)
+    row = models.ApiUsage(**values)
+    db.add(row)
+    return row
+
+
+@pytest.fixture
+def shared_receipts(
+    db_session: Session, test_user: models.User, test_viewer_user: models.User
+) -> dict[str, Any]:
+    """Many receipts per contributor, in every visibility and price state.
+
+    - a visible session with subscription receipts, an unpriced one, an
+      unknown price, a second currency in one slice and two principals;
+    - a session whose parent was reached through a protected key, so its
+      named dimensions are hidden;
+    - a flow run with an unlinked receipt through a protected key (refused)
+      and ordinary ones;
+    - another tenant's receipts on the same sessions, interleaved.
+    """
+    from preloop.models.crud import crud_flow, crud_flow_execution
+    from preloop.models.schemas.flow import FlowCreate
+    from preloop.models.schemas.flow_execution import FlowExecutionCreate
+
+    db = db_session
+    account = test_viewer_user.account_id
+    other = test_user.account_id
+    flow = crud_flow.create(
+        db=db,
+        flow_in=FlowCreate(
+            name="Example flow",
+            prompt_template="example",
+            trigger_event_source="github",
+            trigger_event_types=["issue_opened"],
+            agent_type="openhands",
+            agent_config={},
+            allowed_mcp_servers=[],
+            allowed_mcp_tools=[],
+            is_enabled=True,
+            account_id=account,
+        ),
+        account_id=account,
+    )
+    run = crud_flow_execution.create(
+        db,
+        obj_in=FlowExecutionCreate(
+            flow_id=flow.id, status="SUCCEEDED", trigger_event_details={}
+        ),
+    )
+    keys = {}
+    for name, protected in (("ordinary", False), ("protected", True)):
+        key = models.ApiKey(
+            account_id=account,
+            user_id=test_viewer_user.id,
+            name=name,
+            key_hash=uuid4().hex,
+            is_active=False,
+            context_data={"builtin_agent": protected},
+        )
+        db.add(key)
+        keys[name] = key
+    db.flush()
+
+    def session(name: str, **edges: Any) -> Any:
+        row = models.RuntimeSession(
+            account_id=account,
+            session_source_type="custom",
+            session_source_id=name,
+            started_at=(NOW - timedelta(days=2)).replace(tzinfo=None),
+            **edges,
+        )
+        db.add(row)
+        db.flush()
+        return row.id
+
+    clean = session("clean")
+    parent = session("parent")
+    hidden = session("hidden", parent_session_id=parent, root_session_id=parent)
+    # The parent's older receipt through a protected key vetoes its subtree.
+    _receipt(
+        db, account, 3000, runtime_session_id=parent, api_key_id=keys["protected"].id
+    )
+    principal = dict(runtime_principal_type="custom", runtime_principal_name="Example")
+    for i in range(24):
+        common = dict(user_id=test_viewer_user.id, api_key_id=keys["ordinary"].id)
+        named = dict(principal, runtime_principal_id=f"agent-{i % 2}")
+        _receipt(
+            db,
+            account,
+            60 + i,
+            runtime_session_id=clean,
+            cost_source="subscription",
+            estimated_cost=0,
+            meta_data={"api_equivalent_cost": 0.5 + i / 100},
+            **common,
+            **named,
+        )
+        _receipt(db, account, 61 + i, runtime_session_id=hidden, **common, **named)
+        _receipt(db, account, 62 + i, flow_execution_id=run.id, flow_id=flow.id)
+        _receipt(db, other, 63 + i, runtime_session_id=clean)
+    _receipt(db, account, 90, runtime_session_id=clean, cost_source="unpriced")
+    _receipt(db, account, 91, runtime_session_id=clean, estimated_cost=None)
+    _receipt(
+        db, account, 92, runtime_session_id=clean, currency="EUR", model_alias="eu"
+    )
+    _receipt(db, account, 93, runtime_session_id=clean, model_alias="eu")
+    _receipt(db, account, 94, flow_execution_id=run.id, api_key_id=keys["protected"].id)
+    db.flush()
+    return dict(account=account, clean=clean, hidden=hidden, run=run.id, flow=flow.id)
+
+
+def _receipt_by_receipt(
+    db: Session, *, identify: bool, **window: Any
+) -> list[dict[str, Any]]:
+    """The previous read: visibility and price columns checked per receipt."""
+    from sqlalchemy import and_, case, func, or_
+
+    from preloop.models.crud.api_usage import (
+        exclude_customer_overhead_condition,
+        gateway_action_condition,
+    )
+    from preloop.models.crud.fleet_activity import _missing_cost, _naive, _totals
+    from preloop.models.crud.pull_request_cost import coverage_columns
+    from preloop.models.crud.spend_visibility import report_usage
+
+    usage, execution = models.ApiUsage, models.FlowExecution
+    account_id = window["account_id"]
+    owner = []
+    if window["execution_ids"]:
+        owner.append(usage.flow_execution_id.in_(list(window["execution_ids"])))
+    if window["session_ids"]:
+        owner.append(
+            usage.flow_execution_id.is_(None)
+            & usage.runtime_session_id.in_(list(window["session_ids"]))
+        )
+    selection = and_(
+        usage.account_id == account_id,
+        gateway_action_condition(),
+        exclude_customer_overhead_condition(),
+        or_(*owner),
+        usage.timestamp >= _naive(window["since"]),
+        usage.timestamp <= _naive(window["until"]),
+    )
+    receipts, visible = report_usage(account_id, selection)
+    identifiable = visible.label("identifiable")
+    flow_id = func.coalesce(usage.flow_id, execution.flow_id)
+    model = func.coalesce(usage.model_alias, "unknown")
+    rows = (
+        select(
+            usage.flow_execution_id.label("flow_execution_id"),
+            identifiable,
+            usage.runtime_session_id.label("runtime_session_id"),
+            flow_id.label("flow_id"),
+            model.label("model"),
+            usage.user_id.label("user_id"),
+            usage.runtime_principal_type.label("principal_type"),
+            usage.runtime_principal_id.label("principal_id"),
+            func.max(usage.runtime_principal_name).label("principal_name"),
+            func.sum(usage.total_tokens).label("total_tokens"),
+            *coverage_columns(usage)[1:],
+            *_totals(usage, missing_cost=_missing_cost(usage, lookup_budget=False)),
+        )
+        .select_from(receipts)
+        .outerjoin(execution, execution.id == usage.flow_execution_id)
+        .where(selection)
+        .group_by(
+            identifiable,
+            usage.flow_execution_id,
+            usage.runtime_session_id,
+            flow_id,
+            model,
+            usage.user_id,
+            usage.runtime_principal_type,
+            usage.runtime_principal_id,
+        )
+        .subquery()
+    )
+    named = {"flow_id", "principal_type", "principal_id", "principal_name"}
+    projection = select(
+        *(
+            case((rows.c.identifiable & identify, column)).label(column.key)
+            if column.key in named
+            else column
+            for column in rows.c
+            if column.key != "identifiable"
+        )
+    )
+    return [dict(r) for r in db.execute(projection).mappings()]
+
+
+def _comparable(rows: list[Any]) -> list[dict[str, Any]]:
+    def key(row: dict[str, Any]) -> tuple[str, ...]:
+        return tuple(str(row[k]) for k in sorted(row) if k not in _AMOUNTS)
+
+    result = []
+    for row in sorted((dict(r) for r in rows), key=key):
+        for name in _AMOUNTS:
+            if row.get(name) is not None:
+                row[name] = pytest.approx(float(row[name]))
+        result.append(row)
+    return result
+
+
+_AMOUNTS = {"estimated_cost", "usd", "api_equivalent_cost"}
+
+
+@pytest.mark.parametrize("identify", [True, False])
+def test_contributor_slices_match_the_receipt_by_receipt_read(
+    db_session: Session, shared_receipts: dict[str, Any], identify: bool
+) -> None:
+    """Folding receipts into slices first changes no row, total or name."""
+    from preloop.models.crud.work_item_cost import contributor_usage
+
+    window: dict[str, Any] = dict(
+        account_id=shared_receipts["account"],
+        execution_ids={shared_receipts["run"]} if identify else set(),
+        session_ids={shared_receipts["clean"], shared_receipts["hidden"]},
+        since=NOW - timedelta(days=1),
+        until=NOW,
+    )
+    rows = contributor_usage(db_session, limit=1000, identify=identify, **window)
+    expected = _receipt_by_receipt(db_session, identify=identify, **window)
+    assert len(rows) == len(expected) > 5
+    assert _comparable(rows) == _comparable(expected)
+    # The fixture covers each state the slices must keep apart.
+    named: dict[Any, set[Any]] = {}
+    for row in rows:
+        named.setdefault(row["runtime_session_id"], set()).add(row["principal_id"])
+    if identify:
+        assert named[shared_receipts["clean"]] > {None}
+        assert named[shared_receipts["hidden"]] == {None}
+        assert any(r["flow_id"] is None for r in rows if r["flow_execution_id"])
+        assert any(r["flow_id"] for r in rows if r["flow_execution_id"])
+    else:
+        assert not any(r["principal_id"] or r["flow_id"] for r in rows)
+    assert any(r["currency"] is None and r["partial"] for r in rows)
+    assert any(r["api_equivalent_cost"] for r in rows)
+    assert all(isinstance(r["request_count"], int) for r in rows)
+
+
+def test_contributor_reads_each_receipt_once(
+    db_session: Session, shared_receipts: dict[str, Any], large_table_costs: None
+) -> None:
+    """No receipt is fetched again by its id, and shares skip visibility.
+
+    The receipt-by-receipt read joined a per-receipt veto on the primary key:
+    on a copy of a large installation that was a probe per receipt, about a
+    hundred thousand, through a cache that never hit.
+    """
+    from preloop.models.crud.work_item_cost import contributor_usage
+
+    window: dict[str, Any] = dict(
+        account_id=shared_receipts["account"],
+        execution_ids={shared_receipts["run"]},
+        session_ids={shared_receipts["clean"], shared_receipts["hidden"]},
+        since=NOW - timedelta(days=1),
+        until=NOW,
+        limit=1000,
+    )
+    plans = _plans(db_session, lambda: contributor_usage(db_session, **window))
+    assert "api_usage_pkey" not in _indexes(plans)
+    window["execution_ids"] = set()
+    plans = _plans(
+        db_session, lambda: contributor_usage(db_session, identify=False, **window)
+    )
+    relations = [
+        n.get("Relation Name") for p in plans for n in _nodes(p) if "Relation Name" in n
+    ]
+    assert relations == ["api_usage"]
+
+
+def test_session_shares_read_only_wanted_sessions(
+    db_session: Session,
+    shared_receipts: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A project or key filter drops sessions before their usage is read.
+
+    A kept session still divides its spend among all its pull requests, so
+    each share is the one the unfiltered read gives.
+    """
+    from preloop.services import work_item_cost
+
+    account = shared_receipts["account"]
+    first = "https://github.com/example/api/pull/1"
+    second = "https://github.com/example/web/pull/2"
+    for session, urls in (
+        (shared_receipts["clean"], (first, second)),
+        (shared_receipts["hidden"], (second,)),
+    ):
+        for url in urls:
+            db_session.add(
+                models.RuntimeSessionActivity(
+                    account_id=account,
+                    runtime_session_id=session,
+                    activity_type="tool_call",
+                    tool_name="create_pull_request",
+                    status="succeeded",
+                    metadata_={
+                        "work_ref": {
+                            "kind": "pull_request",
+                            "host": "github.com",
+                            "repo": "/".join(url.split("/")[3:5]),
+                            "ref": "#" + url.rsplit("/", 1)[1],
+                        }
+                    },
+                    timestamp=(NOW - timedelta(minutes=30)).replace(tzinfo=None),
+                )
+            )
+    db_session.flush()
+    read: list[set[Any]] = []
+    original = work_item_cost.crud.contributor_usage
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        read.append(set(kwargs["session_ids"]))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(work_item_cost.crud, "contributor_usage", spy)
+    window = (account, NOW - timedelta(days=1), NOW)
+    every = work_item_cost.session_shares(db_session, *window)
+    some = work_item_cost.session_shares(
+        db_session, *window, wanted=lambda key: key == first
+    )
+    assert read == [
+        {shared_receipts["clean"], shared_receipts["hidden"]},
+        {shared_receipts["clean"]},
+    ]
+    assert every is not None and some is not None
+    kept = [s for s in some if s["key"] == first]
+    assert kept == [s for s in every if s["key"] == first]
+    assert [s["share"] for s in kept] == [0.5]
+
+
+def test_session_shares_leave_out_an_overflow_without_reading_it(
+    db_session: Session,
+    shared_receipts: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the call limit the index count says so; no stored call is read."""
+    from preloop.services import work_item_cost
+
+    account = shared_receipts["account"]
+    for minutes in (10, 11):
+        db_session.add(
+            models.RuntimeSessionActivity(
+                account_id=account,
+                runtime_session_id=shared_receipts["clean"],
+                activity_type="tool_call",
+                tool_name="create_pull_request",
+                status="succeeded",
+                metadata_={"work_ref": {"kind": "pull_request"}},
+                timestamp=(NOW - timedelta(minutes=minutes)).replace(tzinfo=None),
+            )
+        )
+    db_session.flush()
+    monkeypatch.setattr(work_item_cost, "LINK_LIMIT", 2)
+    fetched: list[int] = []
+    original = work_item_cost.crud.work_ref_calls
+    monkeypatch.setattr(
+        work_item_cost.crud,
+        "work_ref_calls",
+        lambda *a, **kw: fetched.append(1) or original(*a, **kw),
+    )
+    window = (account, NOW - timedelta(days=1), NOW)
+    assert work_item_cost.session_shares(db_session, *window) is None
+    assert fetched == []
+    monkeypatch.setattr(work_item_cost, "LINK_LIMIT", 3)
+    assert work_item_cost.session_shares(db_session, *window) == []
+    assert fetched == [1]
+
+
+def test_decider_filter_builds_its_approvals_once() -> None:
+    """The deciders' approvals are one InitPlan array, not a semijoin.
+
+    As a semijoin PostgreSQL estimated the deciders at one row and re-ran
+    the subquery inside a nested loop, 63 times for one day's count on a
+    copy of a large installation. Tiny tables never plan that loop, so the
+    statement's shape is pinned here instead.
+    """
+    events = audit_events._events(uuid4(), {**DAY, "decider": "Jane"})
+    sql = str(select(events).compile(dialect=postgresql.dialect()))
+    assert sql.count("= ANY (array((SELECT") == 2
+    assert " IN (SELECT anon" not in sql
+
+
+def test_decider_filter_keeps_its_rows(
+    db_session: Session, busy_day: dict[str, Any], test_viewer_user: models.User
+) -> None:
+    """A decider's approval and its call stay selected; others do not."""
+    account = busy_day["account"]
+    approval = db_session.scalars(
+        select(models.ApprovalRequest).where(
+            models.ApprovalRequest.account_id == account,
+            models.ApprovalRequest.correlation_id == "call-one",
+        )
+    ).one()
+    approval.resolved_at = (NOW - timedelta(minutes=1)).replace(tzinfo=None)
+    db_session.add(
+        models.ApprovalEvent(
+            account_id=account,
+            approval_request_id=approval.id,
+            event_type="approved",
+            detail="approved",
+            actor_id=test_viewer_user.id,
+            timestamp=(NOW - timedelta(minutes=1)).replace(tzinfo=None),
+        )
+    )
+    db_session.flush()
+    name = test_viewer_user.full_name or test_viewer_user.username
+    chosen = {**DAY, "decider": name[1:-1]}
+    nobody = {**DAY, "decider": "no such decider"}
+    page = audit_events.read(db_session, account, chosen, limit=50)
+    assert page
+    assert audit_events.count_groups(db_session, account, chosen)[0] == 1
+    assert audit_events.read(db_session, account, nobody, limit=50) == []
+    assert audit_events.count_groups(db_session, account, nobody)[0] == 0

@@ -221,7 +221,9 @@ def contributor_usage(
         )
     # Outside a flow run the execution join cannot match: skip it there.
     joined = bool(execution_ids)
-    flow_id = func.coalesce(usage.flow_id, execution.flow_id) if joined else usage.flow_id
+    flow_id = (
+        func.coalesce(usage.flow_id, execution.flow_id) if joined else usage.flow_id
+    )
     model = func.coalesce(usage.model_alias, "unknown")
     selection = and_(
         usage.account_id == account_id,
