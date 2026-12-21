@@ -3089,6 +3089,8 @@ export interface ApprovalRequest {
    * than guess at one.
    */
   execution_notice?: string | null;
+  /** Token responses omit arguments and report draft eligibility separately. */
+  rule_draft_eligible?: boolean;
   rule_context?: ApprovalRuleContext | null;
 }
 

@@ -9,8 +9,9 @@ import {
   type ApprovalCase,
 } from '../../work-case-api';
 import {
+  approvalRuleAction,
   approvalRuleHref,
-  hookRuleUnavailableReason,
+  OWNER_CONSENT_RULE_REASON,
   hookToolsTab,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
@@ -347,6 +348,12 @@ export class ApprovalView extends AuthedElement {
 
       .status-badge {
         font-size: 0.875rem;
+      }
+
+      .console-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.5rem;
       }
 
       .content-section {
@@ -1113,6 +1120,8 @@ export class ApprovalView extends AuthedElement {
       // render path reads so the card renders without blowing up.
       this.approvalRequest = {
         ...data,
+        // Older token endpoints included arguments in the decision payload.
+        tool_args: {},
         tool_configuration_id: data.tool_configuration_id ?? '',
         approval_workflow_id: data.approval_workflow_id ?? '',
         account_id: data.account_id ?? '',
@@ -1263,6 +1272,7 @@ export class ApprovalView extends AuthedElement {
         this.approvalRequest = {
           ...this.approvalRequest!,
           status: updated.status,
+          rule_draft_eligible: updated.rule_draft_eligible,
           execution_notice: updated.execution_notice,
           timeout_decision: updated.timeout_decision,
           timeout_approval_notice: updated.timeout_approval_notice,
@@ -1783,6 +1793,50 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  /** Classic can reuse a stored call after expiry. The case editor cannot. */
+  private caseRuleStatusReason(request: ApprovalRequest): string | null {
+    if (request.status !== 'expired' && request.status !== 'cancelled')
+      return null;
+    const status = request.status === 'expired' ? 'expired' : 'been cancelled';
+    return `This approval has ${status}. Create a rule in Tools instead.`;
+  }
+
+  /** Keep token decisions separate from the console's authenticated reads. */
+  private renderPublicConsoleLinks(
+    request: ApprovalRequest
+  ): ReturnType<typeof html> {
+    const consent = request.tool_name === 'owner_consent';
+    const reason = consent
+      ? OWNER_CONSENT_RULE_REASON
+      : isNewConsole() && request.rule_draft_eligible
+        ? this.caseRuleStatusReason(request)
+        : null;
+    const ruleHref =
+      !reason && request.rule_draft_eligible === true
+        ? approvalRuleHref(request)
+        : null;
+    return html`
+      ${reason ? html`<p>${reason}</p>` : nothing}
+      <p
+        class="console-links"
+        @click=${(event: Event) => event.stopPropagation()}
+      >
+        <a
+          href=${consoleHref(`/console/approval/${encodeURIComponent(request.id)}`)}
+          referrerpolicy="no-referrer"
+          >${consent ? 'View consent in the console' : 'View call in the console'}</a
+        >
+        ${
+          ruleHref
+            ? html`<a href=${ruleHref} referrerpolicy="no-referrer"
+                >Create a rule from this call</a
+              >`
+            : nothing
+        }
+      </p>
+    `;
+  }
+
   render() {
     if (isNewConsole() && (this.loading || this.loadFailure)) {
       const failure = this.loadFailure;
@@ -1856,11 +1910,10 @@ export class ApprovalView extends AuthedElement {
     const requester = approvalRequesterName(request);
 
     const isQuestion = this.isQuestion;
-    const ruleHref =
-      !this.publicOnly && !isQuestion
-        ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
+    const ruleAction =
+      !this.publicOnly && !isNewConsole() && !isQuestion
+        ? approvalRuleAction(request, 'none')
         : null;
-
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
     const content = this.isLive ? this.heldContent : null;
@@ -1950,16 +2003,19 @@ export class ApprovalView extends AuthedElement {
     const runnerFlow = request.rule_context?.runner_flow ?? null;
     // A runner owner decides on the device, flow and harness; the ids the
     // decision binds to are for support, so they sit collapsed.
-    const argsBlock = runnerFlow
-      ? html`
-          <div class="content-section">
-            <details class="runner-flow-ids">
-              <summary>Request ids</summary>
-              <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
-            </details>
-          </div>
-        `
-      : argsSection;
+    const argsBlock =
+      this.publicOnly && !target
+        ? nothing
+        : runnerFlow
+          ? html`
+              <div class="content-section">
+                <details class="runner-flow-ids">
+                  <summary>Request ids</summary>
+                  <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
+                </details>
+              </div>
+            `
+          : argsSection;
     const cardBody = html`
       ${
         isQuestion &&
@@ -2067,22 +2123,28 @@ export class ApprovalView extends AuthedElement {
           : nothing
       }
       ${
-        ruleHref
+        ruleAction?.href
           ? html` <a
-              href=${ruleHref}
+              href=${ruleAction.href}
               @click=${(event: Event) => event.stopPropagation()}
             >
               Create a rule from this call
             </a>`
-          : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
+          : ruleAction?.reason
             ? html`<p>
-                ${hookRuleUnavailableReason(request)}
-                <a
-                  href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
-                  >Open Tools</a
-                >
+                ${ruleAction.reason}
+                ${
+                  isUnmatchedHookCall(request)
+                    ? html`<a
+                        href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
+                        >Open Tools</a
+                      >`
+                    : nothing
+                }
               </p>`
-            : nothing
+            : this.publicOnly && !isQuestion && !target
+              ? this.renderPublicConsoleLinks(request)
+              : nothing
       }
       ${this.renderPublicationDestinations(request)}
       ${isFileDiff ? nothing : argsBlock}
@@ -2101,7 +2163,7 @@ export class ApprovalView extends AuthedElement {
       }
       ${isFileDiff ? argsBlock : nothing}
       ${
-        !runnerFlow && !isQuestion
+        !this.publicOnly && !runnerFlow && !isQuestion
           ? html`<details class="content-section raw-details">
               <summary>Raw details</summary>
               <pre>
@@ -2645,7 +2707,6 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       !this.reconciliationRequired &&
       !(data && !data.can_decide);
     const voted = request.my_decision ?? data?.my_decision ?? null;
-    const ruleHref = data ? data.rule_draft?.href : approvalRuleHref(request);
     const copyLink = () => {
       void navigator.clipboard
         ?.writeText(
@@ -2761,13 +2822,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       </details>
       ${this.decisionTaken ? this.renderPostDecision() : nothing}
       <div slot="side" class="case-side-actions">
-        ${
-          ruleHref && !isQuestion
-            ? html`<sl-button size="small" href=${ruleHref}
-                >${data?.rule_draft?.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
-              >`
-            : nothing
-        }
+        ${isQuestion ? nothing : this.renderCaseRuleAction(request, data)}
         <sl-button
           size="small"
           href=${consoleHref(data?.decided_href ?? '/console/inbox?tab=decided')}
@@ -2776,6 +2831,32 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
       </div>
     </work-case>`;
+  }
+
+  /** The case editor resolves the tool without copying original arguments. */
+  private renderCaseRuleAction(
+    request: ApprovalRequest,
+    data: ApprovalCase | null
+  ) {
+    if (request.tool_name === 'owner_consent')
+      return html`<p class="case-note">${OWNER_CONSENT_RULE_REASON}</p>`;
+    if (!data)
+      return this.caseError
+        ? html`<p class="case-note">
+            Retry loading the case to check rule access.
+          </p>`
+        : nothing;
+    const reason = this.caseRuleStatusReason(request);
+    if (reason) return html`<p class="case-note">${reason}</p>`;
+    const draft = data.rule_draft;
+    if (!draft)
+      return html`<p class="case-note">
+        No rule draft is available for this approval. Ask a rule manager to
+        review the tool.
+      </p>`;
+    return html`<sl-button size="small" href=${draft.href}
+      >${draft.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
+    >`;
   }
 
   private renderIntent(request: ApprovalRequest, inCase = false) {

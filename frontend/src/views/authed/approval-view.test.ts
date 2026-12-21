@@ -4,6 +4,10 @@ import { setViewport } from '@web/test-runner-commands';
 
 import { Router } from '../../router/router';
 import { invalidateApiCaches } from '../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './approval-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ApprovalView } from './approval-view';
@@ -159,6 +163,52 @@ describe('ApprovalView', () => {
       )
     );
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
+  });
+
+  it('links an approved member call gated by the account default', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          decision: 'require_approval',
+          mcp_execution: 'poll',
+          upstream_identity: { mode: 'member' },
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(
+      view
+        .shadowRoot!.querySelector('a[href*="from_approval"]')
+        ?.getAttribute('href')
+    ).to.equal(
+      '/console/rule-editor?from_approval=req-1&select_arguments=none'
+    );
+  });
+
+  it('explains when a redacted tool call cannot seed a rule', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          tool_args_redacted: true,
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Call arguments were redacted'
+    );
   });
 
   it('explains why a redacted native call cannot be turned into a rule', async () => {
@@ -568,6 +618,7 @@ describe('ApprovalView', () => {
             id: 'req-1',
             tool_name: 'shell_command',
             tool_args: { command: 'ls -la' },
+            rule_draft_eligible: opts.publicData?.rule_draft_eligible,
             agent_reasoning: null,
             status: 'approved',
             requested_at: '2026-06-01T10:00:00Z',
@@ -2347,6 +2398,11 @@ describe('ApprovalView', () => {
     await element.updateComplete;
 
     expect((element as any).publicOnly).to.be.true;
+    expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(
+      element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
+    ).to.exist;
     expect(element.shadowRoot?.textContent).to.contain('Timed out');
     expect(element.shadowRoot?.textContent).to.contain('Workflow history');
     expect(element.shadowRoot?.textContent).to.contain(
@@ -2379,7 +2435,61 @@ describe('ApprovalView', () => {
         );
 
     afterEach(() => {
+      resetConsolePreferencesForTest();
       window.history.replaceState({}, '', '/');
+    });
+
+    for (const status of ['expired', 'cancelled']) {
+      for (const newConsole of [false, true]) {
+        it(`links a stored ${status} call only in Classic (new console: ${newConsole})`, async () => {
+          setNewConsoleForTest(newConsole);
+          const element = await mountWithToken({
+            getStatus: 403,
+            publicData: pendingRequest({ status, rule_draft_eligible: true }),
+          });
+          const root = element.shadowRoot!;
+          expect(!!root.querySelector('[href*="from_approval"]')).to.equal(
+            !newConsole
+          );
+          expect(root.querySelector('a[href$="/req-1"]')).to.exist;
+        });
+      }
+    }
+
+    it('links a public call to the console without the token or arguments', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({ rule_draft_eligible: true }),
+      });
+      const root = element.shadowRoot!;
+      const link = root.querySelector('a[href*="from_approval"]')!;
+      expect(link.textContent?.trim()).to.equal('Create a rule from this call');
+      expect(link.getAttribute('href')).to.equal(
+        '/console/rule-editor?from_approval=req-1'
+      );
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).not.to.contain('ls -la');
+      expect(root.querySelector('approval-request-content, .raw-details')).not
+        .to.exist;
+      expect(root.querySelector('.decision-bar .approve')).to.exist;
+      expect(root.querySelector('.always-allow')).not.to.exist;
+      await (element as any).handleApprove();
+      await element.updateComplete;
+      expect(
+        root.querySelector('a[href*="from_approval"]')?.getAttribute('href')
+      ).to.equal('/console/rule-editor?from_approval=req-1');
+    });
+
+    it('does not infer eligibility from an empty public argument object', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({
+          rule_draft_eligible: false,
+          tool_args: {},
+        }),
+      });
+      expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not
+        .to.exist;
     });
 
     it('asks signed-out approvers to sign in to review a policy hold', async () => {
@@ -2403,6 +2513,7 @@ describe('ApprovalView', () => {
         'Sign in to review the held content.'
       );
       expect(root.querySelector('approval-request-content')).to.equal(null);
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
       expect(
         fetchStub
           .getCalls()
@@ -2438,7 +2549,12 @@ describe('ApprovalView', () => {
         'Runner approval'
       );
       expect(root.querySelector('runner-flow-approval-context')).to.exist;
-      expect(root.querySelector('details.runner-flow-ids')).to.exist;
+      expect(root.querySelector('details.runner-flow-ids')).not.to.exist;
+      const link = root.querySelector('a[href="/console/approval/req-1"]')!;
+      expect(link.textContent).to.contain('View consent in the console');
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).to.include('Owner consent can’t be used');
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
 
     // Issue #335: an escalation recipient holding a valid link sees the

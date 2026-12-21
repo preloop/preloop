@@ -105,43 +105,79 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
   return null;
 }
 
+export const OWNER_CONSENT_RULE_REASON =
+  'Owner consent can’t be used to create a tool rule.';
+
+const REDACTED_REASON =
+  'Call arguments were redacted, so they can’t be used to create a rule.';
+
+/** Explain the first constraint that prevents reusing a stored call. */
+function draftIssue(request: ApprovalRequest): string | null {
+  const context = request.rule_context;
+  if (context?.source === 'subject_scoped_rule')
+    return 'Edit the existing agent or API key rule that required this approval.';
+  if (context?.source === 'registry')
+    return 'This approval covers a tool route. Create the rule in Tools.';
+  if (
+    context?.source === 'model_io_rule' ||
+    context?.source === 'sensitive_data_rule'
+  )
+    return 'A content policy required this approval. Edit that policy to change future approvals.';
+  if (context?.source && !TOOL_RULE_SOURCES.has(context.source))
+    return 'This approval is outside the scope of tool access rules.';
+  if (context?.source === 'rule_evaluation_error' && !context.rule_id)
+    return 'The failed rule could not be identified. Review the tool’s rules first.';
+
+  const args = request.tool_args;
+  if (context?.reference_only || args?._preloop_reference === true)
+    return 'Only a reference to this call was stored. A rule needs the original arguments.';
+  if (context?.tool_args_redacted) return REDACTED_REASON;
+  if (
+    !args ||
+    context?.has_held_content ||
+    '_preloop_sealed_args' in args ||
+    '_preloop_policy_held_args' in args
+  )
+    return 'The original call arguments are unavailable for rule creation.';
+
+  // Older records predate the storage flag. Their redaction tokens can
+  // occur inside a longer string, including inside nested argument values.
+  const stored = JSON.stringify(args);
+  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
+    return REDACTED_REASON;
+  return null;
+}
+
+/** Keep the editor link and its alternative explanation mutually exclusive. */
+export function approvalRuleAction(
+  request: ApprovalRequest,
+  argumentSelection?: 'none'
+): { href: string; reason: null } | { href: null; reason: string } | null {
+  if (request.is_question) return null;
+  if (request.tool_name === 'owner_consent')
+    return { href: null, reason: OWNER_CONSENT_RULE_REASON };
+  const hookIssue = hookRuleTargetIssue(request);
+  if (hookIssue) return { href: null, reason: hookIssue };
+  const issue = draftIssue(request);
+  if (issue) {
+    const reason = isUnmatchedHookCall(request)
+      ? 'The original call arguments are unavailable. Choose the native tool to write a rule.'
+      : issue;
+    return { href: null, reason };
+  }
+  const selection = argumentSelection ? '&select_arguments=none' : '';
+  return {
+    href: consoleHref(
+      `/console/rule-editor?from_approval=${encodeURIComponent(request.id)}${selection}`
+    ),
+    reason: null,
+  };
+}
+
 /** Link only calls whose stored payload contains the original arguments. */
 export function approvalRuleHref(
   request: ApprovalRequest,
   argumentSelection?: 'none'
 ): string | null {
-  if (
-    request.is_question ||
-    hookRuleTargetIssue(request) ||
-    (request.rule_context?.source &&
-      !TOOL_RULE_SOURCES.has(request.rule_context.source)) ||
-    (request.rule_context?.source === 'rule_evaluation_error' &&
-      !request.rule_context.rule_id) ||
-    approvalTarget(request) ||
-    request.rule_context?.reference_only ||
-    request.rule_context?.tool_args_redacted ||
-    request.rule_context?.has_held_content ||
-    !request.tool_args ||
-    request.tool_args._preloop_reference === true ||
-    '_preloop_sealed_args' in request.tool_args ||
-    '_preloop_policy_held_args' in request.tool_args
-  )
-    return null;
-  // Older records predate the storage flag. Their redaction tokens can
-  // occur inside a longer string, including inside nested argument values.
-  const stored = JSON.stringify(request.tool_args);
-  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
-    return null;
-  const selection = argumentSelection ? '&select_arguments=none' : '';
-  return consoleHref(
-    `/console/rule-editor?from_approval=${encodeURIComponent(request.id)}${selection}`
-  );
-}
-
-/** Explain why a hook call without a safe rule draft has no editor link. */
-export function hookRuleUnavailableReason(request: ApprovalRequest): string {
-  return (
-    hookRuleTargetIssue(request) ||
-    'The original call arguments are unavailable. Choose the native tool to write a rule.'
-  );
+  return approvalRuleAction(request, argumentSelection)?.href ?? null;
 }

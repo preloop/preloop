@@ -1,4 +1,8 @@
 import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { LOCATION_CHANGED, Router } from '../../router';
 import sinon from 'sinon';
 
@@ -336,6 +340,32 @@ describe('ApprovalsView', () => {
     return element;
   }
 
+  it('leaves rule availability to the case in the new console', async () => {
+    setNewConsoleForTest(true);
+    try {
+      const view = await renderList([
+        baseRequest({ id: 'route', rule_context: { source: 'registry' } }),
+        baseRequest({
+          id: 'scoped',
+          rule_context: { source: 'subject_scoped_rule' },
+        }),
+        baseRequest({ id: 'ordinary' }),
+      ]);
+      const root = view.shadowRoot!;
+      expect(root.textContent).not.to.include('Create the rule in Tools');
+      expect(root.textContent).not.to.include('Edit the existing agent');
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
+      for (const id of ['route', 'scoped', 'ordinary']) {
+        const link = root.querySelector(
+          `.approval-tool a[href="/console/approvals/${id}"]`
+        );
+        expect(link?.textContent?.trim()).to.equal('View rule options');
+      }
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('starts rule drafts from the Classic list with unchecked arguments', async () => {
     const element = await renderList([
       baseRequest({ id: 'example-call', tool_args: { project: 'example' } }),
@@ -346,6 +376,24 @@ describe('ApprovalsView', () => {
     expect(link?.getAttribute('href')).to.equal(
       '/console/rule-editor?from_approval=example-call&select_arguments=none'
     );
+  });
+
+  it('explains unavailable rule drafts in the list without prompting on questions', async () => {
+    const view = await renderList([
+      baseRequest({
+        id: 'hidden',
+        tool_args: { nested: ['value [REDACTED:email]'] },
+      }),
+      baseRequest({ id: 'question', is_question: true, tool_args: {} }),
+    ]);
+    const row = (id: string) =>
+      view.shadowRoot!.querySelector(`[data-request-id="${id}"]`)!;
+    expect(row('hidden').textContent).to.include(
+      'Call arguments were redacted'
+    );
+    expect(row('question').textContent).not.to.include('rule');
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
   });
 
   it('refreshes missed requests without a socket event and stops on disconnect', async () => {

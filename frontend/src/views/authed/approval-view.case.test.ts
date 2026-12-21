@@ -235,6 +235,72 @@ describe('ApprovalView in the new console', () => {
       .to.exist;
   });
 
+  it('uses the case action once for an approved member call under the account default', async () => {
+    stubFetch(
+      request({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          decision: 'require_approval',
+          upstream_identity: { mode: 'member' },
+        },
+      }),
+      caseOf({ status: 'approved' })
+    );
+    const { frame } = await mount();
+    expect(frame.querySelectorAll('[href*="from_approval"]')).to.have.length(1);
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Create a rule from this call'
+    );
+  });
+
+  it('explains owner consent without suggesting a missing permission', async () => {
+    stubFetch(
+      request({ tool_name: 'owner_consent' }),
+      caseOf({ tool_name: 'owner_consent', rule_draft: null })
+    );
+    const { frame } = await mount();
+    expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Owner consent'
+    );
+    expect(text(frame)).not.to.include('Ask a rule manager');
+  });
+
+  it('explains a missing case draft without offering a second link in history', async () => {
+    stubFetch(request(), caseOf({ rule_draft: null }));
+    const { frame } = await mount();
+    expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'No rule draft is available for this approval'
+    );
+  });
+
+  for (const status of ['expired', 'cancelled'] as const) {
+    it(`explains why the case editor cannot open a call marked ${status}`, async () => {
+      stubFetch(request({ status }), caseOf({ status }));
+      const { frame } = await mount();
+      expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+      expect(text(frame.querySelector('[slot="side"]'))).to.include(
+        'Create a rule in Tools instead'
+      );
+    });
+  }
+
+  it('keeps an authorized argument-free proposal for a redacted call', async () => {
+    stubFetch(
+      request({ rule_context: { tool_args_redacted: true } }),
+      caseOf({
+        rule_draft: { ...caseOf().rule_draft!, fields: [], propose_only: true },
+      })
+    );
+    const { frame } = await mount();
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Propose a rule from this call'
+    );
+    expect(text(frame)).not.to.include('Call arguments were redacted');
+  });
+
   it('keeps intent visible once above the folded argument evidence', async () => {
     const reason = 'Review <em>the statement</em> before running it.';
     stubFetch(
@@ -401,6 +467,9 @@ describe('ApprovalView in the new console', () => {
     stubFetch(request(), 500);
     const { frame } = await mount();
     expect(frame.error).to.equal('The latest decision is unavailable.');
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Retry loading the case'
+    );
     expect(text(frame.shadowRoot)).to.include('the case record did not load');
     expect(text(frame.shadowRoot)).not.to.include('Checking how long');
     expect(frame.heading).to.equal('Example agent asked to run create_refund');
