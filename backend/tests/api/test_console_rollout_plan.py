@@ -18,8 +18,9 @@ from preloop.api.auth import get_current_active_user
 from preloop.api.endpoints import console_outcomes
 from preloop.models import models
 from preloop.models.crud import console_setup as setup
-from preloop.models.crud import crud_account_sso_connection, crud_user
+from preloop.models.crud import crud_account_sso_connection, crud_role, crud_user
 from tests.endpoints.test_delivery_report_policy import _project
+from tests.permission_helpers import grant_permission
 
 PLAN = "/api/v1/console/plan"
 OUTCOMES = "/api/v1/console/outcomes"
@@ -655,7 +656,6 @@ def test_people_search_marks_who_can_take_the_step(
 ) -> None:
     """Acceptance 25: listed but not eligible without the step's permission."""
     from preloop.utils import permissions
-    from tests.permission_helpers import grant_permission
 
     client.put(OUTCOMES, json={"choices": ["team"]})
     tom = member(db_session, test_user.account_id, "Tom Example")
@@ -666,7 +666,8 @@ def test_people_search_marks_who_can_take_the_step(
         people = client.get(PEOPLE, params={"step": "controls"}).json()["people"]
         return {p["name"]: p["eligible"] for p in people}
 
-    # Roles off: every active member is eligible.
+    # Exercise both modes regardless of which plugins are installed.
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: True)
     assert marks()["Tom Example"] is True
     monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
     found = marks()
@@ -704,6 +705,7 @@ def test_each_plan_change_writes_exactly_one_event(
     assert len(audit_events(db_session, account)) == 1
 
     colleague = member(db_session, account)
+    grant_permission(db_session, colleague, "manage_agents")
     plan = client.get(PLAN).json()
     revision = step(plan, "agents")["revision"]
     handed = client.patch(
@@ -806,6 +808,8 @@ def test_inbox_row_carries_the_step_and_leaves_when_verified(
     """Acceptance 28: content, and leaving and returning with evidence."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "create_flows")
+    grant_permission(db_session, priya, "view_flows")
     hand(client, "presets", priya)
     rows = inbox(db_session, priya)
     assert [r["id"] for r in rows] == ["assignment:presets"]
@@ -838,6 +842,8 @@ def test_inbox_row_leaves_when_skipped_handed_on_or_stopped(
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
     sam = member(db_session, test_user.account_id, "Sam Example")
+    grant_permission(db_session, priya, "create_flows")
+    grant_permission(db_session, priya, "view_flows")
     body = hand(client, "presets", priya)
     skipped = client.patch(
         f"{PLAN}/steps/presets",
@@ -854,6 +860,8 @@ def test_inbox_row_leaves_when_skipped_handed_on_or_stopped(
     )
     assert restored.status_code == 200
     assert len(inbox(db_session, priya)) == 1
+    grant_permission(db_session, sam, "create_flows")
+    grant_permission(db_session, sam, "view_flows")
     hand(client, "presets", sam)
     assert inbox(db_session, priya) == []
     assert len(inbox(db_session, sam)) == 1
@@ -885,6 +893,8 @@ def test_failed_read_keeps_the_row_without_state(
 
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "create_flows")
+    grant_permission(db_session, priya, "view_flows")
     hand(client, "presets", priya)
 
     def broken(*_args: Any, **_kwargs: Any) -> setup.Step:
@@ -901,6 +911,10 @@ def bind_invitation(
 ) -> models.UserInvitation:
     """Bind a step to a fresh pending invitation by this editor."""
     invite = invitation(db_session, test_user)
+    editor = crud_role.get_by_name(db_session, name="editor")
+    assert editor is not None
+    invite.role_ids = str(editor.id)
+    db_session.flush()
     revision = step(client.get(PLAN).json(), key)["revision"]
     response = client.patch(
         f"{PLAN}/steps/{key}",
@@ -998,6 +1012,7 @@ def test_hand_back_returns_the_step_to_its_giver(
     """Acceptance 32: the giver gets it back with the reason."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_agents")
     body = hand(client, "agents", priya)
     as_member(priya)
     mine = client.get(PLAN).json()
@@ -1032,6 +1047,7 @@ def test_hand_back_never_cancels_a_pending_invitation(
 
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     invite = bind_invitation(client, db_session, test_user, "agents")
     as_member(priya)
@@ -1047,6 +1063,7 @@ def test_hand_back_never_cancels_a_pending_invitation(
     db_session.refresh(stored)
     assert stored.invitation_id == invite.id
     newcomer = member(db_session, test_user.account_id, "New Person")
+    grant_permission(db_session, newcomer, "manage_agents")
     invite.status = "accepted"
     invite.accepted_by = newcomer.id
     db_session.flush()
@@ -1061,6 +1078,7 @@ def test_hand_back_shows_on_the_editors_plan_and_cannot_bounce(
     """Acceptance 32: the plan row, and no second hand-back by the giver."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     revision = step(client.get(PLAN).json(), "agents")["revision"]
     app.dependency_overrides[get_current_active_user] = lambda: priya
@@ -1101,6 +1119,7 @@ def test_hand_back_to_a_giver_who_left_leaves_no_owner(
     assert agents["owner"] is None
     assert agents["unowned"] is True
     # Acceptance 34: a step without an active owner can be handed off.
+    grant_permission(db_session, priya, "manage_agents")
     assert hand(client, "agents", priya)
 
 
@@ -1114,6 +1133,7 @@ def test_hand_back_allows_nothing_more(
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
     sam = member(db_session, test_user.account_id, "Sam Example")
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     revisions = {
         s["key"]: s["revision"] for s in client.get(PLAN).json()["team"]["steps"]
@@ -1165,6 +1185,7 @@ def test_hand_back_writes_one_audit_event(
     """Acceptance 33 for hand back."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     revision = step(client.get(PLAN).json(), "agents")["revision"]
     app.dependency_overrides[get_current_active_user] = lambda: priya
@@ -1195,6 +1216,7 @@ def test_member_is_sent_nothing_about_other_steps(
     report_flow(db_session, test_user)
     priya = member(db_session, test_user.account_id, "Priya Example")
     editor_view = client.get(PLAN).json()
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     as_member(priya)
     body = client.get(PLAN).json()
@@ -1271,6 +1293,7 @@ def test_stop_tracking_removes_only_the_choice(
     invitation(db_session, test_user)
     tracker(db_session, test_user)
     report_flow(db_session, test_user)
+    grant_permission(db_session, priya, "manage_agents")
     hand(client, "agents", priya)
     before = snapshot(db_session, account)
     revision = client.get(OUTCOMES).json()["revision"]
@@ -1315,6 +1338,8 @@ def test_stopping_clears_handed_steps_from_the_inbox(
     """Acceptance 12."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "create_flows")
+    grant_permission(db_session, priya, "view_flows")
     hand(client, "presets", priya)
     assert inbox_count(db_session, priya) == 1
     assert stop(client, "team").status_code == 200
@@ -1328,6 +1353,7 @@ def test_choosing_again_brings_back_owners_skips_and_history(
     """Acceptance 13."""
     client.put(OUTCOMES, json={"choices": ["team"]})
     priya = member(db_session, test_user.account_id, "Priya Example")
+    grant_permission(db_session, priya, "manage_agents")
     body = hand(client, "agents", priya)
     skipped = client.patch(
         f"{PLAN}/steps/reports",
