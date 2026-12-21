@@ -108,6 +108,7 @@ function day(at: string | null | undefined): string {
 
 /** The one quiet line under the owner's name: the first that applies. */
 export function ownerLine(step: PlanStep): string {
+  if (step.owner_left) return 'Owner left';
   if (step.invitation)
     return `Invitation ${step.invitation.status} · ${step.invitation.email}`;
   const assigned = step.assigned;
@@ -116,7 +117,6 @@ export function ownerLine(step: PlanStep): string {
   if (assigned?.by_you) return `Handed over by you on ${day(assigned.at)}`;
   if (assigned?.to_you && assigned.by)
     return `Handed to you by ${assigned.by} on ${day(assigned.at)}`;
-  if (step.owner_left) return 'Owner left';
   return '';
 }
 
