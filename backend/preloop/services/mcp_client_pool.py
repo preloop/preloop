@@ -231,7 +231,7 @@ async def _recover_untagged_read(
     session: ClientSession, name: str, error: ValidationError
 ) -> types.CallToolResult:
     """Validate a legacy-shaped completed read on a modern session without replay."""
-    from mcp_types.methods import validate_server_result
+    from mcp.types.methods import validate_server_result
 
     if session.protocol_version != "2026-07-28" or error.error_count() != 2:
         raise error

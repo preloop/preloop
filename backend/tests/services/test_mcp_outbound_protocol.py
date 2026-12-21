@@ -620,7 +620,9 @@ async def test_untagged_modern_read_preserves_result(
     ],
 )
 async def test_untagged_read_rejects_ambiguous_or_malformed_results(
-    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch,
+    extra: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """An incomplete input request or invalid response cannot become a success."""
     peer = UntaggedPeer(extra=extra)
@@ -629,6 +631,8 @@ async def test_untagged_read_rejects_ambiguous_or_malformed_results(
     with pytest.raises(mcp_client_pool.MCPReadValidationError):
         await client.call_tool("echo", {}, read_only=True)
     assert peer.methods.count("tools/call") == 1
+    if "resultType" in extra:
+        assert "field=resultType" in caplog.text
 
 
 @pytest.mark.asyncio
