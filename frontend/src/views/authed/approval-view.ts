@@ -9,8 +9,7 @@ import {
   type ApprovalCase,
 } from '../../work-case-api';
 import {
-  approvalRuleHref,
-  hookRuleUnavailableReason,
+  approvalRuleAction,
   hookToolsTab,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
@@ -1856,9 +1855,9 @@ export class ApprovalView extends AuthedElement {
     const requester = approvalRequesterName(request);
 
     const isQuestion = this.isQuestion;
-    const ruleHref =
-      !this.publicOnly && !isQuestion
-        ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
+    const ruleAction =
+      !this.publicOnly && !isNewConsole() && !isQuestion
+        ? approvalRuleAction(request, 'none')
         : null;
 
     const target = approvalTarget(request);
@@ -2067,22 +2066,31 @@ export class ApprovalView extends AuthedElement {
           : nothing
       }
       ${
-        ruleHref
+        ruleAction?.href
           ? html` <a
-              href=${ruleHref}
+              href=${ruleAction.href}
               @click=${(event: Event) => event.stopPropagation()}
             >
               Create a rule from this call
             </a>`
-          : !this.publicOnly && !isQuestion && isUnmatchedHookCall(request)
+          : ruleAction?.reason
             ? html`<p>
-                ${hookRuleUnavailableReason(request)}
-                <a
-                  href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
-                  >Open Tools</a
-                >
+                ${ruleAction.reason}
+                ${
+                  isUnmatchedHookCall(request)
+                    ? html`<a
+                        href=${consoleHref(`/console/tools?tab=${hookToolsTab(request)}`)}
+                        >Open Tools</a
+                      >`
+                    : nothing
+                }
               </p>`
-            : nothing
+            : this.publicOnly && !isQuestion
+              ? html`<p>
+                  Open this approval in the signed-in console to check rule
+                  access.
+                </p>`
+              : nothing
       }
       ${this.renderPublicationDestinations(request)}
       ${isFileDiff ? nothing : argsBlock}
@@ -2645,7 +2653,6 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       !this.reconciliationRequired &&
       !(data && !data.can_decide);
     const voted = request.my_decision ?? data?.my_decision ?? null;
-    const ruleHref = data ? data.rule_draft?.href : approvalRuleHref(request);
     const copyLink = () => {
       void navigator.clipboard
         ?.writeText(
@@ -2761,13 +2768,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       </details>
       ${this.decisionTaken ? this.renderPostDecision() : nothing}
       <div slot="side" class="case-side-actions">
-        ${
-          ruleHref && !isQuestion
-            ? html`<sl-button size="small" href=${ruleHref}
-                >${data?.rule_draft?.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
-              >`
-            : nothing
-        }
+        ${isQuestion ? nothing : this.renderCaseRuleAction(request, data)}
         <sl-button
           size="small"
           href=${consoleHref(data?.decided_href ?? '/console/inbox?tab=decided')}
@@ -2776,6 +2777,34 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <sl-button size="small" @click=${copyLink}>Copy link</sl-button>
       </div>
     </work-case>`;
+  }
+
+  /** The case editor resolves the tool without copying original arguments. */
+  private renderCaseRuleAction(
+    request: ApprovalRequest,
+    data: ApprovalCase | null
+  ) {
+    if (!data)
+      return this.caseError
+        ? html`<p class="case-note">
+            Retry loading the case to check rule access.
+          </p>`
+        : nothing;
+    if (request.status === 'expired' || request.status === 'cancelled')
+      return html`<p class="case-note">
+        This approval has
+        ${request.status === 'expired' ? 'expired' : 'been cancelled'}. Create a
+        rule in Tools instead.
+      </p>`;
+    const draft = data.rule_draft;
+    if (!draft)
+      return html`<p class="case-note">
+        Only rule managers or approvers can create or propose rules from tool
+        calls.
+      </p>`;
+    return html`<sl-button size="small" href=${draft.href}
+      >${draft.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button
+    >`;
   }
 
   private renderIntent(request: ApprovalRequest, inCase = false) {

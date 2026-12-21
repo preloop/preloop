@@ -161,6 +161,52 @@ describe('ApprovalView', () => {
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
   });
 
+  it('links an approved member call gated by the account default', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          decision: 'require_approval',
+          mcp_execution: 'poll',
+          upstream_identity: { mode: 'member' },
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(
+      view
+        .shadowRoot!.querySelector('a[href*="from_approval"]')
+        ?.getAttribute('href')
+    ).to.equal(
+      '/console/rule-editor?from_approval=req-1&select_arguments=none'
+    );
+  });
+
+  it('explains when a redacted tool call cannot seed a rule', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'approved',
+        rule_context: {
+          source: 'unknown_tools_default',
+          tool_args_redacted: true,
+        },
+      }),
+    });
+    const view = await fixture<ApprovalView>(
+      html`<approval-view requestId="req-1"></approval-view>`
+    );
+    await waitUntil(() => !!view.shadowRoot!.querySelector('sl-card'));
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(view.shadowRoot!.textContent).to.include(
+      'Call arguments were redacted'
+    );
+  });
+
   it('explains why a redacted native call cannot be turned into a rule', async () => {
     fetchStub = createFetchStub({
       request: pendingRequest({
@@ -2347,6 +2393,11 @@ describe('ApprovalView', () => {
     await element.updateComplete;
 
     expect((element as any).publicOnly).to.be.true;
+    expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+    expect(element.shadowRoot!.textContent).to.include(
+      'Open this approval in the signed-in console'
+    );
     expect(element.shadowRoot?.textContent).to.contain('Timed out');
     expect(element.shadowRoot?.textContent).to.contain('Workflow history');
     expect(element.shadowRoot?.textContent).to.contain(

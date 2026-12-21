@@ -2,7 +2,7 @@ import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
 import { argumentInspection } from '../../utils/argument-language';
-import { approvalRuleHref } from '../../utils/approval-question';
+import { approvalRuleAction } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
 import { approvalDecisionCause } from '../../utils/approvals';
 import { hasExternalDecision } from '../../actions/approval-actions';
@@ -2394,8 +2394,8 @@ export class ApprovalsView extends AuthedElement {
       !context?.tool_args_redacted &&
       withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
-    const ruleHref = !this.isQuestion(request)
-      ? approvalRuleHref(request, isNewConsole() ? undefined : 'none')
+    const ruleAction = !this.isQuestion(request)
+      ? approvalRuleAction(request, isNewConsole() ? undefined : 'none')
       : null;
     return html`
       <div
@@ -2470,9 +2470,9 @@ export class ApprovalsView extends AuthedElement {
                 ${approvalRequesterName(request)}
               </sl-badge>
               ${
-                ruleHref
+                ruleAction?.href
                   ? html` <a
-                      href=${ruleHref}
+                      href=${ruleAction.href}
                       @click=${(event: Event) => event.stopPropagation()}
                     >
                       Create a rule from this call
@@ -2500,6 +2500,7 @@ export class ApprovalsView extends AuthedElement {
                   : ''
               }
             </div>
+            ${ruleAction?.reason ? html`<small>${ruleAction.reason}</small>` : nothing}
             ${
               request.execution_notice
                 ? html`<p>${request.execution_notice}</p>`

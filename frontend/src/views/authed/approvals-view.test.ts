@@ -348,6 +348,24 @@ describe('ApprovalsView', () => {
     );
   });
 
+  it('explains unavailable rule drafts in the list without prompting on questions', async () => {
+    const view = await renderList([
+      baseRequest({
+        id: 'hidden',
+        tool_args: { nested: ['value [REDACTED:email]'] },
+      }),
+      baseRequest({ id: 'question', is_question: true, tool_args: {} }),
+    ]);
+    const row = (id: string) =>
+      view.shadowRoot!.querySelector(`[data-request-id="${id}"]`)!;
+    expect(row('hidden').textContent).to.include(
+      'Call arguments were redacted'
+    );
+    expect(row('question').textContent).not.to.include('rule');
+    expect(view.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
+      .exist;
+  });
+
   it('refreshes missed requests without a socket event and stops on disconnect', async () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setInterval', 'clearInterval'],
