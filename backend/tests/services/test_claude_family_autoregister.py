@@ -705,12 +705,13 @@ def test_newer_opus_release_through_gateway(
     assert response.json()["model"] == new
     assert probes == [new]
     assert _agent_allowlist(db_session, test_user, agent) == [old]
-    usage = crud_api_usage.list_gateway_rows_in_window(
+    rows = crud_api_usage.list_gateway_rows_in_window(
         db_session,
         account_id=test_user.account_id,
         start=datetime.min,
         end=datetime.max,
-    )[0]
+    )
+    (usage,) = [row for row in rows if row.api_key_id == context.api_key.id]
     assert usage.model_alias == "anthropic/" + new
     from preloop.services.model_gateway_events import ModelGatewayEventEmitter
 

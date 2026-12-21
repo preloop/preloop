@@ -557,7 +557,16 @@ func TestUnpinnedClaudeGuidanceDistinguishesOAuthAndAPIKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, text := range map[string]string{"onboard note": notes, "refresh notice": strings.Join(outcome.Notices, "\n"), "onboard help": agentsEnrollCmd.Long, "refresh help": agentsRefreshCmd.Long} {
-		for _, needed := range []string{"subscription OAuth", "API-key accounts", "--pin-model-families", "preloop models sync"} {
+		if strings.Contains(text, "preloop models sync") {
+			t.Errorf("%s still suggests manual discovery for allowed releases", name)
+		}
+		if name == "onboard note" || name == "refresh notice" {
+			if !strings.Contains(text, "newer releases of allowed Claude families work on first use") {
+				t.Errorf("%s must explain automatic release admission", name)
+			}
+			continue
+		}
+		for _, needed := range []string{"subscription OAuth", "API-key accounts", "--pin-model-families"} {
 			if !strings.Contains(text, needed) {
 				t.Errorf("%s must explain %q: %s", name, needed, text)
 			}
