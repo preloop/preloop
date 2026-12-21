@@ -764,6 +764,7 @@
                     <p><a id="policy-review-link" referrerpolicy="no-referrer">Sign in to review the held content</a></p>
                 </div>
 
+                <p id="consent-rule-reason" hidden>Owner consent can’t be used to create a tool rule.</p>
                 <div class="console-links section-gap-lg">
                     <a id="approval-link" referrerpolicy="no-referrer" hidden>View call in the console</a>
                     <a id="rule-link" referrerpolicy="no-referrer" hidden>Create a rule from this call</a>
@@ -980,14 +981,17 @@
                 reviewLink.hidden = approvalData.status !== 'pending';
             }
 
-            const toolCall = !policyHold && !approvalData.is_question && approvalData.tool_name !== 'owner_consent';
+            const consent = approvalData.tool_name === 'owner_consent';
+            const showApproval = !policyHold && !approvalData.is_question;
+            document.getElementById('consent-rule-reason').hidden = !showApproval || !consent;
             const approvalLink = document.getElementById('approval-link');
-            approvalLink.hidden = !toolCall;
-            if (toolCall) approvalLink.href = '/console/approval/' + encodeURIComponent(approvalData.id);
+            approvalLink.hidden = !showApproval;
+            approvalLink.textContent = consent ? 'View consent in the console' : 'View call in the console';
+            if (showApproval) approvalLink.href = '/console/approval/' + encodeURIComponent(approvalData.id);
             else approvalLink.removeAttribute('href');
 
             const ruleLink = document.getElementById('rule-link');
-            ruleLink.hidden = !toolCall || approvalData.rule_draft_eligible !== true;
+            ruleLink.hidden = !showApproval || consent || approvalData.rule_draft_eligible !== true;
             if (ruleLink.hidden) ruleLink.removeAttribute('href');
             else ruleLink.href = '/console/rule-editor?from_approval=' + encodeURIComponent(approvalData.id);
 

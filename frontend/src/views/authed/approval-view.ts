@@ -1793,15 +1793,30 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  /** Classic can reuse a stored call after expiry. The case editor cannot. */
+  private caseRuleStatusReason(request: ApprovalRequest): string | null {
+    if (request.status !== 'expired' && request.status !== 'cancelled')
+      return null;
+    const status = request.status === 'expired' ? 'expired' : 'been cancelled';
+    return `This approval has ${status}. Create a rule in Tools instead.`;
+  }
+
   /** Keep token decisions separate from the console's authenticated reads. */
   private renderPublicConsoleLinks(
     request: ApprovalRequest
   ): ReturnType<typeof html> {
-    if (request.tool_name === 'owner_consent')
-      return html`<p>${OWNER_CONSENT_RULE_REASON}</p>`;
+    const consent = request.tool_name === 'owner_consent';
+    const reason = consent
+      ? OWNER_CONSENT_RULE_REASON
+      : isNewConsole() && request.rule_draft_eligible
+        ? this.caseRuleStatusReason(request)
+        : null;
     const ruleHref =
-      request.rule_draft_eligible === true ? approvalRuleHref(request) : null;
+      !reason && request.rule_draft_eligible === true
+        ? approvalRuleHref(request)
+        : null;
     return html`
+      ${reason ? html`<p>${reason}</p>` : nothing}
       <p
         class="console-links"
         @click=${(event: Event) => event.stopPropagation()}
@@ -1809,7 +1824,7 @@ export class ApprovalView extends AuthedElement {
         <a
           href=${consoleHref(`/console/approval/${encodeURIComponent(request.id)}`)}
           referrerpolicy="no-referrer"
-          >View call in the console</a
+          >${consent ? 'View consent in the console' : 'View call in the console'}</a
         >
         ${
           ruleHref
@@ -2831,12 +2846,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             Retry loading the case to check rule access.
           </p>`
         : nothing;
-    if (request.status === 'expired' || request.status === 'cancelled')
-      return html`<p class="case-note">
-        This approval has
-        ${request.status === 'expired' ? 'expired' : 'been cancelled'}. Create a
-        rule in Tools instead.
-      </p>`;
+    const reason = this.caseRuleStatusReason(request);
+    if (reason) return html`<p class="case-note">${reason}</p>`;
     const draft = data.rule_draft;
     if (!draft)
       return html`<p class="case-note">

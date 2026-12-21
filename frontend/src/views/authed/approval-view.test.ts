@@ -4,6 +4,10 @@ import { setViewport } from '@web/test-runner-commands';
 
 import { Router } from '../../router/router';
 import { invalidateApiCaches } from '../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import './approval-view';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import type { ApprovalView } from './approval-view';
@@ -2431,8 +2435,26 @@ describe('ApprovalView', () => {
         );
 
     afterEach(() => {
+      resetConsolePreferencesForTest();
       window.history.replaceState({}, '', '/');
     });
+
+    for (const status of ['expired', 'cancelled']) {
+      for (const newConsole of [false, true]) {
+        it(`links a stored ${status} call only in Classic (new console: ${newConsole})`, async () => {
+          setNewConsoleForTest(newConsole);
+          const element = await mountWithToken({
+            getStatus: 403,
+            publicData: pendingRequest({ status, rule_draft_eligible: true }),
+          });
+          const root = element.shadowRoot!;
+          expect(!!root.querySelector('[href*="from_approval"]')).to.equal(
+            !newConsole
+          );
+          expect(root.querySelector('a[href$="/req-1"]')).to.exist;
+        });
+      }
+    }
 
     it('links a public call to the console without the token or arguments', async () => {
       const element = await mountWithToken({
@@ -2528,6 +2550,10 @@ describe('ApprovalView', () => {
       );
       expect(root.querySelector('runner-flow-approval-context')).to.exist;
       expect(root.querySelector('details.runner-flow-ids')).not.to.exist;
+      const link = root.querySelector('a[href="/console/approval/req-1"]')!;
+      expect(link.textContent).to.contain('View consent in the console');
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).to.include('Owner consent can’t be used');
       expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
 

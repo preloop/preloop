@@ -186,6 +186,16 @@ describe('Shared rule page', () => {
     ).to.include('TypeScript');
     expect(root.textContent).to.match(/POST \/first[\s\S]*PUT \/second/);
   });
+  for (const status of ['expired', 'cancelled']) {
+    it(`opens a Classic rule draft from a stored ${status} call`, async () => {
+      setNewConsoleForTest(false);
+      approval.status = status;
+      const page = await mount('from_approval=call&step=when');
+      await waitUntil(
+        () => !!page.shadowRoot!.querySelector('.argument input')
+      );
+    });
+  }
   it('starts Classic approval drafts with all call arguments unchecked', async () => {
     setNewConsoleForTest(false);
     approval.tool_args = {
