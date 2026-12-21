@@ -617,7 +617,13 @@ export class WorkCase extends LitElement {
   private renderLinks(): TemplateResult {
     const links = this.links.map(
       (link) =>
-        html`<a class="side-obj" href=${link.href} data-kind=${link.kind}>
+        html`<a
+          class="side-obj"
+          href=${link.href}
+          target=${link.kind === 'pull_request' ? '_blank' : nothing}
+          rel="noreferrer"
+          data-kind=${link.kind}
+        >
           <sl-icon name=${LINK_ICONS[link.kind] ?? 'link-45deg'}></sl-icon>
           <span class="grow">${link.label}</span>
           <sl-icon name="chevron-right"></sl-icon>

@@ -2184,19 +2184,6 @@ def read_review_receipts(
         db, flow_id=flow.id, account_id=current_user.account_id
     )
 
-    costs = {}
-    if attempts[0] and work_selection.holds_permission(db, current_user, "view_cost"):
-        costs = {
-            row.id: float(row.cost)
-            for row in review_scope.comparable_usage(
-                db,
-                current_user.account_id,
-                [flow.id],
-                attempt_ids=[attempt.id for attempt in attempts if attempt],
-            )
-            if row.requests and row.priced == row.requests
-        }
-
     def attempt(row: Any) -> Optional[Dict[str, Any]]:
         if row is None:
             return None
@@ -2247,6 +2234,24 @@ def read_review_receipts(
                     >= flow.created_at.replace(tzinfo=None)
                     and attempts[0] is None
                 )
+    costs = {}
+    if attempts[0] and work_selection.holds_permission(db, current_user, "view_cost"):
+        ids = [row.id for row in attempts if row]
+        if posted:
+            ids.append(uuid.UUID(posted["execution_id"]))
+        costs = {
+            row.id: float(row.cost)
+            for row in review_scope.comparable_usage(
+                db,
+                current_user.account_id,
+                [flow.id],
+                attempt_ids=ids,
+            )
+            if row.requests and row.priced == row.requests
+        }
+
+        if posted:
+            posted["estimated_cost"] = costs.get(uuid.UUID(posted["execution_id"]))
     return {
         "flow_id": str(flow.id),
         "repository": name,
@@ -6901,6 +6906,7 @@ def read_flow(
 @require_permission("view_flows")
 def read_flow_review_cost(
     *,
+    response: Response,
     db: Session = Depends(get_db),
     flow_id: uuid.UUID,
     days: int = Query(default=30, ge=1, le=365),
@@ -6909,11 +6915,10 @@ def read_flow_review_cost(
 ) -> Dict[str, Any]:
     """Cost per posted review over a range, with its numerator and denominator.
 
-    ``per_review`` is given only when every attempt request was priced and at
-    least one review was posted; otherwise the subtotal is labelled partial
-    and no exact average is returned.
+    Review and run averages include their denominators and pricing gaps.
 
     Args:
+        response: Private response headers.
         db: Database session.
         flow_id: Reviewer flow.
         days: Range in days, ending now.
@@ -6934,6 +6939,7 @@ def read_flow_review_cost(
 
     from preloop.services.flow_cost import review_cost
 
+    response.headers["Cache-Control"] = "private, no-store"
     if tz is not None:
         try:
             ZoneInfo(tz)
@@ -6959,6 +6965,11 @@ def read_flow_review_cost(
         account_id=current_user.account_id,
         flow_id=flow_id,
         tracker=tracker,
+        reviewer=bool(
+            ((flow.git_clone_config or {}).get("review_publication") or {}).get(
+                "required"
+            )
+        ),
         can_view_projects=work_selection.holds_permission(
             db, current_user, "view_projects"
         ),

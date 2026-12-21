@@ -121,9 +121,14 @@ describe('Flow price coverage', () => {
       detail['flow'] = flow;
       agents['flows'] = [flow];
       agents['loading'] = false;
+      // A lifetime price cannot stand in for the independent 30-day mean.
+      detail['rangeCost'] = null;
+      const facts = text(detail['renderFacts'](false));
+      expect(facts).to.contain('Cost per run');
+      expect(facts).to.contain('See Cost');
+      expect(facts).not.to.match(/\$|Unpriced/);
       for (const template of [
         detail['renderSummaryStrip'](),
-        detail['renderFacts'](false),
         detail['renderCostTab'](),
         cell(agents['getListRows']()[0]),
         agents['renderAgentCard'](flow),

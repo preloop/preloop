@@ -1055,6 +1055,12 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
         ? null
         : priorDelta(read.headline, read.prior, read.range);
     const per = read.details.per_output_usd;
+    const units = read.details;
+    const spend = new URLSearchParams({
+      group: 'pull_request',
+      start: read.since,
+      end: read.until,
+    });
     const total = read.details.total ?? read.headline ?? 0;
     const attributed = waiting ? undefined : read.details.attributed;
     const items = waiting
@@ -1118,6 +1124,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
           }</span
         >
         <span class="end">
+          ${'per_review_usd' in units ? html`<a href=${'/console/spend?' + spend}>Open in Spend</a>` : nothing}
           ${
             d.can_view_report
               ? html`<a href="/console/reports/delivery">Delivery report</a>`
@@ -1132,6 +1139,25 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
           }
         </span>
       </div>
+      ${
+        units.per_pull_request_usd != null || units.per_review_usd != null
+          ? html`<div class="kinds">
+              ${
+                units.per_pull_request_usd != null
+                  ? html`<span>Merged pull requests <b>${units.merged}</b></span
+                      ><span>Counted in the figure <b>${units.counted}</b></span
+                      ><span
+                        >Per merged pull request
+                        <b
+                          >${formatUsd(units.per_pull_request_usd)} est.</b
+                        ></span
+                      >`
+                  : nothing
+              }
+              ${units.per_review_usd != null ? html`<span>Per review <b>${formatUsd(units.per_review_usd)} est.</b></span>` : nothing}
+            </div>`
+          : nothing
+      }
       ${
         this.recorded
           ? html`<p class="note">

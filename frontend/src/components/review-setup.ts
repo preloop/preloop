@@ -1,3 +1,9 @@
+import {
+  estimated,
+  subtotal,
+  exclusions,
+  type Average,
+} from '../pull-request-cost';
 import './console-windowed-list';
 import { readStatus } from '../console-read-cache';
 import { formatUsd, formatUsdExact } from '../utils/money';
@@ -362,6 +368,30 @@ export class ReviewSetup extends LitElement {
       }
       .stack {
         grid-template-columns: minmax(0, 1fr);
+      }
+      .estimate,
+      .sizes {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .estimate {
+        padding: var(--sl-spacing-medium);
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+      }
+      .sizes {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+      .sizes b {
+        display: block;
+        color: var(--sl-color-neutral-1000);
+      }
+      @media (max-width: 600px) {
+        .sizes {
+          grid-template-columns: 1fr;
+        }
       }
       .meta {
         display: block;
@@ -739,7 +769,9 @@ export class ReviewSetup extends LitElement {
           a.id.localeCompare(b.id)
       );
       this.minutes = account.hosted_minutes_remaining ?? null;
-      this.models = (models as AIModel[]).filter(supportsReviewer);
+      this.models = (models as AIModel[]).filter((m) =>
+        supportsReviewer({ ...m, unpriced: false })
+      );
       this.modelReason =
         (models as AIModel[]).find(
           (m) => m.executor_eligibility?.hosted?.message
@@ -1648,48 +1680,101 @@ export class ReviewSetup extends LitElement {
       : '';
   }
 
-  private priceLabel(estimate: ReviewCoverage['estimate']): string {
-    const { rate, per_review } = estimate;
-    const format = (price: number) => this.money(price, estimate);
-    if (per_review != null) return 'est. ' + format(per_review) + ' per review';
-    if (!rate) return 'Estimate unavailable';
-    const prices: string[] = [];
-    if (rate.input_per_1m != null && rate.output_per_1m != null) {
-      prices.push(
-        format(rate.input_per_1m) +
-          ' in / ' +
-          format(rate.output_per_1m) +
-          ' out per 1M tokens'
-      );
-      if (rate.cached_input_per_1m != null)
-        prices.push(
-          format(rate.cached_input_per_1m) + ' per 1M cached input tokens'
-        );
-    } else if (rate.blended_per_1m != null)
-      prices.push(format(rate.blended_per_1m) + ' per 1M tokens');
-    if (rate.request_price != null)
-      prices.push(format(rate.request_price) + ' per request');
-    return prices.length
-      ? 'about ' + prices.join(' · ')
-      : 'Estimate unavailable';
+  private amount(value: number, estimate: ReviewCoverage['estimate']): string {
+    const digits = value > 0 && value < 0.01 ? 4 : 2;
+    const fmt = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: estimate.currency || 'USD',
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+    return value > 0 && value < 0.0001
+      ? '<' + fmt.format(0.0001)
+      : fmt.format(value);
   }
 
-  private renderEstimate(
-    estimate: ReviewCoverage['estimate'],
-    reviewer?: string
-  ) {
+  private priceLabel(e: ReviewCoverage['estimate']): string {
+    if (e.per_review == null) return 'Estimate unavailable';
+    if (e.per_review === 0) return "No metered cost at this model's price.";
+    const value = e.sizes
+      ? this.amount(e.sizes.small, e) + ' to ' + this.amount(e.sizes.large, e)
+      : this.amount(e.per_review, e);
+    return 'est. ' + value + ' per review';
+  }
+
+  private renderEstimate(e: ReviewCoverage['estimate'], reviewer?: string) {
     if (!this.canViewCost)
       return reviewer ? html`<b class="name">${reviewer}</b>` : nothing;
-    const { low, high } = estimate;
-    return html`<div>
-      <b class="name"
-        >${reviewer ? reviewer + ' · ' : ''}${this.priceLabel(estimate)}</b
-      >
-      ${low != null && high != null && low !== high ? html`<span>Range ${this.money(low, estimate)} – ${this.money(high, estimate)}</span>` : nothing}
-      <span class="meta"
-        >${estimate.basis.replace(/^Estimate unavailable[:.] (.)/, (_, letter: string) => letter.toUpperCase())}</span
-      >
-    </div>`;
+    const { rate, sizes, low, high, per_review } = e;
+    const help: string[] = [];
+    const price = (v: number) => this.money(v, e);
+    if (rate?.input_per_1m != null && rate.output_per_1m != null) {
+      help.push(
+        price(rate.input_per_1m) + ' in',
+        price(rate.output_per_1m) + ' out'
+      );
+      if (rate.cached_input_per_1m != null)
+        help.push(price(rate.cached_input_per_1m) + ' cached');
+    } else if (rate?.blended_per_1m != null)
+      help.push(price(rate.blended_per_1m));
+    if (help.length) help.push('per 1M tokens');
+    if (rate?.request_price != null)
+      help.push(price(rate.request_price) + ' per request');
+    const headline = this.priceLabel(e).replace(
+      /^est\. /,
+      sizes ? 'Estimate: ' : 'Estimate: about '
+    );
+    return html` ${help.length ? html`<span class="meta">Price: ${help.join(', ')}.</span>` : nothing}
+      <div class="estimate" aria-live="polite">
+        ${reviewer ? html`<span class="meta">${reviewer}</span>` : nothing}
+        <b class="name">${headline}</b>
+        ${
+          per_review && sizes
+            ? html`<span class="meta"
+                  >About ${this.amount(per_review, e)} for a typical
+                  change.</span
+                >
+                <div class="sizes">
+                  ${(['small', 'typical', 'large'] as const).map((k) => html`<span class="meta">${k[0].toUpperCase() + k.slice(1)} change<b>${this.amount(sizes[k], e)} est.</b></span>`)}
+                </div>`
+            : per_review && low != null && high != null
+              ? html`<span class="meta"
+                  >Range ${this.amount(low, e)} to
+                  ${this.amount(high, e)}.</span
+                >`
+              : nothing
+        }
+        <span class="meta">${e.basis}</span>
+        ${
+          per_review == null
+            ? nothing
+            : html`<span class="meta"
+                  >An estimate, not a quote. The cost of each review depends on
+                  the size of the change.</span
+                >
+                <span class="meta"
+                  >${e.limit_usd != null ? 'A review stops at ' + this.amount(e.limit_usd, { ...e, currency: 'USD' }) + '. ' : ''}${this.draft.trigger === 'updates' ? 'With On open and updates, each new push is reviewed again.' : ''}</span
+                >`
+        }
+      </div>`;
+  }
+
+  private firstCost(post: NonNullable<ReviewReceipts['first_posted']>) {
+    const e = this.coverage?.estimate ?? this.choices?.[this.draft.model];
+    if (
+      !this.canViewCost ||
+      post.estimated_cost == null ||
+      e?.per_review == null
+    )
+      return nothing;
+    return html`<span class="meta"
+      >First review:
+      ${this.amount(post.estimated_cost, { ...e, currency: 'USD' })} est. The
+      estimate was
+      ${this.priceLabel(e)
+        .replace(/^est\. /, '')
+        .replace(/\.$/, '')}.</span
+    >`;
   }
 
   private fullSetup(project: string, name?: string): TemplateResult {
@@ -1760,10 +1845,10 @@ export class ReviewSetup extends LitElement {
         model: model?.name || 'the selected model',
         estimate:
           price == null
-            ? this.canViewCost && coverage.estimate.rate
-              ? this.priceLabel(coverage.estimate)
-              : 'a cost that depends on usage'
-            : 'about ' + this.money(price, coverage.estimate) + ' per review',
+            ? 'a cost that depends on usage'
+            : this.priceLabel(coverage.estimate)
+                .replace(/^est\. /, 'an estimated ')
+                .replace(/^No metered cost.*$/, 'no metered cost'),
       },
       sample?.samples
     );
@@ -1940,6 +2025,7 @@ export class ReviewSetup extends LitElement {
             <div>
               <b>${repo}${posted ? ' #' + posted.pull_request : ''}</b>
               ${this.chip(line.label, line.tone)}
+              ${posted ? this.firstCost(posted) : nothing}
               ${posted && !posted.review_url ? html`<span class="meta">Delivery confirmed. No direct review link was returned.</span>` : nothing}
               ${posted && latest && latest.id !== posted.execution_id ? html`<span class="meta">Latest attempt · ${receiptLine({ ...receipts, first_posted: receipts.latest_posted ?? null }).label}</span>` : nothing}
               ${receipts.latest_posted?.review_url && receipts.latest_posted.execution_id !== posted?.execution_id && /^https:\/\//i.test(receipts.latest_posted.review_url) ? html`<a href=${receipts.latest_posted.review_url} rel="noreferrer">Open latest review</a>` : nothing}
@@ -2006,7 +2092,7 @@ export class ReviewSetup extends LitElement {
         @pointerdown=${pressConsoleLink}
         variant="primary"
         ?loading=${this.busy}
-        ?disabled=${this.busy || !this.draft.model || this.exhausted || !this.choices}
+        ?disabled=${this.busy || !this.draft.model || this.exhausted || !this.choices || this.choices[this.draft.model]?.tier === 'unavailable'}
         @click=${() => void this.checkCoverage()}
         >Check coverage</sl-button
       >`;
@@ -2251,6 +2337,7 @@ export class ReviewCostCard extends LitElement {
   @property() flowId = '';
   /** Offer a range (7, 30 or 90 days) instead of the fixed 30. */
   @property({ type: Boolean }) ranged = false;
+  @property({ type: Boolean }) reviewer = true;
   @state() private days = 30;
   @state() private cost: ReviewCost | null = null;
   private unbind?: () => void;
@@ -2344,6 +2431,52 @@ export class ReviewCostCard extends LitElement {
     }
   }
 
+  private distribution(a: Average, review: boolean) {
+    const unit = review ? 'reviewed pull requests' : 'runs';
+    return html`<div>
+      ${
+        !a.of
+          ? `No ${review ? 'confirmed reviews' : 'runs'} in the last ${this.days} days.`
+          : a.mean == null
+            ? subtotal(a, unit)
+            : html`<strong style="font-size:var(--console-stat-value)"
+                  >${estimated(a.mean)}</strong
+                >
+                per ${review ? 'review' : 'run'}
+                <p class="meta">
+                  From ${a.counted} of ${a.of}
+                  ${unit}${review ? '' : ' in the last ' + this.days + ' days'}.
+                  ${exclusions(a)}
+                </p>`
+      }
+      ${a.counted < a.of ? html`<sl-badge variant="warning" pill>Partial</sl-badge>` : nothing}
+    </div>`;
+  }
+  private rangeMetrics(cost: ReviewCost) {
+    const a = cost.summary?.per_review;
+    const runs = cost.summary!.per_run;
+    const fact = (label: string, value: string | number) =>
+      html`<span class="meta">${label}<b>${value}</b></span>`;
+    return html`${
+        this.reviewer && a
+          ? html`${this.distribution(a, true)}
+              <div class="numbers">
+                ${fact('Median', a.median == null ? '—' : estimated(a.median))}${fact('9 in 10 under', a.p90 == null ? '—' : estimated(a.p90))}
+                ${fact('Reviewed pull requests', a.of)}${fact('Attempts', cost.attempts)}${fact('All attempts', estimated(cost.cost))}
+              </div>
+              ${a.no_review?.attempts ? html`<p class="meta">Attempts that posted no review: ${a.no_review.attempts}, ${estimated(a.no_review.amount)}. They are not in the figure. <a href=${consoleHref('/console/runs?flow_id=' + encodeURIComponent(this.flowId))}>Open runs</a></p>` : nothing}
+              <p class="meta">
+                One review per pull request, with its retries. Skipped runs cost
+                nothing and are not counted. The setup estimate is separate.
+              </p>`
+          : nothing
+      }
+      ${cost.unpriced_requests ? html`<p class="meta">${cost.unpriced_requests} requests had no price. <a href=${consoleHref('/console/spend?panel=pricing')}>Set price</a></p>` : nothing}
+      ${cost.backfilling ? html`<p class="meta">Older runs are still being counted.</p>` : nothing}
+      <cost-days .cost=${cost}></cost-days>
+      ${this.reviewer ? html`<h2>Cost per run</h2>` : nothing}${this.distribution(runs, false)}`;
+  }
+
   private metrics(cost: ReviewCost) {
     const exact =
       cost.complete &&
@@ -2414,7 +2547,9 @@ export class ReviewCostCard extends LitElement {
       aria-busy=${String(!cost && !this.failed)}
     >
       <header>
-        <h2 id="cost-title">${costTitle(cost)}</h2>
+        <h2 id="cost-title">
+          ${this.reviewer ? costTitle(cost) : 'Cost per run'}
+        </h2>
         ${this.renderRange()}
       </header>
       ${
@@ -2429,16 +2564,12 @@ export class ReviewCostCard extends LitElement {
       }
       ${
         cost
-          ? html`${this.ranged ? html`${this.metrics(cost)}<cost-days .cost=${cost}></cost-days>` : html`<p>${costSentence(cost)}</p>`}
+          ? html`${this.ranged && cost.summary ? this.rangeMetrics(cost) : this.ranged ? html`${this.metrics(cost)}<cost-days .cost=${cost}></cost-days>` : html`<p>${costSentence(cost)}</p>`}
               <p class="meta receipts">
                 ${link('First posted', cost.first_posted)}
                 ${later ? link('Latest posted', cost.latest_posted) : nothing}
               </p>
-              <p class="meta">
-                Counts one confirmed review per pull request. Includes retries
-                and failed attempts, excludes skips. The setup estimate is
-                separate.
-              </p>`
+              <slot name="lifetime"></slot>`
           : this.failed
             ? nothing
             : html`<div class="loading" aria-hidden="true"></div>`

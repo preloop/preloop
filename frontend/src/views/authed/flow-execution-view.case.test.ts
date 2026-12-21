@@ -514,6 +514,37 @@ describe('FlowExecutionView in the new console', () => {
     expect(current().loading).to.be.false;
   });
 
+  it('paints the attempt before loading the pull request and its parts', async () => {
+    let finish!: (r: Response) => void;
+    const pending = new Promise<Response>((r) => (finish = r));
+    stubFetch(execution(), runCase({ owner: null }), undefined, null, (url) =>
+      url.includes('/cost/pull-request?') ? pending : null
+    );
+    const { frame } = await mount();
+    await waitUntil(() => text(frame.shadowRoot).includes('Open Spend'));
+    const key = 'https://github.com/example/api/pull/482';
+    finish(
+      json({
+        key,
+        url: key,
+        repository: 'example/api',
+        number: '482',
+        is_review: true,
+        amount: 6.42,
+        parts: {
+          review: { amount: 0.11, count: 2 },
+          runs: { count: 1, amount: 2.31 },
+          sessions: { count: 1, amount: 4 },
+        },
+      })
+    );
+    await waitUntil(() => text(frame.shadowRoot).includes('All work on #482'));
+    expect(text(frame.shadowRoot)).to.contain('Review of example/api #482');
+    expect(text(frame.shadowRoot)).to.contain('over 2 attempts');
+    expect(frame.shadowRoot!.querySelector('a[href*="group=pull_request"]')).to
+      .exist;
+  });
+
   it('opens the timeline and details without a recovery request or any write', async () => {
     stubFetch(execution(), runCase());
     const { view } = await mount();

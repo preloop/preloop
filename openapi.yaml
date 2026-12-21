@@ -33054,6 +33054,347 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/cost/pull-requests:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Pull Request Page
+      description: Page period spend by pull request and reconcile it to Spend.
+      operationId: pull_request_page_api_v1_cost_pull_requests_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+      - name: state
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - merged
+            - open
+            - closed
+            type: string
+          - type: 'null'
+          title: State
+      - name: search
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 256
+          default: ''
+          title: Search
+      - name: sort
+        in: query
+        required: false
+        schema:
+          enum:
+          - amount
+          - merged_at
+          type: string
+          default: amount
+          title: Sort
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              format: uuid
+          - type: 'null'
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pull Request Page Api V1 Cost Pull Requests Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/pull-requests/summary:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Pull Request Summary
+      description: Return anonymous coverage and distribution statistics for one window.
+      operationId: pull_request_summary_api_v1_cost_pull_requests_summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - merged
+          - spend
+          type: string
+          default: merged
+          title: Basis
+      - name: flow_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Flow Id
+      - name: project_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+              format: uuid
+          - type: 'null'
+          title: Project Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pull Request Summary Api V1 Cost Pull Requests Summary
+                  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/cost/pull-request:
+    get:
+      tags:
+      - Cost Analytics
+      - Cost Analytics
+      summary: Pull Request Detail
+      description: Resolve a pull request by canonical key or contributing run.
+      operationId: pull_request_detail_api_v1_cost_pull_request_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: key
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 1000
+          - type: 'null'
+          title: Key
+      - name: run
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Run
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End
+      - name: range
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+            type: string
+          - type: 'null'
+          description: period (the budget period, default), 24h, 7d, 30d or 1y.
+          title: Range
+        description: period (the budget period, default), 24h, 7d, 30d or 1y.
+      - name: month
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^\d{4}-\d{2}$
+          - type: 'null'
+          description: One month, YYYY-MM.
+          title: Month
+        description: One month, YYYY-MM.
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Pull Request Detail Api V1 Cost Pull Request Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/compliance-checks:
     post:
       tags:
@@ -42664,10 +43005,9 @@ paths:
       - Flows
       summary: Read Flow Review Cost
       description: "Cost per posted review over a range, with its numerator and denominator.\n\
-        \n``per_review`` is given only when every attempt request was priced and at\n\
-        least one review was posted; otherwise the subtotal is labelled partial\n\
-        and no exact average is returned.\n\nArgs:\n    db: Database session.\n  \
-        \  flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    tz:\
+        \nReview and run averages include their denominators and pricing gaps.\n\n\
+        Args:\n    response: Private response headers.\n    db: Database session.\n\
+        \    flow_id: Reviewer flow.\n    days: Range in days, ending now.\n    tz:\
         \ IANA zone of the reader. When given, attempts and priced cost are\n    \
         \    also returned per local calendar day, with the exact range.\n    current_user:\
         \ Caller.\n\nReturns:\n    Range, cost, attempts, posted reviews, unpriced\

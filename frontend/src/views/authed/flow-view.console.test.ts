@@ -915,6 +915,76 @@ describe('FlowView in the new console', () => {
     expect(location.search).to.equal('');
   });
 
+  it('shows covered means beside undelivered attempts', async () => {
+    const average = {
+      mean: 0.06,
+      median: 0.04,
+      p90: 0.13,
+      counted: 8,
+      of: 10,
+      left_out: { partial: 2 },
+    };
+    fetch = stubApi({
+      flow: {
+        ...FLOW,
+        execution_stats: {
+          ...FLOW.execution_stats,
+          total_execs: 12,
+          runs: 12,
+          estimated_cost: 0.81,
+        },
+      },
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 12,
+          posted: 10,
+          cost: 0.81,
+          complete: false,
+          per_review: 0.06,
+          unpriced_requests: 2,
+          summary: {
+            per_review: {
+              ...average,
+              no_review: { attempts: 1, amount: 0.13 },
+            },
+            per_run: { ...average, of: 12, counted: 10 },
+          },
+        }),
+    });
+    const el = await mount('?tab=cost');
+    await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.06'));
+    const card = q(el, 'review-cost')!;
+    await waitUntil(() =>
+      text(q(card, 'section')).includes('From 8 of 10 reviewed pull requests')
+    );
+    expect(text(q(card, 'section'))).to.include('Partial');
+    expect(text(q(card, 'section'))).to.include(
+      'Attempts that posted no review: 1'
+    );
+    expect(text(q(card, 'section'))).to.include('Cost per run');
+  });
+
+  it('shows the run mean above the tabs for a non-reviewer', async () => {
+    fetch = stubApi({
+      flow: { ...FLOW, git_clone_config: null },
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 6,
+          cost: 1.5,
+          complete: true,
+          summary: { per_run: { mean: 0.25, counted: 6, of: 6 } },
+        }),
+    });
+    const el = await mount('?tab=cost');
+    await waitUntil(() => text(q(el, '.flow-facts')).includes('$0.25'));
+    expect(text(q(el, '.flow-facts'))).to.include('Cost per run');
+    const card = q(el, 'review-cost')!;
+    await waitUntil(() => text(q(card, 'section')).includes('$0.25'));
+    expect(text(q(card, 'section'))).not.to.include('Cost per review');
+  });
+
   it('shows a priced range for flows without a required-publication flag', async () => {
     fetch = stubApi({ flow: { ...FLOW, git_clone_config: null } });
     const el = await mount('?tab=cost');
@@ -1011,8 +1081,13 @@ describe('FlowView in the new console', () => {
     await waitUntil(() => !!q(el, 'review-cost'));
     const card = q(el, 'review-cost')!;
     await waitUntil(() => !!card.shadowRoot!.querySelector('cost-days'));
-    expect(seen[0].searchParams.get('days')).to.equal('7');
-    expect(seen[0].searchParams.get('tz')).to.be.a('string').and.not.empty;
+    // The facts use a fixed period independently of the selected chart.
+    expect(seen.map((url) => url.searchParams.get('days'))).to.include.members([
+      '7',
+      '30',
+    ]);
+    for (const url of seen)
+      expect(url.searchParams.get('tz')).to.be.a('string').and.not.empty;
     expect((q(card, 'select') as HTMLSelectElement).value).to.equal('7');
     const days = card.shadowRoot!.querySelector('cost-days')!;
     await days.updateComplete;
@@ -1305,6 +1380,16 @@ describe('FlowView in the new console', () => {
     let reads = 0;
     const api: Api = {
       permissions,
+      cost: async () =>
+        json({
+          days: 30,
+          attempts: 5,
+          cost: 0,
+          complete: true,
+          posted: 0,
+          unpriced_requests: 0,
+          summary: { per_run: { mean: 0, of: 5, counted: 5, shown: true } },
+        }),
       flow: async () => {
         const first = ++reads === 1;
         if (first) await held;

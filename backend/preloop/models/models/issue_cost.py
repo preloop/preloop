@@ -143,6 +143,7 @@ class IssueCostExecution(Base):
 
     __tablename__ = "issue_cost_execution"
     __table_args__ = (
+        Index("ix_issue_cost_execution_account_start", "account_id", "start_time"),
         # Fleet Map merges join executions to a pull request by key.
         # Migration 20261031_code_tool_idx.
         Index(
@@ -183,6 +184,11 @@ class IssueCostExecution(Base):
         nullable=True,
         index=True,
     )
+    request_count: Mapped[Optional[int]] = mapped_column(Integer)
+    unpriced_requests: Mapped[Optional[int]] = mapped_column(Integer)
+    subscription_requests: Mapped[Optional[int]] = mapped_column(Integer)
+    api_equivalent_cost: Mapped[Optional[Decimal]] = mapped_column(Numeric)
+    is_review: Mapped[Optional[bool]] = mapped_column(Boolean)
     # Normalized pull/merge request URL this execution worked on, if any.
     pr_key: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     # How the execution was attributed: lifecycle, trigger_issue, resume,

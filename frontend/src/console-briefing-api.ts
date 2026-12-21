@@ -177,6 +177,10 @@ export interface DeliveryDetails {
   can_view_report?: boolean;
   attributed?: number;
   total?: number;
+  per_pull_request_usd?: number | null;
+  per_review_usd?: number | null;
+  counted?: number | null;
+  merged?: number | null;
   per_output_usd?: number | null;
 }
 

@@ -1,6 +1,6 @@
 """Price coverage and verified delivery for one visible flow."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +11,8 @@ from preloop.models.crud import review_scope
 from preloop.models.crud.tracker import visible_project
 from preloop.services.review_checks import event_identity, repository_name
 
-MAX_PUBLICATIONS = 5000
+from preloop.services import pull_request_cost
+from preloop.schemas.pull_request_cost import Window
 
 
 def review_cost(
@@ -22,6 +23,7 @@ def review_cost(
     tracker: models.Tracker | None,
     can_view_projects: bool,
     days: int,
+    reviewer: bool = True,
     timezone: str | None = None,
 ) -> dict[str, Any]:
     """Divide all metered attempts by distinct verified pull requests in range.
@@ -32,6 +34,7 @@ def review_cost(
         flow_id: Visible flow after owner and cost checks.
         tracker: Account-scoped event source, if any.
         can_view_projects: Whether project names may be disclosed.
+        reviewer: Whether posting a review is required.
         days: Rolling window ending now.
         timezone: Validated IANA zone; when given, the result adds ``daily``
             rows grouped by local date and the exact ``since`` and ``until``.
@@ -42,14 +45,11 @@ def review_cost(
     """
     until = datetime.utcnow()
     since = until - timedelta(days=days)
-    totals = review_scope.attempt_cost(
-        db, account_id=account_id, flow_id=flow_id, since=since, until=until
-    )
-    seen: set[tuple[str, str]] = set()
+    window = Window(since.replace(tzinfo=UTC), until.replace(tzinfo=UTC))
+    verified: set[UUID] = set()
     first: tuple[models.ReviewPublicationReceipt, UUID] | None = None
     latest = None
-    truncated = False
-    if tracker and totals["attempts"]:
+    if tracker and reviewer:
         kind = str(getattr(tracker.tracker_type, "value", tracker.tracker_type)).lower()
         candidates = review_scope.cost_publications(
             db,
@@ -59,12 +59,8 @@ def review_cost(
             provider="bitbucket" if kind == "bitbucket_dc" else kind,
             since=since,
             until=until,
-            limit=MAX_PUBLICATIONS + 1,
         )
-        for index, (receipt, event, project) in enumerate(candidates):
-            if index == MAX_PUBLICATIONS:
-                truncated = True
-                break
+        for receipt, event, project in candidates:
             try:
                 target = event_identity(event)
             except (AttributeError, TypeError, ValueError):
@@ -80,7 +76,7 @@ def review_cost(
                 or (receipt.head_sha and receipt.head_sha.lower() != target["head"])
             ):
                 continue
-            seen.add((receipt.repository, receipt.pull_request))
+            verified.add(receipt.execution_id)
             latest = (receipt, project.id)
             if first is None:
                 first = latest
@@ -107,41 +103,21 @@ def review_cost(
             "created_at": row.created_at.isoformat(),
         }
 
-    daily = (
-        review_scope.daily_attempt_cost(
-            db,
-            account_id=account_id,
-            flow_id=flow_id,
-            since=since,
-            until=until,
+    totals = pull_request_cost.flow_summary(
+        db,
+        account_id,
+        flow_id,
+        window,
+        verified=verified,
+        reviewer=reviewer,
+        timezone=timezone,
+    )
+    if timezone:
+        totals.update(
             timezone=timezone,
+            since=since.isoformat() + "Z",
+            until=until.isoformat() + "Z",
         )
-        if timezone and totals["attempts"]
-        else []
+    return dict(
+        **totals, days=days, first_posted=link(first), latest_posted=link(latest)
     )
-    complete = not (totals["unpriced_cases"] or totals["unmetered_cases"] or truncated)
-    extra: dict[str, Any] = (
-        {
-            "timezone": timezone,
-            "since": since.isoformat() + "Z",
-            "until": until.isoformat() + "Z",
-            "daily": daily,
-        }
-        if timezone
-        else {}
-    )
-    return {
-        **extra,
-        "days": days,
-        **totals,
-        "posted": len(seen),
-        "first_posted": link(first),
-        "latest_posted": None if truncated else link(latest),
-        "posts_truncated": truncated,
-        "complete": complete,
-        "per_review": (
-            totals["cost"] / len(seen)
-            if complete and seen and totals["cost"] is not None
-            else None
-        ),
-    }

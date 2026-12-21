@@ -1103,7 +1103,18 @@ describe('Delivery report access boundaries', () => {
     );
   }
 
+  function pricedWeek(): void {
+    invalidateUserProfileCache();
+    block = async (path) =>
+      path.endsWith('/pull-requests/summary')
+        ? Response.json({
+            per_pull_request: { mean: 1.79, counted: 52, of: 58 },
+          })
+        : undefined;
+  }
+
   it('retains the native list and week across a verified same-cache renewal', async () => {
+    pricedWeek();
     localStorage.setItem('accessToken', memberToken(1));
     permissions = ['view_flows', 'view_cost', 'view_projects'];
     const session = frame(true, permissions);
@@ -1112,7 +1123,9 @@ describe('Delivery report access boundaries', () => {
     const list = (
       await fixture(html`<delivery-reports-view></delivery-reports-view>`)
     ).shadowRoot!;
-    await waitUntil(() => content(list).includes('$4.12'));
+    await waitUntil(
+      () => content(list).includes('$4.12') && content(list).includes('$1.79')
+    );
     const search = list.querySelector<HTMLInputElement>('input[type=search]')!;
     search.focus();
     button(root, 'Download report').click();
@@ -1136,6 +1149,7 @@ describe('Delivery report access boundaries', () => {
     await waitUntil(() =>
       [list, root].every((view) => content(view).includes('$4.12'))
     );
+    expect(content(list)).to.include('$1.79');
     expect(root.querySelector('dialog[open]') === dialog).to.equal(true);
     expect(list.querySelector('input[type=search]') === search).to.equal(true);
     expect(calls.slice(before)).to.deep.equal([profile]);
@@ -1153,6 +1167,7 @@ describe('Delivery report access boundaries', () => {
       'withdraws native amounts on a profile change before frame replacement: ' +
         change,
       async () => {
+        pricedWeek();
         localStorage.setItem('accessToken', memberToken(1));
         permissions = ['view_flows', 'view_cost', 'view_projects'];
         frame(true, permissions);
@@ -1161,7 +1176,10 @@ describe('Delivery report access boundaries', () => {
         const list = (
           await fixture(html`<delivery-reports-view></delivery-reports-view>`)
         ).shadowRoot!;
-        await waitUntil(() => content(list).includes('$4.12'));
+        await waitUntil(
+          () =>
+            content(list).includes('$4.12') && content(list).includes('$1.79')
+        );
         const before = calls.length;
         if (change === 'principal') {
           block = async (path) =>
@@ -1367,6 +1385,61 @@ describe('Delivery report access boundaries', () => {
     search.dispatchEvent(new Event('input'));
     await waitUntil(() => content(root).includes('$4.12'));
     expect(content(root)).to.contain('est. · Partial');
+  });
+
+  it('reads live costs even for a failed delivery week', async () => {
+    frame();
+    data.status = 'FAILED';
+    data.window = { from: '2026-10-17T00:00:00Z', to: '2026-10-24T00:00:00Z' };
+    block = async (path) =>
+      path.endsWith('/pull-requests/summary')
+        ? Response.json({
+            per_pull_request: { mean: 1.79, counted: 52, of: 58 },
+          })
+        : undefined;
+    const root = (
+      await fixture(html`<delivery-reports-view></delivery-reports-view>`)
+    ).shadowRoot!;
+    await waitUntil(() => content(root).includes('per merged pull request'));
+    expect(content(root)).to.include('$1.79');
+    expect(content(root)).to.include('52 of 58');
+  });
+
+  it('places delivered costs ahead of report spend', async () => {
+    frame();
+    data.shipped = 61;
+    block = async (path) =>
+      path === work
+        ? Response.json({
+            items: [
+              {
+                ...item,
+                cost_usd: 1.92,
+                cost_status: 'Estimated',
+                unpriced: 0,
+                parts: {
+                  review: { count: 1, amount: 0.12 },
+                  runs: { count: 1, amount: 1.5 },
+                  sessions: { count: 1, amount: 0.3 },
+                },
+              },
+            ],
+            nextCursor: null,
+            cost_withheld: false,
+          })
+        : undefined;
+    data.report.pull_request_cost = {
+      per_pull_request: {
+        mean: 1.92,
+        counted: 57,
+        of: 61,
+      } as import('../../pull-request-cost').Average,
+    };
+    const root = await ready();
+    button(root, 'Cost').click();
+    await waitUntil(() => content(root).includes('Delivered work'));
+    expect(content(root)).to.include('$1.92');
+    expect(content(root)).to.include('57 of 61');
   });
 
   it('keeps a page refusal visible beside a long repository at 820px', async () => {
