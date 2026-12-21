@@ -1081,3 +1081,80 @@ async def test_real_sdk_transport_never_replays_a_mutation_after_lost_response()
         with pytest.raises(MCPToolOutcomeUnknownError, match="may have executed"):
             await client.call_tool("mutate", {"value": "synthetic"})
     assert mutations == [{"name": "mutate", "arguments": {"value": "synthetic"}}]
+
+
+@pytest.mark.parametrize("operation", ["connect", "list_tools", "call_tool"])
+@pytest.mark.parametrize(
+    "failure", ["stream", "protocol", "denied", "rpc_closed", "unavailable"]
+)
+async def test_oauth_inventory_classification(
+    operation: str, failure: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A broken listing must never authorize a call or expose upstream details."""
+    import anyio
+    import httpx2 as httpx
+    from mcp import MCPError
+    from preloop.services.mcp_client_pool import (
+        MCPAuthenticationError,
+        describe_mcp_connection_error,
+        is_mcp_unavailable_error,
+    )
+
+    private = "private-provider-detail"
+    request = httpx.Request("POST", f"https://example.com/{private}")
+    errors = {
+        "stream": anyio.BrokenResourceError(private),
+        "rpc_closed": MCPError(types.CONNECTION_CLOSED, private),
+        "unavailable": httpx.HTTPStatusError(
+            private, request=request, response=httpx.Response(503, request=request)
+        ),
+        "protocol": MCPError(types.INVALID_PARAMS, private),
+        "denied": httpx.HTTPStatusError(
+            private, request=request, response=httpx.Response(403, request=request)
+        ),
+    }
+    client = MCPClient("https://example.com/mcp", auth_type="oauth")
+    client._connected = operation != "connect"
+    streams, session = mock_mcp_session()
+    session.protocol_version = "2026-07-28"
+    session.server_capabilities.tools = types.ToolsCapability()
+    failing = session.discover if operation == "connect" else session.list_tools
+    failing.side_effect = ExceptionGroup("failed operation", [errors[failure]])
+    expected = {
+        "stream": ConnectionError,
+        "rpc_closed": ConnectionError,
+        "unavailable": ConnectionError,
+        "protocol": RuntimeError,
+        "denied": MCPAuthenticationError,
+    }
+    with (
+        patch(
+            "preloop.services.mcp_client_pool.streamable_http_client",
+            return_value=streams,
+        ),
+        patch("preloop.services.mcp_client_pool.ClientSession", return_value=session),
+        pytest.raises(expected[failure]) as caught,
+    ):
+        if operation == "call_tool":
+            await client.call_tool("echo", {}, read_only=True)
+        elif operation == "list_tools":
+            await client.list_tools()
+        else:
+            await client.connect()
+    failing.assert_awaited_once()
+    session.call_tool.assert_not_awaited()
+    diagnostic = describe_mcp_connection_error(caught.value)
+    assert private not in diagnostic + str(caught.value) + caplog.text
+    assert is_mcp_unavailable_error(caught.value) is (
+        expected[failure] is ConnectionError
+    )
+    if failure == "protocol":
+        assert f"JSON-RPC {types.INVALID_PARAMS}" in diagnostic
+        if operation == "list_tools":
+            assert f"rpc_code={types.INVALID_PARAMS}" in caplog.text
+    elif failure == "rpc_closed":
+        assert "connection interrupted" in diagnostic
+    elif failure == "unavailable":
+        assert "HTTP 503" in diagnostic
+    elif failure == "denied":
+        assert "HTTP 403" in diagnostic

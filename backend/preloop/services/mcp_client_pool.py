@@ -93,6 +93,14 @@ class MCPAuthenticationError(PermissionError):
         )
 
 
+class MCPDiscoveryError(RuntimeError):
+    """Sanitized failure while establishing a session or loading tools."""
+
+
+class MCPDiscoveryUnavailableError(ConnectionError):
+    """A session or listing was interrupted by a transport failure."""
+
+
 def describe_mcp_connection_error(exc: BaseException) -> str:
     """Explain the failure without exposing request URLs, headers or credentials."""
     cause = _unwrap_exception_group(exc)
@@ -105,6 +113,8 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
             OAuthError,
             OAuthContextError,
             MCPAuthenticationError,
+            MCPDiscoveryError,
+            MCPDiscoveryUnavailableError,
             MCPToolNotAdvertisedError,
         ),
     ):
@@ -142,7 +152,13 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
             "reachability from Preloop. A localhost endpoint must run where Preloop "
             "is hosted or be exposed through a reachable address."
         )
+    if isinstance(
+        cause, (anyio.EndOfStream, anyio.ClosedResourceError, anyio.BrokenResourceError)
+    ):
+        return "The connection to the MCP server closed unexpectedly."
     if isinstance(cause, MCPError):
+        if _lost_response(cause):
+            return f"MCP server connection interrupted (JSON-RPC {cause.code})."
         return (
             f"MCP server rejected the request (JSON-RPC {cause.code}). "
             "Verify the endpoint and MCP protocol compatibility, then rescan."
@@ -256,6 +272,22 @@ def _lost_response(error: BaseException) -> bool:
             anyio.BrokenResourceError,
         ),
     )
+
+
+def _oauth_discovery_error(cause: Exception) -> Exception:
+    """Preserve the failure category without exposing OAuth request details."""
+    from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+    from preloop.services.upstream_mcp_oauth import OAuthError
+
+    message = describe_mcp_connection_error(cause)
+    if isinstance(cause, (OAuthError, OAuthContextError, PermissionError)):
+        return PermissionError(message)
+    if _lost_response(cause) or (
+        isinstance(cause, (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError))
+        and (cause.response.status_code == 429 or cause.response.status_code >= 500)
+    ):
+        return MCPDiscoveryUnavailableError(message)
+    return MCPDiscoveryError(message)
 
 
 class UpstreamToolContent(list):
@@ -626,9 +658,7 @@ class MCPClient:
                         target_exc.response.status_code
                     ) from None
                 if self.auth_type == "oauth":
-                    raise PermissionError(
-                        describe_mcp_connection_error(target_exc)
-                    ) from None
+                    raise _oauth_discovery_error(target_exc) from None
                 raise target_exc from None
             if "cancel scope" in str(target_exc).lower() or isinstance(
                 e, BaseExceptionGroup
@@ -696,7 +726,11 @@ class MCPClient:
             target_exc = _unwrap_exception_group(e)
 
             logger.error(
-                "Error listing MCP tools: error_type=%s", type(target_exc).__name__
+                "Error listing MCP tools: error_type=%s rpc_code=%s",
+                type(target_exc).__name__,
+                target_exc.code
+                if isinstance(target_exc, MCPError) and type(target_exc.code) is int
+                else None,
             )
 
             if isinstance(target_exc, Exception):
@@ -707,9 +741,7 @@ class MCPClient:
                         target_exc.response.status_code
                     ) from None
                 if self.auth_type == "oauth":
-                    raise PermissionError(
-                        describe_mcp_connection_error(target_exc)
-                    ) from None
+                    raise _oauth_discovery_error(target_exc) from None
                 raise target_exc from None
 
             if "cancel scope" in str(target_exc).lower() or type(e).__name__ in (
@@ -870,10 +902,11 @@ class MCPClient:
                         "It may have executed. Check the remote result before deciding "
                         "whether to invoke it again. Preloop did not replay the request."
                     ) from None
-                message = describe_mcp_connection_error(target_exc)
                 if self.auth_type == "oauth":
-                    raise PermissionError(message) from None
-                raise ConnectionError(message) from None
+                    raise _oauth_discovery_error(target_exc) from None
+                raise ConnectionError(
+                    describe_mcp_connection_error(target_exc)
+                ) from None
 
         assert result is not None
         # Convert to list and extract all data
