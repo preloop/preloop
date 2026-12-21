@@ -158,6 +158,8 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 			"min_client_version": "1.1.0-rc.8",
 			"max_client_version": "1.1.0-rc.8",
 		})
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/agent-claude-1/governance":
+		_, _ = w.Write([]byte(`{"config":{"allowed_models":["anthropic/claude-opus-5-5"]}}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents":
 		_ = json.NewEncoder(w).Encode(managedAgentListResponse{Items: []managedAgentSummary{{
 			ID:                "agent-claude-1",
@@ -1087,4 +1089,57 @@ func markClaudeFileSynced(t *testing.T, f *claudeSyncFixture, state *localEnroll
 		t.Fatal(err)
 	}
 	state.ClaudeOAuthSyncedFileMtimeNS = info.ModTime().UnixNano()
+}
+
+func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	state := f.state()
+	state.PinModelFamilies = true
+	state.ManagedConfig = map[string]interface{}{
+		"model": "opus",
+		"env": map[string]interface{}{
+			"ANTHROPIC_BASE_URL":           f.server.URL + "/anthropic",
+			"ANTHROPIC_DEFAULT_OPUS_MODEL": "anthropic/claude-opus-5-5",
+		},
+	}
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	local, err := deepCopyMap(state.ManagedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local["env"].(map[string]interface{})["ANTHROPIC_MODEL"] = "claude-opus-5-4"
+	if err := writeAgentConfigDocument(f.agent, local); err != nil {
+		t.Fatal(err)
+	}
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-5-6"}]}`))
+	}))
+	defer catalog.Close()
+	oldURL, oldToken := anthropicModelsURL, claudeLiveAccessToken
+	anthropicModelsURL = catalog.URL
+	claudeLiveAccessToken = func() string { return "synthetic" }
+	defer func() { anthropicModelsURL, claudeLiveAccessToken = oldURL, oldToken }()
+	for _, prompt := range []bool{true, false} {
+		maybeSyncClaudeOAuthFromHook(prompt)
+		doc, err := loadAgentConfigDocument(f.agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "anthropic/claude-opus-5-6"
+		if prompt {
+			want = "anthropic/claude-opus-5-5"
+		}
+		saved := f.state().ManagedConfig
+		if saved["env"].(map[string]interface{})["ANTHROPIC_MODEL"] != nil {
+			t.Fatal("session start claimed a local override")
+		}
+		for _, check := range []map[string]interface{}{doc, saved} {
+			env, _ := asObjectMap(check["env"])
+			if check["model"] != "opus" || env["ANTHROPIC_DEFAULT_OPUS_MODEL"] != want {
+				t.Errorf("expected managed pin %s with native selector", want)
+			}
+		}
+	}
 }

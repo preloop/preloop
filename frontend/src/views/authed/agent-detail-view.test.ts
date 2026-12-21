@@ -4368,6 +4368,26 @@ describe('AgentDetailView', () => {
     return JSON.parse(putCall!.args[1].body);
   }
 
+  it('shows inherited Claude releases and keeps an exact ID pinned', async () => {
+    stubDisplayNamedModels(['anthropic/claude-opus-5-5']);
+    const element = await loadModelsTab();
+    (element as any).availableModels = ['5-5', '5-6'].map((version) => ({
+      id: 'model-' + version,
+      provider_name: 'anthropic',
+      name: 'Claude Opus ' + version.replace('-', '.'),
+      model_identifier: 'claude-opus-' + version,
+    }));
+    await element.updateComplete;
+    const boxes = element.shadowRoot!.querySelectorAll(
+      'sl-checkbox[data-model-allow-toggle]'
+    );
+    expect((boxes[1] as any).checked).to.be.true;
+    expect((boxes[1] as any).disabled).to.be.true;
+    (element as any).handleAllowedModelsTextChange('model-5-5');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(lastGovernancePutBody().allowed_models).to.deep.equal(['model-5-5']);
+  });
+
   it('renders legacy display-name allowlist entries as checked models and persists aliases', async () => {
     stubDisplayNamedModels(['Alpha Chat']);
     const element = await loadModelsTab();

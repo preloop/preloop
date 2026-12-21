@@ -780,7 +780,9 @@ class Settings(BaseSettings):
             "credential and bind it to the requesting managed agent instead "
             "of answering 404 model_not_authorized. Anthropic itself remains "
             "the authorization boundary for what the subscription may use; "
-            "subject-scoped allowed_models checks still apply afterwards."
+            "subject-scoped allowed_models checks still apply afterwards. "
+            "Native Anthropic API keys require a bound older release in the "
+            "same family and a successful upstream verification."
         ),
     )
     model_gateway_claude_family_autoregister_verify_upstream: bool = Field(

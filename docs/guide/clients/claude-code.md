@@ -247,13 +247,15 @@ Useful flags (see `preloop agents onboard --help`):
 | `--skip-live-validate` | Skip the post-onboarding direct gateway probe |
 | `--tags key=value` | Add key-value tags to the enrolled agent |
 
-On subscription OAuth, stock families follow Claude Code defaults. With subscription OAuth and Claude family autoregistration enabled, new Anthropic releases need no manual refresh: after a Claude Code update, the gateway registers first-used identifiers against the agent's subscription credential. Custom models retain explicit mappings.
+### How Claude releases are selected
 
-Fable follows the same rule on Claude Code 2.1.321 and later, the first build with a built-in fable default: with subscription OAuth and no `--pin-model-families`, onboarding and refresh write no `ANTHROPIC_DEFAULT_FABLE_MODEL` pair and no Fable custom model option, so `/model fable` asks for Claude Code's own newest Fable id and the gateway registers it on first use. On older Claude Code builds, API-key accounts, or with `--pin-model-families`, the Fable pair is kept; `preloop agents refresh` moves it to the newest Fable release the agent may use and prints a warning when a newer release exists that is not yet in the account catalog or the agent's allowed models.
+With family autoregistration enabled (the default), a managed agent allowed `anthropic/claude-opus-5-5` can immediately use `claude-opus-5-6` or `claude-opus-5-6[1m]`. Pick the model in Claude Code or let the `opus` selector choose it. No refresh, restart or re-enrollment is needed.
 
-If the agent's allowed models name an older release of a Claude family (for example `anthropic/claude-fable-5-1`), refresh and onboarding add the newer release they bind and print the addition. An allowed-models list that does not name the family is left alone. The gateway does not change allowed models on its own; a request for a newer release of an allowed family is denied with a 403 that names the allowed release and suggests `preloop agents refresh`.
+The same rule applies to Sonnet, Haiku and Fable. A versioned Claude alias allows that release and newer versions of that family. It grants no older versions or other families. To pin one exact release, enter its AI model ID in **Allowed models** instead of the release alias. Independent API key, flow, gateway subject and shared-owner restrictions still apply.
 
-Anthropic API-key credentials do not support this automatic registration. Onboarding therefore pins API-key routes to the registered family models and saves that choice for refresh. Run `preloop models sync` to populate new identifiers before selecting them. For subscription routes, use `--pin-model-families` when gateway family autoregistration is disabled. The choice persists across later runs; `preloop agents refresh "claude code" --pin-model-families=false` clears it. With explicit pins enabled, refresh verifies family upgrades against the live provider list.
+On subscription OAuth, onboarding leaves stock selectors with Claude Code, including Fable from Claude Code 2.1.321 onward. Older builds retain a Fable mapping. API-key onboarding and `--pin-model-families` retain family mappings. The SessionStart hook checks managed version pins against the live model list and agent policy. It keeps existing pins if discovery fails and leaves custom mappings and local overrides alone.
+
+On first use the gateway registers a missing model against the subscription credential. For native Anthropic API keys it requires a bound older model in the same family and positive upstream verification. Usage and pricing follow the new model. A context-window selector is passed through to Anthropic and priced against the base release.
 
 ### What gets written
 

@@ -1109,9 +1109,8 @@ def test_sanitize_header_value_strips_crlf_and_caps_length():
 def _allowlist_denial_detail() -> str:
     return (
         "Model 'vendor/alpha-chat' is not in this agent's allowed models "
-        "(Beta Flash, Alpha Chat). Edit the agent's governance in the Preloop "
-        "console or pick an allowed model, then run `preloop agents refresh` "
-        "to update the local model pins."
+        "(Beta Flash, Alpha Chat). Pick an allowed model or edit the applicable governance "
+        "policy in the Preloop console."
     )
 
 

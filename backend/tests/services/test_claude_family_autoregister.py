@@ -15,17 +15,22 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import litellm
 import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from preloop.config import settings
+from preloop.models import models
 from preloop.models.crud import (
     crud_ai_model,
     crud_api_key,
+    crud_api_usage,
     crud_managed_agent_ai_model_binding,
 )
-from preloop.models.models import ManagedAgent
 from preloop.services import openai_gateway as gateway_module
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
@@ -75,9 +80,9 @@ def _enable_verification(monkeypatch, *, outcome: str) -> list[str]:
     return calls
 
 
-def _make_agent(db_session, test_user) -> ManagedAgent:
+def _make_agent(db_session, test_user) -> models.ManagedAgent:
     now = datetime.now(UTC).replace(tzinfo=None)
-    agent = ManagedAgent(
+    agent = models.ManagedAgent(
         id=uuid4(),
         account_id=test_user.account_id,
         runtime_session_id=None,
@@ -269,8 +274,8 @@ def test_other_provider_prefix_never_autoregisters(db_session, test_user):
     assert err.value.status_code == 404
 
 
-def test_no_subscription_template_never_autoregisters(db_session, test_user):
-    """BYOK-only accounts keep strict registry semantics."""
+def test_native_api_key_never_autoregisters_other_families(db_session, test_user):
+    """A bound API key cannot register a different family."""
     agent = _make_agent(db_session, test_user)
     byok = crud_ai_model.create_with_account(
         db=db_session,
@@ -646,35 +651,85 @@ def _agent_allowlist(db_session, test_user, agent) -> list[str]:
     return list(config.get("allowed_models") or [])
 
 
-def test_autoregistered_newer_release_denied_with_refresh_remediation(
-    db_session, test_user
-):
-    """A new release of an allowed family is registered but still denied.
-
-    The gateway never widens a governance allowlist on the request path. The
-    403 must say the model is a newer release of an allowed one and name
-    ``preloop agents refresh`` as the fix, so the operator is not left with
-    the generic denial.
-    """
-    agent, _pinned, service = _enrolled_service(db_session, test_user)
-    _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])
-    service = OpenAIGatewayService(db_session, service.auth_context)
-
-    resolved = service._resolve_requested_model(
-        "anthropic/claude-fable-5-1", provider="anthropic"
+@pytest.mark.parametrize("suffix", ["", "[1m]"])
+def test_newer_opus_release_through_gateway(
+    suffix: str,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Route and meter the newly registered release without rewriting policy."""
+    old = "anthropic/claude-opus-5-5"
+    new = "claude-opus-5-6"
+    agent = _make_agent(db_session, test_user)
+    pinned = _make_subscription_model(db_session, test_user, alias=old)
+    _bind(db_session, test_user, agent, pinned, alias=old)
+    context = _agent_context(db_session, test_user, agent)
+    _set_agent_allowlist(db_session, test_user, agent, [old])
+    probes = _enable_verification(monkeypatch, outcome="verified")
+    monkeypatch.setitem(
+        litellm.model_cost,
+        new,
+        {
+            "litellm_provider": "anthropic",
+            "mode": "chat",
+            "input_cost_per_token": 0.001,
+            "output_cost_per_token": 0.002,
+        },
     )
-    assert resolved.model_identifier == "claude-fable-5-1"
-
-    with pytest.raises(ModelGatewayAPIError) as err:
-        service._raise_if_model_not_allowed(
-            resolved, {"model": "anthropic/claude-fable-5-1"}
+    upstream = MagicMock()
+    upstream.post.return_value.status_code = 200
+    upstream.post.return_value.json.return_value = {
+        "id": "msg_example",
+        "type": "message",
+        "role": "assistant",
+        "model": new,
+        "content": [{"type": "text", "text": "OK"}],
+        "usage": {"input_tokens": 2, "output_tokens": 3},
+    }
+    with patch.object(
+        gateway_module, "_anthropic_passthrough_http_client", return_value=upstream
+    ):
+        response = client.post(
+            "/anthropic/v1/messages",
+            headers={"x-api-key": context.token, "anthropic-version": "2023-06-01"},
+            json={
+                "model": new + suffix,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "max_tokens": 16,
+            },
         )
-    assert err.value.status_code == 403
-    detail = str(err.value.message)
-    assert "is not in this agent's allowed models" in detail
-    assert f"newer release of '{PINNED_ALIAS}'" in detail
-    assert "preloop agents refresh" in detail
-    assert _agent_allowlist(db_session, test_user, agent) == [PINNED_ALIAS]
+    assert response.status_code == 200, response.text
+    assert upstream.post.call_args.kwargs["json"]["model"] == new + suffix
+    assert response.json()["model"] == new
+    assert probes == [new]
+    assert _agent_allowlist(db_session, test_user, agent) == [old]
+    usage = crud_api_usage.list_gateway_rows_in_window(
+        db_session,
+        account_id=test_user.account_id,
+        start=datetime.min,
+        end=datetime.max,
+    )[0]
+    assert usage.model_alias == "anthropic/" + new
+    from preloop.services.model_gateway_events import ModelGatewayEventEmitter
+
+    audit = ModelGatewayEventEmitter(db_session)._build_event(
+        usage=usage, request_payload=None, response_payload=None
+    )["payload"]
+    assert audit["model_alias"] == "anthropic/" + new
+    assert audit["requested_model"] == new + suffix
+    bindings = crud_managed_agent_ai_model_binding.list_for_agent(
+        db_session, account_id=str(test_user.account_id), agent_id=str(agent.id)
+    )
+    assert any(
+        b.gateway_alias == usage.model_alias and b.ai_model_id == usage.ai_model_id
+        for b in bindings
+    )
+    assert usage.ai_model_id != pinned.id
+    assert usage.cost_source == "subscription"
+    assert usage.estimated_cost == 0
+    assert usage.meta_data["api_equivalent_cost"] == pytest.approx(0.008)
 
 
 def test_autoregistered_model_outside_allowed_family_gets_generic_denial(
@@ -696,4 +751,127 @@ def test_autoregistered_model_outside_allowed_family_gets_generic_denial(
         )
     detail = str(err.value.message)
     assert "newer release" not in detail
-    assert "preloop agents refresh" in detail
+    assert "refresh" not in detail
+
+
+@pytest.mark.parametrize("outcome", ["verified", "unknown", "rejected"])
+def test_bound_native_api_key_advances_only_verified_releases(
+    db_session: Session, test_user: models.User, outcome: str
+) -> None:
+    """Only reuse the bound native credential for a confirmed family release."""
+    agent = _make_agent(db_session, test_user)
+    model = crud_ai_model.create_with_account(
+        db=db_session,
+        account_id=test_user.account_id,
+        obj_in={
+            "name": "Native Claude",
+            "provider_name": "anthropic",
+            "model_identifier": "claude-fable-5",
+            "api_key": "synthetic-key",
+            "meta_data": {"gateway": {"enabled": True, "model_alias": PINNED_ALIAS}},
+        },
+    )
+    _bind(db_session, test_user, agent, model, alias=PINNED_ALIAS)
+    _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])
+    service = OpenAIGatewayService(
+        db_session, _agent_context(db_session, test_user, agent)
+    )
+    with patch.object(
+        gateway_module, "_probe_anthropic_model_identifier", return_value=outcome
+    ) as probe:
+        if outcome == "verified":
+            resolved = service._resolve_requested_model(
+                "claude-fable-5-1", provider="anthropic"
+            )
+            assert resolved.credentials_secret_id == model.credentials_secret_id
+            assert resolved.model_identifier == "claude-fable-5-1"
+        else:
+            with pytest.raises(ModelGatewayAPIError):
+                service._resolve_requested_model(
+                    "claude-fable-5-1", provider="anthropic"
+                )
+        assert probe.call_args.kwargs["api_key"] is True
+
+
+@pytest.mark.parametrize(
+    "requested",
+    ["claude-opus-5-4", "claude-sonnet-5-6", "gpt-6", "claude-opus-5-6-extra"],
+)
+def test_managed_agent_release_boundaries(
+    db_session: Session, test_user: models.User, requested: str
+) -> None:
+    """Reject other families, downgrades and non-Claude identifiers."""
+    agent, _, service = _enrolled_service(db_session, test_user)
+    _set_agent_allowlist(db_session, test_user, agent, ["anthropic/claude-opus-5-5"])
+    model = models.AIModel(
+        name="Example", provider_name="anthropic", model_identifier=requested
+    )
+    with pytest.raises(ModelGatewayAPIError) as err:
+        service._raise_if_model_not_allowed(model, {"model": requested})
+    assert err.value.status_code == 403
+
+
+def test_exact_agent_pin_and_independent_key_stay_exact(
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """Neither an exact model ID nor a separate key policy follows releases."""
+    from preloop.models.crud import crud_account
+    from preloop.services.subject_governance import (
+        SUBJECT_TYPE_API_KEYS,
+        set_subject_governance,
+    )
+
+    agent, pinned, service = _enrolled_service(db_session, test_user)
+    _set_agent_allowlist(db_session, test_user, agent, [str(pinned.id)])
+    new = "claude-fable-5-1"
+    model = service._resolve_requested_model(new, provider="anthropic")
+    with pytest.raises(ModelGatewayAPIError):
+        service._raise_if_model_not_allowed(model, {"model": new})
+    _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])
+    service._raise_if_model_not_allowed(model, {"model": new})
+    account = crud_account.get(db_session, id=test_user.account_id)
+    meta = set_subject_governance(
+        account.meta_data,
+        subject_type=SUBJECT_TYPE_API_KEYS,
+        subject_id=str(service.auth_context.api_key.id),
+        config={"allowed_models": [PINNED_ALIAS]},
+    )
+    crud_account.update(db_session, db_obj=account, obj_in={"meta_data": meta})
+    with pytest.raises(ModelGatewayAPIError):
+        service._raise_if_model_not_allowed(model, {"model": new})
+
+
+def test_account_rule_blocks_first_and_repeat_invoke(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An account denial survives registration and same-secret rebinding."""
+    from preloop.plugins import account_hooks
+
+    agent, _, service = _enrolled_service(db_session, test_user)
+    _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])
+    new = "claude-fable-5-1"
+
+    def decision(
+        context: account_hooks.AuthorizationContext,
+        action: str,
+        resource: models.AIModel,
+    ) -> account_hooks.Decision:
+        """Deny the release by identifier, including before its ID is known."""
+        if (
+            action == account_hooks.ACTION_MODEL_INVOKE
+            and resource.model_identifier == new
+        ):
+            return account_hooks.Decision("deny")
+        return account_hooks.Decision("allow")
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(decision)
+    try:
+        for _ in range(2):
+            gateway = OpenAIGatewayService(db_session, service.auth_context)
+            with pytest.raises(ModelGatewayAPIError) as err:
+                gateway._resolve_requested_model(new, provider="anthropic")
+            assert err.value.status_code == 403
+    finally:
+        account_hooks.register_authorizer(previous)

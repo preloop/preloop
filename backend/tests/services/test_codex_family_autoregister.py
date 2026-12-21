@@ -490,8 +490,8 @@ def test_codex_catalog_honors_each_allowlist(
         service,
         "_subject_model_allowlists",
         lambda: [
-            [str(pinned.id), "openai/gpt-6.3-astra", "gpt-6.3-other"],
-            [PINNED_ALIAS, "gpt-6.3-astra"],
+            ([str(pinned.id), "openai/gpt-6.3-astra", "gpt-6.3-other"], False),
+            ([PINNED_ALIAS, "gpt-6.3-astra"], False),
         ],
     )
     monkeypatch.setattr(
@@ -587,7 +587,9 @@ def test_codex_catalog_lists_allowed_registered_custom_alias(
         db_obj=pinned,
         obj_in={"meta_data": {"gateway": {"enabled": True, "model_alias": alias}}},
     )
-    monkeypatch.setattr(service, "_subject_model_allowlists", lambda: [[alias]])
+    monkeypatch.setattr(
+        service, "_subject_model_allowlists", lambda: [([alias], False)]
+    )
     monkeypatch.setattr(
         settings, "model_gateway_codex_family_autoregister_enabled", False
     )

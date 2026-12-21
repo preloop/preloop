@@ -154,6 +154,7 @@ from preloop.services.model_allowlist import (
     MODEL_NOT_ALLOWED_ERROR_CODE,
     format_model_not_allowed_detail,
     is_model_not_allowed_detail,
+    older_claude_family_sibling,
 )
 from preloop.services.model_gateway_budget import (
     BudgetCheckResult,
@@ -538,10 +539,12 @@ def _claude_family_verification_cache_put(key: Tuple[str, str], outcome: str) ->
             _CLAUDE_FAMILY_VERIFY_CACHE.pop(oldest, None)
 
 
-def _probe_anthropic_model_identifier(*, identifier: str, access_token: str) -> str:
-    """Ask Anthropic whether a subscription serves ``identifier``.
+def _probe_anthropic_model_identifier(
+    *, identifier: str, access_token: str, api_key: bool = False
+) -> str:
+    """Ask Anthropic whether a credential serves ``identifier``.
 
-    Sends only the OAuth credential and the identifier in the URL: no client
+    Sends only the credential and the identifier in the URL: no client
     request body, and the token is never logged.
 
     Returns:
@@ -557,6 +560,11 @@ def _probe_anthropic_model_identifier(*, identifier: str, access_token: str) -> 
         response = httpx.get(
             url,
             headers={
+                "x-api-key": access_token,
+                "anthropic-version": ANTHROPIC_DEFAULT_API_VERSION,
+            }
+            if api_key
+            else {
                 "Authorization": f"Bearer {access_token}",
                 "anthropic-version": ANTHROPIC_DEFAULT_API_VERSION,
                 "anthropic-beta": ANTHROPIC_OAUTH_BETA_FLAG,
@@ -2529,7 +2537,7 @@ class OpenAIGatewayService:
             "last_id": data[-1]["id"] if data else None,
         }
 
-    def _subject_model_allowlists(self) -> List[List[str]]:
+    def _subject_model_allowlists(self) -> List[tuple[List[str], bool]]:
         """Non-empty ``allowed_models`` of every governance scope of this request.
 
         Scopes: the gateway subject on a trusted upstream request, then the
@@ -2541,7 +2549,7 @@ class OpenAIGatewayService:
         return collect_subject_model_allowlists(self.db, self.auth_context)
 
     def _allowlists_permit(
-        self, ai_model: models.AIModel, allowlists: List[List[str]]
+        self, ai_model: models.AIModel, allowlists: List[tuple[List[str], bool]]
     ) -> bool:
         """True when every scope allowlist permits ``ai_model`` (none = all)."""
         if not allowlists:
@@ -2550,8 +2558,13 @@ class OpenAIGatewayService:
 
         spellings = gateway_model_alias_candidates(ai_model)
         return all(
-            allowlist_permits_model(allowed, ai_model, requested_spellings=spellings)
-            for allowed in allowlists
+            allowlist_permits_model(
+                allowed,
+                ai_model,
+                follow_claude=follow_claude,
+                requested_spellings=spellings,
+            )
+            for allowed, follow_claude in allowlists
         )
 
     @gateway_database_scope
@@ -3383,9 +3396,12 @@ class OpenAIGatewayService:
         spellings = ModelGatewayBudgetService._governed_model_spellings(
             ai_model, payload
         )
-        for allowed in self._subject_model_allowlists():
+        for allowed, follow_claude in self._subject_model_allowlists():
             if not allowlist_permits_model(
-                allowed, ai_model, requested_spellings=spellings
+                allowed,
+                ai_model,
+                follow_claude=follow_claude,
+                requested_spellings=spellings,
             ):
                 raise ModelGatewayAPIError(
                     provider="anthropic",
@@ -5220,6 +5236,8 @@ class OpenAIGatewayService:
                     gateway_enabled_models=gateway_enabled_models,
                 )
                 if rebound is not None:
+                    if provider == "anthropic":
+                        self._check_claude_invoke_policy(rebound)
                     return rebound
             autoregistered = self._maybe_autoregister_claude_family_model(
                 requested_model,
@@ -5227,6 +5245,7 @@ class OpenAIGatewayService:
                 gateway_enabled_models=gateway_enabled_models,
             )
             if autoregistered is not None:
+                self._check_claude_invoke_policy(autoregistered)
                 return autoregistered
             autoregistered = self._maybe_autoregister_codex_family_model(
                 requested_model,
@@ -5558,6 +5577,35 @@ class OpenAIGatewayService:
         self._authorized_model_ids_cache = None
         return candidate
 
+    def _check_claude_invoke_policy(self, model: models.AIModel) -> None:
+        """Check account rules for a row outside the original authorized set.
+
+        Args:
+            model: Newly registered or rebound Claude model.
+
+        Raises:
+            ModelGatewayAPIError: The account disallows invoking this release.
+        """
+        from preloop.plugins.account_hooks import (
+            ACTION_MODEL_INVOKE,
+            AuthorizationContext,
+            authorize,
+        )
+
+        context = AuthorizationContext(
+            account_id=self.auth_context.account_id,
+            db=self.db,
+            user=self.auth_context.user,
+            principal=self.auth_context,
+        )
+        if not authorize(context, ACTION_MODEL_INVOKE, model).allowed:
+            raise ModelGatewayAPIError(
+                provider="anthropic",
+                status_code=403,
+                message="Requested model is not authorized",
+                code="model_not_authorized",
+            )
+
     def _maybe_autoregister_claude_family_model(
         self,
         requested_model: Optional[str],
@@ -5565,7 +5613,7 @@ class OpenAIGatewayService:
         provider: GatewayProvider,
         gateway_enabled_models: List[tuple[models.AIModel, str]],
     ) -> Optional[models.AIModel]:
-        """Auto-register an unknown ``claude-*`` model for subscription OAuth.
+        """Register a new Claude release on a managed agent credential.
 
         Claude Code updates ship new built-in dated model identifiers (and the
         family env pins may reference a family the onboarding import missed).
@@ -5579,6 +5627,9 @@ class OpenAIGatewayService:
         admits it, and serves the request. Mirrors the self-healing price
         lookup pattern: first request pays a small write, every later request
         resolves normally.
+
+        An agent-bound native Anthropic API key can also advance within its
+        family after positive upstream verification and a policy check.
 
         Only the registry check is relaxed. Budget preflight, subject-scoped
         ``allowed_models``, attribution, and usage accounting run unchanged on
@@ -5618,26 +5669,76 @@ class OpenAIGatewayService:
         if not base_requested.lower().startswith("claude-"):
             return None
 
+        # Prefer the bound credential already serving this family. API keys
+        # can only advance an existing binding on the native Anthropic endpoint.
         template: Optional[models.AIModel] = None
+        api_templates = []
         for ai_model, _alias in gateway_enabled_models:
             if (
-                (ai_model.provider_name or "").strip().lower() == "anthropic"
-                and ai_model.credential_type
-                == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
-                and ai_model.credentials_secret_id is not None
+                ai_model.provider_name or ""
+            ).strip().lower() != "anthropic" or ai_model.credentials_secret_id is None:
+                continue
+            sibling = older_claude_family_sibling(
+                base_requested, [ai_model.model_identifier]
+            )
+            if ai_model.credential_type == ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE:
+                if sibling:
+                    template = ai_model
+                    break
+                if template is None:
+                    template = ai_model
+            elif (
+                sibling
+                and ai_model.credential_type == "api_key"
+                and str(ai_model.account_id) == str(self.auth_context.account_id)
+                and (ai_model.api_endpoint or "").rstrip("/")
+                in {
+                    "",
+                    ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL,
+                    ANTHROPIC_OAUTH_PASSTHROUGH_BASE_URL + "/v1",
+                }
             ):
-                template = ai_model
-                break
+                api_templates.append(ai_model)
+        if template is None and api_templates:
+            agent_id = resolve_managed_agent_id_for_context(self.db, self.auth_context)
+            if agent_id is None:
+                return None
+            bound = {
+                str(binding.ai_model_id)
+                for binding in crud_managed_agent_ai_model_binding.list_for_agent(
+                    self.db,
+                    account_id=str(self.auth_context.account_id),
+                    agent_id=agent_id,
+                )
+            }
+            candidates = [m for m in api_templates if str(m.id) in bound]
+            if len({m.credentials_secret_id for m in candidates}) != 1:
+                return None
+            template = candidates[0]
+            alias = f"anthropic/{base_requested}"
+            prospective = models.AIModel(
+                account_id=self.auth_context.account_id,
+                name=f"Claude Code {alias}",
+                provider_name="anthropic",
+                model_identifier=base_requested,
+                meta_data={"gateway": {"enabled": True, "model_alias": alias}},
+            )
+            self._raise_if_model_not_allowed(prospective, {"model": requested_model})
         if template is None:
             return None
 
         verification_outcome: Optional[str] = None
-        if settings.model_gateway_claude_family_autoregister_verify_upstream:
+        if (
+            template.credential_type == "api_key"
+            or settings.model_gateway_claude_family_autoregister_verify_upstream
+        ):
             verification = self._verify_claude_family_model_upstream(
                 identifier=base_requested,
                 template=template,
             )
-            if verification == "rejected":
+            if verification == "rejected" or (
+                template.credential_type == "api_key" and verification != "verified"
+            ):
                 # Anthropic answers 404 for this id: never mint a permanent
                 # catalog row. The caller raises its usual 404, and the
                 # negative answer is cached so a retry does not re-probe.
@@ -5646,7 +5747,7 @@ class OpenAIGatewayService:
                 "verified" if verification == "verified" else "unverified"
             )
 
-        return self._autoregister_subscription_oauth_sibling(
+        return self._autoregister_gateway_sibling(
             identifier=base_requested,
             alias=f"anthropic/{base_requested}",
             template=template,
@@ -5655,8 +5756,7 @@ class OpenAIGatewayService:
             managed_by="model-gateway claude-family autoregister",
             name_prefix="Claude Code",
             description=(
-                "Auto-registered by the model gateway for a Claude "
-                "Code subscription-OAuth request."
+                "Auto-registered by the model gateway for a Claude Code request."
             ),
             log_label="Claude family",
             verification_outcome=verification_outcome,
@@ -5675,14 +5775,14 @@ class OpenAIGatewayService:
 
         Args:
             identifier: The bare (unprefixed) ``claude-*`` identifier.
-            template: An authorized subscription-OAuth model whose credential
+            template: An authorized Anthropic model whose credential
                 secret the new sibling will share.
 
         Returns:
             ``"verified"`` (upstream 200), ``"rejected"`` (upstream 404), or
             ``"unknown"`` (any other status, transport error, or unusable
-            credential). Only ``"rejected"`` blocks registration; the other
-            two preserve the pre-verification behaviour.
+            credential). An API key requires a verified answer. OAuth
+            permits an inconclusive answer.
         """
         secret_id = template.credentials_secret_id
         cache_key = (
@@ -5700,31 +5800,33 @@ class OpenAIGatewayService:
             )
         except Exception:  # noqa: BLE001 - a probe must never fail the request
             logger.warning(
-                "Claude family upstream verification could not resolve credentials for %s; registering without verification",
+                "Claude family upstream verification could not resolve credentials for %s",
                 identifier,
             )
             return "unknown"
         if (
             resolved is None
-            or resolved.credential_type != ANTHROPIC_CLAUDE_CODE_OAUTH_CREDENTIAL_TYPE
+            or resolved.credential_type != template.credential_type
             or not resolved.value
         ):
             logger.warning(
-                "Claude family upstream verification has no usable OAuth "
-                "credential for %s; registering without verification",
+                "Claude family upstream verification has no usable credential for %s",
                 identifier,
             )
             return "unknown"
-        outcome = _probe_anthropic_model_identifier(
-            identifier=identifier,
-            access_token=str(resolved.value),
-        )
+        if template.credential_type == "api_key":
+            outcome = _probe_anthropic_model_identifier(
+                identifier=identifier, access_token=str(resolved.value), api_key=True
+            )
+        else:
+            outcome = _probe_anthropic_model_identifier(
+                identifier=identifier, access_token=str(resolved.value)
+            )
         if outcome in {"verified", "rejected"}:
             _claude_family_verification_cache_put(cache_key, outcome)
         else:
             logger.warning(
-                "Claude family upstream verification was inconclusive for %s; "
-                "registering without verification",
+                "Claude family upstream verification was inconclusive for %s",
                 identifier,
             )
         return outcome
@@ -5808,6 +5910,9 @@ class OpenAIGatewayService:
         lineage — never a copy), binds it to the requesting managed agent,
         and serves the request.
 
+        An agent-bound native Anthropic API key can also advance within its
+        family after positive upstream verification and a policy check.
+
         Only the registry check is relaxed. Budget preflight, subject-scoped
         ``allowed_models``, attribution, and usage accounting run unchanged.
 
@@ -5834,7 +5939,7 @@ class OpenAIGatewayService:
         if template is None:
             return None
 
-        return self._autoregister_subscription_oauth_sibling(
+        return self._autoregister_gateway_sibling(
             identifier=base_requested,
             alias=f"openai/{base_requested}",
             template=template,
@@ -5849,7 +5954,7 @@ class OpenAIGatewayService:
             log_label="Codex family",
         )
 
-    def _autoregister_subscription_oauth_sibling(
+    def _autoregister_gateway_sibling(
         self,
         *,
         identifier: str,

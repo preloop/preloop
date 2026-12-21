@@ -42,6 +42,7 @@ from preloop.services.model_runtime_resolver import (
     gateway_model_alias_candidates,
 )
 from preloop.services.subject_governance import (
+    SUBJECT_TYPE_MANAGED_AGENTS,
     build_subject_context_from_api_key,
     get_subject_governance,
     subject_scope_chain,
@@ -199,6 +200,7 @@ class ModelGatewayBudgetService:
                 if not allowlist_permits_model(
                     allowed_models,
                     ai_model,
+                    follow_claude=subject_type == SUBJECT_TYPE_MANAGED_AGENTS,
                     requested_spellings=governed_model_spellings,
                 ):
                     hard_limit_exceeded = True

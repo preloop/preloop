@@ -394,7 +394,7 @@ With subscription OAuth, Claude Code follows its own stock family defaults.
 When the gateway enables family autoregistration, it can register a newly
 released model on first use. Pass --pin-model-families to use account models
 when autoregistration is disabled. API-key accounts use catalog-backed family
-pins by default. Run preloop models sync to discover new releases. The pinning
+pins by default. Allowed Claude aliases follow newer releases. The pinning
 choice is saved for preloop agents refresh.
 
 A missing agent binary does not fail onboarding: the MCP and model routing
@@ -5275,7 +5275,7 @@ func applyClaudeUnpinnedManagedModelEnv(
 		}
 		plan.Notes = append(
 			plan.Notes,
-			"Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). Automatic registration of new Anthropic ids requires subscription OAuth and enabled family autoregistration. API-key accounts should use --pin-model-families or run preloop models sync before selecting new ids.",
+			"Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). With gateway autoregistration enabled, newer releases of allowed Claude families work on first use.",
 		)
 		if fableBuiltin && claudeFamilyModelEnv(coverage)["ANTHROPIC_DEFAULT_FABLE_MODEL"] != "" {
 			plan.Notes = append(plan.Notes, claudeFableBuiltinDefaultNote)
