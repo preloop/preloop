@@ -172,6 +172,26 @@ def navigation_basis(db: Session, user: models.User) -> console_navigation.Basis
     return "account" if held & SETS_UP else "personal"
 
 
+def plan_readable(db: Session, user: models.User) -> bool:
+    """Whether the account has a rollout plan this person can read.
+
+    An editor reads the whole plan; anyone else only once they own a step.
+
+    Args:
+        db: Active session.
+        user: The caller.
+
+    Returns:
+        True when Find should list "Rollout plan".
+    """
+    from preloop.api.endpoints.console_outcomes import can_edit_outcomes, has_plan
+    from preloop.models.crud import console_outcome, console_plan
+
+    if not has_plan(console_outcome.list_outcomes(db, user.account_id)):
+        return False
+    return can_edit_outcomes(db, user) or bool(console_plan.owned_by(db, user))
+
+
 @router.get("/navigation")
 def read_navigation(
     user: models.User = Depends(get_current_active_user),
@@ -180,6 +200,8 @@ def read_navigation(
 ) -> ConsoleNavigation:
     """Return one scoped navigation mask without mutating presentation."""
     children = permitted_children(db, user)
+    if plan_readable(db, user):
+        children.setdefault("home", []).append("plan")
     scope = console_preference.scope_key(user, operator)
     owner = own_work_user_id(db, user)
     preview = "tools" in children and tool_sets.can_manage(db, user)

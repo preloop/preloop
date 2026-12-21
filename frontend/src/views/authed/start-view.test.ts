@@ -47,6 +47,7 @@ describe('Start: What should Preloop do first?', () => {
   let go: sinon.SinonStub;
   let read: Record<string, unknown>;
   let save: (body: { choices: string[] }) => Response;
+  let preview: () => Promise<Response> | Response;
   const sent: { method: string; path: string; body?: unknown }[] = [];
 
   const mount = async (): Promise<StartView> => {
@@ -69,6 +70,7 @@ describe('Start: What should Preloop do first?', () => {
     localStorage.setItem('accessToken', 'test-only');
     sent.length = 0;
     read = outcomes();
+    preview = () => json({});
     save = (body) =>
       json(
         outcomes({
@@ -90,6 +92,7 @@ describe('Start: What should Preloop do first?', () => {
         return json(outcomes({ welcome_dismissed: true, landing: 'briefing' }));
       if (url.pathname.endsWith('/console/outcomes'))
         return method === 'PUT' ? save(body) : json(read);
+      if (url.pathname.endsWith('/console/plan/preview')) return preview();
       return json({});
     });
   });
@@ -569,9 +572,14 @@ describe('Start: What should Preloop do first?', () => {
     ).to.be.true;
     expect(continueButton(view)!.disabled).to.be.true;
     expect(sent.filter((r) => r.method !== 'GET')).to.have.length(0);
+    // Reads only: the choices, the profile and the read-only preview.
     expect(
       sent.filter((r) => r.path.startsWith('/api/')).map((r) => r.path)
-    ).to.deep.equal(['/api/v1/console/outcomes', '/api/v1/auth/users/me']);
+    ).to.have.members([
+      '/api/v1/console/outcomes',
+      '/api/v1/auth/users/me',
+      '/api/v1/console/plan/preview',
+    ]);
   });
 
   it('keeps the five manual choices in catalogue order', () => {
@@ -648,5 +656,252 @@ describe('Start: What should Preloop do first?', () => {
       .click();
     open.restore();
     expect(open.calledOnceWith('https://docs.preloop.ai/')).to.equal(true);
+  });
+
+  describe('the rollout steps before anything is chosen', () => {
+    const KEYS = ['team', 'agents', 'review', 'presets', 'controls', 'reports'];
+    const derived = (
+      states: Record<string, [string, string]> = {}
+    ): Record<string, unknown> => ({
+      team: {
+        steps: KEYS.map((key, index) => ({
+          key,
+          number: index + 1,
+          state: states[key]?.[0] ?? 'todo',
+          evidence: states[key]?.[1] ?? 'Not yet.',
+          href: null,
+          facts: {},
+        })),
+        progress: {
+          verified: Object.values(states).filter(([s]) => s === 'done').length,
+          skipped: 0,
+          total: 6,
+        },
+      },
+      rails: [
+        { outcome: 'approve', progress: { verified: 2, skipped: 0, total: 4 } },
+        { outcome: 'review', progress: { verified: 0, skipped: 0, total: 3 } },
+        { outcome: 'govern', progress: { verified: 1, skipped: 0, total: 3 } },
+        {
+          outcome: 'automate',
+          progress: { verified: 0, skipped: 0, total: 3 },
+        },
+      ],
+    });
+    const lines = (view: StartView) => [
+      ...root(view).querySelectorAll<HTMLElement>('.steps li'),
+    ];
+
+    it('lists six numbered steps with title and need before any request returns', async () => {
+      preview = () => new Promise<Response>(() => {});
+      const view = await mount();
+      const items = lines(view);
+      expect(
+        items.map((li) => li.querySelector('.number')!.textContent)
+      ).to.deep.equal(['1', '2', '3', '4', '5', '6']);
+      expect(items[0].querySelector('.title')!.textContent).to.equal(
+        'Bring the team'
+      );
+      expect(items[5].querySelector('.need')!.textContent).to.equal(
+        'Cost per pull request and the weekly delivery report.'
+      );
+      expect(items.every((li) => !li.querySelector('.label'))).to.be.true;
+      expect(root(view).textContent).not.to.contain('Could not check');
+    });
+
+    it('fills in each state word and sentence from the preview', async () => {
+      preview = () =>
+        json(
+          derived({
+            team: ['done', '6 members. Single sign-on is on.'],
+            controls: ['waiting', '2 of 3 in place.'],
+            reports: ['todo', 'Not scheduled.'],
+          })
+        );
+      const view = await mount();
+      await waitUntil(() => root(view).querySelector('.steps .label'));
+      const text = lines(view).map((li) =>
+        li.querySelector('.state')!.textContent!.replace(/\s+/g, ' ').trim()
+      );
+      expect(text[0]).to.equal('Done · 6 members. Single sign-on is on.');
+      expect(text[4]).to.equal('Waiting · 2 of 3 in place.');
+      expect(text[5]).to.equal('To do · Not scheduled.');
+    });
+
+    it('counts what is already in place on cards that are not chosen', async () => {
+      read = outcomes({
+        choices: [
+          {
+            choice: 'review',
+            chosen_at: '2026-12-16T00:00:00Z',
+            chosen_by_you: true,
+          },
+        ],
+        landing: 'briefing',
+      });
+      preview = () => json(derived({ team: ['done', '2 members.'] }));
+      const view = await mount();
+      await waitUntil(() => root(view).querySelector('.chip.count'));
+      const chip = (choice: string) =>
+        root(view)
+          .querySelector(`[data-outcome="${choice}"] .chip`)
+          ?.textContent?.trim();
+      expect(chip('approve')).to.equal('2 of 4 already in place');
+      expect(chip('govern')).to.equal('1 of 3 already in place');
+      expect(chip('automate')).to.equal(undefined);
+      expect(chip('team')).to.equal('1 of 6 already in place');
+      expect(chip('review')).to.equal('Already chosen');
+      const links = root(view).querySelector('[data-outcome="review"] .links')!;
+      expect(links.querySelector('a')!.textContent).to.equal('Open on Home');
+      expect(links.querySelector('a')!.getAttribute('href')).to.equal(
+        '/console?outcome=review'
+      );
+      // No link sits inside the toggle button.
+      expect(root(view).querySelector('button.card a, button.card button')).to
+        .be.null;
+    });
+
+    it('links a chosen card to the six-step plan when there is one', async () => {
+      read = outcomes({
+        choices: [
+          {
+            choice: 'team',
+            chosen_at: '2026-12-16T00:00:00Z',
+            chosen_by_you: true,
+          },
+        ],
+        landing: 'briefing',
+        plan: true,
+      });
+      const view = await mount();
+      const link = root(view).querySelector('[data-outcome="team"] .links a')!;
+      expect(link.textContent).to.equal('Open plan');
+      expect(link.getAttribute('href')).to.equal('/console/plan');
+    });
+
+    describe('Stop tracking', () => {
+      let remove: () => Response;
+      const chosen = () =>
+        outcomes({
+          choices: [
+            {
+              choice: 'team',
+              chosen_at: '2026-12-16T00:00:00Z',
+              chosen_by_you: true,
+            },
+          ],
+          landing: 'briefing',
+          plan: true,
+          revision: 'rev-1',
+        });
+      const dialog = (view: StartView) =>
+        root(view).querySelector('outcome-stop')!.shadowRoot!;
+      const open = async (): Promise<StartView> => {
+        read = chosen();
+        const view = await mount();
+        root(view)
+          .querySelector<HTMLElement>('[data-outcome="team"] .links .stop')!
+          .click();
+        await waitUntil(() => dialog(view).querySelector('sl-dialog[open]'));
+        return view;
+      };
+
+      beforeEach(() => {
+        remove = () => json(outcomes({ landing: 'briefing' }));
+        fetchStub.callsFake(async (input, init) => {
+          const url = new URL(String(input), location.origin);
+          const method = init?.method ?? 'GET';
+          sent.push({ method, path: url.pathname + url.search });
+          if (method === 'DELETE') return remove();
+          if (url.pathname.endsWith('/console/outcomes')) return json(read);
+          if (url.pathname.endsWith('/console/plan/preview')) return preview();
+          return json({});
+        });
+      });
+
+      it('says what stays and removes only that choice at the read revision', async () => {
+        const view = await open();
+        const text = dialog(view).textContent!.replace(/\s+/g, ' ');
+        expect(text).to.contain('Nothing you set up changes.');
+        expect(text).to.contain('You can choose it again on this page.');
+        read = outcomes({ landing: 'briefing' });
+        dialog(view)
+          .querySelector<HTMLElement>('sl-button[variant="danger"]')!
+          .click();
+        await waitUntil(() => sent.some((r) => r.method === 'DELETE'));
+        expect(sent.find((r) => r.method === 'DELETE')!.path).to.match(
+          /\/console\/outcomes\/team\?revision=rev-1$/
+        );
+        await waitUntil(
+          () =>
+            root(view)
+              .querySelector('[data-outcome="team"] .chip')
+              ?.textContent?.trim() !== 'Already chosen'
+        );
+      });
+
+      it('says the plan changed when the revision is stale', async () => {
+        remove = () => json({ detail: 'x' }, 409);
+        const view = await open();
+        dialog(view)
+          .querySelector<HTMLElement>('sl-button[variant="danger"]')!
+          .click();
+        await waitUntil(() => dialog(view).querySelector('[role="alert"]'));
+        expect(
+          dialog(view).querySelector('[role="alert"]')!.textContent
+        ).to.equal('Your plan changed. Review it again.');
+      });
+    });
+
+    it('says the check failed, retries, and still lets Continue save', async () => {
+      preview = () => json({ detail: 'x' }, 500);
+      const view = await mount();
+      await waitUntil(() => root(view).querySelector('.preview-error'));
+      expect(
+        root(view).querySelector('.preview-error')!.textContent
+      ).to.contain('Could not check what is already set up.');
+      expect(root(view).querySelector('.steps .label')).to.be.null;
+      preview = () => json(derived({ team: ['done', '2 members.'] }));
+      root(view)
+        .querySelector<HTMLElement>('.preview-error sl-button')!
+        .click();
+      await waitUntil(() => root(view).querySelector('.steps .label'));
+      expect(root(view).querySelector('.preview-error')).to.be.null;
+      cards(view)[4].click();
+      await view.updateComplete;
+      continueButton(view)!.click();
+      await waitUntil(() => sent.some((r) => r.method === 'PUT'));
+    });
+
+    it('gives the preview up after five seconds', async () => {
+      const timers = sinon.spy(window, 'setTimeout');
+      preview = () => new Promise<Response>(() => {});
+      const view = await mount();
+      const giveUp = timers.getCalls().find((call) => call.args[1] === 5000);
+      expect(giveUp, 'a 5 s give-up timer').to.exist;
+      (giveUp!.args[0] as () => void)();
+      await waitUntil(() => root(view).querySelector('.preview-error'));
+      expect(root(view).querySelector('.steps .label')).to.be.null;
+      expect(continueButton(view)).to.exist;
+    });
+
+    it('stacks each line at 390 px without sideways scroll', async () => {
+      await setViewport({ width: 390, height: 844 });
+      try {
+        preview = () => json(derived({ team: ['done', '2 members.'] }));
+        const view = await mount();
+        await waitUntil(() => root(view).querySelector('.steps .label'));
+        const li = lines(view)[0];
+        const [number, title, need, state] = [...li.children] as HTMLElement[];
+        const top = (el: HTMLElement) => el.getBoundingClientRect().top;
+        expect(Math.abs(top(number) - top(title))).to.be.below(4);
+        expect(top(need)).to.be.above(top(title));
+        expect(top(state)).to.be.above(top(need));
+        const page = root(view).querySelector<HTMLElement>('.page')!;
+        expect(page.scrollWidth).to.be.at.most(page.clientWidth + 1);
+      } finally {
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
   });
 });

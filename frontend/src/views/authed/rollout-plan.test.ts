@@ -116,6 +116,38 @@ describe('Rollout plan', () => {
     expect(document.title).to.match(/^Rollout plan( · .+)?$/);
   });
 
+  it('offers editors Choose outcomes and Stop tracking, members neither', async () => {
+    const view = await mount();
+    const items = [
+      ...view.shadowRoot!.querySelectorAll('.more sl-menu-item'),
+    ].map((item) => item.textContent!.trim());
+    expect(items).to.deep.equal(['Choose outcomes', 'Stop tracking']);
+    body = plan(steps(), { can_edit: false });
+    invalidateApiCaches();
+    const member = await mount();
+    expect(member.shadowRoot!.querySelector('.more')).to.be.null;
+  });
+
+  it('warns that handed steps leave the Inbox when one other outcome remains', async () => {
+    const rows = steps();
+    rows[1].assigned = {
+      by: OWNER,
+      by_you: true,
+      to_you: false,
+      at: '2026-12-20T00:00:00Z',
+      back: false,
+      reason: null,
+    } as PlanStep['assigned'];
+    body = plan(rows, { outcomes: ['team', 'review'] });
+    const view = await mount();
+    const stop = view.shadowRoot!.querySelector(
+      'outcome-stop'
+    ) as HTMLElement & {
+      handed: number;
+    };
+    expect(stop.handed).to.equal(1);
+  });
+
   it('shows the server invitation status when the invitation expires', async () => {
     body!.team!.steps[1].invitation = {
       id: 'invite',
@@ -238,11 +270,134 @@ describe('Rollout plan', () => {
     );
   });
 
-  it('shows a member only their assigned work', async () => {
-    body = plan(steps().slice(1, 2), { can_edit: false });
+  it('shows a member their own step in full and only the order of the rest', async () => {
+    const own: PlanStep = {
+      ...steps({ agents: 'waiting' })[1],
+      number: 2,
+      assigned: {
+        by: 'Maya Example',
+        by_you: false,
+        to_you: true,
+        at: '2026-12-14T10:00:00Z',
+        back: false,
+        reason: null,
+      },
+      can_hand_back: false,
+    };
+    body = plan([own], { can_edit: false });
     const view = await mount();
-    expect(rows(view).querySelectorAll('.row')).to.have.length(1);
+    const items = [...rows(view).querySelectorAll('.row')];
+    expect(items).to.have.length(6);
+    expect(
+      items.map((row) => row.querySelector('.mark')!.textContent!.trim())
+    ).to.deep.equal(['1', '2', '3', '4', '5', '6']);
+    const quiet = items.filter((row) => row.classList.contains('quiet'));
+    expect(quiet).to.have.length(5);
+    for (const row of quiet) {
+      expect(row.querySelector('.owner')!.textContent).to.equal(
+        "Someone else's step"
+      );
+      expect(row.querySelector('.need, .evidence, sl-button, sl-dropdown')).to
+        .be.null;
+    }
+    expect(items[1].classList.contains('quiet')).to.be.false;
+    expect(items[1].querySelector('.owner')!.textContent).to.match(
+      /Handed to you by Maya Example on /
+    );
     expect(rows(view).querySelector('sl-dropdown')).to.equal(null);
+    expect(
+      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+    ).to.equal('You own 1 of 6 steps · Onboard agents · Waiting');
+  });
+
+  it('lets the owner hand a step back with a reason', async () => {
+    const own: PlanStep = {
+      ...steps({ agents: 'waiting' })[1],
+      number: 2,
+      assigned: {
+        by: 'Maya Example',
+        by_you: false,
+        to_you: true,
+        at: '2026-12-14T10:00:00Z',
+        back: false,
+        reason: null,
+      },
+      can_hand_back: true,
+    };
+    body = plan([own], { can_edit: false });
+    patch = () => json(plan([], { can_edit: false }));
+    const view = await mount();
+    const menu = rows(view).querySelector('#agents sl-menu')!;
+    const items = [...menu.querySelectorAll('sl-menu-item')].map((i) =>
+      i.getAttribute('value')
+    );
+    // A member who is not an editor gets Hand back only.
+    expect(items).to.deep.equal(['plan-handback']);
+    view.shadowRoot!.querySelector('plan-rows')!.dispatchEvent(
+      new CustomEvent('plan-handback', {
+        detail: own,
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const host = view.shadowRoot!.querySelector('plan-step-dialogs')!;
+    const dialog = host.shadowRoot!.querySelector('plan-handback')!;
+    await waitUntil(() => dialog.open);
+    const text = dialog.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('Handed to you by Maya Example on');
+    expect(text).to.contain(
+      'Maya Example gets this step back in their Inbox with your reason. Your access stays the same.'
+    );
+    const send = () =>
+      dialog.shadowRoot!.querySelector<HTMLElement & { disabled: boolean }>(
+        'sl-button[variant="primary"]'
+      )!;
+    expect(send().disabled).to.be.true;
+    const area = dialog.shadowRoot!.querySelector('textarea')!;
+    area.value = '  I am not an admin of our Claude organization.  ';
+    area.dispatchEvent(new Event('input'));
+    await dialog.updateComplete;
+    expect(send().disabled).to.be.false;
+    send().click();
+    await waitUntil(() => patches.length === 1);
+    expect(patches[0]).to.deep.equal({
+      key: 'agents',
+      change: {
+        action: 'hand_back',
+        revision: 2,
+        reason: 'I am not an admin of our Claude organization.',
+      },
+    });
+    await waitUntil(() => !dialog.open);
+  });
+
+  it('says when a step is no longer yours and keeps the reason', async () => {
+    const own: PlanStep = {
+      ...steps()[1],
+      number: 2,
+      can_hand_back: true,
+    };
+    body = plan([own], { can_edit: false });
+    patch = () => json({ detail: 'This step is no longer yours.' }, 403);
+    const view = await mount();
+    const host = view.shadowRoot!.querySelector('plan-step-dialogs')!;
+    host.dispatchEvent(new CustomEvent('plan-handback', { detail: own }));
+    const dialog = host.shadowRoot!.querySelector('plan-handback')!;
+    await waitUntil(() => dialog.open);
+    const area = dialog.shadowRoot!.querySelector('textarea')!;
+    area.value = 'Not mine';
+    area.dispatchEvent(new Event('input'));
+    await dialog.updateComplete;
+    dialog
+      .shadowRoot!.querySelector<HTMLElement>('sl-button[variant="primary"]')!
+      .click();
+    await waitUntil(() => dialog.shadowRoot!.querySelector('[role="alert"]'));
+    expect(
+      dialog.shadowRoot!.querySelector('[role="alert"]')!.textContent!.trim()
+    ).to.equal('This step is no longer yours.');
+    expect(dialog.shadowRoot!.querySelector('textarea')!.value).to.equal(
+      'Not mine'
+    );
   });
 
   it('skips with a trimmed reason and shows it in place', async () => {
@@ -322,5 +477,149 @@ describe('Rollout plan', () => {
     expect(
       lines.map((l) => l.querySelector('.evidence')!.textContent!.trim())
     ).to.deep.equal(['In place.', 'Not in place yet.', 'Not in place yet.']);
+  });
+
+  it('numbers rows from the server, not from their place in the list', async () => {
+    const controls = { ...steps()[4], number: 5 };
+    body = plan([controls]);
+    const view = await mount();
+    expect(rows(view).querySelectorAll('.row')).to.have.length(1);
+    expect(
+      rows(view).querySelector('#controls .mark')!.textContent!.trim()
+    ).to.equal('5');
+  });
+
+  it('marks optional rows from the server and offers no Skip on them', async () => {
+    const rowsBody = steps().map((s, index) => ({
+      ...s,
+      number: index + 1,
+      optional: !['review', 'controls'].includes(s.key),
+    }));
+    rowsBody[2].facts = {
+      rail: { outcome: 'review', verified: 1, total: 3, next: 'review_flow' },
+    };
+    body = plan(rowsBody);
+    body.team!.progress = { verified: 0, skipped: 0, total: 2 };
+    body.team!.next = { key: 'review', owner: OWNER };
+    const view = await mount();
+    const items = [...rows(view).querySelectorAll('.row')];
+    expect(items[0].querySelector('.optional')!.textContent).to.equal(
+      'Optional'
+    );
+    expect(items[2].querySelector('.optional')).to.equal(null);
+    expect(items[2].querySelector('.evidence')!.textContent).to.contain(
+      'Review every pull request · 1 of 3 steps complete · Choose repository and reviewer next.'
+    );
+    const button = items[2].querySelector('.action sl-button')!;
+    expect(button.textContent!.trim()).to.equal('Continue');
+    expect(button.getAttribute('href')).to.equal('/console?outcome=review');
+    expect(
+      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+    ).to.equal(
+      '0 of 2 verified · 0 skipped · First flow, code review next · Jane Doe'
+    );
+    const menu = items[0].querySelector('sl-menu')!;
+    expect(menu.querySelector('[value="plan-skip"]')).to.equal(null);
+    expect(menu.querySelector('[value="plan-handoff"]')).to.exist;
+    // The primary never points at an optional row.
+    expect(primaryAction(body.team!.steps).key).to.equal('review');
+  });
+
+  it('names how each owner got the step, and when nobody holds it', async () => {
+    const rowsBody = steps();
+    rowsBody[1] = {
+      ...rowsBody[1],
+      owner: null,
+      owner_left: true,
+    };
+    rowsBody[2] = {
+      ...rowsBody[2],
+      owner: null,
+      unowned: true,
+    };
+    rowsBody[3] = {
+      ...rowsBody[3],
+      assigned: {
+        by: 'Test User',
+        by_you: true,
+        to_you: false,
+        at: '2026-12-01T10:00:00Z',
+        back: false,
+        reason: null,
+      },
+    };
+    rowsBody[4] = {
+      ...rowsBody[4],
+      assigned: {
+        by: 'Sam Lee',
+        by_you: false,
+        to_you: false,
+        at: '2026-12-02T10:00:00Z',
+        back: true,
+        reason: 'Not my area.',
+      },
+    };
+    body = plan(rowsBody);
+    const view = await mount();
+    const owners = [...rows(view).querySelectorAll('.owner')].map((o) =>
+      o.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(owners[1]).to.equal('Owner left');
+    expect(owners[2]).to.equal('No owner');
+    expect(owners[3]).to.match(/^Jane Doe Handed over by you on /);
+    expect(owners[4]).to.equal(
+      'Jane Doe Handed back by Sam Lee: "Not my area."'
+    );
+  });
+
+  it('returns focus to the row menu when the hand-off receipt is done', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
+      const url = new URL(String(input), location.origin);
+      if (init?.method === 'PATCH') return json(body);
+      if (url.pathname.endsWith('/console/plan')) return json(body);
+      return json({
+        people: [
+          {
+            id: 'u-9',
+            name: 'Priya Example',
+            email: 'p@example.com',
+            eligible: true,
+          },
+        ],
+        next_offset: null,
+      });
+    });
+    const view = await mount();
+    const planRows = view.shadowRoot!.querySelector('plan-rows')!;
+    planRows.dispatchEvent(
+      new CustomEvent('plan-handoff', {
+        detail: body!.team!.steps[1],
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const host = view.shadowRoot!.querySelector('plan-step-dialogs')!;
+    const handoff = host.shadowRoot!.querySelector('plan-handoff')!;
+    await waitUntil(() =>
+      handoff.shadowRoot!.querySelector('li[role="option"]')
+    );
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>('li[role="option"]')!
+      .click();
+    await handoff.updateComplete;
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>('sl-button[variant="primary"]')!
+      .click();
+    await waitUntil(() => handoff.shadowRoot!.querySelector('.receipt'));
+    handoff
+      .shadowRoot!.querySelector<HTMLElement>(
+        '.receipt ~ sl-button[variant="primary"]'
+      )!
+      .click();
+    const menu = rows(view).querySelector('#agents .menu sl-icon-button');
+    await waitUntil(
+      () => rows(view).activeElement === menu,
+      'focus back on the row menu'
+    );
   });
 });

@@ -36,6 +36,13 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import { POLICY_NOTICE_HREF } from '../utils/attention-policy';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { formatUsd, formatUsdExact } from '../utils/money';
+import {
+  announcePlanChange,
+  type PlanStep,
+  type StepState,
+} from '../console-plan-api';
+import './plan-handback';
+import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
 /** What a dismissal records: the same three reasons as everywhere else. */
 export type NoticeDismissal = 'expected' | 'snoozed' | 'fixed';
@@ -123,6 +130,8 @@ export class InboxNotice extends LitElement {
   @state() private busy = false;
   @state() private error = '';
   @state() private saved = '';
+  /** The Hand back dialog of a rollout step row is open. */
+  @state() private handingBack = false;
   /** This person dismissed the price notice; shown until they move on. */
   @state() private dismissed = false;
 
@@ -334,6 +343,111 @@ export class InboxNotice extends LitElement {
       )}
     </dl>`;
   }
+
+  /**
+   * A rollout step handed to this person or back to them, or a hand-off
+   * that did not land. The step rows leave by themselves; only the two
+   * notices for the editor can be dismissed.
+   */
+  private renderPlanStep(): unknown {
+    const e = this.row.evidence as {
+      step: string;
+      number?: number;
+      state?: StepState | null;
+      sentence?: string | null;
+      back?: boolean;
+      reason?: string | null;
+      notice?: string;
+      can_hand_back?: boolean;
+      sender?: string;
+      revision?: number;
+    };
+    const open = html`<a href=${`/console/plan#${encodeURIComponent(e.step)}`}
+      >Open step</a
+    >`;
+    if (e.notice)
+      return html`<p>${this.row.detail}</p>
+        <div class="actions">
+          ${open}
+          ${
+            this.mayDismiss && this.row.fingerprint
+              ? html`<sl-button
+                  size="small"
+                  @click=${() => this.dismiss('expected')}
+                  >Dismiss</sl-button
+                >`
+              : nothing
+          }
+        </div>`;
+    const place = [
+      `Step ${e.number ?? '?'} of 6`,
+      ...(e.state ? [STATE_LABEL[e.state]] : []),
+      ...(e.state && e.sentence ? [e.sentence] : []),
+    ].join(' · ');
+    const handBack = e.can_hand_back === true && !this.compact;
+    return html`${
+        e.back && e.reason
+          ? html`<p class="reason">"${e.reason}"</p>`
+          : html`<p>${TEAM_STEPS[e.step]?.need ?? ''}</p>`
+      }
+      <p class="place">${place}</p>
+      <div class="actions">
+        ${open}
+        ${
+          handBack
+            ? html`<sl-button
+                size="small"
+                @click=${() => (this.handingBack = true)}
+                >Hand back</sl-button
+              >`
+            : nothing
+        }
+      </div>
+      ${
+        handBack
+          ? html`<plan-handback
+              .step=${this.handBackStep(e)}
+              ?open=${this.handingBack}
+              @plan-dialog-close=${this.closeHandBack}
+              @plan-stale=${() => announcePlanChange(currentConsoleSession()?.cache)}
+              @plan-saved=${() => {
+                this.closeHandBack();
+                announcePlanChange(currentConsoleSession()?.cache);
+              }}
+            ></plan-handback>`
+          : nothing
+      }`;
+  }
+
+  /** The step as the dialog needs it, from this row's own evidence. */
+  private handBackStep(e: Record<string, unknown>): PlanStep {
+    return {
+      key: String(e.step),
+      state: (e.state as StepState | null) ?? 'unknown',
+      evidence: String(e.sentence ?? ''),
+      href: null,
+      facts: {},
+      revision: Number(e.revision ?? 1),
+      assigned: {
+        by: String(e.sender ?? ''),
+        by_you: false,
+        to_you: true,
+        at: this.row.requested_at,
+        back: false,
+        reason: null,
+      },
+      can_hand_back: true,
+    };
+  }
+
+  private closeHandBack = (): void => {
+    this.handingBack = false;
+    void this.updateComplete.then(() =>
+      [...this.renderRoot.querySelectorAll<HTMLElement>('.actions sl-button')]
+        .find((b) => b.textContent?.trim() === 'Hand back')
+        ?.focus()
+    );
+  };
 
   private get mayDismiss(): boolean {
     return (
@@ -1256,11 +1370,7 @@ export class InboxNotice extends LitElement {
                 >Open delivery report</a
               >
             </div>`;
-        const { step } = this.row.evidence as { step: string };
-        return html`<p>${this.row.detail}</p>
-          <div class="actions">
-            <a href=${`/console/plan#${encodeURIComponent(step)}`}>Open step</a>
-          </div>`;
+        return this.renderPlanStep();
       }
       case 'governor': {
         const { flow_id, execution_id, held_since } = this.evidence;

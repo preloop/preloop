@@ -14,6 +14,21 @@ import { stepWords } from '../utils/plan-catalogue';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** What a marked person lacks, per step. */
+export const MISSING_ACCESS: Record<string, string> = {
+  team: 'cannot invite people',
+  agents: 'cannot manage agents',
+  review: 'cannot create flows',
+  presets: 'cannot create flows',
+  controls: 'cannot change rules',
+  reports: 'cannot create flows',
+};
+
+/** The step's own address on this instance, for pasting into chat. */
+export function stepLink(key: string): string {
+  return `${location.origin}/console/plan#${encodeURIComponent(key)}`;
+}
+
 /**
  * Hand off: give one rollout step a responsible owner. The recipient sees
  * the step in their Inbox; their access stays the same. An outside
@@ -38,6 +53,9 @@ export class PlanHandoff extends LitElement {
   @state() private saving = false;
   @state() private blocked = false;
   @state() private active = -1;
+  /** After a hand-off the form becomes a receipt in the same dialog. */
+  @state() private receipt?: { member?: string; email?: string; owner: string };
+  @state() private copied = '';
   private timer?: number;
   private get canSearch(): boolean {
     return this.step?.facts.can_search !== false;
@@ -85,9 +103,31 @@ export class PlanHandoff extends LitElement {
         cursor: pointer;
         overflow-wrap: anywhere;
       }
+      li {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 2px var(--sl-spacing-medium);
+      }
       li[aria-selected='true'],
       li:hover {
         background: var(--console-hover-tint);
+      }
+      li.marked {
+        cursor: default;
+        color: var(--console-meta-color);
+      }
+      li.marked:hover {
+        background: none;
+      }
+      .missing {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .copied {
+        margin-top: var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
       }
       li .email,
       .slot {
@@ -163,6 +203,8 @@ export class PlanHandoff extends LitElement {
       this.chosen = undefined;
       this.error = '';
       this.active = -1;
+      this.receipt = undefined;
+      this.copied = '';
       if (this.open && !this.invitation && this.canSearch)
         void this.find('', 0);
     }
@@ -180,7 +222,9 @@ export class PlanHandoff extends LitElement {
     this.search = controller;
     this.searching = true;
     try {
-      const page = await findPeople(query, offset, controller.signal);
+      const key = this.step?.key;
+      if (!key) return;
+      const page = await findPeople(key, query, offset, controller.signal);
       if (controller.signal.aborted) return;
       this.people = offset ? [...this.people, ...page.people] : page.people;
       this.nextOffset = page.next_offset;
@@ -225,7 +269,8 @@ export class PlanHandoff extends LitElement {
   }
 
   private choose(person: PlanPerson): void {
-    if (this.saving || this.blocked) return;
+    // A person without the step's access stays listed but cannot be chosen.
+    if (this.saving || this.blocked || person.eligible === false) return;
     this.chosen = person;
     this.query = person.name ?? person.email;
     this.active = -1;
@@ -260,8 +305,23 @@ export class PlanHandoff extends LitElement {
         ...recipient,
       });
       if (!this.open || this.step !== step) return;
+      this.receipt =
+        'invitation_id' in recipient
+          ? {
+              email: this.invitation?.email ?? '',
+              owner: step.owner?.name ?? 'the current owner',
+            }
+          : {
+              member: this.chosen?.name ?? this.chosen?.email ?? '',
+              owner: step.owner?.name ?? '',
+            };
       this.dispatchEvent(
         new CustomEvent('plan-saved', { detail: plan, bubbles: true })
+      );
+      void this.updateComplete.then(() =>
+        this.renderRoot
+          .querySelector<HTMLElement>('.receipt sl-button[variant="primary"]')
+          ?.focus()
       );
     } catch (error) {
       if (!this.open || this.step !== step) return;
@@ -282,6 +342,33 @@ export class PlanHandoff extends LitElement {
     } finally {
       this.saving = false;
     }
+  }
+
+  private async copyLink(): Promise<void> {
+    const key = this.step?.key;
+    if (!key) return;
+    try {
+      await navigator.clipboard.writeText(stepLink(key));
+      this.copied = 'Link copied.';
+    } catch {
+      this.copied = 'Could not copy. ' + stepLink(key);
+    }
+  }
+
+  private renderReceipt(): unknown {
+    const receipt = this.receipt!;
+    return html`<div class="receipt summary" role="status">
+        ${
+          receipt.member
+            ? `Handed to ${receipt.member}. It is in their Inbox now. Their access stays the same.`
+            : `${receipt.email} gets this step when they accept. Until then it stays with ${receipt.owner}.`
+        }
+        ${this.copied ? html`<div class="copied">${this.copied}</div>` : nothing}
+      </div>
+      <sl-button slot="footer" @click=${this.copyLink}>Copy link</sl-button>
+      <sl-button slot="footer" variant="primary" @click=${this.close}
+        >Done</sl-button
+      >`;
   }
 
   private invite(): void {
@@ -330,13 +417,25 @@ export class PlanHandoff extends LitElement {
           html`<li
             role="option"
             id=${`person-${index}`}
+            class=${person.eligible === false ? 'marked' : ''}
+            aria-disabled=${person.eligible === false ? 'true' : 'false'}
             aria-selected=${index === this.active ? 'true' : 'false'}
             @click=${() => this.choose(person)}
           >
-            ${person.name ?? person.email}
-            <span class="email"
-              >${person.email}${person.role ? ' · ' + person.role : ''}</span
-            >
+            <span class="who">
+              ${person.name ?? person.email}
+              <span class="email"
+                >${person.email}${person.role ? ' · ' + person.role : ''}</span
+              >
+            </span>
+            ${
+              person.eligible === false
+                ? html`<span class="missing"
+                    >Needs more access:
+                    ${MISSING_ACCESS[this.step?.key ?? ''] ?? 'missing access'}</span
+                  >`
+                : nothing
+            }
           </li>`
       )}
       ${
@@ -377,63 +476,75 @@ export class PlanHandoff extends LitElement {
       }}
     >
       ${
-        step && words
+        this.receipt && step && words
           ? html`<p class="need">
                 <strong>${words.title}</strong> · ${words.need}
-                ${step.owner?.name ? html`<br />Current owner: ${step.owner.name}` : nothing}
               </p>
-              ${
-                this.invitation
-                  ? html`<div class="summary" role="status">
-                      ${this.invitation.changed ? html`<strong>This step changed. Review the current owner before handing it off.</strong><br />` : nothing}
-                      Invitation created for ${this.invitation.email}. Hand off
-                      this step when they accept. Cancelling leaves the
-                      invitation pending.
-                    </div>`
-                  : html`<label for="person">Person or email</label>
-                      <input
-                        id="person"
-                        type="search"
-                        maxlength="200"
-                        role="combobox"
-                        ?disabled=${this.saving || this.blocked}
-                        autocomplete="off"
-                        aria-controls="people"
-                        aria-expanded=${this.people.length && !this.chosen ? 'true' : 'false'}
-                        aria-activedescendant=${this.active >= 0 ? `person-${this.active}` : ''}
-                        .value=${this.query}
-                        @input=${(e: Event) =>
-                          this.onInput((e.target as HTMLInputElement).value)}
-                        @keydown=${this.onKey}
-                      />
-                      ${this.renderResults()}`
-              }
-              ${
-                who
-                  ? html`<div class="summary" role="status">
-                      ${who} will receive this step in Inbox. Their access stays
-                      the same.
-                    </div>`
-                  : nothing
-              }
-              ${
-                this.error
-                  ? html`<div class="error" role="alert">${this.error}</div>`
-                  : nothing
-              }`
-          : nothing
+              ${this.renderReceipt()}`
+          : step && words
+            ? html`<p class="need">
+                  <strong>${words.title}</strong> · ${words.need}
+                  ${step.owner?.name ? html`<br />Current owner: ${step.owner.name}` : nothing}
+                </p>
+                ${
+                  this.invitation
+                    ? html`<div class="summary" role="status">
+                        ${this.invitation.changed ? html`<strong>This step changed. Review the current owner before handing it off.</strong><br />` : nothing}
+                        Invitation created for ${this.invitation.email}. Hand
+                        off this step when they accept. Cancelling leaves the
+                        invitation pending.
+                      </div>`
+                    : html`<label for="person">Person or email</label>
+                        <input
+                          id="person"
+                          type="search"
+                          maxlength="200"
+                          role="combobox"
+                          ?disabled=${this.saving || this.blocked}
+                          autocomplete="off"
+                          aria-controls="people"
+                          aria-expanded=${this.people.length && !this.chosen ? 'true' : 'false'}
+                          aria-activedescendant=${this.active >= 0 ? `person-${this.active}` : ''}
+                          .value=${this.query}
+                          @input=${(e: Event) =>
+                            this.onInput((e.target as HTMLInputElement).value)}
+                          @keydown=${this.onKey}
+                        />
+                        ${this.renderResults()}`
+                }
+                ${
+                  who
+                    ? html`<div class="summary" role="status">
+                        ${who} will receive this step in Inbox. Their access
+                        stays the same.
+                      </div>`
+                    : nothing
+                }
+                ${
+                  this.error
+                    ? html`<div class="error" role="alert">${this.error}</div>`
+                    : nothing
+                }`
+            : nothing
       }
-      <sl-button slot="footer" ?disabled=${this.saving} @click=${this.close}
-        >Cancel</sl-button
-      >
-      <sl-button
-        slot="footer"
-        variant="primary"
-        ?disabled=${this.blocked || (!this.chosen && !(this.invitation && this.canInvite))}
-        ?loading=${this.saving}
-        @click=${this.submit}
-        >${this.error === 'Could not deliver the assignment.' ? 'Retry' : 'Hand off'}</sl-button
-      >
+      ${
+        this.receipt
+          ? nothing
+          : html`<sl-button
+                slot="footer"
+                ?disabled=${this.saving}
+                @click=${this.close}
+                >Cancel</sl-button
+              >
+              <sl-button
+                slot="footer"
+                variant="primary"
+                ?disabled=${this.blocked || (!this.chosen && !(this.invitation && this.canInvite))}
+                ?loading=${this.saving}
+                @click=${this.submit}
+                >${this.error === 'Could not deliver the assignment.' ? 'Retry' : 'Hand off'}</sl-button
+              >`
+      }
     </sl-dialog>`;
   }
 }

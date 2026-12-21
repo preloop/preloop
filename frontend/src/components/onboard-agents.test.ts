@@ -424,6 +424,29 @@ describe('Onboard agents (new console)', () => {
     expect(text(root)).not.to.contain('shown once');
   });
 
+  it('keeps organization setup when a simultaneous directory refresh invalidates counts', async () => {
+    api = mockApi({
+      routes: routes([
+        {
+          path: progress,
+          body: () => {
+            session.cache.invalidate('devices.account');
+            return COUNTS;
+          },
+        },
+      ]),
+    });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=organization&step=2'
+    );
+    await waitUntil(() => text(root).includes('Telemetry details'));
+    expect(root.querySelector('select')?.value).to.equal('org-1');
+    expect(text(root)).not.to.include('Could not load available');
+    expect(
+      new URLSearchParams(api.callsTo(setup)[0].search).get('connection_id')
+    ).to.equal('org-1');
+  });
+
   it('organization: needs an admin, shows separate consequences and says a copied block is not evidence', async () => {
     api = mockApi({ routes: routes() });
     let root = await mount(

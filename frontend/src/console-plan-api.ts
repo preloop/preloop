@@ -48,6 +48,33 @@ export interface PlanStep {
     expires_at: string;
   } | null;
   skipped?: { reason: string; by: string | null; at: string | null } | null;
+  /** The step's place in the plan, 1 to 6, from the server. */
+  number?: number;
+  /** Counts for nothing in this selection; decided on the server. */
+  optional?: boolean;
+  /** The owner is no longer an active member; their name is not sent. */
+  owner_left?: boolean;
+  /** Nobody holds the step (its giver left before it came back). */
+  unowned?: boolean;
+  /** How the step reached its owner: the last hand-off or hand-back. */
+  assigned?: {
+    by: string | null;
+    by_you: boolean;
+    to_you: boolean;
+    at: string | null;
+    back: boolean;
+    reason: string | null;
+  } | null;
+  /** The caller owns a step another member gave them and may return it. */
+  can_hand_back?: boolean;
+}
+
+/** One chosen outcome's progress, carried by its row in a plan without the team. */
+export interface RailFacts {
+  outcome: Exclude<OutcomeChoice, 'team'>;
+  verified: number;
+  total: number;
+  next: string | null;
 }
 
 export interface Progress {
@@ -121,6 +148,35 @@ export interface PlanPerson {
   id: string;
   name: string | null;
   email: string;
+  /** Holds the permission the step's work needs. Absent means unknown. */
+  eligible?: boolean;
+}
+
+/** What Start shows before anything is chosen. Derived; nothing is saved. */
+export interface PlanPreview {
+  team: { steps: PlanStep[]; progress: Progress };
+  rails: { outcome: Exclude<OutcomeChoice, 'team'>; progress: Progress }[];
+}
+
+/** Start never waits for the preview: it gives up after this long. */
+export const PREVIEW_GIVE_UP_MS = 5000;
+
+export function fetchPlanPreview(signal?: AbortSignal): Promise<PlanPreview> {
+  return call('/plan/preview', { signal });
+}
+
+/** Paint the cached preview at once and refresh it, like the plan read. */
+export function readPlanPreview(
+  cache: ConsoleReadCache | undefined,
+  signal?: AbortSignal
+): { hit?: PlanPreview; refresh: Promise<PlanPreview> } {
+  if (!cache || cache.disposed) return { refresh: fetchPlanPreview(signal) };
+  const { hit, refresh } = cache.read<PlanPreview>(
+    { resource: 'console.plan.preview' },
+    (inner) => fetchPlanPreview(inner),
+    signal
+  );
+  return { hit: hit?.value, refresh };
 }
 
 /** Fired after any outcome or step change so every Home view rereads. */
@@ -168,6 +224,22 @@ export function mergeOutcomes(
   return call('/outcomes', {
     method: 'PUT',
     body: JSON.stringify({ choices, revision }),
+    signal,
+  });
+}
+
+/**
+ * Stop tracking one outcome. Conditional on the selection revision; 409
+ * means another editor changed the choices. Nothing set up changes.
+ */
+export function stopTracking(
+  choice: OutcomeChoice,
+  revision: string,
+  signal?: AbortSignal
+): Promise<ConsoleOutcomes> {
+  const params = new URLSearchParams({ revision });
+  return call(`/outcomes/${encodeURIComponent(choice)}?${params}`, {
+    method: 'DELETE',
     signal,
   });
 }
@@ -246,7 +318,8 @@ export type StepChange =
   | { action: 'hand_off'; revision: number; owner_id: string }
   | { action: 'hand_off'; revision: number; invitation_id: string }
   | { action: 'skip'; revision: number; reason: string }
-  | { action: 'restore'; revision: number };
+  | { action: 'restore'; revision: number }
+  | { action: 'hand_back'; revision: number; reason: string };
 
 /** One conditional change. 409 means another editor changed the step. */
 export function changeStep(
@@ -262,11 +335,16 @@ export function changeStep(
 }
 
 export function findPeople(
+  step: string,
   query: string,
   offset = 0,
   signal?: AbortSignal
 ): Promise<{ people: PlanPerson[]; next_offset: number | null }> {
-  const params = new URLSearchParams({ q: query, offset: String(offset) });
+  const params = new URLSearchParams({
+    step,
+    q: query,
+    offset: String(offset),
+  });
   return call(`/plan/people?${params}`, { signal });
 }
 
@@ -275,6 +353,7 @@ export function announcePlanChange(cache?: ConsoleReadCache): void {
   if (cache?.disposed) return;
   cache?.invalidate(
     'console.plan',
+    'console.plan.preview',
     'console.inbox',
     'console.inbox.count',
     'console.home.inbox'

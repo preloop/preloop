@@ -129,6 +129,25 @@ export function docsResult(match: DocsMatch): FindResult {
   };
 }
 
+export function resultDetail(
+  row: Pick<FindResult, 'href' | 'label' | 'detail' | 'excerpt'>
+): string {
+  const text = [row.label, row.detail, row.href].join(' ');
+  if (/\/guide\/approvals\/teams(?:[./?#]|$)/.test(row.href))
+    return 'Account teams · ' + row.detail;
+  if (
+    /microsoft[ -]teams|#teams-setup/i.test(text) ||
+    /microsoft teams/i.test(row.excerpt ?? '')
+  )
+    return 'Microsoft Teams · Chat integration · ' + row.detail;
+  if (
+    /^\/console\/(people|settings)\/teams(?:[/?#]|$)/.test(row.href) ||
+    /(?:manage|account|user) teams/i.test(text)
+  )
+    return 'Account teams · ' + row.detail;
+  return row.detail;
+}
+
 export interface FindGroup {
   label: string;
   results: FindResult[];
@@ -274,7 +293,8 @@ export function pageResults(
   foot: readonly NavEntry[],
   access: NavAccess,
   canPreview = false,
-  mapAvailable = false
+  mapAvailable = false,
+  planAvailable = false
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
@@ -313,6 +333,9 @@ export function pageResults(
         add('Start', '/console/start', 'Page · Home');
       if (mapAvailable)
         add('Map', '/console/map', 'Page · Home · Access and coverage');
+      // Only when the account has a plan this person can read.
+      if (planAvailable)
+        add('Rollout plan', '/console/plan', 'Page · Home · Your plan');
     }
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
@@ -1736,7 +1759,9 @@ export class ConsoleFindDialog extends LitElement {
                                 ></sl-icon>
                                 <span class="grow"
                                   ><span class="label">${result.label}</span
-                                  ><span class="meta">${result.detail}</span>${
+                                  ><span class="meta"
+                                    >${resultDetail(result)}</span
+                                  >${
                                     result.excerpt
                                       ? html`<span class="meta excerpt"
                                           >${result.excerpt}</span
@@ -1875,7 +1900,7 @@ export class ConsoleFindDialog extends LitElement {
                       : nothing
                   }
                   <div class="sr-only" role="status" aria-live="polite">
-                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + active.detail : ''}` : ''}
+                    ${hasQuery ? `${count} ${count === 1 ? 'result' : 'results'}${active ? ', ' + resultDetail(active) : ''}` : ''}
                   </div>
                 </div>
                 <footer>

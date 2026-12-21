@@ -13,7 +13,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import crud_role, people_directory
+from preloop.models.crud import crud_audit_log, crud_role, people_directory
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.permissions import members_have_full_access, user_holds_permission
 
@@ -40,6 +40,45 @@ def eligible(db: Session, key: str, member: models.User) -> bool:
             STEP_PERMISSIONS[key],
         ).allowed
     )
+
+
+def eligible_ids(db: Session, key: str, members: list[models.User]) -> set[UUID]:
+    """The batch form of :func:`eligible` for one page of people.
+
+    Resolves the step permission for every member in one query, then applies
+    the account policy to each holder.
+
+    Args:
+        db: Database session.
+        key: The step key.
+        members: The people on the page, all in one account.
+
+    Returns:
+        The ids of members who could do the step's work.
+    """
+    if key not in STEP_PERMISSIONS or not members:
+        return set()
+    permission = STEP_PERMISSIONS[key]
+    active = [m for m in members if m.is_active]
+    # Through the module, as user_holds_permission does, so the RBAC switch
+    # (and tests that flip it) applies here too.
+    from preloop.models.crud.permission import permission_holders
+    from preloop.utils import permissions
+
+    if permissions.members_have_full_access():
+        holders = {m.id for m in active}
+    else:
+        holders = permission_holders(
+            db, members[0].account_id, [m.id for m in active], permission
+        )
+    return {
+        m.id
+        for m in active
+        if m.id in holders
+        and authorize(
+            AuthorizationContext(db=db, user=m, account_id=m.account_id), permission
+        ).allowed
+    }
 
 
 def _invited_role_fits(
@@ -162,6 +201,27 @@ def _record(row: models.ConsolePlanStep, entry: dict[str, Any]) -> None:
     row.revision += 1
 
 
+def _audit(
+    db: Session,
+    user: models.User,
+    action: str,
+    row: models.ConsolePlanStep,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """One Audit log event per recorded change, in the same transaction."""
+    crud_audit_log.log_action(
+        db,
+        account_id=user.account_id,
+        user_id=user.id,
+        action=action,
+        resource_type="console_plan_step",
+        resource_id=row.step_key,
+        status="success",
+        details=details or {},
+        commit=False,
+    )
+
+
 def hand_off(
     db: Session,
     user: models.User,
@@ -216,11 +276,22 @@ def hand_off(
             raise InvalidStepChangeError("Choose someone in this account.")
         if row.owner_id == owner.id and row.invitation_id is None:
             return row
+        previous = row.owner_id
         row.owner_id = owner.id
         row.invitation_id = None
         row.assigned_by_id = user.id
         _record(
             row, {"action": "assigned", "actor": str(user.id), "owner": str(owner.id)}
+        )
+        _audit(
+            db,
+            user,
+            "plan_step_handed_off",
+            row,
+            {
+                "from_owner": str(previous) if previous else None,
+                "to_owner": str(owner.id),
+            },
         )
     else:
         assert invitation is not None
@@ -240,6 +311,16 @@ def hand_off(
                 "action": "invited",
                 "actor": str(user.id),
                 "invitation": str(invitation.id),
+            },
+        )
+        _audit(
+            db,
+            user,
+            "plan_step_handed_off",
+            row,
+            {
+                "from_owner": str(row.owner_id) if row.owner_id else None,
+                "to_invitation": str(invitation.id),
             },
         )
     db.flush()
@@ -275,6 +356,7 @@ def skip(
     row.skipped_by_id = user.id
     row.skipped_at = _now()
     _record(row, {"action": "skipped", "actor": str(user.id), "reason": text})
+    _audit(db, user, "plan_step_skipped", row, {"reason": text})
     db.flush()
     return row
 
@@ -303,6 +385,83 @@ def restore(
     row.skipped_by_id = None
     row.skipped_at = None
     _record(row, {"action": "restored", "actor": str(user.id)})
+    _audit(db, user, "plan_step_restored", row)
+    db.flush()
+    return row
+
+
+class NotYoursError(Exception):
+    """Only the owner of a step another member gave them may hand it back."""
+
+
+def hand_back(
+    db: Session, user: models.User, key: str, *, revision: int, reason: str
+) -> models.ConsolePlanStep:
+    """Return one step to the member who gave it, with a reason.
+
+    Allowed to the step's owner when another member gave it to them, it is
+    not skipped and it did not just come back. It changes the owner and
+    nothing else, and needs no plan-editor permission. The step goes to the
+    giver when they are still an active member, otherwise to nobody.
+
+    Args:
+        db: Active session.
+        user: The step's owner.
+        key: Step key.
+        revision: The revision the owner saw.
+        reason: Free text; surrounding whitespace is trimmed.
+
+    Returns:
+        The updated row.
+
+    Raises:
+        NotYoursError: When the caller may not hand this step back.
+        StaleStepError: When the step changed since ``revision``.
+        InvalidStepChangeError: On a blank or overlong reason.
+    """
+    if key not in STEP_KEYS:
+        raise InvalidStepChangeError("Unknown step")
+    row = db.scalar(
+        select(models.ConsolePlanStep)
+        .where(
+            models.ConsolePlanStep.account_id == user.account_id,
+            models.ConsolePlanStep.step_key == key,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if row is None or not can_hand_back(row, user):
+        raise NotYoursError("This step is no longer yours.")
+    if row.revision != revision:
+        raise StaleStepError(row)
+    text = reason.strip()
+    if not text:
+        raise InvalidStepChangeError("Enter a reason.")
+    if len(text) > REASON_LIMIT:
+        raise InvalidStepChangeError("Keep the reason under 1000 characters.")
+    giver = db.scalar(
+        select(models.User).where(
+            models.User.account_id == user.account_id,
+            models.User.id == row.assigned_by_id,
+            models.User.is_active.is_(True),
+        )
+    )
+    previous = row.assigned_by_id
+    row.owner_id = giver.id if giver is not None else None
+    row.assigned_by_id = user.id
+    _record(row, {"action": "handed_back", "actor": str(user.id), "reason": text})
+    _audit(
+        db,
+        user,
+        "plan_step_handed_back",
+        row,
+        {
+            "from_owner": str(user.id),
+            "to_owner": str(giver.id) if giver is not None else None,
+            "giver": str(previous) if previous else None,
+            "reason": text,
+        },
+    )
     db.flush()
     return row
 
@@ -361,8 +520,43 @@ def route_accepted_invitation(
     return moved
 
 
+def owned_by(db: Session, user: models.User) -> list[str]:
+    """Keys of the steps this member owns, in no particular order.
+
+    Args:
+        db: Active session.
+        user: The member.
+
+    Returns:
+        Step keys.
+    """
+    step = models.ConsolePlanStep
+    return list(
+        db.scalars(
+            select(step.step_key).where(
+                step.account_id == user.account_id, step.owner_id == user.id
+            )
+        ).all()
+    )
+
+
+def plan_active(rows: list[models.ConsoleOutcome]) -> bool:
+    """A team choice alone, or any two choices, make the six-step plan.
+
+    Args:
+        rows: The account's chosen outcomes.
+
+    Returns:
+        Whether the plan applies; stopped plans route nothing.
+    """
+    return len(rows) > 1 or any(row.choice == "team" for row in rows)
+
+
 def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     """Steps someone else handed to this member and that are not skipped.
+
+    Nothing is routed while the account has no plan, for example after it
+    stopped tracking the team choice.
 
     Args:
         db: Active session.
@@ -371,6 +565,10 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     Returns:
         Their assigned steps.
     """
+    from preloop.models.crud import console_outcome
+
+    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+        return []
     step = models.ConsolePlanStep
     return list(
         db.scalars(
@@ -383,6 +581,109 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
             )
         ).all()
     )
+
+
+ASSIGNMENTS = ("assigned", "accepted", "handed_back")
+
+
+def last_assignment(row: models.ConsolePlanStep) -> dict[str, Any] | None:
+    """The newest history entry that moved the step to its owner.
+
+    Args:
+        row: The stored step.
+
+    Returns:
+        The last ``assigned``, ``accepted`` or ``handed_back`` entry, if any.
+    """
+    for entry in reversed(row.history or []):
+        if entry.get("action") in ASSIGNMENTS:
+            return dict(entry)
+    return None
+
+
+def can_hand_back(row: models.ConsolePlanStep, user: models.User) -> bool:
+    """Whether this owner may return the step to the member who gave it.
+
+    A step that already came back cannot be bounced again: the editor hands
+    it off instead.
+
+    Args:
+        row: The stored step.
+        user: The caller.
+
+    Returns:
+        True when the caller owns a step another member gave them, it is
+        not skipped, it is not waiting on an invitation the editor bound
+        to it, and its last change was not a hand-back.
+    """
+    history = row.history or []
+    return (
+        row.owner_id == user.id
+        and row.invitation_id is None
+        and row.assigned_by_id is not None
+        and row.assigned_by_id != user.id
+        and row.skipped_reason is None
+        and not (history and history[-1].get("action") == "handed_back")
+    )
+
+
+def failed_handoffs(
+    db: Session, user: models.User
+) -> list[tuple[models.ConsolePlanStep, models.UserInvitation, str]]:
+    """Hand-offs this editor bound to an invitation that did not land.
+
+    ``expired``: the bound invitation expired or was cancelled.
+    ``access``: the invited person joined without the step's permission.
+
+    Args:
+        db: Active session.
+        user: The editor who bound the invitation.
+
+    Returns:
+        ``(step, invitation, kind)`` tuples.
+    """
+    from preloop.models.crud import console_outcome
+
+    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+        return []
+    step, invite = models.ConsolePlanStep, models.UserInvitation
+    rows = db.scalars(
+        select(step).where(
+            step.account_id == user.account_id,
+            step.assigned_by_id == user.id,
+            step.skipped_reason.is_(None),
+        )
+    ).all()
+    wanted: dict[UUID, tuple[models.ConsolePlanStep, str]] = {}
+    for row in rows:
+        last = (row.history or [{}])[-1]
+        if row.invitation_id is not None:
+            wanted[row.invitation_id] = (row, "expired")
+        elif last.get("action") == "insufficient_access" and last.get("invitation"):
+            wanted[UUID(last["invitation"])] = (row, "access")
+    if not wanted:
+        return []
+    invitations = {
+        row.id: row
+        for row in db.scalars(
+            select(invite).where(
+                invite.account_id == user.account_id, invite.id.in_(list(wanted))
+            )
+        ).all()
+    }
+    found = []
+    for ref, (row, kind) in wanted.items():
+        invitation = invitations.get(ref)
+        if invitation is None:
+            continue
+        if kind == "expired" and not (
+            invitation.status == "cancelled"
+            or (invitation.status == "pending" and invitation.is_expired)
+            or invitation.status == "expired"
+        ):
+            continue
+        found.append((row, invitation, kind))
+    return found
 
 
 def recipients(
@@ -398,7 +699,11 @@ def recipients(
                     [
                         ref
                         for row in stored.values()
-                        for ref in (row.owner_id, row.skipped_by_id)
+                        for ref in (
+                            row.owner_id,
+                            row.skipped_by_id,
+                            row.assigned_by_id,
+                        )
                         if ref is not None
                     ]
                 ),

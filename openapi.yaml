@@ -25642,6 +25642,62 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/outcomes/{choice}:
+    delete:
+      tags:
+      - Console
+      summary: Stop Tracking
+      description: 'Remove one chosen outcome. Nothing that was set up changes.
+
+
+        Conditional on the selection revision the editor saw. The plan''s step
+
+        rows stay, so choosing the outcome again brings back owners, skip
+
+        reasons and history.'
+      operationId: stop_tracking_api_v1_console_outcomes__choice__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: choice
+        in: path
+        required: true
+        schema:
+          enum:
+          - approve
+          - review
+          - govern
+          - automate
+          - team
+          type: string
+          title: Choice
+      - name: revision
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 64
+          title: Revision
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleOutcomes'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/console/outcomes/dismiss:
     post:
       tags:
@@ -25706,12 +25762,52 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/console/plan/preview:
+    get:
+      tags:
+      - Console
+      summary: Preview Plan
+      description: 'What Start can say before anything is chosen. Writes nothing.
+
+
+        The six team steps are derived as the plan read would derive them once
+
+        the team choice is saved, every step required. Each single outcome the
+
+        caller may target is counted account-wide, or against its saved target
+
+        when it is already chosen, so both reads agree.'
+      operationId: preview_plan_api_v1_console_plan_preview_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Preview Plan Api V1 Console Plan Preview Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/console/plan/steps/{key}:
     patch:
       tags:
       - Console
       summary: Change Step
-      description: Hand off, skip or restore one step, conditional on its revision.
+      description: 'Hand off, skip, restore or hand back one step, conditional on
+        its revision.
+
+
+        Hand back is the one change a step''s owner may make without being a
+
+        plan editor: it returns that one step to the member who gave it.'
       operationId: change_step_api_v1_console_plan_steps__key__patch
       security:
       - bearerAuth: []
@@ -25755,11 +25851,26 @@ paths:
       tags:
       - Console
       summary: Find People
-      description: Search active members a step can be handed to, 50 at a time.
+      description: 'Search active members, 50 at a time, marking who can take the
+        step.
+
+
+        People who lack the step''s permission stay listed with ``eligible``
+
+        false, so a colleague never looks absent; the hand-off still refuses
+
+        them on the server.'
       operationId: find_people_api_v1_console_plan_people_get
       security:
       - bearerAuth: []
       parameters:
+      - name: step
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 32
+          title: Step
       - name: q
         in: query
         required: false
@@ -110144,6 +110255,7 @@ components:
           - hand_off
           - skip
           - restore
+          - hand_back
           title: Action
         revision:
           type: integer

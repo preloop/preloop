@@ -1098,5 +1098,7 @@
   "GET /api/v1/console/briefing/delivery/options": "deny",
   "GET /api/v1/console/briefing/delivery/options/count": "deny",
   "POST /api/v1/console/briefing/delivery/preview": "deny",
-  "PUT /api/v1/console/briefing/delivery/definition": "deny"
+  "PUT /api/v1/console/briefing/delivery/definition": "deny",
+  "GET /api/v1/console/plan/preview": "deny",
+  "DELETE /api/v1/console/outcomes/{choice}": "deny"
 }
