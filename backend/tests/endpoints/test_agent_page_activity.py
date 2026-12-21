@@ -362,3 +362,94 @@ def test_agent_session_total_matches_reader(
     ).json()["totals"]
     assert facts["tool_calls"] == 1
     assert facts["sessions"] == count["total"] == len(page["items"]) == 2
+
+
+def test_range_cost_reads_only_the_agents_runs(
+    db_session: Any, test_user: Any, monkeypatch: Any
+) -> None:
+    """The agent's spend is probed by its runs, with the same total.
+
+    On a copy of a large installation the agent page mapped every receipt of
+    the account in the range, about 400 thousand a month, to keep the few of
+    one agent.
+    """
+    from preloop.models.crud import session_collection
+    from preloop.services.session_reader import reader_scope
+
+    agent, session = _agent(db_session, test_user)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    other = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="claude_code",
+        session_source_id=f"other-{uuid4().hex[:8]}",
+        runtime_principal_type="claude_code",
+        runtime_principal_id="someone-else",
+        started_at=now,
+        last_activity_at=now,
+    )
+    db_session.add(other)
+    db_session.flush()
+    for runtime, cost in ((session, 1.5), (session, 2.0), (other, 40.0)):
+        db_session.add(
+            models.ApiUsage(
+                account_id=test_user.account_id,
+                runtime_session_id=runtime.id,
+                action_type="model_gateway",
+                endpoint="/v1/messages",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                model_alias="example-model",
+                estimated_cost=cost,
+                currency="USD",
+                timestamp=now - timedelta(minutes=2),
+            )
+        )
+    db_session.flush()
+    probes: list[Any] = []
+    original = session_collection._metered
+
+    def spy(scope: Any, runtime_ids: Any = None, threads: Any = None) -> Any:
+        probes.append(runtime_ids)
+        return original(scope, runtime_ids, threads)
+
+    monkeypatch.setattr(session_collection, "_metered", spy)
+    scope = reader_scope(db_session, test_user)
+    assert scope is not None
+    cost = session_collection.agent_range_cost(
+        db_session,
+        scope,
+        agent.id,
+        datetime.now(UTC) - timedelta(days=1),
+        datetime.now(UTC) + timedelta(minutes=1),
+    )
+    assert cost == 3.5
+    assert probes == [[session.id]]
+
+
+def test_range_cost_binds_each_run_list_once(db_session: Any, test_user: Any) -> None:
+    """A long run history stays one parameter per list, not one per id."""
+    from sqlalchemy import event, select
+
+    from preloop.models.crud import session_collection
+    from preloop.services.session_reader import reader_scope
+
+    scope = reader_scope(db_session, test_user)
+    assert scope is not None
+    runs = [uuid4() for _ in range(70_000)]
+    threads = [uuid4() for _ in range(70_000)]
+    sizes: list[int] = []
+
+    def record(*args: Any) -> None:
+        parameters = args[3]
+        sizes.append(len(parameters) if hasattr(parameters, "__len__") else 0)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for kept in ((runs, threads), (runs, None)):
+            receipts = session_collection._metered(scope, *kept)
+            assert db_session.execute(select(receipts.c.target)).all() == []
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert sizes and max(sizes) < 40

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Uuid,
     and_,
     cast,
+    false,
     func,
     or_,
     outerjoin,
@@ -374,6 +375,36 @@ def report_usage(
     return receipts, and_(
         refused.c.id.is_(None),
         or_(usage.runtime_session_id.is_(None), sessions.c.origin.is_not(None)),
+    )
+
+
+def slice_visibility(
+    account_id: UUID | str, selection: ColumnElement[bool], slices: FromClause
+) -> ColumnElement[bool]:
+    """Give the verdict of :func:`report_usage` once per slice of receipts.
+
+    ``slices`` groups the receipts selected by ``selection`` by at least
+    ``runtime_session_id``, ``api_key_id``, ``flow_id``,
+    ``flow_execution_id``, ``runtime_principal_type`` and
+    ``runtime_principal_id``, and exposes those columns by those names.
+    These are every input of the receipt verdict, so each receipt of a slice
+    has the slice's verdict. A slice stands for many receipts on a large
+    account, so the checks run a few thousand times instead of once per
+    receipt, and the visible sessions are one hashed set.
+    """
+    row = aliased(models.ApiUsage, slices)
+    refused = and_(
+        row.runtime_session_id.is_(None),
+        _has_reference(row),
+        ~_direct(account_id, row),
+    )
+    sessions = report_sessions(account_id, selection).subquery()
+    shared = row.runtime_session_id.in_(select(sessions.c.origin))
+    return and_(
+        # Same three-valued outcome as the outer joins of report_usage: an
+        # unknown test refuses nothing, and an unmatched session is hidden.
+        ~func.coalesce(refused, false()),
+        or_(row.runtime_session_id.is_(None), func.coalesce(shared, false())),
     )
 
 

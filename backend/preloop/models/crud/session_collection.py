@@ -7,7 +7,10 @@ from uuid import UUID
 
 from sqlalchemy import (
     String,
+    Uuid,
     and_,
+    any_,
+    bindparam,
     case,
     cast,
     func,
@@ -17,6 +20,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
@@ -458,6 +462,23 @@ def _matches(scope: ReaderScope, text: str, snippets: bool) -> Any:
     )
 
 
+def _one_of(column: Any, ids: list[UUID]) -> Any:
+    """Match ``column`` against ``ids`` bound as one array parameter.
+
+    An expanding ``IN`` list binds one parameter per id; an agent with a long
+    history would build a very large statement and can pass the server's
+    parameter limit.
+
+    Args:
+        column: The UUID column to test.
+        ids: The accepted values.
+
+    Returns:
+        The ``column = ANY(:ids)`` condition.
+    """
+    return column == any_(bindparam(None, ids, type_=ARRAY(Uuid)))
+
+
 def _metered(
     scope: ReaderScope,
     runtime_ids: list[UUID] | None = None,
@@ -495,7 +516,7 @@ def _metered(
         )
     )
     if threads is not None:
-        runs = runs.where(message.conversation_id.in_(threads))
+        runs = runs.where(_one_of(message.conversation_id, threads))
     executions = runs.distinct().subquery()
     # A missing price has no unit to contribute. Older priced receipts
     # without a currency use the same USD default as the session case.
@@ -547,14 +568,15 @@ def _metered(
         # Keep long histories in the database. A single set of candidate
         # ids lets the usage lookup probe the runtime index for each id.
         aliases = select(Binding.runtime_session_id).where(
-            Binding.account_id == scope.account, Binding.conversation_id.in_(threads)
+            Binding.account_id == scope.account,
+            _one_of(Binding.conversation_id, threads),
         )
         direct = select(Runtime.id).where(
-            Runtime.account_id == scope.account, Runtime.id.in_(runtime_ids)
+            Runtime.account_id == scope.account, _one_of(Runtime.id, runtime_ids)
         )
         runtime = runtime.where(Usage.runtime_session_id.in_(direct.union_all(aliases)))
     elif runtime_ids is not None:
-        runtime = runtime.where(Usage.runtime_session_id.in_(runtime_ids))
+        runtime = runtime.where(_one_of(Usage.runtime_session_id, runtime_ids))
     hosted = (
         select("thread-" + cast(executions.c.conversation_id, String), *fields)
         .select_from(Usage)
@@ -749,7 +771,19 @@ def agent_range_cost(
     if not scope.costs:
         return None
     visible = agent_sessions(scope, agent_id, datetime.now(UTC))
-    receipts = _metered(scope).c
+    sessions = db.execute(
+        select(visible.c.target, visible.c.runtime_id, visible.c.conversation_id)
+    ).all()
+    if not sessions:
+        return None
+    # Probe usage by the agent's own runs, as page_facts does. Mapping every
+    # receipt of the account first read about 400 thousand rows a month on a
+    # large account to keep the few belonging to this agent.
+    receipts = _metered(
+        scope,
+        [row.runtime_id for row in sessions if row.runtime_id],
+        [row.conversation_id for row in sessions if row.conversation_id],
+    ).c
     row = db.execute(
         select(
             _single_currency_total(receipts),

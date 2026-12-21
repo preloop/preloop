@@ -20,18 +20,18 @@ from collections.abc import Collection
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import BigInteger, and_, case, cast, false, func, or_, outerjoin, select
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.console_read import report_memory
-from preloop.models.crud.spend_visibility import report_usage
+from preloop.models.crud.spend_visibility import slice_visibility
 from preloop.models.crud.api_usage import (
     exclude_customer_overhead_condition,
     gateway_action_condition,
 )
-from preloop.models.crud.fleet_activity import _missing_cost, _naive, _totals
+from preloop.models.crud.fleet_activity import _missing_cost, _naive
 from preloop.models.crud.fleet_map import WORK_REF_STATUSES
 from preloop.models.crud.pull_request_cost import coverage_columns
 from preloop.models.crud.fleet_work import ASSIGNED_LINKS
@@ -128,6 +128,47 @@ def work_ref_calls(
     )
 
 
+def work_ref_call_count(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    since: datetime,
+    until: datetime,
+    cap: int,
+) -> int:
+    """Count the rows :func:`work_ref_calls` would read, stopping at ``cap``.
+
+    Same selection and index as :func:`work_ref_calls`, without the stored
+    dictionaries, so the count reads the index alone.
+
+    Args:
+        db: Request database session.
+        account_id: Selected membership's owning tenant.
+        since: Inclusive window start.
+        until: Inclusive window end.
+        cap: Most rows counted.
+
+    Returns:
+        The number of rows, at most ``cap``.
+    """
+    a = models.RuntimeSessionActivity
+    rows = (
+        # An indexed column, so no heap row is visited for its value.
+        select(a.timestamp)
+        .where(
+            a.account_id == account_id,
+            a.activity_type == "tool_call",
+            a.metadata_.has_key("work_ref"),
+            a.status.in_(WORK_REF_STATUSES),
+            a.timestamp >= _naive(since),
+            a.timestamp <= _naive(until),
+        )
+        .limit(cap)
+        .subquery()
+    )
+    return db.scalar(select(func.count()).select_from(rows)) or 0
+
+
 def contributor_usage(
     db: Session,
     *,
@@ -137,6 +178,7 @@ def contributor_usage(
     since: datetime,
     until: datetime,
     limit: int,
+    identify: bool = True,
 ) -> list[RowMapping]:
     """Gateway spend of the given executions and sessions, one row per slice.
 
@@ -152,6 +194,12 @@ def contributor_usage(
         since: Inclusive window start.
         until: Inclusive window end.
         limit: Maximum slices.
+        identify: Resolve the visibility of the named dimensions. Without
+            it the slices and amounts are the same and every named column
+            (``flow_id``, ``principal_type``, ``principal_id``,
+            ``principal_name``) is NULL. Visibility never drops a receipt,
+            so a caller that reads only contributors and amounts skips the
+            per-receipt history checks.
 
     Returns:
         Mappings with ``flow_execution_id``, ``runtime_session_id``,
@@ -171,7 +219,11 @@ def contributor_usage(
             usage.flow_execution_id.is_(None)
             & usage.runtime_session_id.in_(list(session_ids))
         )
-    flow_id = func.coalesce(usage.flow_id, execution.flow_id)
+    # Outside a flow run the execution join cannot match: skip it there.
+    joined = bool(execution_ids)
+    flow_id = (
+        func.coalesce(usage.flow_id, execution.flow_id) if joined else usage.flow_id
+    )
     model = func.coalesce(usage.model_alias, "unknown")
     selection = and_(
         usage.account_id == account_id,
@@ -187,37 +239,110 @@ def contributor_usage(
         usage.timestamp >= _naive(since),
         usage.timestamp <= _naive(until),
     )
-    receipts, visible = report_usage(account_id, selection)
-    identifiable = visible.label("identifiable")
-    keys = [
-        identifiable,
-        usage.flow_execution_id,
-        usage.runtime_session_id,
-        flow_id,
-        model,
-        usage.user_id,
-        usage.runtime_principal_type,
-        usage.runtime_principal_id,
-    ]
-    statement = (
+    source = (
+        outerjoin(usage, execution, execution.id == usage.flow_execution_id)
+        if joined
+        else usage
+    )
+    # First fold the receipts into slices, also keyed by every input of the
+    # visibility check, so that check runs once per slice. Checked receipt by
+    # receipt, PostgreSQL estimated a few dozen rows where a large account has
+    # about a hundred thousand: it probed each receipt again by primary key,
+    # compared each with every visible session and sorted the wide rows.
+    missing = _missing_cost(usage, lookup_budget=False)
+    currency = func.coalesce(usage.currency, "USD")
+    slices = (
         select(
-            usage.flow_execution_id.label("flow_execution_id"),
-            identifiable,
-            usage.runtime_session_id.label("runtime_session_id"),
-            flow_id.label("flow_id"),
+            usage.flow_execution_id,
+            usage.runtime_session_id,
+            flow_id.label("flow_key"),
             model.label("model"),
-            usage.user_id.label("user_id"),
-            usage.runtime_principal_type.label("principal_type"),
-            usage.runtime_principal_id.label("principal_id"),
+            usage.user_id,
+            usage.runtime_principal_type,
+            usage.runtime_principal_id,
+            usage.api_key_id,
+            usage.flow_id,
             func.max(usage.runtime_principal_name).label("principal_name"),
             func.sum(usage.total_tokens).label("total_tokens"),
             *coverage_columns(usage)[1:],
-            *_totals(usage, missing_cost=_missing_cost(usage, lookup_budget=False)),
+            func.count().label("request_count"),
+            func.sum(usage.prompt_tokens).label("input_tokens"),
+            func.sum(usage.completion_tokens).label("output_tokens"),
+            func.sum(usage.cache_read_tokens).label("cache_read_tokens"),
+            func.sum(usage.cache_creation_tokens).label("cache_write_tokens"),
+            func.min(currency).label("low_currency"),
+            func.max(currency).label("high_currency"),
+            func.sum(case((missing, None), else_=usage.estimated_cost)).label("known"),
+            func.bool_or(
+                or_(
+                    usage.prompt_tokens.is_(None),
+                    usage.completion_tokens.is_(None),
+                    missing,
+                )
+            ).label("gaps"),
         )
-        .select_from(receipts)
-        .outerjoin(execution, execution.id == usage.flow_execution_id)
+        .select_from(source)
         .where(selection)
-        .group_by(*keys)
+        .group_by(
+            usage.flow_execution_id,
+            usage.runtime_session_id,
+            flow_id,
+            model,
+            usage.user_id,
+            usage.runtime_principal_type,
+            usage.runtime_principal_id,
+            usage.api_key_id,
+            usage.flow_id,
+        )
+        .subquery()
+    )
+    visible: Any = false()
+    if identify:
+        visible = slice_visibility(account_id, selection, slices)
+    checked = select(slices, visible.label("identifiable")).subquery()
+    s = checked.c
+    identifiable = s.identifiable
+    one_currency = func.min(s.low_currency) == func.max(s.high_currency)
+
+    def total(column: Any, label: str) -> Any:
+        """Add up a slice count, keeping the integer type of a row count."""
+        return cast(func.sum(column), BigInteger).label(label)
+
+    statement = (
+        select(
+            s.flow_execution_id.label("flow_execution_id"),
+            identifiable.label("identifiable"),
+            s.runtime_session_id.label("runtime_session_id"),
+            s.flow_key.label("flow_id"),
+            s.model.label("model"),
+            s.user_id.label("user_id"),
+            s.runtime_principal_type.label("principal_type"),
+            s.runtime_principal_id.label("principal_id"),
+            func.max(s.principal_name).label("principal_name"),
+            total(s.total_tokens, "total_tokens"),
+            total(s.unpriced_requests, "unpriced_requests"),
+            total(s.subscription_requests, "subscription_requests"),
+            func.sum(s.api_equivalent_cost).label("api_equivalent_cost"),
+            func.sum(s.usd).label("usd"),
+            total(s.request_count, "request_count"),
+            total(s.input_tokens, "input_tokens"),
+            total(s.output_tokens, "output_tokens"),
+            total(s.cache_read_tokens, "cache_read_tokens"),
+            total(s.cache_write_tokens, "cache_write_tokens"),
+            case((one_currency, func.sum(s.known))).label("estimated_cost"),
+            case((one_currency, func.min(s.low_currency))).label("currency"),
+            (func.bool_or(s.gaps) | ~one_currency).label("partial"),
+        )
+        .group_by(
+            identifiable,
+            s.flow_execution_id,
+            s.runtime_session_id,
+            s.flow_key,
+            s.model,
+            s.user_id,
+            s.runtime_principal_type,
+            s.runtime_principal_id,
+        )
         .limit(limit)
     )
     # Keep internal contributor keys for the even split. Only the named

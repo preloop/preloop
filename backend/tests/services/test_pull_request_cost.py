@@ -111,6 +111,10 @@ def test_split(db_session: Session, test_user: models.User) -> None:
     ]
     with (
         patch(
+            "preloop.services.work_item_cost.crud.work_ref_call_count",
+            return_value=len(calls),
+        ),
+        patch(
             "preloop.services.work_item_cost.crud.work_ref_calls", return_value=calls
         ),
         patch(
