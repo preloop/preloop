@@ -2,6 +2,7 @@ import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { Tool } from '../components/tool-card';
 import { withoutApprovalMetadata } from './approval-identity';
+import { ruleArgumentIssue } from './rule-arguments';
 
 /** Resolve the exact activity entry again on reload, even after it leaves the recent sample. */
 export async function activityCall(
@@ -21,13 +22,7 @@ export async function activityCall(
   if (
     event.id !== id ||
     event.action !== 'tool_call' ||
-    !args ||
-    typeof args !== 'object' ||
-    Array.isArray(args) ||
-    args._preloop_reference ||
-    '_preloop_sealed_args' in args ||
-    '_preloop_policy_held_args' in args ||
-    /\[REDACTED:|\*\*\*REDACTED\*\*\*/.test(JSON.stringify(args))
+    ruleArgumentIssue(args, details)
   ) {
     throw new Error('The original arguments are unavailable.');
   }

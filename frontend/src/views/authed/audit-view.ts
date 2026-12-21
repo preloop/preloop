@@ -57,6 +57,7 @@ import { parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import { ruleArgumentIssue } from '../../utils/rule-arguments';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
@@ -733,6 +734,36 @@ export class AuditView extends AuthedElement {
     };
   }
 
+  private canCreateRule(event: AuditLog): boolean {
+    const session = currentConsoleSession();
+    return (
+      event.action === 'tool_call' &&
+      !!event.id &&
+      !!session &&
+      hasPermission(session.permissions, 'manage_tools') &&
+      hasPermission(session.permissions, 'view_audit_logs')
+    );
+  }
+
+  /** Keep the call id separate from the event that opened a correlated group. */
+  private ruleAction(event: AuditLog): unknown {
+    if (!this.canCreateRule(event)) return nothing;
+    const details = event.details;
+    const reason =
+      ruleArgumentIssue(details?.tool_args ?? details?.arguments, details) ||
+      (!details?.tool_name && !event.resource_id
+        ? 'The original tool was not recorded.'
+        : null);
+    if (reason) return html`<span class="meta">${reason}</span>`;
+    const params = new URLSearchParams({
+      from_activity: event.id,
+      back: location.pathname + location.search,
+    });
+    return html`<a href=${consoleHref('/console/rule-editor?' + params)}
+      >Create a rule from this call</a
+    >`;
+  }
+
   private renderSelected(): unknown {
     if (
       !this._deepLinkEventId ||
@@ -803,6 +834,7 @@ export class AuditView extends AuthedElement {
               >${this.agentActions(row)}<a href="/console/audit/records"
                 >Records</a
               >
+              ${this.ruleAction(row)}
             </div>
           </article>`
       )}
@@ -2044,8 +2076,13 @@ export class AuditView extends AuthedElement {
     `;
   }
 
-  private _renderEventDetails(details: Record<string, any> | null) {
-    if (!details || !this._hasExpandableDetails(details)) return nothing;
+  private _renderEventDetails(
+    details: Record<string, any> | null,
+    action: unknown = nothing
+  ) {
+    if (action === nothing && !this._hasExpandableDetails(details))
+      return nothing;
+    details ??= {};
     const upstream = this._upstreamLabel(details);
     const preferredKeys = [
       'api_key_name',
@@ -2118,7 +2155,9 @@ export class AuditView extends AuthedElement {
           !renderedKeys.has(key) &&
           value != null &&
           typeof value !== 'object' &&
-          !['tool_name', 'decision', 'event'].includes(key)
+          !['tool_name', 'tool_args_redacted', 'decision', 'event'].includes(
+            key
+          )
       )
       .map(([key, value]) => this._renderDetailField(key, value));
 
@@ -2207,6 +2246,7 @@ export class AuditView extends AuthedElement {
         ${this._renderJsonDetail('Budget', details.budget)}
         ${this._renderJsonDetail('New Value', details.new_value)}
         ${this._renderJsonDetail('Old Value', details.old_value)}
+        ${action === nothing ? nothing : html`<div class="detail-value">${action}</div>`}
       </div>
     `;
   }
@@ -2527,7 +2567,8 @@ export class AuditView extends AuthedElement {
   private _canExpandGroup(group: AuditGroup): boolean {
     return (
       group.sub_events.length > 0 ||
-      this._hasExpandableDetails(group.primary_event.details)
+      this._hasExpandableDetails(group.primary_event.details) ||
+      this.canCreateRule(group.primary_event)
     );
   }
 
@@ -3158,7 +3199,7 @@ export class AuditView extends AuthedElement {
                     ? this._renderStorySummary(group)
                     : nothing
                 }
-                ${this._renderEventDetails(event.details)}
+                ${this._renderEventDetails(event.details, this.ruleAction(event))}
                 ${
                   hasSubs
                     ? html`

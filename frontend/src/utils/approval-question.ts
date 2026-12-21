@@ -1,6 +1,7 @@
 import { consoleHref } from '../console-route-aliases';
 import type { ApprovalRequest } from '../types';
 import { approvalRequesterName } from './approval-identity';
+import { ruleArgumentIssue } from './rule-arguments';
 
 export function approvalTarget(request: ApprovalRequest): string | undefined {
   const context = request.rule_context;
@@ -108,9 +109,6 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
 export const OWNER_CONSENT_RULE_REASON =
   'Owner consent can’t be used to create a tool rule.';
 
-const REDACTED_REASON =
-  'Call arguments were redacted, so they can’t be used to create a rule.';
-
 /** Explain the first constraint that prevents reusing a stored call. */
 function draftIssue(request: ApprovalRequest): string | null {
   const context = request.rule_context;
@@ -128,24 +126,7 @@ function draftIssue(request: ApprovalRequest): string | null {
   if (context?.source === 'rule_evaluation_error' && !context.rule_id)
     return 'The failed rule could not be identified. Review the tool’s rules first.';
 
-  const args = request.tool_args;
-  if (context?.reference_only || args?._preloop_reference === true)
-    return 'Only a reference to this call was stored. A rule needs the original arguments.';
-  if (context?.tool_args_redacted) return REDACTED_REASON;
-  if (
-    !args ||
-    context?.has_held_content ||
-    '_preloop_sealed_args' in args ||
-    '_preloop_policy_held_args' in args
-  )
-    return 'The original call arguments are unavailable for rule creation.';
-
-  // Older records predate the storage flag. Their redaction tokens can
-  // occur inside a longer string, including inside nested argument values.
-  const stored = JSON.stringify(args);
-  if (stored.includes('[REDACTED:') || stored.includes('***REDACTED***'))
-    return REDACTED_REASON;
-  return null;
+  return ruleArgumentIssue(request.tool_args, context);
 }
 
 /** Keep the editor link and its alternative explanation mutually exclusive. */

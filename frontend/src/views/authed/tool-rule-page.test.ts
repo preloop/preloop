@@ -1497,6 +1497,28 @@ describe('Shared rule page', () => {
     );
     expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
   });
+  it('pins the audit call and returns to the selected event and filters', async () => {
+    const back = '/console/audit?event=decision&tool=lookup&tool=search';
+    overrides['audit-logs/event'] = {
+      id: 'event',
+      action: 'tool_call',
+      resource_id: tool.name,
+      details: { tool_args: { amount: 125 } },
+    };
+    const page = await mount(
+      new URLSearchParams({
+        from_activity: 'event',
+        back,
+        step: 'when',
+      }).toString()
+    );
+    const root = page.shadowRoot!;
+    expect(root.querySelector('.argument')?.textContent).to.include('125');
+    const link = root.querySelector('a.back')!;
+    expect(link.getAttribute('href')).to.equal(back);
+    expect(link.textContent?.trim()).to.equal('All events');
+  });
+
   it('does not substitute a different activity or use a redacted payload', async () => {
     overrides['audit-logs/event'] = {
       id: 'event',

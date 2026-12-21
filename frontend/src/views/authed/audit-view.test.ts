@@ -3,6 +3,11 @@ import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { render } from 'lit';
 
+import { setConsoleSession } from '../../console-session';
+import {
+  endTestSession,
+  startTestSession,
+} from '../../test-helpers/console-session';
 import './audit-view';
 import type { AuditView } from './audit-view';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
@@ -523,6 +528,155 @@ describe('AuditView', () => {
     wsSubscribeStub.restore();
     wsConnectStub.restore();
     localStorage.clear();
+  });
+
+  describe('create a rule from an audit call', () => {
+    const back = '/console/audit?tool=lookup&tool=search';
+    const original = location.href;
+    const grants = ['manage_tools', 'view_audit_logs'];
+    let view: AuditView;
+
+    afterEach(() => {
+      view?.remove();
+      endTestSession();
+      history.replaceState(null, '', original);
+    });
+
+    async function expand(
+      modern: boolean,
+      permissions: string[] = grants
+    ): Promise<ShadowRoot> {
+      const cache = startTestSession(modern);
+      setConsoleSession({ enabled: modern, cache, permissions });
+      history.replaceState(null, '', back + (modern ? '&event=decision' : ''));
+      const call = {
+        action: 'tool_call',
+        resource_id: 'lookup',
+        status: 'success',
+        timestamp: '2026-12-01T10:00:00Z',
+        retention: {},
+      };
+      const items = [
+        {
+          ...call,
+          id: 'decision',
+          action: 'policy_allow',
+          details: { tool_args: {} },
+        },
+        { ...call, id: 'call/a+b', details: { tool_args: { limit: 1 } } },
+        { ...call, id: 'legacy', details: { arguments: {} } },
+        {
+          ...call,
+          id: 'sanitized',
+          details: { tool_args: { value: '[REDACTED]' } },
+        },
+        {
+          ...call,
+          id: 'hidden',
+          details: { tool_args: { value: 'Hidden' }, tool_args_redacted: true },
+        },
+        {
+          ...call,
+          id: 'masked',
+          details: { tool_args: { nested: ['prefix [REDACTED:email]'] } },
+        },
+        {
+          ...call,
+          id: 'held',
+          details: { tool_args: { _preloop_policy_held_args: true } },
+        },
+        {
+          ...call,
+          id: 'ref',
+          details: { tool_args: { _preloop_reference: true } },
+        },
+        { ...call, id: 'missing', details: null },
+        { ...call, id: '', details: { tool_args: {} } },
+      ];
+      fetchStub.callsFake(async (input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.includes('/grouped?'))
+          return Response.json({
+            groups: items.map((primary_event) => ({
+              primary_event,
+              outcome: 'executed',
+              sub_events: [],
+            })),
+            total: items.length,
+          });
+        if (path.includes('/events/count'))
+          return Response.json({ total: items.length, matched: items.length });
+        if (path.includes('/events/'))
+          return Response.json({
+            items,
+            focus_at: call.timestamp,
+            nextCursor: null,
+          });
+        return Response.json([]);
+      });
+      view = document.createElement('audit-view') as AuditView;
+      document.body.append(view);
+      const root = view.shadowRoot!;
+      await waitUntil(
+        () =>
+          !!root.querySelector(
+            modern ? '#selected-event article' : '.timeline-group'
+          )
+      );
+      if (!modern) {
+        expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+        root
+          .querySelectorAll<HTMLButtonElement>('.expand-toggle')
+          .forEach((button) => button.click());
+        await view.updateComplete;
+      }
+      return root;
+    }
+
+    for (const modern of [false, true]) {
+      const frame = modern ? 'new console' : 'Classic';
+      it(`links each reusable call and explains unavailable arguments in ${frame}`, async () => {
+        const root = await expand(modern);
+        const links = [
+          ...root.querySelectorAll<HTMLAnchorElement>(
+            'a[href*="from_activity"]'
+          ),
+        ];
+        expect(
+          links.map((link) =>
+            new URL(link.href).searchParams.get('from_activity')
+          )
+        ).to.deep.equal(['call/a+b', 'legacy']);
+        for (const link of links) {
+          expect(link.textContent?.trim()).to.equal(
+            'Create a rule from this call'
+          );
+          const url = new URL(link.href);
+          expect(url.pathname).to.equal(
+            modern ? '/console/rules/edit' : '/console/rule-editor'
+          );
+          expect(url.searchParams.get('back')).to.equal(
+            location.pathname + location.search
+          );
+        }
+        expect(
+          root.textContent?.match(/Call arguments were redacted/g)
+        ).to.have.length(3);
+        expect(root.textContent).to.include('Only a reference');
+        expect(
+          root.textContent?.match(/original call arguments are unavailable/g)
+        ).to.have.length(2);
+      });
+
+      for (const grant of grants) {
+        it(`hides links and reasons with only ${grant} in ${frame}`, async () => {
+          const root = await expand(modern, [grant]);
+          expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
+          expect(root.textContent).not.to.include('create a rule');
+          expect(root.textContent).not.to.include('original call arguments');
+        });
+      }
+    }
   });
 
   it('opens a linked page at its size and keeps paging in the URL', async () => {

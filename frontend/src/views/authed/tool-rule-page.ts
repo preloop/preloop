@@ -1778,6 +1778,15 @@ export class ToolRulePage extends LitElement {
     }
   }
 
+  private get backLabel(): string {
+    if (this.back.startsWith('/console/rules')) return 'Rules';
+    if (this.back.startsWith('/console/policies')) return 'Policies';
+    if (this.back.split(/[?#]/, 1)[0] === '/console/audit') return 'All events';
+    if (this.params.has('from_activity')) return 'Activity';
+    if (this.params.has('from_approval')) return 'Approvals';
+    return 'Tools';
+  }
+
   private get scopeLabel(): string {
     if (this.model) return targets[this.draft.target];
     const tools = this.tools;
@@ -2739,8 +2748,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
     const back = this.scoped
       ? html`<b>Scoped override</b>`
       : html`<a class="back" href=${this.back}
-          ><sl-icon name="arrow-left"></sl-icon
-          >${this.back.startsWith('/console/rules') ? 'Rules' : this.back.startsWith('/console/policies') ? 'Policies' : this.params.has('from_activity') ? 'Activity' : this.params.has('from_approval') ? 'Approvals' : 'Tools'}</a
+          ><sl-icon name="arrow-left"></sl-icon>${this.backLabel}</a
         >`;
     if (!this.ready)
       return html`<main>
