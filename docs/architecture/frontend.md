@@ -317,6 +317,9 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   lacks it, and a member reading the plan receives only the number and
   title of steps they do not own. The owner can hand a step back to the
   person who gave it, with a reason, from the plan or the Inbox.
+  The handoff picker marks the signed-in member, and the member receipt
+  shows the current owner from the saved plan. The Audit log resolves
+  recorded step and outcome identifiers to their display names.
 - Start reads `GET /api/v1/console/plan/preview` (admins only) to show what
   is already in place before anything is chosen. The preview derives
   states and writes nothing; Start gives up after five seconds and offers

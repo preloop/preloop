@@ -197,6 +197,33 @@ describe('Home Briefing sections', () => {
     invalidateApiCaches();
   });
 
+  it('opens both unit costs and the covered count on Delivery', async () => {
+    answers.delivery = () =>
+      json(
+        section('delivery', {
+          headline: 84,
+          details: {
+            counts: { pull_request: 84 },
+            per_pull_request_usd: 1.84,
+            per_review_usd: 0.06,
+            counted: 78,
+            merged: 84,
+            can_view_report: true,
+          },
+        })
+      );
+    const el = await mount();
+    const row = el.shadowRoot!.querySelector('[data-section=delivery]')!;
+    row.querySelector('button')!.click();
+    await waitUntil(() => !!row.querySelector('briefing-delivery'));
+    expect(row.textContent).to.contain(
+      'Pull requests cost $1.84 est. each, reviews $0.06.'
+    );
+    const body = row.querySelector('briefing-delivery')!.shadowRoot!;
+    expect(body.textContent).to.contain('Counted in the figure');
+    expect(body.querySelector('a[href*="group=pull_request"]')).to.exist;
+  });
+
   it('opens a filtered Delivery visit without saving any disclosure or Usage changes', async () => {
     const pinned = {
       list: 'briefing',

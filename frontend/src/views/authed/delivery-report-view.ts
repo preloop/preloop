@@ -1,4 +1,12 @@
 import {
+  estimated,
+  partCost,
+  subtotal,
+  spendLink,
+  caveats,
+  type PullDetail,
+} from '../../pull-request-cost';
+import {
   mountReports,
   reportStyles,
   day,
@@ -1623,6 +1631,9 @@ const WORK_SECTIONS = {
 type WorkSection = keyof typeof WORK_SECTIONS;
 type Week = DeliveryReportDetail & { sections: Record<WorkSection, number> };
 interface Work extends ShippedChange, ReportPrices {
+  parts?: PullDetail['parts'];
+  cost_status?: string;
+  sessions?: string;
   id: string;
   reason?: string;
   evidence?: string[];
@@ -2107,6 +2118,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       ${row.purpose?.criteria?.map((c) => html`<p>${c.text} · ${c.met === null ? 'Unverified' : c.met ? 'Met' : 'Unmet'} · ${c.evidence?.join(', ')}</p>`)}
       ${row.risk_flags?.map((r) => html`<p>${flagLabel(r.flag)} · ${r.evidence?.join(', ')} · ${r.source}</p>`)}
       <p>${(row.issues ?? row.closed_by)?.join(', ')}</p>
+      ${this.cost && row.parts ? html`<p>Review ${partCost(row.parts.review)} · Other runs ${partCost(row.parts.runs)} · Sessions ${row.sessions === 'left_out' ? 'not counted' : partCost(row.parts.sessions)}</p>` : nothing}
       ${this.cost && (this.pageGranted || reportPriceReadable(row)) ? row.runs?.map((run) => html`<p><a href=${'/console/runs/' + run.id}>Run ${run.id.slice(0, 8)}</a> · ${run.status} · ${workPrice(run.cost_usd, run.unpriced)} · ${run.retries} ${run.retries === 1 ? 'retry' : 'retries'}</p>`) : nothing}
       ${stale ? html`<p>${stale} · ${day(d?.started_at)}</p>` : nothing}
       ${
@@ -2150,14 +2162,27 @@ class ReportWeek extends DeliveryPage<Work, Week> {
         [row.ref, row.title ?? row.question].filter(Boolean).join(' · ') ||
         'Report item',
       href: row.url && isSafeSubjectUrl(row.url) ? row.url : '#' + this.section,
-      facts: [
-        state,
-        this.cost && this.section === 'shipped'
-          ? this.pageGranted || reportPriceReadable(row)
-            ? workPrice(row.cost_usd, row.unpriced)
-            : 'Unavailable'
-          : (row.project ?? row.ref ?? '—'),
-      ],
+      facts:
+        this.tab === 'Cost' && this.cost && this.data?.report.pull_request_cost
+          ? [
+              row.parts ? partCost(row.parts.review) : '—',
+              row.parts ? partCost(row.parts.runs) : '—',
+              row.sessions === 'left_out'
+                ? 'Not counted'
+                : row.parts
+                  ? partCost(row.parts.sessions)
+                  : '—',
+              row.cost_usd == null ? '—' : estimated(row.cost_usd),
+              row.cost_status ?? 'Unpriced',
+            ]
+          : [
+              state,
+              this.cost && this.section === 'shipped'
+                ? this.pageGranted || reportPriceReadable(row)
+                  ? workPrice(row.cost_usd, row.unpriced)
+                  : 'Unavailable'
+                : (row.project ?? row.ref ?? '—'),
+            ],
       actions: this.details(row, key, proposal),
     };
   };
@@ -2186,6 +2211,8 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       : tab === 'Cost'
         ? ['shipped']
         : ['shipped', 'closed_issues', 'open_past_window'];
+    const snapshot = cost ? d?.report.pull_request_cost : undefined;
+    const metric = snapshot?.per_pull_request;
     const spend = d?.report.spend;
     const filters = html`${this.filters.anchor ? html`<button @click=${() => this.filter('anchor', '')}>All work</button>` : nothing}
     ${selectField(
@@ -2203,19 +2230,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
     const content = html`${this.access.notice}
     ${this.submission?.notice(this.access, this.retryReport)}
     ${d?.report.reason ? html`<p role="alert">${d.report.reason}</p>` : nothing}
-    ${
-      tab === 'Cost'
-        ? html`<div class="record-panel">
-            <h2>Report run</h2>
-            <p>
-              ${d && reportSpend(d)} · ${spend?.total_tokens ?? 'Unknown'}
-              tokens
-              ${Number.isFinite(spend?.limit_usd) ? ' · Limit ' + formatUsd(spend?.limit_usd) : ''}
-            </p>
-            ${spend?.skipped_for_budget?.join(', ')}
-          </div>`
-        : nothing
-    }
+    ${tab === 'Cost' && metric ? html`<div class="record-panel">${metric.mean == null ? subtotal(metric, 'delivered pull requests') : estimated(metric.mean) + ' per pull request · ' + metric.counted + ' of ' + metric.of + ' delivered'}${caveats(snapshot!)}</div>` : nothing}
     ${
       d && !total
         ? html`<p class="record-panel">
@@ -2224,18 +2239,43 @@ class ReportWeek extends DeliveryPage<Work, Week> {
           </p>`
         : this.table(
             this.section === 'shipped'
-              ? 'Work this week'
+              ? tab === 'Cost' && snapshot
+                ? 'Delivered work'
+                : 'Work this week'
               : WORK_SECTIONS[this.section],
-            [
-              this.section === 'shipped' ? 'Pull request' : 'Item',
-              'Review state',
-              this.section === 'shipped' && cost ? 'USD est.' : 'Tracker',
-            ],
+            tab === 'Cost' && snapshot
+              ? [
+                  'Pull request',
+                  'Review',
+                  'Other runs',
+                  'Sessions',
+                  'Total est.',
+                  'State',
+                ]
+              : [
+                  this.section === 'shipped' ? 'Pull request' : 'Item',
+                  'Review state',
+                  this.section === 'shipped' && cost ? 'USD est.' : 'Tracker',
+                ],
             this.present,
             'Nothing was reported for this section.',
             filters,
             { section: this.section }
           )
+    }
+    ${
+      tab === 'Cost'
+        ? html`<div class="record-panel">
+            <h2>Report run</h2>
+            ${snapshot ? nothing : html`<a href=${spendLink()}>See these pull requests in Spend</a>`}
+            <p>
+              ${d && reportSpend(d)} · ${spend?.total_tokens ?? 'Unknown'}
+              tokens
+              ${Number.isFinite(spend?.limit_usd) ? ' · Limit ' + formatUsd(spend?.limit_usd) : ''}
+            </p>
+            ${spend?.skipped_for_budget?.join(', ')}
+          </div>`
+        : nothing
     }
     ${
       d?.report.delta && tab === 'Work'
@@ -2308,6 +2348,12 @@ class ReportWeek extends DeliveryPage<Work, Week> {
         ? nothing
         : facts({
             'Pull requests': d?.shipped,
+            ...(metric
+              ? {
+                  'Cost per pull request': html`${metric.mean == null ? subtotal(metric, 'delivered pull requests') : estimated(metric.mean)}
+                    <small>${metric.counted} of ${metric.of} delivered</small>`,
+                }
+              : {}),
             'Closed issues': d?.closed,
             'Questions and proposals': d
               ? d.sections.open_questions +

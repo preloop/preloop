@@ -285,6 +285,7 @@ export function visibleDeliveryReport<
 
   const copy = { ...row, cost_usd: null };
   delete copy.cost_per_pr;
+  delete copy.cost;
   if (withheld) copy.cost_withheld = true;
   if (row.report) {
     copy.report = withoutResultCost(
@@ -313,6 +314,7 @@ const reportFields = [
   'unpriced',
   'runs',
   'reviewer_week',
+  'pull_request_cost',
   'report_markdown',
 ];
 const reportMetering = new Set([

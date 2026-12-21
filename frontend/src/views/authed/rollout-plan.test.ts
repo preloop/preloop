@@ -188,6 +188,41 @@ describe('Rollout plan', () => {
     expect(items[1].querySelector('.mark')!.textContent!.trim()).to.equal('2');
   });
 
+  it('labels row actions for their destinations', async () => {
+    const planSteps = steps({ review: 'todo', reports: 'needs_you' });
+    planSteps[2].href = '/console/flows/review-1';
+    body = plan(planSteps);
+    const action = (page: RolloutPlan, key: string) => {
+      const button = rows(page).querySelector(
+        '#' + key + ' .action sl-button'
+      )!;
+      return [button.textContent!.trim(), button.getAttribute('href')];
+    };
+    const view = await mount();
+    expect(action(view, 'review')).to.deep.equal([
+      'Open flow',
+      '/console/flows/review-1',
+    ]);
+    expect(action(view, 'reports')).to.deep.equal([
+      'Open report',
+      '/console/reports/delivery/run-1',
+    ]);
+
+    planSteps[2].href = '/console/flows';
+    planSteps[5].href = '/console/reports';
+    planSteps[5].state = 'todo';
+    invalidateApiCaches();
+    const setup = await mount();
+    expect(action(setup, 'review')).to.deep.equal([
+      'Set up review',
+      '/console/flows',
+    ]);
+    expect(action(setup, 'reports')).to.deep.equal([
+      'Schedule',
+      '/console/reports',
+    ]);
+  });
+
   it('continues at the earliest actionable step, even out of order', () => {
     const rows = steps({ team: 'waiting', agents: 'waiting', review: 'todo' });
     expect(primaryAction(rows)).to.deep.include({
@@ -303,6 +338,13 @@ describe('Rollout plan', () => {
     expect(items[1].classList.contains('quiet')).to.be.false;
     expect(items[1].querySelector('.owner')!.textContent).to.match(
       /Handed to you by Maya Example on /
+    );
+    const button = view.shadowRoot!.querySelector(
+      'sl-button[variant="primary"]'
+    )!;
+    expect(button.textContent!.trim()).to.equal('Continue');
+    expect(button.getAttribute('href')).to.equal(
+      '/console/agents?onboard=govern'
     );
     expect(rows(view).querySelector('sl-dropdown')).to.equal(null);
     expect(
@@ -531,6 +573,14 @@ describe('Rollout plan', () => {
       ...rowsBody[1],
       owner: null,
       owner_left: true,
+      assigned: {
+        by: 'Jane Doe',
+        by_you: true,
+        to_you: false,
+        at: '2026-12-01T10:00:00Z',
+        back: false,
+        reason: null,
+      },
     };
     rowsBody[2] = {
       ...rowsBody[2],

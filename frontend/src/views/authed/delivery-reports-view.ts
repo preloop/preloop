@@ -1,3 +1,10 @@
+import {
+  estimated,
+  subtotal,
+  readSummary,
+  caveats,
+  type CostSummary,
+} from '../../pull-request-cost';
 import { readPinOptions, pinControl } from '../../components/pin-view';
 import {
   getDeliveryReportSubscription,
@@ -679,6 +686,7 @@ interface ScheduleStatus {
   projects: string[];
   members: { id: string; name: string }[];
   schedules: {
+    project_id?: string;
     id: string;
     revision: number;
     project: string;
@@ -769,6 +777,135 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       VIEW_MODE_KEY
     );
     void this.read(SCHEDULES);
+  }
+  private live?: CostSummary;
+  private liveRead?: AbortController;
+  private liveKey = '';
+  private liveFailed = false;
+  private readonly now = new Date();
+
+  override disconnect() {
+    this.liveRead?.abort();
+    this.live = undefined;
+    super.disconnect();
+  }
+
+  private liveCard(week?: DeliveryReportRow) {
+    // Hide the scoped result during a renewal. A verified same-reader
+    // renewal can reuse it without starting another weekly read.
+    if (!this.can('view_flows')) return nothing;
+    if (
+      !this.pageConfirmed ||
+      !this.mayReadCost ||
+      !this.data ||
+      week?.cost_withheld
+    ) {
+      this.liveRead?.abort();
+      this.live = undefined;
+      this.liveKey = '';
+      return nothing;
+    }
+    const lastMonday = new Date(this.now);
+    lastMonday.setUTCDate(
+      lastMonday.getUTCDate() - ((lastMonday.getUTCDay() + 6) % 7)
+    );
+    lastMonday.setUTCHours(0, 0, 0, 0);
+    const end = week?.window.to || week?.started_at || lastMonday.toISOString();
+    const start =
+      week?.window.from ||
+      new Date(Date.parse(end) - 7 * 86400000).toISOString();
+    const params = new URLSearchParams({ basis: 'merged', start, end });
+    for (const s of this.data.schedules)
+      if (
+        s.project_id &&
+        (!week?.projects.length || week.projects.includes(s.project))
+      )
+        params.append('project_id', s.project_id);
+    const key = params.toString();
+    if (this.liveKey !== key) {
+      this.liveRead?.abort();
+      this.liveKey = key;
+      this.liveFailed = false;
+      this.live = undefined;
+      const { signal } = (this.liveRead = new AbortController());
+      readSummary(params, signal)
+        .then((response) => {
+          if (signal.aborted) return;
+          if (!this.mayReadCost) {
+            this.liveKey = '';
+            return;
+          }
+          if (!response.per_pull_request) throw new Error();
+          this.live = response;
+          this.changed();
+        })
+        .catch(() => {
+          if (!signal.aborted) {
+            this.liveFailed = true;
+            this.changed();
+          }
+        });
+    }
+    if (this.liveFailed)
+      return html`<p>
+        Could not load cost per pull request.
+        <button
+          @click=${() => {
+            this.liveKey = '';
+            this.changed();
+          }}
+        >
+          Retry
+        </button>
+      </p>`;
+    const a = this.live?.per_pull_request;
+    if (!a) return html`<p aria-busy="true">Loading cost per pull request…</p>`;
+    if (!a.of) return nothing;
+    return html`<section class="record-panel">
+      <h2>
+        ${a.mean == null ? subtotal(a, 'merged pull requests') : estimated(a.mean) + ' per merged pull request'}
+      </h2>
+      <p>
+        Week of ${day(start)} · from ${a.counted} of ${a.of} merged. Read from
+        Spend, so it does not wait for the report.
+        <a href=${this.weekLink(week)}>Open in Spend</a>
+      </p>
+      ${caveats(this.live!)}
+    </section>`;
+  }
+  private weekLink(row?: DeliveryReportRow) {
+    const params = new URLSearchParams({ group: 'pull_request' });
+    if (!row && this.liveKey)
+      return '/console/spend?group=pull_request&' + this.liveKey;
+    for (const s of this.data?.schedules ?? [])
+      if (s.project_id && row?.projects.includes(s.project))
+        params.append('project_id', s.project_id);
+    if (row?.window.from && row.window.to) {
+      params.set('start', row.window.from);
+      params.set('end', row.window.to);
+    }
+    return '/console/spend?' + params;
+  }
+  private figure(row: DeliveryReportRow, first: boolean) {
+    if (!reportPriceReadable(row)) return reportSpend(row);
+    const stored = row.cost;
+    const live = first ? this.live?.per_pull_request : undefined;
+    if (stored || live) {
+      const amount = stored ? stored.per_pull_request : live?.mean;
+      const n = stored ?? live!;
+      const note =
+        (stored?.sessions ?? this.live?.sessions) === 'left_out'
+          ? ' · Sessions not counted.'
+          : '';
+      return (
+        (amount == null
+          ? n.of + ' merged · ' + estimated(n.subtotal) + ' in all'
+          : estimated(amount) + ' · ' + n.counted + ' of ' + n.of) + note
+      );
+    }
+    return row.cost_per_pr != null
+      ? estimated(row.cost_per_pr)
+      : html`<a href=${this.weekLink(row)}>See in Spend</a>`;
   }
   private schedule = (): void => {
     const data = this.data;
@@ -1029,6 +1166,8 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
     const data = this.data,
       s = data?.schedules[0],
       receipts = data?.receipts ?? [];
+    const newest = this.list?.pager?.rows[0];
+    const pricedColumn = this.mayReadCost && this.pageConfirmed;
     const status = s
       ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
       : data?.failing.length
@@ -1063,9 +1202,15 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
         ? this.primary('Schedule report', this.schedule, !data)
         : nothing,
       html`${this.access.notice}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
+      ${this.liveCard(newest)}
       ${this.table(
         'Weekly reports',
-        ['Week', 'Delivery', 'Repository'],
+        [
+          'Week',
+          'Delivery',
+          'Repository',
+          ...(pricedColumn ? ['USD est. per pull request'] : []),
+        ],
         (raw) => {
           const r = visibleDeliveryReport(raw, this.mayReadCost);
           const priced = this.pageConfirmed && reportPriceReadable(r);
@@ -1088,17 +1233,15 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
                 failed ? 'danger' : sent ? 'success' : 'neutral'
               ),
               html`<span style="white-space: normal; overflow-wrap: anywhere"
-                >${r.projects.join(', ') || r.flow_name || 'No repository'}${
-                  !failed && this.pageConfirmed
-                    ? html` ·
-                      ${
-                        priced && Number.isFinite(r.cost_per_pr)
-                          ? spendLabel(r.cost_per_pr) + ' per pull request'
-                          : html`Report run · ${reportSpend(r)}`
-                      }`
-                    : nothing
-                }</span
+                >${r.projects.join(', ') || r.flow_name || 'No repository'}${!failed && this.pageConfirmed && (!pricedColumn || (!r.cost && r.cost_per_pr == null)) ? html` · Report run · ${reportSpend(r)}` : nothing}</span
               >`,
+              ...(pricedColumn
+                ? [
+                    html`<span style="white-space:normal"
+                      >${this.figure(r, newest?.id === r.id)}</span
+                    >`,
+                  ]
+                : []),
             ],
             actions: html`<p>
                 ${periodLabel(r.window)} · ${r.flow_name} ·
@@ -1115,7 +1258,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
         },
         'A weekly report brings delivery and cost together.',
         filters
-      )}`,
+      )}${pricedColumn ? html`<p class="meta">A week with fewer than five priced pull requests shows its total instead of an average.</p>` : nothing}`,
       html`<h2>In this account</h2>
         ${data?.schedules.map(
           (schedule) =>

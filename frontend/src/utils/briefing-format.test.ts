@@ -242,6 +242,28 @@ describe('Home row words', () => {
     });
   });
 
+  it('uses whichever unit means are available on Delivery', () => {
+    for (const [pr, review, sentence] of [
+      [1.84, 0.06, 'Pull requests cost $1.84 est. each, reviews $0.06.'],
+      [1.84, null, 'Pull requests cost $1.84 est. each.'],
+      [null, 0.06, 'Reviews cost $0.06 est. each.'],
+      [null, null, '3 reviews and 2 issues.'],
+    ] as const) {
+      expect(
+        deliveryText(
+          env({
+            headline: 5,
+            details: {
+              counts: { review: 3, issue: 2 },
+              per_pull_request_usd: pr,
+              per_review_usd: review,
+            },
+          })
+        ).sentence
+      ).to.equal(sentence);
+    }
+  });
+
   it('gives Delivery its cost per output, or its kinds when unpriced', () => {
     expect(
       deliveryText(

@@ -458,3 +458,83 @@ def _pull_request_details(
         if row.issue_key:
             uf.union(("issue", str(row.issue_key)), key)
     return states
+
+
+def session_shares(
+    db: Session, account_id: uuid.UUID, start: datetime, end: datetime
+) -> list[dict[str, Any]] | None:
+    """Divide each session's metered spend among all distinct work items.
+
+    Args:
+        db: Request session.
+        account_id: Authorized tenant.
+        start: Inclusive UTC start.
+        end: Exclusive UTC end.
+
+    Returns:
+        Pull request shares, or None when either bounded source overflowed.
+    """
+    from datetime import timedelta
+    from preloop.services.flow_pr_binding import normalize_pr_url
+
+    window = dict(
+        account_id=account_id, since=start, until=end - timedelta(microseconds=1)
+    )
+    calls = crud.work_ref_calls(db, **window, limit=LINK_LIMIT)
+    if len(calls) >= LINK_LIMIT:
+        return None
+    targets: dict[uuid.UUID, set[ItemKey]] = defaultdict(set)
+    for call in calls:
+        if call.flow_execution_id or not call.runtime_session_id:
+            continue
+        item = work_key(call.work_ref)
+        if item:
+            url = normalize_pr_url(work_url(call.work_ref))
+            targets[call.runtime_session_id].add((item[0], url or item[1]))
+    if not targets:
+        return []
+    usage = crud.contributor_usage(
+        db,
+        **window,
+        execution_ids=set(),
+        session_ids=set(targets),
+        limit=USAGE_SLICE_LIMIT,
+    )
+    if len(usage) >= USAGE_SLICE_LIMIT:
+        return None
+    # The usage reader groups by model and principal. A session crossing
+    # either boundary is still a single contributor to a given pull request.
+    result: dict[tuple[uuid.UUID, str], dict[str, Any]] = {}
+    for row in usage:
+        sid = row["runtime_session_id"]
+        items = targets[sid]
+        if not items:
+            continue
+        share = 1 / len(items)
+        amount = row.get("usd", row["estimated_cost"])
+        for kind, key in items:
+            if kind != "pull_request" or not key.startswith(("https://", "http://")):
+                continue
+            part = result.setdefault(
+                (sid, key),
+                dict(
+                    key=key,
+                    id=str(sid),
+                    share=share,
+                    shared_with=sorted(k for _, k in items if k != key),
+                    amount=None,
+                    requests=0,
+                    missing=0,
+                    partial=False,
+                    subscriptions=0,
+                    equivalent=0.0,
+                ),
+            )
+            if amount is not None:
+                part["amount"] = (part["amount"] or 0) + float(amount) * share
+            part["requests"] += row["request_count"] * share
+            part["missing"] += row.get("unpriced_requests", 0) * share
+            part["partial"] |= row["partial"] or amount is None
+            part["subscriptions"] += row.get("subscription_requests", 0) * share
+            part["equivalent"] += float(row.get("api_equivalent_cost") or 0) * share
+    return list(result.values())

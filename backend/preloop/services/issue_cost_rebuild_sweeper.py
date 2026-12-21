@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Optional
 
 from preloop.config import settings
@@ -33,13 +33,27 @@ def run_scheduled_rebuild_once() -> issue_cost_rollup.ScheduledRebuildSummary:
     """
     db = next(get_db_session())
     try:
-        return issue_cost_rollup.scheduled_rebuild(
+        result = issue_cost_rollup.scheduled_rebuild(
             db,
             lookback=timedelta(hours=int(settings.issue_cost_rebuild_lookback_hours)),
             per_account_limit=int(
                 settings.issue_cost_rebuild_max_executions_per_account
             ),
         )
+        return result
+    finally:
+        db.close()
+
+
+def _fill_batch(before: datetime | None) -> datetime | None:
+    """Commit a single batch and release locks before the next pause."""
+    from preloop.models.crud import pull_request_cost, crud_issue_cost
+
+    db = next(get_db_session())
+    try:
+        cursor = pull_request_cost.backfill(db, before)
+        crud_issue_cost.commit(db)
+        return cursor
     finally:
         db.close()
 
@@ -66,6 +80,7 @@ class IssueCostRebuildSweeper:
             else settings.issue_cost_rebuild_interval_seconds
         )
         self._running = False
+        self._fill: asyncio.Task[None] | None = None
         self._task: Optional[asyncio.Task[None]] = None
 
     @property
@@ -86,6 +101,7 @@ class IssueCostRebuildSweeper:
             return
         self._running = True
         self._task = asyncio.create_task(self._sweep_loop())
+        self._fill = asyncio.create_task(self._fill_loop())
         logger.info(
             "Issue cost rebuild sweeper started (check_interval=%ss, lookback=%sh)",
             self.check_interval,
@@ -97,6 +113,10 @@ class IssueCostRebuildSweeper:
         if not self._running:
             return
         self._running = False
+        if self._fill:
+            self._fill.cancel()
+            await asyncio.gather(self._fill, return_exceptions=True)
+            self._fill = None
         if self._task:
             self._task.cancel()
             try:
@@ -104,6 +124,17 @@ class IssueCostRebuildSweeper:
             except asyncio.CancelledError:
                 # Expected when stop() cancels the sweep loop task.
                 pass
+
+    async def _fill_loop(self) -> None:
+        """Pace older facts independently of the ordinary rollup repair pass."""
+        cursor = None
+        while self._running:
+            await asyncio.sleep(5 if cursor else self.check_interval or 5)
+            try:
+                cursor = await asyncio.to_thread(_fill_batch, cursor)
+            except Exception:
+                cursor = None
+                logger.error("Could not fill execution cost coverage")
 
     async def _sweep_loop(self) -> None:
         """Wait one interval, then run a pass; repeat until stopped."""

@@ -28,6 +28,7 @@ import { auditActor, validInstant } from '../../utils/audit-link';
 import { REST_API_PREFIX } from '../../api-path';
 import { fleetFindingTitle } from '../../device-fleet-api';
 import { humaniseAction } from '../../utils/outcome-label';
+import { OUTCOME_CARDS, TEAM_STEPS } from '../../utils/plan-catalogue';
 import { requestOutline } from '../../components/approval-request-content';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { formatUsd, formatUsdExact } from '../../utils/money';
@@ -2380,6 +2381,23 @@ export class AuditView extends AuthedElement {
 
   private _getPrimaryLabel(event: AuditLog): string {
     switch (event.action) {
+      case 'plan_step_handed_off':
+      case 'plan_step_handed_back':
+      case 'plan_step_skipped':
+      case 'plan_step_restored':
+      case 'console_outcome_chosen':
+      case 'console_outcome_removed': {
+        const resource = event.resource_id;
+        const subject =
+          event.resource_type === 'console_plan_step' && resource
+            ? TEAM_STEPS[resource]?.title
+            : event.resource_type === 'console_outcome'
+              ? OUTCOME_CARDS.find((card) => card.choice === resource)?.title
+              : undefined;
+        return [humaniseAction(event.action), subject]
+          .filter(Boolean)
+          .join(' · ');
+      }
       case 'tool_call':
         return event.resource_id || event.details?.tool_name || 'Unknown tool';
       case 'policy_deny':

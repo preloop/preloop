@@ -370,9 +370,9 @@ def cost_publications(
     provider: str,
     since: datetime,
     until: datetime,
-    limit: int,
+    limit: int | None = None,
 ) -> Iterable[Any]:
-    """Read bounded publication candidates and their tracker projects in one query.
+    """Stream publication candidates and their tracker projects in one query.
 
     Args:
         db: Request session.
@@ -382,7 +382,7 @@ def cost_publications(
         provider: Expected receipt provider.
         since: Earliest case start and publication in the range.
         until: Latest case start and publication in the range.
-        limit: Maximum candidates including the overflow sentinel.
+        limit: Optional candidate bound for legacy readers.
 
     Returns:
         Matching receipt, trigger event and project rows, oldest first.

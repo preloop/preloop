@@ -998,6 +998,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270228_inbox_sparse",
         "20270301_fleet_linked",
         "20270302_case_reads",
+        "20270303_pull_cost",
         "20270303_audit_spend_reads",
     ):
         assert script.get_revision(name).down_revision == parent

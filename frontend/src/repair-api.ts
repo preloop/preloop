@@ -289,6 +289,10 @@ export type ReviewCoverage = {
     hidden_reviewers?: number;
   }[];
   estimate: {
+    tier?: 'own_model' | 'own_repriced' | 'reference' | 'unavailable';
+    sizes?: { small: number; typical: number; large: number } | null;
+    reference_version?: string | null;
+    limit_usd?: number | null;
     rate?: AIModelPrice;
     low?: number | null;
     high?: number | null;
@@ -319,6 +323,7 @@ export type ReviewReceipts = {
   latest_attempt: ReviewAttempt | null;
   latest_posted?: ReviewReceipts['first_posted'];
   first_posted: {
+    estimated_cost?: number | null;
     execution_id: string;
     repository: string;
     pull_request: string;
@@ -384,6 +389,11 @@ export function readReviewReceipts(
 }
 
 export type ReviewCost = {
+  summary?: {
+    per_run: import('./pull-request-cost').Average;
+    per_review?: import('./pull-request-cost').Average;
+  };
+  backfilling?: boolean;
   days: number;
   cost: number | null;
   priced_cases?: number;
