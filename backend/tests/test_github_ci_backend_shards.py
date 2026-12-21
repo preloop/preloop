@@ -389,6 +389,105 @@ def test_refresh_durations_rejects_a_missing_shard(
         module.main()
 
 
+def _run_refresh(
+    module: ModuleType,
+    directory: Path,
+    shards: int,
+    monkeypatch: pytest.MonkeyPatch,
+    *extra: str,
+) -> None:
+    """Run the script's ``main`` as the aggregate job does."""
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["ci_refresh_durations.py", str(directory), "--shards", str(shards), *extra],
+    )
+    module.main()
+
+
+def test_refresh_durations_ignores_a_stale_report_from_an_earlier_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A full re-run that plans fewer shards must not fail on a leftover.
+
+    Artifacts persist across attempts of one run, so attempt 3 planning 142
+    shards still downloads ``backend-test-results-143`` from attempt 2. That
+    report is neither summarised nor counted into durations.
+    """
+    module = _load_refresh_durations()
+    for shard in range(1, 143):
+        _write_shard_report(tmp_path, shard, 10.0)
+    (tmp_path / "test-results.143.xml").write_text(
+        '<testsuites><testsuite name="pytest" time="999">'
+        '<testcase classname="backend.tests.test_github_ci_backend_shards" '
+        'name="test_ci_does_not_publish_container_images" time="99"/>'
+        "</testsuite></testsuites>"
+    )
+    out = tmp_path / "durations.json"
+    _run_refresh(module, tmp_path, 142, monkeypatch, "--summary", "--out", str(out))
+    printed = capsys.readouterr().out
+    assert printed.count("- shard ") == 142
+    assert "shard 143" not in printed
+    assert "max 10.0s" in printed
+    assert json.loads(out.read_text()) == {
+        "backend/tests/test_github_ci_backend_shards.py"
+        "::test_pytest_plugins_are_dev_dependencies": 0.5
+    }
+
+
+def test_refresh_durations_still_rejects_a_gap_below_a_stale_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A leftover above the plan cannot stand in for a missing planned shard."""
+    module = _load_refresh_durations()
+    for shard in (1, 2, 4):
+        _write_shard_report(tmp_path, shard, 10.0)
+    with pytest.raises(ValueError, match="exactly one report from each of 3"):
+        _run_refresh(module, tmp_path, 3, monkeypatch, "--summary")
+
+
+def test_refresh_durations_accepts_more_shards_than_an_earlier_attempt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A later attempt planning more shards uploads every one of its own.
+
+    Reports ``1..N`` of the earlier, smaller plan are overwritten by the new
+    attempt (``overwrite: true``), and the new ones above it are required.
+    """
+    module = _load_refresh_durations()
+    for shard in range(1, 6):
+        _write_shard_report(tmp_path, shard, 10.0)
+    _run_refresh(module, tmp_path, 5, monkeypatch, "--summary")
+    assert capsys.readouterr().out.count("- shard ") == 5
+    with pytest.raises(ValueError, match="exactly one report from each of 7"):
+        _run_refresh(module, tmp_path, 7, monkeypatch, "--summary")
+
+
+def test_refresh_durations_after_rerunning_only_failed_shards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Re-running failed jobs keeps the plan; passed shards keep their reports.
+
+    Only the re-run shards upload again, so the set is still exactly
+    ``1..N`` and passes; a shard that never uploaded in any attempt fails.
+    """
+    module = _load_refresh_durations()
+    for shard in (1, 2, 4):
+        _write_shard_report(tmp_path, shard, 10.0)
+    with pytest.raises(ValueError, match="exactly one report from each of 4"):
+        _run_refresh(module, tmp_path, 4, monkeypatch, "--summary")
+    _write_shard_report(tmp_path, 3, 30.0)
+    _run_refresh(module, tmp_path, 4, monkeypatch, "--summary")
+    assert "- shard 3: 30.0s" in capsys.readouterr().out
+
+
 def test_shard_artifact_downloads_merge_into_one_layout() -> None:
     """Every pattern download must not depend on how many artifacts match."""
     jobs = load_ci_jobs()

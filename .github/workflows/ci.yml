@@ -139,6 +139,15 @@ jobs:
           path: .ci-import-graph.json
           key: ci-import-graph-${{ github.sha }}
           restore-keys: ci-import-graph-
+      # Backend Fast is packed into its budget from these weights. The
+      # committed snapshot has none for newer test files, which then cost a
+      # fallback far below their real time and overran the job's timeout.
+      - name: Restore latest main test durations
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ci-durations/pytest-durations.json
+          key: pytest-durations-${{ github.run_id }}
+          restore-keys: pytest-durations-
       - name: Select jobs and affected backend tests
         id: out
         env:
