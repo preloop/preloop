@@ -702,3 +702,185 @@ def test_find_normalized_full_name_before_limit(
         json={"scope": scope, "query": "sso", "kinds": ["flow"]},
     ).json()
     assert [row["id"] for row in results] == [str(target.id)]
+
+
+def _signup_workflow(db: Session, user: models.User) -> models.ApprovalWorkflow:
+    """Create the approval workflow signup creates for every new account."""
+    from preloop.models.crud import crud_approval_workflow
+
+    return crud_approval_workflow.create(
+        db,
+        obj_in={
+            "name": "Default Approval Workflow",
+            "approval_type": "standard",
+            "approval_mode": "standard",
+            "is_default": True,
+            "approvals_required": 1,
+            "approver_user_ids": [str(user.id)],
+        },
+        account_id=str(user.account_id),
+    )
+
+
+def test_signup_account_has_nothing(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """A fresh account shows only the permanent entries, not Rules."""
+    _signup_workflow(db_session, test_user)
+    children = api.permitted_children(db_session, test_user)
+    assert "rules" in children
+    bits, _ = crud.existence(db_session, test_user, children, None)
+    assert {entry for entry, shown in bits.items() if shown} == (
+        crud.PERMANENT & bits.keys()
+    )
+
+
+def test_account_workflow_counts_as_rules(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """A second workflow the account made does count."""
+    _signup_workflow(db_session, test_user)
+    _seed(db_session, test_user, "workflow")
+    children = api.permitted_children(db_session, test_user)
+    assert crud.existence(db_session, test_user, children, None)[0]["rules"]
+
+
+def _roles_on(monkeypatch: pytest.MonkeyPatch, on: bool = True) -> None:
+    """Resolve permissions from roles, as with the roles plugin installed."""
+    from preloop.utils import permissions
+
+    monkeypatch.setattr(api, "members_have_full_access", lambda: not on)
+    monkeypatch.setattr(permissions, "members_have_full_access", lambda: not on)
+
+
+def _with_role(db: Session, user: models.User, role: str) -> models.User:
+    """Give ``user`` exactly one system role."""
+    from preloop.models.crud import crud_role, crud_user_role
+
+    db.query(models.UserRole).filter_by(user_id=user.id).delete()
+    db.flush()
+    crud_user_role.create(
+        db,
+        obj_in={
+            "user_id": user.id,
+            "role_id": crud_role.get_by_name(db, name=role).id,
+        },
+    )
+    db.flush()
+    db.refresh(user)
+    return user
+
+
+@pytest.mark.parametrize(
+    ("role", "basis"),
+    [
+        ("executor", "personal"),
+        ("viewer", "personal"),
+        ("developer", "personal"),
+        ("analyst", "personal"),
+        ("tracker_manager", "personal"),
+        ("owner", "account"),
+        ("admin", "account"),
+        ("editor", "account"),
+    ],
+)
+def test_basis_by_role(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+    basis: str,
+) -> None:
+    """Only a person who can set the account up sees the account's sidebar."""
+    _roles_on(monkeypatch)
+    _with_role(db_session, test_user, role)
+    first = client.get(NAV).json()
+    assert first["basis"] == basis
+    # Without roles every member can set the account up.
+    _roles_on(monkeypatch, False)
+    assert client.get(NAV).json()["basis"] == "account"
+
+
+def test_member_sections_unchanged(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Home's sections read the account for a member, as before the basis."""
+    for source in ("flow", "delivery", "runtime", "paid", "device", "agent"):
+        _seed(db_session, test_user, source)
+    member = _seed(db_session, test_user, "member")
+    _with_role(db_session, member, "executor")
+    _roles_on(monkeypatch)
+    assert api.navigation_basis(db_session, member) == "personal"
+    children = api.permitted_children(db_session, member)
+    _, account = crud.existence(db_session, member, children, None, "account")
+    bits, personal = crud.existence(db_session, member, children, None, "personal")
+    assert personal == account
+    assert {"delivery", "inventory", "usage"} <= set(personal)
+    assert not bits["flows"] and not bits["runs"] and not bits["reports"]
+
+
+def test_personal_evidence_is_the_persons_own(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """Flows, runs, reports and devices count only when the person made them."""
+    member = _seed(db_session, test_user, "member")
+    children = api.permitted_children(db_session, test_user)
+    for source in ("flow", "delivery", "device", "workflow", "paid", "model"):
+        _seed(db_session, test_user, source)
+    _seed(db_session, member, "member")
+    account, _ = crud.existence(db_session, member, children, None, "account")
+    assert all(
+        account[e] for e in ("flows", "runs", "reports", "rules", "spend", "models")
+    )
+    mine, _ = crud.existence(db_session, member, children, None, "personal")
+    for entry in ("flows", "runs", "reports", "devices", "rules", "spend", "models"):
+        assert not mine[entry], entry
+    assert not mine["people"]
+    _seed(db_session, member, "flow")
+    mine, _ = crud.existence(db_session, member, children, None, "personal")
+    assert mine["flows"] and not mine["runs"]
+    _seed(db_session, member, "delivery")
+    device = _seed(db_session, member, "device")
+    device.reported_by_user_id = member.id
+    db_session.flush()
+    mine, _ = crud.existence(db_session, member, children, None, "personal")
+    assert mine["runs"] and mine["reports"] and mine["devices"]
+
+
+def test_personal_probes_stay_one_statement(
+    db_session: Session, test_user: models.User, features: dict[str, bool]
+) -> None:
+    """The four personal checks join the same single statement."""
+    children = api.permitted_children(db_session, test_user)
+    statements = []
+
+    def record(*args: Any) -> None:
+        statements.append(args[2])
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        crud.existence(db_session, test_user, children, None, "personal")
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+    assert len(statements) == 1
+    for name in ("my_device", "my_flow", "my_run", "my_delivery"):
+        assert name in statements[0]
+
+
+def test_basis_changes_the_revision(
+    client: TestClient, features: dict[str, bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A role change that flips the basis refreshes cached copies."""
+    account = client.get(NAV).json()
+    monkeypatch.setattr(api, "navigation_basis", lambda *_: "personal")
+    personal = client.get(NAV).json()
+    assert personal["basis"] == "personal"
+    assert personal["children"] == account["children"]
+    assert personal["permission_revision"] != account["permission_revision"]

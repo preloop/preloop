@@ -226,6 +226,10 @@ describe('add-agent', () => {
 
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-token');
+    // A reopenable check lives in the address; start each test without one.
+    const url = new URL(location.href);
+    url.searchParams.delete('operation');
+    history.replaceState(history.state, '', url);
     calls = [];
     handlers = {
       'POST /api/v1/account/agents/with-access/preview': () => json(review()),
@@ -967,6 +971,317 @@ describe('add-agent', () => {
       ['Update ticket', 'blocked'],
     ]);
     expect(samples[0].preview.approval_route).to.equal(null);
+  });
+
+  describe('endpoint, connect and first call', () => {
+    const ENDPOINT = '/mcp/v1/sets/agent-abc';
+    const receiptPath = () =>
+      'GET /api/v1/account/agents/with-access/' +
+      sent('POST', '/with-access/preview')[0].body!.operation_id;
+
+    function waiting(op: string, extra: Json = {}): Json {
+      return {
+        operation_id: op,
+        state: 'waiting',
+        agent_id: AGENT,
+        credential_id: CRED,
+        endpoint: ENDPOINT,
+        agent_name: 'support-agent',
+        ...extra,
+      };
+    }
+
+    async function created(el: AddAgent): Promise<void> {
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-created]'), 'created');
+      await el.updateComplete;
+    }
+
+    it('shows the endpoint and every tool in Review without a key', async () => {
+      handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+        json(
+          review({
+            endpoint: ENDPOINT,
+            read_only: false,
+            providers: [
+              ...(review().providers as Json[]),
+              {
+                server_id: OTHER,
+                server_name: 'Tickets',
+                mode: 'shared',
+                auth_type: 'bearer',
+              },
+            ],
+            workflow: {
+              id: FLOW,
+              name: 'Support approvals',
+              reviewers: 'Jane Doe',
+              channel: 'Inbox',
+              timeout: 300,
+              unanswered: 'deny',
+              required: 1,
+              ready: true,
+            },
+          })
+        );
+      const el = await mount();
+      await toReview(el, true);
+      await el.updateComplete;
+      const line = $(el, '[data-review-endpoint]')!;
+      expect(line.textContent).to.contain(location.origin + ENDPOINT);
+      expect(el.shadowRoot!.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'Starts working when you create the agent. The key is created then and shown once.'
+      );
+      expect(el.shadowRoot!.innerHTML).not.to.contain(FAKE_KEY);
+      const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+      ($(el, '[data-copy="review-endpoint"]') as HTMLElement).click();
+      await waitUntil(() => clip.calledOnce, 'copied');
+      expect(clip.firstCall.args[0]).to.equal(location.origin + ENDPOINT);
+
+      const all = $(el, '[data-all-tools]')!;
+      expect(all.querySelector('summary')!.textContent).to.contain(
+        'All 2 tools'
+      );
+      const rows = [...all.querySelectorAll('li')];
+      expect(rows.map((row) => row.dataset.tool)).to.deep.equal([
+        `${SERVER}/read_customer`,
+        `${OTHER}/update_ticket`,
+      ]);
+      expect(rows[0].textContent).to.contain('Allowed');
+      expect(rows[1].textContent).to.contain('Held');
+      expect(all.textContent).to.contain('Every other tool is refused.');
+    });
+
+    it('gives two snippets for the shown endpoint that never hold the key', async () => {
+      const el = await mount();
+      await toReview(el);
+      await created(el);
+      const shown = $(el, '[data-endpoint]')!.textContent!;
+      const clip = sinon.stub(navigator.clipboard, 'writeText').resolves();
+      for (const tab of ['client', 'terminal'] as const) {
+        ($(el, `#connect-${tab}`) as HTMLElement).click();
+        await el.updateComplete;
+        const snippet = $(el, `[data-snippet="${tab}"]`)!.textContent!;
+        expect(snippet).to.contain(shown);
+        expect(snippet).to.contain('PRELOOP_API_KEY');
+        expect(snippet).not.to.contain(FAKE_KEY);
+        clip.resetHistory();
+        ($(el, '[data-copy="snippet"]') as HTMLElement).click();
+        await waitUntil(() => clip.calledOnce, 'copied');
+        expect(clip.firstCall.args[0]).to.equal(snippet);
+      }
+      // Arrow keys move between the two tabs.
+      ($(el, '#connect-terminal') as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true })
+      );
+      await el.updateComplete;
+      expect(!!$(el, '[data-snippet="client"]')).to.equal(true);
+      expect($(el, '[data-first-call]')!.getAttribute('role')).to.equal(
+        'status'
+      );
+    });
+
+    it('checks every 5 s, then every 30 s, stops after an hour and skips hidden tabs', async () => {
+      const clock = sinon.useFakeTimers({
+        now: Date.parse('2026-12-16T10:00:00Z'),
+        shouldAdvanceTime: true,
+        toFake: ['setInterval', 'clearInterval', 'Date'],
+      });
+      const el = await mount();
+      await toReview(el);
+      const path = receiptPath();
+      handlers[path] = (call) =>
+        json(
+          waiting(new URL(call.url, location.origin).pathname.split('/').pop()!)
+        );
+      await created(el);
+      const reads = () => sent('GET', path.slice(4)).length;
+      const settle = async () => {
+        for (let i = 0; i < 5; i++) await el.updateComplete;
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      };
+
+      clock.tick(FIRST_USE_POLL_MS);
+      await settle();
+      expect(reads()).to.equal(1);
+      // The nothing-yet hint after a minute without a request.
+      clock.tick(60_000);
+      await settle();
+      expect(reads()).to.equal(13);
+      expect(el.shadowRoot!.textContent).to.match(/nothing|No request/i);
+
+      const hidden = sinon.stub(document, 'hidden').get(() => true);
+      clock.tick(FIRST_USE_POLL_MS * 3);
+      await settle();
+      expect(reads()).to.equal(13);
+      hidden.restore();
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      expect(reads()).to.equal(14);
+
+      // After 10 minutes, one read per 30 s.
+      clock.tick(10 * 60_000);
+      await settle();
+      const slow = reads();
+      clock.tick(30_000);
+      await settle();
+      expect(reads() - slow).to.equal(1);
+
+      // Check now reads at once, whatever the schedule.
+      ($(el, '[data-check-now]') as HTMLElement).click();
+      await settle();
+      expect(reads() - slow).to.equal(2);
+
+      clock.tick(60 * 60_000);
+      await settle();
+      const stopped = reads();
+      clock.tick(5 * 60_000);
+      await settle();
+      expect(reads()).to.equal(stopped);
+      expect(!!$(el, '[data-check-now]')).to.equal(true);
+    });
+
+    it('shows a connection and the calls that arrived, with held ones named', async () => {
+      const el = await mount();
+      await toReview(el);
+      const path = receiptPath();
+      const op = path.split('/').pop()!;
+      handlers[path] = () =>
+        json(
+          waiting(op, {
+            connected_at: '2026-12-16T10:00:00Z',
+            arrivals: [
+              {
+                tool_name: 'update_ticket',
+                result: 'held',
+                at: '2026-12-16T10:00:05Z',
+              },
+            ],
+          })
+        );
+      await created(el);
+      ($(el, '[data-check-now]') as HTMLElement).click();
+      await waitUntil(() => $(el, '[data-arrivals]'), 'arrivals');
+      expect($(el, '[data-chip]')!.textContent).to.contain('Connected');
+      const row = $(el, '[data-arrival="held"]')!;
+      expect(row.textContent).to.contain('update_ticket');
+      expect(row.textContent).to.contain('as support-agent');
+      expect(el.shadowRoot!.innerHTML).not.to.match(/arguments|"args"/);
+    });
+
+    it('keeps the check in the address, reopens Verify without the key, and drops it on close', async () => {
+      const el = await mount();
+      await toReview(el);
+      const path = receiptPath();
+      const op = path.split('/').pop()!;
+      handlers[path] = () => json(waiting(op));
+      await created(el);
+      expect(new URL(location.href).searchParams.get('operation')).to.equal(op);
+      expect(location.href).not.to.contain(FAKE_KEY);
+      el.remove();
+
+      const again = await mount();
+      await waitUntil(() => $(again, '[data-first-call]'), 'verify');
+      expect(again.shadowRoot!.innerHTML).not.to.contain(FAKE_KEY);
+      expect($(again, '[data-endpoint]')!.textContent).to.contain(ENDPOINT);
+      expect(again.shadowRoot!.textContent).to.contain('Replace lost key');
+      expect(sent('POST', '/with-access/preview')).to.have.length(1);
+      for (let i = 0; i < localStorage.length; i++)
+        expect(localStorage.getItem(localStorage.key(i)!)).not.to.contain(
+          FAKE_KEY
+        );
+      primary(again).click();
+      await again.updateComplete;
+      expect(new URL(location.href).searchParams.has('operation')).to.equal(
+        false
+      );
+    });
+
+    it('offers Retry when the setup in the address cannot be read for now', async () => {
+      const url = new URL(location.href);
+      url.searchParams.set('operation', CASE);
+      history.replaceState(history.state, '', url);
+      const path = `GET /api/v1/account/agents/with-access/${CASE}`;
+      handlers[path] = () => json({ detail: 'Unavailable' }, 503);
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-resume-failed]'), 'resume failed');
+      expect(!!$(el, '[data-foreign]')).to.equal(false);
+      handlers[path] = () =>
+        json({
+          operation_id: CASE,
+          state: 'waiting',
+          agent_id: AGENT,
+          credential_id: CRED,
+          endpoint: ENDPOINT,
+          agent_name: 'support-agent',
+        });
+      ($(el, '[data-resume-retry]') as HTMLElement).click();
+      await waitUntil(() => $(el, '[data-first-call]'), 'verify');
+      expect(!!$(el, '[data-resume-failed]')).to.equal(false);
+    });
+
+    it('starts the wait again for a replacement key', async () => {
+      const clock = sinon.useFakeTimers({
+        now: Date.parse('2026-12-16T10:00:00Z'),
+        shouldAdvanceTime: true,
+        toFake: ['setInterval', 'clearInterval', 'Date'],
+      });
+      const url = new URL(location.href);
+      url.searchParams.set('operation', CASE);
+      history.replaceState(history.state, '', url);
+      const path = `GET /api/v1/account/agents/with-access/${CASE}`;
+      handlers[path] = () => json(waiting(CASE, { revision: REVISION }));
+      handlers[`POST /api/v1/account/agents/with-access/${CASE}/replace`] =
+        () =>
+          json(
+            waiting(CASE, {
+              credential_id: CRED2,
+              revision: REVISION,
+              token: FAKE_KEY_2,
+            })
+          );
+      const el = await mount();
+      try {
+        await waitUntil(() => $(el, '[data-replace]'), 'reopened');
+        const settle = async () => {
+          for (let i = 0; i < 5; i++) await el.updateComplete;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        };
+        // Past the fast phase, with the nothing-yet hint showing.
+        clock.tick(11 * 60_000);
+        await settle();
+        expect(!!$(el, '[data-nothing-yet]')).to.equal(true);
+        handlers[path] = () =>
+          json(waiting(CASE, { credential_id: CRED2, revision: REVISION }));
+        ($(el, '[data-replace]') as HTMLElement).click();
+        await waitUntil(() => $(el, '[data-key]'), 'replacement');
+        await settle();
+        expect(!!$(el, '[data-nothing-yet]')).to.equal(false);
+        // The new key is checked every 5 s again.
+        const reads = () => sent('GET', path.slice(4)).length;
+        const before = reads();
+        clock.tick(FIRST_USE_POLL_MS);
+        await settle();
+        expect(reads()).to.equal(before + 1);
+      } finally {
+        clock.restore();
+        el.remove();
+      }
+    });
+
+    it('says a setup in the address is not yours without telling which', async () => {
+      const url = new URL(location.href);
+      url.searchParams.set('operation', CASE);
+      history.replaceState(history.state, '', url);
+      handlers[`GET /api/v1/account/agents/with-access/${CASE}`] = () =>
+        json({ detail: 'Not found' }, 404);
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-foreign]'), 'foreign');
+      expect($(el, '[data-foreign]')!.textContent).to.contain(
+        'This setup is not yours or no longer exists.'
+      );
+      expect(sent('POST', '/with-access')).to.have.length(0);
+    });
   });
 
   it('fits a phone width without horizontal scrolling', async () => {

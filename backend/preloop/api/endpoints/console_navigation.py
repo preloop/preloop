@@ -26,6 +26,20 @@ from preloop.utils.permissions import members_have_full_access
 
 router = APIRouter()
 
+# Permissions that let a person create what the outcomes need: agents, tools,
+# rules, people and flows. Holding any of them makes the sidebar follow the
+# account; otherwise it follows the person's own work.
+SETS_UP = frozenset(
+    (
+        "manage_account",
+        "manage_agents",
+        "manage_tools",
+        "manage_policies",
+        "manage_users",
+        "edit_flows",
+    )
+)
+
 
 class ConsoleNavigation(BaseModel):
     """Children in display order. Missing entries are unavailable."""
@@ -33,6 +47,7 @@ class ConsoleNavigation(BaseModel):
     scope: str
     permission_revision: str
     preview_access: bool
+    basis: console_navigation.Basis
     children: dict[str, list[str]]
     exists: dict[str, bool]
     sections: list[str]
@@ -139,6 +154,24 @@ def permitted_children(db: Session, user: models.User) -> dict[str, list[str]]:
     return children
 
 
+def navigation_basis(db: Session, user: models.User) -> console_navigation.Basis:
+    """Whether this membership sets the account up or uses what others set up.
+
+    Args:
+        db: Request session.
+        user: Effective membership, including during delegation.
+
+    Returns:
+        ``account`` without roles or for a person holding any permission in
+        ``SETS_UP``; ``personal`` otherwise. Only presentation follows from
+        it: what the person may open does not change.
+    """
+    if members_have_full_access() or user.is_superuser:
+        return "account"
+    held = set(get_user_permissions(user, db))
+    return "account" if held & SETS_UP else "personal"
+
+
 def plan_readable(db: Session, user: models.User) -> bool:
     """Whether the account has a rollout plan this person can read.
 
@@ -172,12 +205,16 @@ def read_navigation(
     scope = console_preference.scope_key(user, operator)
     owner = own_work_user_id(db, user)
     preview = "tools" in children and tool_sets.can_manage(db, user)
-    revision = sha256(f"{scope}:{owner}:{children}:{preview}".encode()).hexdigest()
-    bits, sections = console_navigation.existence(db, user, children, owner)
+    basis = navigation_basis(db, user)
+    revision = sha256(
+        f"{scope}:{owner}:{children}:{preview}:{basis}".encode()
+    ).hexdigest()
+    bits, sections = console_navigation.existence(db, user, children, owner, basis)
     return ConsoleNavigation(
         scope=scope,
         permission_revision=revision,
         preview_access=preview,
+        basis=basis,
         children=children,
         exists=bits,
         sections=sections,

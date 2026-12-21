@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.jwt import create_access_token
 from preloop.models import models
+from preloop.models.alembic.versions import console_hidden, console_views
 from preloop.models.alembic.versions import console_preference as migration
-from preloop.models.alembic.versions import console_views
 from preloop.models.crud import console_preference as crud
 from preloop.models.crud import crud_user
 from tests.permission_helpers import grant_permission
@@ -87,6 +87,9 @@ def test_two_tabs_pin_and_retry(client: TestClient) -> None:
         {"person_id": str(uuid4())},
         {"account_id": str(uuid4())},
         {"revealed": ["invalid"]},
+        {"hidden": {"invalid": True}},
+        {"hidden": {"home": True}},
+        {"hidden": {"reports": "yes"}},
         {"sections": {"invalid": True}},
         {"new_console": "yes"},
         {"show_everything": None},
@@ -215,6 +218,17 @@ def test_migration_and_concurrent_first_writes(db_engine: Engine) -> None:
             with Operations.context(ctx):
                 migration.upgrade()
                 console_views.upgrade()
+                # A row saved before the column existed reads as nothing moved.
+                conn.execute(
+                    text(
+                        "INSERT INTO console_account_preference (id, person_id,"
+                        " account_id, revealed, created_at, updated_at) VALUES"
+                        " (gen_random_uuid(), :person, :account, '[\"agents\"]',"
+                        " now(), now())"
+                    ),
+                    {"person": user.person_id, "account": user.account_id},
+                )
+                console_hidden.upgrade()
                 conn.commit()
                 with ThreadPoolExecutor(max_workers=2) as pool:
                     list(pool.map(pin, ["flows", "tools"]))
@@ -222,10 +236,13 @@ def test_migration_and_concurrent_first_writes(db_engine: Engine) -> None:
                     state = crud.get(session, user)
                     assert state.frame is None
                     assert state.account and state.account.revealed == [
+                        "agents",
                         "flows",
                         "tools",
                     ]
+                    assert state.account.hidden == []
                 conn.commit()
+                console_hidden.downgrade()
                 console_views.downgrade()
                 conn.commit()
                 migration.downgrade()
@@ -239,3 +256,70 @@ def test_migration_and_concurrent_first_writes(db_engine: Engine) -> None:
             conn.execute(text("RESET search_path"))
             conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
             conn.commit()
+
+
+def test_move_to_more_and_pin_back(client: TestClient) -> None:
+    """Moved entries are stored sorted, merged key by key, and Pin clears one."""
+    assert client.get(ME).json()["hidden"] == []
+    _save(client, revealed=["reports", "spend"])
+    saved = _save(client, hidden={"spend": True, "reports": True})
+    assert saved["hidden"] == ["reports", "spend"]
+    # Moving does not forget what was shown: Show everything still has it.
+    assert saved["revealed"] == ["reports", "spend"]
+    saved = _save(client, hidden={"flows": True})
+    assert saved["hidden"] == ["flows", "reports", "spend"]
+    pinned = _save(client, revealed=["reports"], hidden={"reports": False})
+    assert pinned["hidden"] == ["flows", "spend"]
+    assert "reports" in pinned["revealed"]
+    assert client.get(ME).json()["hidden"] == ["flows", "spend"]
+
+
+def test_hidden_rejects_unavailable_entry(
+    client: TestClient,
+    app: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A person cannot move an entry they may not open; clearing is harmless."""
+    member = _member(db_session, test_user.account_id)
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    from preloop.api.endpoints import console_navigation as nav
+
+    allowed = nav.permitted_children(db_session, member)
+    missing = next(
+        entry for entry in ("devices", "people", "rules") if entry not in allowed
+    )
+    revision = client.get(ME).json()["revision"]
+    refused = client.patch(ME, json={"revision": revision, "hidden": {missing: True}})
+    assert refused.status_code == 403
+    assert _save(client, hidden={missing: False})["hidden"] == []
+
+
+def test_hidden_refused_while_impersonating(
+    client: TestClient,
+    app: FastAPI,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """Moving an entry while acting as someone else gets today's answer."""
+    _save(client, new_console=True)
+    del app.dependency_overrides[get_current_active_user]
+    token = create_access_token(
+        data={"sub": str(test_viewer_user.id), "impersonated_by": str(test_user.id)}
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    data = client.get(ME, headers=headers).json()
+    expected = client.patch(
+        ME,
+        headers=headers,
+        json={"revision": data["revision"], "revealed": ["agents"]},
+    )
+    refused = client.patch(
+        ME,
+        headers=headers,
+        json={"revision": data["revision"], "hidden": {"agents": True}},
+    )
+    assert refused.status_code == expected.status_code == 403
+    assert refused.json() == expected.json()
+    app.dependency_overrides[get_current_active_user] = lambda: test_viewer_user
+    assert client.get(ME).json()["hidden"] == []

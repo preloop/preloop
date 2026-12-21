@@ -254,7 +254,32 @@ const previousNames: Readonly<Record<string, readonly string[]>> = {
   '/console/tools': ['mcp tools', 'mcp servers'],
   '/console/tools?setup=access': ['grant access'],
   '/console/models': ['ai models'],
-  '/console/settings/account?tab=sso': ['sso', 'single sign on'],
+  // Words people type for the security settings: sign-on, second factor, keys.
+  '/console/settings/account?tab=sso': [
+    'sso',
+    'saml',
+    'oidc',
+    'single sign on',
+    'identity provider',
+    'sign-on',
+  ],
+  '/console/settings/personal/security': [
+    '2fa',
+    'mfa',
+    'two-factor',
+    'second factor',
+    'authenticator',
+    'passkey',
+    'recovery codes',
+    'sign-in rule',
+  ],
+  '/console/settings/integrations/api-keys': [
+    'api key',
+    'token',
+    'bearer',
+    'access token',
+    'keys',
+  ],
   '/console/settings/personal/notifications': ['notification preferences'],
 };
 

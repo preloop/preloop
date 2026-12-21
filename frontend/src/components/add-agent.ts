@@ -29,6 +29,7 @@ import {
   selectableTools,
   type AgentAccessReceipt,
   type AgentAccessReview,
+  type AgentArrival,
   type AgentAccessSelection,
   type SelectableTool,
 } from '../services/agent-access';
@@ -46,6 +47,64 @@ const EXPIRY_DAYS = [7, 30, 90, 365];
 const VISIBLE_TOOLS = 50;
 /** How often to look for the first read while the dialog is open. */
 export const FIRST_USE_POLL_MS = 5000;
+/** After this long waiting, look less often: each check reads the audit log. */
+export const SLOW_POLL_AFTER_MS = 10 * 60_000;
+export const SLOW_POLL_MS = 30_000;
+/** A dialog left open does not check for ever. Check now still works. */
+export const STOP_POLL_AFTER_MS = 60 * 60_000;
+/** A copy, paste and run takes less than a minute. */
+export const NOTHING_YET_AFTER_MS = 60_000;
+/** The address names the operation so the check survives closing. */
+export const OPERATION_PARAM = 'operation';
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Copy-ready connection snippets. Neither contains the key: a snippet gets
+ * pasted into chats and tickets, and the key is shown once beside it.
+ */
+export function connectSnippets(endpoint: string): {
+  client: string;
+  terminal: string;
+} {
+  const client = JSON.stringify(
+    {
+      mcpServers: {
+        preloop: {
+          type: 'http',
+          url: endpoint,
+          headers: { Authorization: 'Bearer ${PRELOOP_API_KEY}' },
+        },
+      },
+    },
+    null,
+    2
+  );
+  const quoted = endpoint.replace(/'/g, `'\\''`);
+  const terminal = [
+    `export PRELOOP_API_KEY='paste the key here'`,
+    `curl -sS '${quoted}' \\`,
+    `  -H "Authorization: Bearer $PRELOOP_API_KEY" \\`,
+    `  -H 'Content-Type: application/json' \\`,
+    `  -H 'Accept: application/json, text/event-stream' \\`,
+    `  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'`,
+  ].join('\n');
+  return { client, terminal };
+}
+
+const ARRIVAL_WORDS: Record<AgentArrival['result'], string> = {
+  allowed: 'Allowed',
+  held: 'Held',
+  refused: 'Refused',
+  failed: 'Failed',
+};
+
+function clock(value: string | Date): string {
+  return new Date(value).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
 
 interface Workflow {
   id: string;
@@ -126,11 +185,21 @@ export class AddAgent extends LitElement {
   @state() private showToken = false;
   @state() private discovery = false;
   /** Which value was last copied, for the button's own feedback. */
-  @state() private copied: '' | 'endpoint' | 'key' = '';
+  @state() private copied: '' | 'endpoint' | 'key' | 'snippet' | 'review' = '';
   @state() private checkedAt = '';
   @state() private checkFailed = false;
+  @state() private connectTab: 'client' | 'terminal' = 'client';
+  /** Waiting with nothing seen for a minute: say what usually goes wrong. */
+  @state() private nothingYet = false;
+  /** The operation in the address that could not be read for now. */
+  @state() private resumeFailed = '';
+  /** A reopened address whose setup is not this person's or is gone. */
+  @state() private foreign = false;
 
   private operationId = newOperationId();
+  /** When Verify started waiting, for the slower and final checks. */
+  private waitingSince = 0;
+  private lastCheck = 0;
   private reviewRead?: AbortController;
   private reviewGeneration = 0;
   private poll?: number;
@@ -283,6 +352,80 @@ export class AddAgent extends LitElement {
       button.link:hover {
         text-decoration: underline;
       }
+      .all-tools summary {
+        cursor: pointer;
+        min-height: var(--target);
+        display: flex;
+        align-items: center;
+        font-weight: 600;
+      }
+      .all-tools ul,
+      .arrivals {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        max-height: 320px;
+        overflow: auto;
+      }
+      .all-tools li {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding-block: var(--sl-spacing-2x-small);
+      }
+      .arrivals li {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-small);
+        padding: var(--sl-spacing-2x-small) var(--sl-spacing-small);
+        border-left: 2px solid var(--console-hairline);
+      }
+      .arrivals li a {
+        margin-inline-start: auto;
+      }
+      .note {
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-medium);
+        padding: var(--sl-spacing-small);
+      }
+      .connect {
+        display: grid;
+        gap: var(--sl-spacing-x-small);
+        padding-block: var(--sl-spacing-x-small);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .connect [role='tablist'] {
+        display: flex;
+        gap: var(--sl-spacing-medium);
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .connect [role='tab'] {
+        background: none;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        color: var(--console-meta-color);
+        font: inherit;
+        min-height: var(--target);
+        padding: 0;
+        cursor: pointer;
+      }
+      .connect [role='tab'][aria-selected='true'] {
+        color: inherit;
+        border-bottom-color: var(--console-action);
+      }
+      .connect pre {
+        margin: 0;
+        padding: var(--sl-spacing-small);
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-medium);
+        overflow: auto;
+        font-size: var(--console-text-meta);
+      }
+      .connect sl-button {
+        justify-self: start;
+      }
       footer .end {
         display: flex;
         gap: var(--sl-spacing-small);
@@ -324,6 +467,7 @@ export class AddAgent extends LitElement {
     // Signing out or switching account drops every pending secret.
     this.release = this.session?.cache.onDispose(this.retire);
     window.addEventListener('auth-change', this.authChanged);
+    document.addEventListener('visibilitychange', this.visibility);
   }
 
   private readonly authChanged = (): void => {
@@ -341,6 +485,7 @@ export class AddAgent extends LitElement {
 
   disconnectedCallback(): void {
     window.removeEventListener('auth-change', this.authChanged);
+    document.removeEventListener('visibilitychange', this.visibility);
     this.release?.();
     this.retire();
     super.disconnectedCallback();
@@ -369,12 +514,20 @@ export class AddAgent extends LitElement {
   }
 
   protected firstUpdated(): void {
-    if (this.permitted) void this.loadChoices();
+    const operation =
+      new URLSearchParams(location.search).get(OPERATION_PARAM) ?? '';
+    if (this.permitted && UUID_PATTERN.test(operation)) {
+      this.loading = false;
+      void this.resume(operation);
+    } else if (this.permitted) void this.loadChoices();
     else this.loading = false;
   }
 
   protected updated(changed: PropertyValues): void {
-    if (changed.has('step') && this.step === 3) this.startPolling();
+    if (changed.has('step') && this.step === 3) {
+      this.rememberOperation();
+      this.startPolling();
+    }
     // Continue can turn disabled on the next step and drop focus. Land on
     // the step line instead, which names the step and any refusal.
     if (changed.has('step') && changed.get('step') !== undefined)
@@ -710,18 +863,110 @@ export class AddAgent extends LitElement {
     }
   }
 
+  /**
+   * Check every 5 s for the first 10 minutes of waiting, then every 30 s,
+   * and stop after 60 minutes. Paused while the tab is hidden; Check now
+   * reads once at any time. One interval ticks; each tick decides.
+   */
   private startPolling(): void {
     this.stopPolling();
     if (this.receipt?.state !== 'waiting') return;
-    this.poll = window.setInterval(
-      () => void this.checkFirstUse(),
-      FIRST_USE_POLL_MS
-    );
+    if (!this.waitingSince) this.waitingSince = Date.now();
+    this.lastCheck = Date.now();
+    this.poll = window.setInterval(() => this.tick(), FIRST_USE_POLL_MS);
+  }
+
+  private tick(): void {
+    if (this.receipt?.state !== 'waiting') return this.stopPolling();
+    const now = Date.now();
+    const waited = now - this.waitingSince;
+    if (waited >= STOP_POLL_AFTER_MS) return this.stopPolling();
+    if (
+      waited >= NOTHING_YET_AFTER_MS &&
+      !this.receipt.connected_at &&
+      !this.receipt.arrivals?.length
+    )
+      this.nothingYet = true;
+    if (document.hidden) return;
+    const every =
+      waited < SLOW_POLL_AFTER_MS ? FIRST_USE_POLL_MS : SLOW_POLL_MS;
+    // A tick may come a little early; never skip a 5 s check for that.
+    if (
+      every > FIRST_USE_POLL_MS &&
+      now - this.lastCheck < every - FIRST_USE_POLL_MS / 2
+    )
+      return;
+    this.lastCheck = now;
+    void this.checkFirstUse();
   }
 
   private stopPolling(): void {
     if (this.poll !== undefined) window.clearInterval(this.poll);
     this.poll = undefined;
+  }
+
+  /** Hidden: ticks skip their read. Shown again: check once at once. */
+  private readonly visibility = (): void => {
+    if (document.hidden || this.step !== 3) return;
+    if (this.receipt?.state !== 'waiting' || this.poll === undefined) return;
+    this.lastCheck = Date.now();
+    void this.checkFirstUse();
+  };
+
+  /** One read now, whatever the schedule says. */
+  private async checkNow(): Promise<void> {
+    this.lastCheck = Date.now();
+    await this.checkFirstUse();
+  }
+
+  /** Put the operation in the address so closing the dialog keeps the check. */
+  private rememberOperation(): void {
+    const url = new URL(location.href);
+    if (url.searchParams.get(OPERATION_PARAM) === this.operationId) return;
+    url.searchParams.set(OPERATION_PARAM, this.operationId);
+    history.replaceState(history.state, '', url);
+  }
+
+  private forgetOperation(): void {
+    const url = new URL(location.href);
+    if (!url.searchParams.has(OPERATION_PARAM)) return;
+    url.searchParams.delete(OPERATION_PARAM);
+    history.replaceState(history.state, '', url);
+  }
+
+  /**
+   * Reopen the check from the address: Verify without the key. The server
+   * answers the same for another person's setup and for an unknown one.
+   */
+  private async resume(operation: string): Promise<void> {
+    this.operationId = operation;
+    this.resumeFailed = '';
+    this.phase = 'checking';
+    try {
+      const receipt = await readAgentAccess(operation, this.life.signal);
+      if (!this.live) return;
+      if (
+        receipt.operation_id !== operation ||
+        receipt.state === 'cancelled' ||
+        !receipt.agent_id ||
+        !receipt.credential_id
+      )
+        throw new AgentAccessError('Unknown setup.', 404);
+      this.receipt = receipt;
+      this.name = receipt.agent_name ?? '';
+      this.token = '';
+      this.phase = 'issued';
+      this.step = 3;
+    } catch (error) {
+      if ((error as Error).name === 'AbortError' || !this.live) return;
+      // Only "not found" or "not allowed" means the setup is gone or not
+      // this person's; anything else may pass, so offer to read it again.
+      const status = error instanceof AgentAccessError ? error.status : 0;
+      if (status === 403 || status === 404) {
+        this.phase = 'cancelled';
+        this.foreign = true;
+      } else this.resumeFailed = operation;
+    }
   }
 
   /** Waiting until a real request on this key reaches the gateway. */
@@ -741,7 +986,13 @@ export class AddAgent extends LitElement {
       }
       this.checkFailed = false;
       this.checkedAt = new Date().toLocaleTimeString();
-      this.receipt = receipt;
+      // Arrivals already shown stay when the next read has none.
+      this.receipt =
+        receipt.state === 'waiting' && !receipt.arrivals && current.arrivals
+          ? { ...receipt, arrivals: current.arrivals }
+          : receipt;
+      if (receipt.connected_at || receipt.arrivals?.length)
+        this.nothingYet = false;
       if (receipt.state !== 'waiting') {
         this.stopPolling();
         // The key did its job or can no longer be used: stop showing it.
@@ -795,6 +1046,9 @@ export class AddAgent extends LitElement {
       void _secret;
       this.receipt = next;
       this.showToken = false;
+      // A new key waits from now: fast checks again, no stale hint.
+      this.waitingSince = 0;
+      this.nothingYet = false;
       this.startPolling();
     } catch (error) {
       if (!this.live) return;
@@ -866,7 +1120,10 @@ export class AddAgent extends LitElement {
   }
 
   /** Copy without echoing the value anywhere else. */
-  private async copy(value: string, what: 'endpoint' | 'key'): Promise<void> {
+  private async copy(
+    value: string,
+    what: 'endpoint' | 'key' | 'snippet' | 'review'
+  ): Promise<void> {
     try {
       if (!this.live || !this.permitted) return;
       await navigator.clipboard.writeText(value);
@@ -876,7 +1133,9 @@ export class AddAgent extends LitElement {
         this.error =
           what === 'key'
             ? 'Could not copy the key. Use Show and copy it by hand.'
-            : 'Could not copy the endpoint.';
+            : what === 'snippet'
+              ? 'Could not copy the snippet.'
+              : 'Could not copy the endpoint.';
     }
   }
 
@@ -898,6 +1157,7 @@ export class AddAgent extends LitElement {
   private close = (): void => {
     this.stopPolling();
     this.discardSecrets();
+    this.forgetOperation();
     this.phase = this.phase === 'issued' ? 'issued' : 'cancelled';
     this.emit('setup-close', { agentId: this.receipt?.agent_id });
   };
@@ -1289,6 +1549,7 @@ export class AddAgent extends LitElement {
             </div>`
           : nothing
       }
+      ${this.renderReviewEndpoint(review)} ${this.renderAllTools(review)}
       <what-this-allows
         review
         heading="What this allows"
@@ -1317,6 +1578,204 @@ export class AddAgent extends LitElement {
       }`;
   }
 
+  /** The address the agent will use, before anything is created. No key. */
+  private renderReviewEndpoint(review: AgentAccessReview): unknown {
+    const url = endpointUrl(review.endpoint);
+    if (!url) return nothing;
+    return html`<div class="line" data-review-endpoint>
+        <span>Tool endpoint <code>${url}</code></span>
+        <sl-button
+          size="small"
+          data-copy="review-endpoint"
+          @click=${() => this.copy(url, 'review')}
+          >${this.copied === 'review' ? 'Copied' : 'Copy endpoint'}</sl-button
+        >
+      </div>
+      <small
+        >Starts working when you create the agent. The key is created then and
+        shown once.</small
+      >`;
+  }
+
+  /** Every chosen tool with what will happen to it, from the person's choices. */
+  private renderAllTools(review: AgentAccessReview): unknown {
+    const byId = new Map(this.tools.map((tool) => [tool.id, tool]));
+    const label = (id: string) => {
+      const tool = byId.get(id);
+      return tool
+        ? `${tool.server_name} · ${tool.name}`
+        : id.split('/').slice(1).join('/');
+    };
+    const writes = this.allowWrites ? [...this.writes] : [];
+    const workflow =
+      this.workflows.find((item) => item.id === this.workflowId)?.name ??
+      review.workflow?.name ??
+      '';
+    return html`<details class="all-tools" data-all-tools>
+      <summary>All ${plural(this.reads.size + writes.length, 'tool')}</summary>
+      <ul>
+        ${[...this.reads].map(
+          (id) =>
+            html`<li data-tool=${id}>
+              <code>${label(id)}</code><span class="chip success">Allowed</span>
+            </li>`
+        )}
+        ${writes.map(
+          (id) =>
+            html`<li data-tool=${id}>
+              <code>${label(id)}</code
+              ><span
+                >${workflow ? html`<span class="meta">${workflow}</span> ` : nothing}<span
+                  class="chip"
+                  >Held</span
+                ></span
+              >
+            </li>`
+        )}
+      </ul>
+      <p class="meta">Every other tool is refused.</p>
+    </details>`;
+  }
+
+  /** Two snippets to paste, for the address shown above them. Never the key. */
+  private renderConnect(url: string): unknown {
+    const snippets = connectSnippets(url);
+    const text =
+      this.connectTab === 'client' ? snippets.client : snippets.terminal;
+    const tab = (id: 'client' | 'terminal', label: string) =>
+      html`<button
+        type="button"
+        role="tab"
+        id="connect-${id}"
+        aria-selected=${this.connectTab === id}
+        aria-controls="connect-panel"
+        tabindex=${this.connectTab === id ? 0 : -1}
+        @click=${() => {
+          this.connectTab = id;
+          this.copied = '';
+        }}
+        @keydown=${(event: KeyboardEvent) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          this.connectTab = id === 'client' ? 'terminal' : 'client';
+          this.copied = '';
+          void this.updateComplete.then(() =>
+            this.renderRoot
+              .querySelector<HTMLElement>(`#connect-${this.connectTab}`)
+              ?.focus()
+          );
+        }}
+      >
+        ${label}
+      </button>`;
+    return html`<section class="connect" data-connect aria-label="Connect">
+      <b>Connect</b>
+      <div role="tablist" aria-label="Snippet">
+        ${tab('client', 'MCP client')} ${tab('terminal', 'Terminal check')}
+      </div>
+      <pre
+        id="connect-panel"
+        role="tabpanel"
+        aria-labelledby="connect-${this.connectTab}"
+        tabindex="0"
+        data-snippet=${this.connectTab}
+      ><code>${text}</code></pre>
+      <sl-button
+        size="small"
+        data-copy="snippet"
+        @click=${() => this.copy(text, 'snippet')}
+        >${this.copied === 'snippet' ? 'Copied' : 'Copy snippet'}</sl-button
+      >
+      <small
+        >The snippets read the key from PRELOOP_API_KEY. Set it where the agent
+        runs. If your client cannot read it from there, put the key in its
+        place.</small
+      >
+    </section>`;
+  }
+
+  /** Waiting, Connected, each arrival, then Verified; announced as it changes. */
+  private renderFirstCall(receipt: AgentAccessReceipt): unknown {
+    const state = receipt.state;
+    const first = receipt.first_use;
+    const waiting = state === 'waiting';
+    const arrivals = waiting ? (receipt.arrivals ?? []) : [];
+    const used = waiting ? receipt.connected_at : undefined;
+    const connected = !!used || arrivals.length > 0;
+    const agent = receipt.agent_name || this.name.trim() || 'this agent';
+    const words = first
+      ? html` · ${first.tool_name} ·
+          <a href=${auditHref({ event: first.case_id })}>Open audit event</a>`
+      : waiting && connected
+        ? ` · ${used ? `The key was used at ${clock(used)}. ` : ''}${
+            arrivals.length
+              ? `${arrivals.length === 1 ? 'One call' : plural(arrivals.length, 'call')} arrived.`
+              : 'No tool call yet. Listing tools does not count.'
+          }`
+        : waiting
+          ? ' · Waiting for a request on this key.'
+          : '';
+    const chip = waiting
+      ? connected
+        ? 'Connected'
+        : 'Waiting'
+      : {
+          waiting: 'Waiting',
+          verified: 'Verified',
+          revoked: 'Revoked',
+          expired: 'Expired',
+          changed: 'Access changed',
+          cancelled: 'Cancelled',
+        }[state];
+    return html`<div role="status" data-first-call>
+      <div class="line" data-first-use>
+        <span>First call${words}</span>
+        <span
+          class="chip ${state === 'verified' ? 'success' : waiting ? 'warning' : ''}"
+          data-chip
+          >${chip}</span
+        >
+      </div>
+      ${
+        arrivals.length
+          ? html`<ul class="arrivals" data-arrivals>
+              ${arrivals.map(
+                (call) =>
+                  html`<li data-arrival=${call.result}>
+                    <code>${call.tool_name}</code>
+                    <span
+                      class="chip ${call.result === 'allowed' ? 'success' : ''}"
+                      >${ARRIVAL_WORDS[call.result]}</span
+                    >
+                    <span>as ${agent}</span>
+                    <span class="meta">${clock(call.at)}</span>
+                    <a href=${auditHref({ event: call.case_id })}
+                      >Open audit event</a
+                    >
+                  </li>`
+              )}
+            </ul>`
+          : nothing
+      }
+      ${
+        arrivals.some((call) => call.result === 'held')
+          ? html`<p class="note" data-held>
+              This call arrived as ${agent} and is held for approval. Setup
+              completes on the first read that runs.
+            </p>`
+          : nothing
+      }
+      ${
+        waiting && this.nothingYet && !connected
+          ? html`<p class="meta" data-nothing-yet>
+              Nothing yet? The agent must send the key as a bearer token to this
+              exact endpoint.
+            </p>`
+          : nothing
+      }
+    </div>`;
+  }
+
   /** Only offer a variant of the exact scoped endpoint in a live receipt. */
   private get liveReceipt(): boolean {
     return (
@@ -1337,7 +1796,6 @@ export class AddAgent extends LitElement {
         ? receipt.endpoint?.match(/^\/mcp\/v1\/sets\/([a-zA-Z0-9_-]+)$/)?.[1]
         : undefined;
     const url = slug && this.discovery ? mcpEndpoint(slug, true) : endpoint;
-    const first = receipt.first_use;
     return html`<p role="status" data-created>
         ${
           this.token
@@ -1408,41 +1866,23 @@ export class AddAgent extends LitElement {
               </div>`
             : nothing
       }
-      <div class="line" data-first-use>
-        <span
-          >First
-          call${
-            first
-              ? html` · ${first.tool_name} ·
-                  <a href=${auditHref({ event: first.case_id })}
-                    >Open audit event</a
-                  >`
-              : state === 'waiting'
-                ? ' · Waiting for a request on this key.'
-                : ''
-          }</span
-        >
-        <span
-          class="chip ${state === 'verified' ? 'success' : state === 'waiting' ? 'warning' : ''}"
-          >${
-            {
-              waiting: 'Waiting',
-              verified: 'Verified',
-              revoked: 'Revoked',
-              expired: 'Expired',
-              changed: 'Access changed',
-              cancelled: 'Cancelled',
-            }[state]
-          }</span
-        >
-      </div>
+      ${url && this.liveReceipt ? this.renderConnect(url) : nothing}
+      ${this.renderFirstCall(receipt)}
       ${
         state === 'waiting'
-          ? html`<small
-              >${this.checkFailed ? 'Could not check. ' : ''}${this.checkedAt ? `Checked ${this.checkedAt}. ` : ''}A
-              preview never counts. Only a real read on this key completes
-              setup.</small
-            >`
+          ? html`<div class="line checked">
+              <small
+                >${this.checkFailed ? 'Could not check. ' : ''}${this.checkedAt ? `Checked ${this.checkedAt}. ` : ''}A
+                preview never counts. Only a real read on this key completes
+                setup.</small
+              >
+              <sl-button
+                size="small"
+                data-check-now
+                @click=${() => this.checkNow()}
+                >Check now</sl-button
+              >
+            </div>`
           : nothing
       }
       ${
@@ -1485,6 +1925,26 @@ export class AddAgent extends LitElement {
           >Retry</sl-button
         >
       </p>`;
+    if (this.resumeFailed)
+      return html`<p role="alert" data-resume-failed>
+          Could not open this setup. Check your connection and try again.
+        </p>
+        <sl-button
+          size="small"
+          data-resume-retry
+          @click=${() => this.resume(this.resumeFailed)}
+          >Retry</sl-button
+        >`;
+    if (this.foreign)
+      return html`<p role="alert" data-foreign>
+          This setup is not yours or no longer exists.
+        </p>
+        <a href="/console/agents" @click=${this.close}>Open Agents</a>`;
+    if (this.phase === 'checking' && !this.receipt && !this.review)
+      return html`<div aria-busy="true" class="fields">
+        <sl-skeleton effect="none"></sl-skeleton>
+        <sl-skeleton effect="none"></sl-skeleton>
+      </div>`;
     if (this.phase === 'checking' || this.phase === 'unconfirmed')
       return html`<p role="status" data-unconfirmed>
           ${

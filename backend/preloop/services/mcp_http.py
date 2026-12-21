@@ -23,7 +23,10 @@ from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 from preloop.api.auth.jwt import get_user_from_token_if_valid
 from preloop.api.auth.key_scopes import is_single_purpose_api_key
 from preloop.models import models
-from preloop.services.mcp_client_usage import record_client_use
+from preloop.services.mcp_client_usage import (
+    record_agent_connection,
+    record_client_use,
+)
 from preloop.services.dynamic_mcp_server import (
     DynamicMCPServer,
     has_tracker,
@@ -136,6 +139,7 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
 
         # Get database session
         db = next(get_db())
+        connected: tuple[str, str] | None = None
         try:
             # Validate the token using our existing auth system (API keys / JWTs)
             current_user = await get_user_from_token_if_valid(
@@ -157,9 +161,20 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                         current_user, "_auth_api_key", None
                     ) or crud_api_key.get_by_key(db, key=token)
 
-                return self._build_auth_result(token, current_user, api_key_obj)
+                built = self._build_auth_result(token, current_user, api_key_obj)
+                context = getattr(api_key_obj, "context_data", None)
+                if not (
+                    api_key_obj is not None
+                    and isinstance(current_user, ManagedAgentPrincipal)
+                    and isinstance(context, dict)
+                    and "agent_access" in context
+                ):
+                    return built
+                # This session closes without a commit; record the use on its
+                # own, after closing, so the add-agent check shows Connected.
+                connected = (str(api_key_obj.account_id), str(api_key_obj.id))
 
-            if "." not in token:
+            elif "." not in token:
                 from preloop.models.crud import crud_api_key
 
                 # Inspect markers only. A refused machine key cannot fall
@@ -173,20 +188,27 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                 ):
                     return None
 
-            # Fallback: check OAuth MCP opaque access tokens
-            result = self._check_oauth_token(db, token)
+            if connected:
+                result = built
+            else:
+                # Fallback: check OAuth MCP opaque access tokens
+                result = self._check_oauth_token(db, token)
             if result is None:
                 return None
-            access = result[1].access_token
-            observed = (
-                str(access.user.account_id),
-                str(access.user.id),
-                access.oauth_client_id,
-            )
+            if not connected:
+                access = result[1].access_token
+                observed = (
+                    str(access.user.account_id),
+                    str(access.user.id),
+                    access.oauth_client_id,
+                )
         finally:
             db.close()
 
-        await asyncio.to_thread(record_client_use, *observed)
+        if connected:
+            await asyncio.to_thread(record_agent_connection, *connected)
+        else:
+            await asyncio.to_thread(record_client_use, *observed)
         return result
 
     def _check_oauth_token(

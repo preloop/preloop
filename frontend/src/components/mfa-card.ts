@@ -6,7 +6,13 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { getFeatures } from '../api';
 import { confirmDialog } from './confirm-dialog';
-import { mfaMessage, mfaRequest, storeMfaTokens } from '../services/mfa';
+import {
+  BROWSER_SIGN_IN_SENTENCE,
+  mfaMessage,
+  mfaRequest,
+  needsBrowserSignIn,
+  storeMfaTokens,
+} from '../services/mfa';
 import consoleStyles from '../styles/console-styles.css?inline';
 
 @customElement('mfa-card')
@@ -22,6 +28,8 @@ export class MfaCard extends LitElement {
   @state() private enrollmentAvailable = true;
   @state() private remaining = 0;
   @state() private loaded = false;
+  /** This session is not a browser sign-in: show one sentence, no controls. */
+  @state() private browserOnly = false;
   @state() private secret = '';
   @state() private qr = '';
   @state() private code = '';
@@ -80,10 +88,12 @@ export class MfaCard extends LitElement {
 
   private async load(): Promise<void> {
     try {
-      const [data, features] = await Promise.all([
-        mfaRequest('status'),
-        getFeatures(),
-      ]);
+      // Both reads run at once; the status answer decides first, so a
+      // session that is not a browser sign-in is told so whatever else fails.
+      const pending = getFeatures();
+      pending.catch(() => undefined);
+      const data = await mfaRequest('status');
+      const features = await pending;
       this.enrollmentAvailable = features.features.mfa_totp !== false;
       this.enabled = data.totp_enabled;
       this.needsSetup = data.totp_needs_setup === true;
@@ -92,7 +102,8 @@ export class MfaCard extends LitElement {
       this.remaining = data.recovery_codes_remaining;
       this.loaded = true;
     } catch (error) {
-      this.message = mfaMessage(error);
+      if (needsBrowserSignIn(error)) this.browserOnly = true;
+      else this.message = mfaMessage(error);
     }
   }
 
@@ -220,175 +231,179 @@ export class MfaCard extends LitElement {
       <div class="card-body">
         ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
         ${
-          !this.loaded
-            ? html`<p>Loading authenticator settings…</p>`
-            : this.codes.length
-              ? html`
-                  <p>
-                    Save these recovery codes somewhere private. Each works once
-                    if you lose your phone. They will not be shown again.
-                  </p>
-                  <ul>
-                    ${this.codes.map((code) => html`<li><code>${code}</code></li>`)}
-                  </ul>
-                  <div class="actions">
-                    <sl-button
-                      @click=${() =>
-                        this.run(async () => {
-                          await navigator.clipboard.writeText(
-                            this.codes.join('\n')
-                          );
-                          this.message = 'Recovery codes copied.';
-                        })}
-                      >Copy codes</sl-button
-                    ><sl-button @click=${this.download}
-                      >Download codes</sl-button
-                    >
-                  </div>
-                  <sl-checkbox
-                    .checked=${this.saved}
-                    @sl-change=${(e: Event) => {
-                      this.saved = (e.target as HTMLInputElement).checked;
-                    }}
-                    >I saved them</sl-checkbox
-                  >
-                  <sl-button
-                    variant="primary"
-                    ?disabled=${!this.saved}
-                    @click=${() => {
-                      this.codes = [];
-                      this.saved = false;
-                      this.dispatchEvent(
-                        new CustomEvent('mfa-enrollment-complete', {
-                          bubbles: true,
-                          composed: true,
-                        })
-                      );
-                    }}
-                    >Done</sl-button
-                  >
-                `
-              : this.secret
+          this.browserOnly
+            ? html`<p class="browser-only">${BROWSER_SIGN_IN_SENTENCE}</p>`
+            : !this.loaded
+              ? html`<p>Loading authenticator settings…</p>`
+              : this.codes.length
                 ? html`
                     <p>
-                      Scan this QR code with your authenticator app, or enter
-                      the secret manually.
+                      Save these recovery codes somewhere private. Each works
+                      once if you lose your phone. They will not be shown again.
                     </p>
-                    <img
-                      src=${this.qr}
-                      alt="Authenticator app enrollment QR code"
-                    />
-                    <code>${this.secret}</code>
-                    <form @submit=${this.confirm}>
-                      ${this.proofInput()}<sl-button
-                        type="submit"
-                        variant="primary"
-                        ?loading=${this.busy}
-                        >Confirm code</sl-button
+                    <ul>
+                      ${this.codes.map((code) => html`<li><code>${code}</code></li>`)}
+                    </ul>
+                    <div class="actions">
+                      <sl-button
+                        @click=${() =>
+                          this.run(async () => {
+                            await navigator.clipboard.writeText(
+                              this.codes.join('\n')
+                            );
+                            this.message = 'Recovery codes copied.';
+                          })}
+                        >Copy codes</sl-button
+                      ><sl-button @click=${this.download}
+                        >Download codes</sl-button
                       >
-                    </form>
-                    <sl-button
-                      ?disabled=${this.busy}
-                      @click=${() => {
-                        this.secret = this.qr = this.code = '';
+                    </div>
+                    <sl-checkbox
+                      .checked=${this.saved}
+                      @sl-change=${(e: Event) => {
+                        this.saved = (e.target as HTMLInputElement).checked;
                       }}
-                      >Cancel</sl-button
+                      >I saved them</sl-checkbox
+                    >
+                    <sl-button
+                      variant="primary"
+                      ?disabled=${!this.saved}
+                      @click=${() => {
+                        this.codes = [];
+                        this.saved = false;
+                        this.dispatchEvent(
+                          new CustomEvent('mfa-enrollment-complete', {
+                            bubbles: true,
+                            composed: true,
+                          })
+                        );
+                      }}
+                      >Done</sl-button
                     >
                   `
-                : this.enabled && this.needsSetup
+                : this.secret
                   ? html`
                       <p>
-                        Your authenticator app needs to be set up again. This
-                        server's encryption key changed, so it can no longer
-                        check your codes. ${this.remaining} recovery codes
-                        remaining.
+                        Scan this QR code with your authenticator app, or enter
+                        the secret manually.
                       </p>
-                      ${
-                        this.removalBlocked
-                          ? html`<p>
-                              Your account requires a second sign-in step. Add
-                              another factor before removing this one, or ask an
-                              administrator to reset your sign-in.
-                            </p>`
-                          : html`<p>
-                                Enter a recovery code to remove it, then set it
-                                up again. If you have no recovery codes left,
-                                ask an administrator to reset your sign-in.
-                              </p>
-                              ${this.proofInput()}
-                              <sl-button
-                                variant="danger"
-                                outline
-                                ?disabled=${this.busy || !this.code}
-                                @click=${this.disable}
-                                >Remove authenticator app</sl-button
-                              >`
-                      }
+                      <img
+                        src=${this.qr}
+                        alt="Authenticator app enrollment QR code"
+                      />
+                      <code>${this.secret}</code>
+                      <form @submit=${this.confirm}>
+                        ${this.proofInput()}<sl-button
+                          type="submit"
+                          variant="primary"
+                          ?loading=${this.busy}
+                          >Confirm code</sl-button
+                        >
+                      </form>
+                      <sl-button
+                        ?disabled=${this.busy}
+                        @click=${() => {
+                          this.secret = this.qr = this.code = '';
+                        }}
+                        >Cancel</sl-button
+                      >
                     `
-                  : this.enabled
+                  : this.enabled && this.needsSetup
                     ? html`
                         <p>
-                          Authenticator app is on. ${this.remaining} recovery
-                          codes remaining.
+                          Your authenticator app needs to be set up again. This
+                          server's encryption key changed, so it can no longer
+                          check your codes. ${this.remaining} recovery codes
+                          remaining.
                         </p>
                         ${
                           this.removalBlocked
                             ? html`<p>
-                                  Enter a fresh code to replace recovery codes.
-                                </p>
-                                <p>
-                                  Your account requires a second sign-in step.
-                                  Add another factor before removing this one.
-                                </p>
-                                ${this.proofInput()}
-                                <sl-button
-                                  ?disabled=${this.busy || !this.code}
-                                  @click=${this.regenerate}
-                                  >Replace recovery codes</sl-button
-                                >`
+                                Your account requires a second sign-in step. Add
+                                another factor before removing this one, or ask
+                                an administrator to reset your sign-in.
+                              </p>`
                             : html`<p>
-                                  Enter a fresh code to replace recovery codes
-                                  or turn off the authenticator app.
+                                  Enter a recovery code to remove it, then set
+                                  it up again. If you have no recovery codes
+                                  left, ask an administrator to reset your
+                                  sign-in.
                                 </p>
                                 ${this.proofInput()}
                                 <sl-button
-                                  variant="text"
-                                  @click=${() => {
-                                    this.recovery = !this.recovery;
-                                    this.code = '';
-                                  }}
-                                  >${this.recovery ? 'Use an authenticator code' : 'Use a recovery code to turn off'}</sl-button
-                                >
-                                <sl-button
-                                  ?disabled=${this.recovery || this.busy || !this.code}
-                                  @click=${this.regenerate}
-                                  >Replace recovery codes</sl-button
-                                >
-                                <sl-button
-                                  class="remove"
                                   variant="danger"
                                   outline
                                   ?disabled=${this.busy || !this.code}
                                   @click=${this.disable}
-                                  >Turn off</sl-button
+                                  >Remove authenticator app</sl-button
                                 >`
                         }
                       `
-                    : !this.enrollmentAvailable
-                      ? html`<p>
-                          Authenticator enrollment is disabled on this server.
-                        </p>`
-                      : html`<p>
-                            Add a code from your authenticator app after
-                            password sign-in. Passkey and single sign-on
-                            continue to work.
+                    : this.enabled
+                      ? html`
+                          <p>
+                            Authenticator app is on. ${this.remaining} recovery
+                            codes remaining.
                           </p>
-                          <sl-button
-                            variant=${this.quiet ? 'default' : 'primary'}
-                            ?loading=${this.busy}
-                            @click=${this.start}
-                            >Set up authenticator app</sl-button
-                          >`
+                          ${
+                            this.removalBlocked
+                              ? html`<p>
+                                    Enter a fresh code to replace recovery
+                                    codes.
+                                  </p>
+                                  <p>
+                                    Your account requires a second sign-in step.
+                                    Add another factor before removing this one.
+                                  </p>
+                                  ${this.proofInput()}
+                                  <sl-button
+                                    ?disabled=${this.busy || !this.code}
+                                    @click=${this.regenerate}
+                                    >Replace recovery codes</sl-button
+                                  >`
+                              : html`<p>
+                                    Enter a fresh code to replace recovery codes
+                                    or turn off the authenticator app.
+                                  </p>
+                                  ${this.proofInput()}
+                                  <sl-button
+                                    variant="text"
+                                    @click=${() => {
+                                      this.recovery = !this.recovery;
+                                      this.code = '';
+                                    }}
+                                    >${this.recovery ? 'Use an authenticator code' : 'Use a recovery code to turn off'}</sl-button
+                                  >
+                                  <sl-button
+                                    ?disabled=${this.recovery || this.busy || !this.code}
+                                    @click=${this.regenerate}
+                                    >Replace recovery codes</sl-button
+                                  >
+                                  <sl-button
+                                    class="remove"
+                                    variant="danger"
+                                    outline
+                                    ?disabled=${this.busy || !this.code}
+                                    @click=${this.disable}
+                                    >Turn off</sl-button
+                                  >`
+                          }
+                        `
+                      : !this.enrollmentAvailable
+                        ? html`<p>
+                            Authenticator enrollment is disabled on this server.
+                          </p>`
+                        : html`<p>
+                              Add a code from your authenticator app after
+                              password sign-in. Passkey and single sign-on
+                              continue to work.
+                            </p>
+                            <sl-button
+                              variant=${this.quiet ? 'default' : 'primary'}
+                              ?loading=${this.busy}
+                              @click=${this.start}
+                              >Set up authenticator app</sl-button
+                            >`
         }
       </div>
     </section>`;

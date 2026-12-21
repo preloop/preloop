@@ -197,3 +197,106 @@ describe('More', () => {
     });
   }
 });
+
+describe('Edit sidebar', () => {
+  const shown = (ids: string[]): Sidebar['dormant'] =>
+    dormant().filter((entry) => ids.includes(entry.id));
+
+  async function open(
+    props: Partial<NavigationMore> = {}
+  ): Promise<{ menu: NavigationMore; root: ShadowRoot }> {
+    const menu = await fixture<NavigationMore>(
+      html`<navigation-more
+        .entries=${shown(['models'])}
+        .shown=${shown(['agents', 'tools', 'reports'])}
+      ></navigation-more>`
+    );
+    Object.assign(menu, props);
+    await menu.updateComplete;
+    return { menu, root: menu.shadowRoot! };
+  }
+
+  it('lists the shown entries by keyboard, each with a named Move to More', async () => {
+    const move = sinon.stub().resolves(true);
+    const { menu, root } = await open({ move });
+    const edit = root.querySelector<HTMLButtonElement>('.edit-sidebar')!;
+    expect(edit.textContent).to.contain('Edit sidebar');
+    edit.focus();
+    await sendKeys({ press: 'Enter' });
+    await menu.updateComplete;
+    expect(root.querySelector('#more-title')?.textContent).to.equal(
+      'Edit sidebar'
+    );
+    const rows = [...root.querySelectorAll('.edit-row')].map((row) =>
+      row.getAttribute('data-entry')
+    );
+    expect(rows).to.eql(['agents', 'tools', 'reports']);
+    expect(root.textContent).to.contain(
+      'Home, Inbox and Audit log always stay.'
+    );
+    expect(root.activeElement?.getAttribute('aria-label')).to.equal(
+      'Move Agents to More'
+    );
+    const reports = root.querySelector<HTMLButtonElement>(
+      '[aria-label="Move Reports to More"]'
+    )!;
+    reports.focus();
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => move.calledOnce);
+    await menu.updateComplete;
+    expect(move.firstCall.args).to.eql(['reports', true]);
+    // The row changes in place and offers Undo; nothing reorders.
+    const row = root.querySelector('.edit-row[data-entry="reports"]')!;
+    expect(row.textContent).to.contain('Moved to More');
+    expect(
+      [...root.querySelectorAll('.edit-row')].map((r) =>
+        r.getAttribute('data-entry')
+      )
+    ).to.eql(['agents', 'tools', 'reports']);
+    expect(root.activeElement?.textContent?.trim()).to.equal('Undo');
+    await sendKeys({ press: 'Enter' });
+    await waitUntil(() => move.calledTwice);
+    expect(move.secondCall.args).to.eql(['reports', false]);
+    await menu.updateComplete;
+    expect(row.textContent).not.to.contain('Moved to More');
+    root
+      .querySelector<HTMLButtonElement>('[aria-label="Back to More"]')!
+      .click();
+    await menu.updateComplete;
+    expect(root.querySelector('#more-title')?.textContent).to.equal('More');
+  });
+
+  it('offers Retry when a move is refused', async () => {
+    const move = sinon.stub().resolves(false);
+    const { menu, root } = await open({ move });
+    root.querySelector<HTMLButtonElement>('.edit-sidebar')!.click();
+    await menu.updateComplete;
+    root
+      .querySelector<HTMLButtonElement>('[aria-label="Move Tools to More"]')!
+      .click();
+    await waitUntil(() => root.querySelector('[role=alert]'));
+    expect(root.querySelector('[role=alert]')?.textContent).to.contain(
+      'Could not save your sidebar.'
+    );
+  });
+
+  it('is not offered during Show everything or while acting as someone else', async () => {
+    let { root } = await open({ showAll: true });
+    expect(root.querySelector('.edit-sidebar')).to.equal(null);
+    expect(root.textContent).to.contain('Use my sidebar');
+    ({ root } = await open({ impersonating: true }));
+    expect(root.querySelector('.edit-sidebar')).to.equal(null);
+    expect(root.querySelector('[aria-label^="Pin "]')).to.equal(null);
+    expect(root.textContent).to.contain(
+      'You cannot change this sidebar while acting as someone else.'
+    );
+  });
+
+  it('says You are here on the moved entry of the current page', async () => {
+    const { root } = await open({ here: 'models' });
+    const row = root.querySelector('.row.current')!;
+    expect(row.textContent).to.contain('Models');
+    expect(row.textContent).to.contain('You are here');
+    expect(root.querySelector('[aria-label="Pin Models"]')).to.exist;
+  });
+});

@@ -591,8 +591,14 @@ describe('Add descriptors', () => {
         (g) => g.results
       );
       expect(match[0]?.href, query).to.equal('/console/' + path);
-      expect(findGroups(query, launchers(access([])).pages, []), query).to.be
-        .empty;
+      // A person without the permission is not offered that destination.
+      // ("access" still finds API keys by its other name, access token.)
+      expect(
+        findGroups(query, launchers(access([])).pages, [])
+          .flatMap((g) => g.results)
+          .map((row) => row.href),
+        query
+      ).not.to.include('/console/' + path);
     }
   });
 
@@ -1689,4 +1695,33 @@ it('keeps one personal sign-in when management actions or the Tools route are ab
     'connection.signin',
   ]);
   expect(catalogueActions([], undefined)).to.be.empty;
+});
+
+describe('security settings in Find', () => {
+  const first = (query: string, pages: FindResult[]) =>
+    findGroups(query, pages, []).flatMap((g) => g.results)[0]?.href;
+  const SSO = '/console/settings/account?tab=sso';
+  const SECURITY = '/console/settings/personal/security';
+  const KEYS = '/console/settings/integrations/api-keys';
+
+  it('answers the usual words for sign-on, second factor and keys', () => {
+    const { pages } = launchers(access());
+    for (const [query, href] of [
+      ['sso', SSO],
+      ['saml', SSO],
+      ['2fa', SECURITY],
+      ['mfa', SECURITY],
+      ['passkey', SECURITY],
+      ['token', KEYS],
+      ['api key', KEYS],
+    ])
+      expect(first(query, pages), query).to.equal(href);
+  });
+
+  it('gives no sign-on row to a person who may not open it', () => {
+    const { pages } = launchers(access(['view_flows']));
+    const rows = findGroups('sso', pages, []).flatMap((g) => g.results);
+    expect(rows.map((row) => row.href)).not.to.include(SSO);
+    expect(first('2fa', pages)).to.equal(SECURITY);
+  });
 });

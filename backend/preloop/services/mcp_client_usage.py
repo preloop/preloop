@@ -44,3 +44,23 @@ def record_agent_tool_use(key_id: str) -> None:
         logger.warning(
             "Could not record agent credential usage: %s", type(exc).__name__
         )
+
+
+def record_agent_connection(account_id: str, key_id: str) -> None:
+    """Record that an agent's setup key reached the tool endpoint.
+
+    Any authenticated request counts, listing tools included; the add-agent
+    check shows it as Connected. It never completes setup: that still takes
+    a read that runs. Written on its own, at most once a minute per key.
+
+    Args:
+        account_id: Account the key belongs to.
+        key_id: API key ID from the authenticated managed agent.
+    """
+    try:
+        with get_session_factory()() as db:
+            crud_api_key.mark_connected(
+                db, account_id=UUID(account_id), key_id=UUID(key_id)
+            )
+    except (SQLAlchemyError, ValueError, OSError) as exc:
+        logger.warning("Could not record agent connection: %s", type(exc).__name__)
