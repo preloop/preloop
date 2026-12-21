@@ -268,7 +268,8 @@ export function pageResults(
   foot: readonly NavEntry[],
   access: NavAccess,
   canPreview = false,
-  mapAvailable = false
+  mapAvailable = false,
+  planAvailable = false
 ): FindResult[] {
   const rows = new Map<string, FindResult>();
   for (const entry of [...tree, ...foot]) {
@@ -307,6 +308,9 @@ export function pageResults(
         add('Start', '/console/start', 'Page · Home');
       if (mapAvailable)
         add('Map', '/console/map', 'Page · Home · Access and coverage');
+      // Only when the account has a plan this person can read.
+      if (planAvailable)
+        add('Rollout plan', '/console/plan', 'Page · Home · Your plan');
     }
     for (const link of entry.links) {
       add(link.label, link.href, `Page · ${entry.label}`);
