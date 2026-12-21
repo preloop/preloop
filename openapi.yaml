@@ -23352,7 +23352,14 @@ paths:
   /api/v1/audit-logs/events/count:
     post:
       summary: Count Events
-      description: Count groups in the requested interval, before and after filters.
+      description: 'Count groups in the requested interval, before and after filters.
+
+
+        A count is exact unless a part of it filters on row JSON and passes
+
+        ``audit_events.COUNT_CAP``; then the response carries the cap and
+
+        ``matched_more`` or ``total_more``, which the page shows as "more than".'
       operationId: count_events_api_v1_audit_logs_events_count_post
       requestBody:
         content:
@@ -23366,8 +23373,7 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties:
-                  type: integer
+                additionalProperties: true
                 type: object
                 title: Response Count Events Api V1 Audit Logs Events Count Post
         '422':

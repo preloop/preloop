@@ -357,7 +357,10 @@ def report_usage(
         .where(
             usage.account_id == account_id,
             selection,
-            usage.runtime_session_id.is_(None),
+            # Tested on the selected row, not probed: the session id index
+            # holds every receipt of every tenant, almost all of them null,
+            # and ANDing it into this scan read all of it to refuse nothing.
+            func.num_nulls(usage.runtime_session_id) == 1,
             _has_reference(usage),
             ~_direct(account_id, usage),
         )

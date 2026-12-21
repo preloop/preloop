@@ -13,11 +13,14 @@ from sqlalchemy import (
     func,
     false,
     literal,
+    literal_column,
     or_,
     select,
     tuple_,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
@@ -28,9 +31,26 @@ Approval = models.ApprovalRequest
 Vote = models.ApprovalEvent
 
 
+#: Only a canonical lowercase UUID can equal ``approval_request.id::text``.
+_UUID_TEXT = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
+
+#: Counts stop here and the page says "more than" instead. Reading this many
+#: unlinked rows takes well under the count budget on a large account.
+COUNT_CAP = 10_000
+
+
+def _key(table: Any, name: str) -> Any:
+    """Read one JSON key with a literal name, as the expression indexes do.
+
+    A bound key is a parameter in a generic prepared plan, and PostgreSQL
+    cannot match it to ``details ->> 'approval_id'`` and the other indexes.
+    """
+    return table.details.op("->>", return_type=String)(literal_column(f"'{name}'"))
+
+
 def _text(name: str) -> Any:
     """Match the json expression used by the audit lookup indexes."""
-    return Log.details[name].astext
+    return _key(Log, name)
 
 
 def _group() -> Any:
@@ -46,18 +66,25 @@ def _group() -> Any:
 
 
 def _legacy_correlation(account_id: UUID, approval_id: Any) -> Any:
-    """Older lifecycle children only point to the approval creation event."""
+    """Older lifecycle children only point to the approval creation event.
+
+    An aggregate, not ORDER BY ... LIMIT 1: with a row limit PostgreSQL walks
+    the account's whole time index backwards looking for the parent, once
+    per child, instead of probing the approval id index. The action and the
+    empty correlation are tested in the aggregate's FILTER so that the action
+    index, which holds hundreds of thousands of creations, is never ANDed in.
+    """
     parent = aliased(Log)
+    corr = _key(parent, "correlation_id")
+    latest = array_agg(
+        aggregate_order_by(corr, parent.timestamp.desc(), parent.id.desc())
+    ).filter(and_(parent.action == "approval_created", corr != ""))
     return (
-        select(parent.details["correlation_id"].astext)
+        select(latest[1])
         .where(
             parent.account_id == account_id,
-            parent.action == "approval_created",
-            parent.details["approval_id"].astext == approval_id,
-            parent.details["correlation_id"].astext != "",
+            _key(parent, "approval_id") == approval_id,
         )
-        .order_by(parent.timestamp.desc(), parent.id.desc())
-        .limit(1)
         .scalar_subquery()
     )
 
@@ -128,19 +155,22 @@ def _events(
         _text("managed_agent_name"), _text("agent_name"), Approval.managed_agent_name
     )
     person = func.coalesce(actor.full_name, actor.username)
-    # Both identifier forms use a single equijoin, including for counts.
-    links = union_all(
-        select(
-            ("approval:" + cast(Approval.id, String)).label("key"), Approval.id
-        ).where(Approval.account_id == account_id),
-        select(("call:" + Approval.correlation_id).label("key"), Approval.id)
+    # A row names its approval by id, or else by its call's correlation. Join
+    # each form on its own column: the id through the primary key, the
+    # correlation through the few approvals that have one. A single key built
+    # from either form had to be computed for every approval of the account.
+    by_id = case(
+        (aid.op("~")(literal_column(_UUID_TEXT)), cast(aid, PG_UUID(as_uuid=True)))
+    )
+    calls = (
+        select(Approval.correlation_id.label("corr"), Approval.id.label("id"))
         .where(Approval.account_id == account_id, Approval.correlation_id != "")
         .distinct(Approval.correlation_id)
         .order_by(
             Approval.correlation_id, Approval.requested_at.desc(), Approval.id.desc()
-        ),
-    ).subquery()
-    lookup = func.coalesce("approval:" + aid, "call:" + corr)
+        )
+        .subquery()
+    )
     outcome = func.coalesce(
         _text("outcome"),
         _text("policy_action"),
@@ -170,36 +200,39 @@ def _events(
     query = (
         query.select_from(Log)
         .where(Log.account_id == account_id)
-        .outerjoin(links, links.c.key == lookup)
+        .outerjoin(calls, and_(aid.is_(None), calls.c.corr == corr))
         .outerjoin(
-            Approval, and_(Approval.account_id == account_id, Approval.id == links.c.id)
+            Approval,
+            and_(
+                Approval.account_id == account_id,
+                Approval.id == func.coalesce(by_id, calls.c.id),
+            ),
         )
     )
-    if linked_only:
-        query = query.where(~_standalone())
+    # An unlinked row has no approval, so it never has a decider or decision.
+    if linked_only or filters.get("decider") or filters.get("decision"):
+        query = query.where(_linked())
     if filters.get("q") or filters.get("actor"):
         query = query.outerjoin(
             actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
         )
-    if filters.get("q") or filters.get("decider"):
+    if filters.get("q"):
         query = query.outerjoin(vote, vote.c.approval_id == Approval.id)
     decision_stamp = (
         Approval.requested_at if filters.get("period") else Approval.resolved_at
     )
-    decisions = (
-        select(
-            Approval.id,
-            decision_stamp.label("stamp"),
-            _approval_group().label("group_id"),
-            literal(True).label("approval"),
-            literal(2).label("priority"),
-            cast(Approval.status, String).label("outcome"),
-            cast(Approval.status, String).label("decision"),
-            cast(Approval.status, String).label("status"),
-        )
-        .outerjoin(vote, vote.c.approval_id == Approval.id)
-        .where(Approval.account_id == account_id, decision_stamp.is_not(None))
-    )
+    decisions = select(
+        Approval.id,
+        decision_stamp.label("stamp"),
+        _approval_group().label("group_id"),
+        literal(True).label("approval"),
+        literal(2).label("priority"),
+        cast(Approval.status, String).label("outcome"),
+        cast(Approval.status, String).label("decision"),
+        cast(Approval.status, String).label("status"),
+    ).where(Approval.account_id == account_id, decision_stamp.is_not(None))
+    if filters.get("q"):
+        decisions = decisions.outerjoin(vote, vote.c.approval_id == Approval.id)
     if job_id := filters.get("exclude_job"):
         query = query.where(
             ~and_(Log.action == "evidence_export_created", Log.resource_id == job_id)
@@ -303,11 +336,17 @@ def _events(
         )
         decisions = decisions.where(Approval.execution_id == run)
     if decider := filters.get("decider"):
-        match = or_(
-            _contains(vote.c.decider, decider),
-            cast(vote.c.decider_id, String) == decider,
+        # A set of approval ids, hashed once. Joined row by row, PostgreSQL
+        # re-ran the deciders subquery once per candidate approval.
+        chosen = Approval.id.in_(
+            select(vote.c.approval_id).where(
+                or_(
+                    _contains(vote.c.decider, decider),
+                    cast(vote.c.decider_id, String) == decider,
+                )
+            )
         )
-        query, decisions = query.where(match), decisions.where(match)
+        query, decisions = query.where(chosen), decisions.where(chosen)
     if agent_filter := filters.get("agent"):
         matches = or_(
             _contains(Approval.managed_agent_name, agent_filter),
@@ -409,6 +448,29 @@ def _standalone() -> Any:
     )
 
 
+def _linked() -> Any:
+    """The complement of :func:`_standalone`, as ``ix_audit_log_linked_time``.
+
+    Spelled exactly as the partial index predicate, so PostgreSQL reads only
+    these rows from the index instead of every row of the window.
+    """
+    return or_(
+        Log.change_id.is_not(None),
+        _text("approval_id").is_not(None),
+        _text("correlation_id").is_not(None),
+    )
+
+
+def _window(filters: dict[str, Any]) -> list[Any]:
+    """Return the timestamp bounds of a selection as naive UTC conditions."""
+    bounds = []
+    if start := filters.get("start"):
+        bounds.append(Log.timestamp >= start.astimezone(UTC).replace(tzinfo=None))
+    if end := filters.get("end"):
+        bounds.append(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
+    return bounds
+
+
 def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     """Read unlinked rows in index order for the common timeline filters."""
     query = select(
@@ -435,6 +497,69 @@ def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     return query.subquery()
 
 
+def _splits(filters: dict[str, Any]) -> bool:
+    """Whether unlinked rows can be read on their own, in index order."""
+    return (
+        all(
+            key in {"start", "end", "order", "agent", "outcome_match"} or not value
+            for key, value in filters.items()
+        )
+        and filters.get("min_cost") is None
+        and filters.get("max_cost") is None
+    )
+
+
+def count_groups(
+    db: Session,
+    account_id: UUID,
+    filters: dict[str, Any],
+    *,
+    cap: int | None = None,
+) -> tuple[int, bool]:
+    """Count the timeline lines of a selection.
+
+    Unlinked rows are each their own line. Without filters on their JSON they
+    are counted exactly, as every row of the window less the linked ones, from
+    two indexes. Otherwise each part stops after ``cap`` rows.
+
+    Args:
+        db: Database session.
+        account_id: Account whose audit rows are read.
+        filters: The selection, as for :func:`read`.
+        cap: Most rows a bounded part reads, or None for no bound.
+
+    Returns:
+        The count and whether a bounded part stopped at ``cap``. When it did,
+        the count is ``cap`` and the selection holds more.
+    """
+    split = _splits(filters)
+    events = _events(account_id, filters, linked_only=split)
+    groups = select(events.c.group_id).distinct()
+    if cap is not None:
+        groups = groups.limit(cap + 1)
+    lines = db.scalar(select(func.count()).select_from(groups.subquery())) or 0
+    if cap is not None and lines > cap:
+        return cap, True
+    if not split:
+        return lines, False
+    if filters.get("agent"):
+        # The agent names are in the JSON of each row: read at most a cap.
+        singles = _singletons(account_id, filters)
+        unlinked = select(singles.c.id)
+        if cap is not None:
+            unlinked = unlinked.limit(cap + 1)
+        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
+        if cap is not None and rest > cap:
+            return cap, True
+        return lines + rest, False
+    # Every row of the window less the linked ones, from the time index and
+    # the linked index, without reading the JSON of any row.
+    scope = [Log.account_id == account_id, *_window(filters)]
+    every = db.scalar(select(func.count()).where(*scope)) or 0
+    linked = db.scalar(select(func.count()).where(*scope, _linked())) or 0
+    return lines + every - linked, False
+
+
 def read(
     db: Session,
     account_id: UUID,
@@ -444,29 +569,22 @@ def read(
     before: tuple[datetime, UUID] | None = None,
     group: str | None = None,
     count: bool = False,
+    cap: int | None = None,
     export: bool = False,
 ) -> Any:
-    """Select identifiers before hydrating rows. A cursor never splits a group."""
-    split = (
-        not group
-        and not export
-        and all(
-            key in {"start", "end", "order", "agent", "outcome_match"} or not value
-            for key, value in filters.items()
-        )
-        and filters.get("min_cost") is None
-        and filters.get("max_cost") is None
-    )
+    """Select identifiers before hydrating rows. A cursor never splits a group.
+
+    With ``count``, return the number of groups, as :func:`count_groups`.
+    """
+    split = not group and not export and _splits(filters)
     events = _events(account_id, filters, group, linked_only=split)
     singles = _singletons(account_id, filters) if split else None
     if count:
-        total = select(func.count(func.distinct(events.c.group_id))).select_from(events)
-        if singles is not None:
-            total = select(
-                total.scalar_subquery()
-                + select(func.count()).select_from(singles).scalar_subquery()
-            )
-        return db.scalar(total)
+        if group:
+            # One group is never split: count its own lines.
+            lines = select(events.c.group_id).distinct().subquery()
+            return db.scalar(select(func.count()).select_from(lines)) or 0
+        return count_groups(db, account_id, filters, cap=cap)[0]
     rows = events
     if not group and not export:
         rows = (

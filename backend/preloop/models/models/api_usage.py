@@ -554,6 +554,30 @@ class ApiUsage(Base):
             ],
             postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
         ),
+        # Spend groups by person, agent, flow and model, their counts and the
+        # visibility pass, from the index alone. A large account's month of
+        # gateway rows is spread over as many heap pages as it has rows.
+        Index(
+            "ix_api_usage_spend_groups",
+            "account_id",
+            "timestamp",
+            postgresql_include=[
+                "id",
+                "user_id",
+                "api_key_id",
+                "flow_id",
+                "flow_execution_id",
+                "runtime_session_id",
+                "runtime_principal_type",
+                "runtime_principal_id",
+                "runtime_principal_name",
+                "model_alias",
+                "estimated_cost",
+                "cost_source",
+                "total_tokens",
+            ],
+            postgresql_where=text(CUSTOMER_GATEWAY_PREDICATE),
+        ),
         # Spend sessions: the newest-first session key walk and the distinct
         # session count. Without it the planner walked the global timestamp
         # index and filtered every tenant's rows (20261203_session_keys_idx).

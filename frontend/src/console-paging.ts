@@ -14,6 +14,24 @@ export interface CursorPage<Row> {
 export interface ConsoleCount {
   matched: number;
   total: number;
+  /** The server stopped counting at `matched`; more rows match. */
+  matched_more?: boolean;
+  /** The server stopped counting at `total`; the window holds more. */
+  total_more?: boolean;
+}
+
+/** "1,234 results", "45 of 1,234 results" or "More than 10,000 results". */
+export function countLabel(count: ConsoleCount): string {
+  const n = (value: number, more?: boolean) =>
+    (more ? 'more than ' : '') + value.toLocaleString();
+  const text =
+    count.matched === count.total && !!count.matched_more === !!count.total_more
+      ? n(count.total, count.total_more) + ' results'
+      : n(count.matched, count.matched_more) +
+        ' of ' +
+        n(count.total, count.total_more) +
+        ' results';
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /** Bind both reads to the same authorized predicate and stable server order. */

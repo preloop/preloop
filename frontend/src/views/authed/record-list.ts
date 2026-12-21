@@ -3,6 +3,7 @@ import { fetchWithAuth } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
 import {
   ConsolePager,
+  countLabel,
   type CursorPage,
   type ConsoleCount,
 } from '../../console-paging';
@@ -171,7 +172,7 @@ export class RecordList<T extends { id: string }> {
   count(): unknown {
     const count = this.pager?.count;
     return html`<span role="status" class="record-count" data-skeleton-count
-      >${this.pager?.countFailed ? 'Count unavailable' : count ? (count.matched === count.total ? count.total.toLocaleString() + ' results' : count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' results') : html`<span class="pending-count"></span>`}</span
+      >${this.pager?.countFailed ? 'Count unavailable' : count ? countLabel(count) : html`<span class="pending-count"></span>`}</span
     >`;
   }
 
