@@ -321,3 +321,83 @@ async def test_discovered_approval(
             assert "published" in approved.content[0].text
         upstream.call_tool.assert_awaited_once()
         assert upstream.call_tool.await_args.args == ("publish", args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_set", [False, True])
+async def test_member_catalogue_intersects_own_inventory(
+    monkeypatch: pytest.MonkeyPatch, with_set: bool
+) -> None:
+    """A member can discover only tools advertised to their connection."""
+    from preloop.models import models
+
+    gateway = dynamic_fastmcp.DynamicFastMCP("example")
+    server = models.MCPServer(
+        id=uuid4(),
+        name="Records",
+        tool_prefix="records",
+        url="https://example.com/mcp",
+        auth_type="oauth",
+        connection_mode="per_member",
+    )
+    pairs = [
+        (
+            server,
+            models.MCPTool(
+                name=name, input_schema={"type": "object", "properties": {}}
+            ),
+        )
+        for name in ("list_reports", "list_accounts")
+    ]
+    monkeypatch.setattr(dynamic_fastmcp, "get_db", lambda: iter([MagicMock()]))
+    monkeypatch.setattr(
+        dynamic_fastmcp.crud_account, "get", MagicMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        dynamic_fastmcp.crud_tool_configuration,
+        "get_multi_by_account",
+        MagicMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "preloop.services.mcp_tool_discovery._get_proxied_tools_sync",
+        MagicMock(return_value=pairs),
+    )
+    pool = AsyncMock()
+    monkeypatch.setattr(dynamic_fastmcp, "get_mcp_client_pool", lambda: pool)
+    account = str(uuid4())
+    for allowed in ("list_reports", "list_accounts"):
+        caller = UserContext(str(uuid4()), account, "member")
+        if with_set:
+            caller.tool_surface = tool_sets.ToolSurface(
+                True, False, frozenset({(server.id, None)})
+            )
+        gateway.set_user_context_provider(lambda caller=caller: caller)
+        config = {
+            "server_id": str(server.id),
+            "connection_id": str(uuid4()),
+            "auth_type": "oauth",
+        }
+        snapshot = dynamic_fastmcp.GrantDispatchSnapshot(
+            account,
+            "records_list_reports",
+            server.name,
+            "list_reports",
+            config,
+            identity={"mode": "member", "connection_id": config["connection_id"]},
+        )
+        monkeypatch.setattr(
+            dynamic_fastmcp,
+            "_prepare_grant_dispatch",
+            AsyncMock(return_value=(snapshot, None)),
+        )
+        pool.get_client.return_value.list_tools.return_value = [
+            Tool(name=allowed, parameters={})
+        ]
+        visible = await gateway.list_tools()
+        assert [t.name for t in visible] == [f"records_{allowed}"]
+        pool.get_client.assert_awaited_with(**config)
+        caller.discovery_mode = True
+        result = await gateway.call_tool("search_tools", {"query": "list"})
+        assert [t["name"] for t in json.loads(result.content[0].text)["tools"]] == [
+            f"records_{allowed}"
+        ]

@@ -3304,10 +3304,14 @@ export class AuditView extends AuthedElement {
         story += '.';
       } else if (executionSubevent.status === 'failed') {
         const err = executionSubevent.details?.error;
-        story += `The tool then failed${err ? ` — ${err}` : ''}.`;
+        story += this._endSentence(
+          `The tool then failed${err ? ` — ${err}` : ''}`
+        );
       } else if (executionSubevent.status === 'upstream_error') {
         const err = executionSubevent.details?.error;
-        story += `The upstream server then returned an error${err ? `: ${err}` : ''}.`;
+        story += this._endSentence(
+          `The upstream server then returned an error${err ? `: ${err}` : ''}`
+        );
       }
     } else if (
       group.outcome === 'upstream_error' ||
@@ -3344,17 +3348,26 @@ export class AuditView extends AuthedElement {
     `;
   }
 
+  private _endSentence(text: string): string {
+    const trimmed = text.trimEnd();
+    return /[.!?…]$/.test(trimmed) ? trimmed : trimmed + '.';
+  }
+
   private _toolCallFailureStory(group: AuditGroup): string {
     const details = group.primary_event.details || {};
     const code = details.error_code ? ` (${details.error_code})` : '';
     const reason = details.error_reason ? `: ${details.error_reason}` : '';
     if (group.outcome === 'upstream_error') {
-      return `The upstream server returned an error${code}${reason}.`;
+      return this._endSentence(
+        `The upstream server returned an error${code}${reason}`
+      );
     }
     if (group.outcome === 'declined') {
-      return `The call was denied and nothing was forwarded${reason}.`;
+      return this._endSentence(
+        `The call was denied and nothing was forwarded${reason}`
+      );
     }
-    return `The tool call failed${code}${reason}.`;
+    return this._endSentence(`The tool call failed${code}${reason}`);
   }
 
   private _renderSubEvent(sub: SubEvent) {

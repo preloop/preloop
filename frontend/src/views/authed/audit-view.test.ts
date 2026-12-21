@@ -2417,6 +2417,35 @@ describe('AuditView', () => {
     element.remove();
   });
 
+  it('ends direct and approved call failures with one punctuation mark', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    for (const outcome of ['failed', 'upstream_error', 'declined']) {
+      for (const error of ['Try again. ', 'Try again', 'Try again!']) {
+        for (const approved of [false, true]) {
+          if (approved && outcome === 'declined') continue;
+          render(
+            view._renderStorySummary({
+              outcome,
+              primary_event: { details: { error_reason: error } },
+              sub_events: [
+                approved
+                  ? {
+                      action: 'approval_tool_executed',
+                      status: outcome,
+                      details: { error },
+                    }
+                  : { action: 'policy_allow' },
+              ],
+            }),
+            container
+          );
+          expect(container.textContent!.trim()).to.match(/Try again[.!]$/);
+        }
+      }
+    }
+  });
+
   describe('capped totals and live dedupe (#1592)', () => {
     const sleep = (ms: number) =>
       new Promise<void>((resolve) => setTimeout(resolve, ms));

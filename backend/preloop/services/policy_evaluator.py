@@ -234,6 +234,7 @@ class PolicyDecision(tuple):
             ``require_approval`` decision, or None when nothing gated the call
             (allow/deny) or no rule identity exists.
         matched: Whether a rule or an existing explicit gate decided this call.
+        read_only: A matching inspection rule verified a read for these arguments.
         source: Why this decision was produced (``rule``, ``scoped_rule``,
             ``unknown_tools_default``, ``no_configuration``, ...). Set
             whenever a rule wins, including allow and deny, so callers do
@@ -255,6 +256,7 @@ class PolicyDecision(tuple):
         source: Optional[str] = None,
         matched: bool = True,
         stored_source: Optional[str] = None,
+        matched_expression: str | None = None,
     ) -> "PolicyDecision":
         """Build the 3-tuple and attach the rule context."""
         decision = super().__new__(
@@ -275,6 +277,17 @@ class PolicyDecision(tuple):
             SOURCE_TOOL_ACCESS_RULE: "rule",
             SOURCE_SUBJECT_SCOPED_RULE: "scoped_rule",
         }.get(source, source) or ("rule" if matched else "no_configuration")
+        # Only the reserved inspection binding can attest to an argument-level
+        # read. A description, tool name or generic allow is insufficient.
+        inspected = _inspected_code.get()
+        decision.read_only = bool(
+            action == "allow"
+            and matched_expression
+            and inspected
+            and inspected[1]
+            and inspected[1].get("read_only") is True
+            and references_code(matched_expression, name=inspection_root(inspected[0]))
+        )
         decision.matched = matched
         decision.stored_source = stored_source
         return decision
@@ -802,6 +815,7 @@ def _evaluate_rule_candidates(
                 rule_desc,
                 rule_context,
                 source=SOURCE_SUBJECT_SCOPED_RULE,
+                matched_expression=condition_expression,
                 stored_source=stored_source,
             )
             if not record:
@@ -1003,6 +1017,7 @@ def _evaluate_loaded_access_rules(
                     rule_desc,
                     rule_context,
                     source=SOURCE_TOOL_ACCESS_RULE,
+                    matched_expression=rule.condition_expression,
                 )
                 if not record:
                     decision.also_matched_rule_ids = _also_matched_rule_ids(
