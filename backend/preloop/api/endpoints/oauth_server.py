@@ -21,7 +21,7 @@ from urllib.parse import urlencode
 import jwt as pyjwt
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from preloop.services.rate_limit import (
     OAUTH_AUTHORIZE,
@@ -705,23 +705,33 @@ async def register_client(request_body: dict):
 
     from mcp.shared.auth import OAuthClientInformationFull
 
-    client_info = OAuthClientInformationFull(
-        client_id="pending",
-        redirect_uris=request_body.get("redirect_uris", []),
-        grant_types=request_body.get(
-            "grant_types", ["authorization_code", "refresh_token"]
-        ),
-        response_types=request_body.get("response_types", ["code"]),
-        token_endpoint_auth_method=request_body.get(
-            "token_endpoint_auth_method", "none"
-        ),
-        client_name=request_body.get("client_name"),
-        client_uri=request_body.get("client_uri"),
-        scope=request_body.get("scope"),
-        contacts=request_body.get("contacts"),
-        software_id=request_body.get("software_id"),
-        software_version=request_body.get("software_version"),
-    )
+    try:
+        client_info = OAuthClientInformationFull(
+            client_id="pending",
+            redirect_uris=request_body.get("redirect_uris", []),
+            grant_types=request_body.get(
+                "grant_types", ["authorization_code", "refresh_token"]
+            ),
+            response_types=request_body.get("response_types", ["code"]),
+            token_endpoint_auth_method=request_body.get(
+                "token_endpoint_auth_method", "none"
+            ),
+            client_name=request_body.get("client_name"),
+            client_uri=request_body.get("client_uri"),
+            scope=request_body.get("scope"),
+            contacts=request_body.get("contacts"),
+            software_id=request_body.get("software_id"),
+            software_version=request_body.get("software_version"),
+        )
+    except ValidationError as exc:
+        # RFC 7591 section 3.2.2 distinguishes invalid redirects from other
+        # metadata errors. Do not echo submitted values in the response.
+        if any(
+            error["loc"][:1] == ("redirect_uris",)
+            for error in exc.errors(include_input=False)
+        ):
+            return _oauth_error("invalid_redirect_uri", "Invalid redirect URI.")
+        return _oauth_error("invalid_client_metadata", "Invalid client metadata.")
 
     await provider.register_client(client_info)
 
