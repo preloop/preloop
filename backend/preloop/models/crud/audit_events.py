@@ -1,6 +1,5 @@
 """Shared predicates for the timeline, exact counts and frozen evidence."""
 
-import itertools
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -66,9 +65,6 @@ def _group() -> Any:
     )
 
 
-_CTE_IDS = itertools.count()
-
-
 def _legacy_correlation(account_id: UUID, approval_id: Any) -> Any:
     """Older lifecycle children only point to the approval creation event.
 
@@ -118,10 +114,7 @@ def _decisions(account_id: UUID) -> Any:
         )
         .distinct(Vote.approval_request_id)
         .order_by(Vote.approval_request_id, Vote.timestamp.desc(), Vote.id.desc())
-        # Computed once per statement: as a subquery PostgreSQL re-ran it
-        # inside a nested loop, once per candidate approval.
-        .cte(f"decisions_{next(_CTE_IDS)}")
-        .prefix_with("MATERIALIZED")
+        .subquery()
     )
 
 
@@ -223,25 +216,23 @@ def _events(
         query = query.outerjoin(
             actor, and_(actor.id == Log.user_id, actor.account_id == account_id)
         )
-    if filters.get("q") or filters.get("decider"):
+    if filters.get("q"):
         query = query.outerjoin(vote, vote.c.approval_id == Approval.id)
     decision_stamp = (
         Approval.requested_at if filters.get("period") else Approval.resolved_at
     )
-    decisions = (
-        select(
-            Approval.id,
-            decision_stamp.label("stamp"),
-            _approval_group().label("group_id"),
-            literal(True).label("approval"),
-            literal(2).label("priority"),
-            cast(Approval.status, String).label("outcome"),
-            cast(Approval.status, String).label("decision"),
-            cast(Approval.status, String).label("status"),
-        )
-        .outerjoin(vote, vote.c.approval_id == Approval.id)
-        .where(Approval.account_id == account_id, decision_stamp.is_not(None))
-    )
+    decisions = select(
+        Approval.id,
+        decision_stamp.label("stamp"),
+        _approval_group().label("group_id"),
+        literal(True).label("approval"),
+        literal(2).label("priority"),
+        cast(Approval.status, String).label("outcome"),
+        cast(Approval.status, String).label("decision"),
+        cast(Approval.status, String).label("status"),
+    ).where(Approval.account_id == account_id, decision_stamp.is_not(None))
+    if filters.get("q"):
+        decisions = decisions.outerjoin(vote, vote.c.approval_id == Approval.id)
     if job_id := filters.get("exclude_job"):
         query = query.where(
             ~and_(Log.action == "evidence_export_created", Log.resource_id == job_id)
@@ -345,11 +336,17 @@ def _events(
         )
         decisions = decisions.where(Approval.execution_id == run)
     if decider := filters.get("decider"):
-        match = or_(
-            _contains(vote.c.decider, decider),
-            cast(vote.c.decider_id, String) == decider,
+        # A set of approval ids, hashed once. Joined row by row, PostgreSQL
+        # re-ran the deciders subquery once per candidate approval.
+        chosen = Approval.id.in_(
+            select(vote.c.approval_id).where(
+                or_(
+                    _contains(vote.c.decider, decider),
+                    cast(vote.c.decider_id, String) == decider,
+                )
+            )
         )
-        query, decisions = query.where(match), decisions.where(match)
+        query, decisions = query.where(chosen), decisions.where(chosen)
     if agent_filter := filters.get("agent"):
         matches = or_(
             _contains(Approval.managed_agent_name, agent_filter),
