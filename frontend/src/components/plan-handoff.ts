@@ -55,7 +55,8 @@ export class PlanHandoff extends LitElement {
   @state() private blocked = false;
   @state() private active = -1;
   /** After a hand-off the form becomes a receipt in the same dialog. */
-  @state() private receipt?: { member?: string; email?: string; owner: string };
+  @state() private receipt?:
+    { member: string } | { email: string; owner: string };
   @state() private copied = '';
   private timer?: number;
   private get canSearch(): boolean {
@@ -289,11 +290,12 @@ export class PlanHandoff extends LitElement {
 
   private async submit(): Promise<void> {
     const step = this.step;
+    const chosen = this.chosen;
     const recipient =
       this.invitation && this.canInvite
         ? { invitation_id: this.invitation.id }
-        : this.chosen
-          ? { owner_id: this.chosen.id }
+        : chosen
+          ? { owner_id: chosen.id }
           : null;
     if (!this.open || !step || !recipient || this.saving || this.blocked)
       return;
@@ -313,8 +315,12 @@ export class PlanHandoff extends LitElement {
               owner: step.owner?.name ?? 'the current owner',
             }
           : {
-              member: this.chosen?.name ?? this.chosen?.email ?? '',
-              owner: step.owner?.name ?? '',
+              member:
+                plan.team?.steps.find((saved) => saved.key === step.key)?.owner
+                  ?.name ??
+                chosen?.name ??
+                chosen?.email ??
+                '',
             };
       this.dispatchEvent(
         new CustomEvent('plan-saved', { detail: plan, bubbles: true })
@@ -360,7 +366,7 @@ export class PlanHandoff extends LitElement {
     const receipt = this.receipt!;
     return html`<div class="receipt summary" role="status">
         ${
-          receipt.member
+          'member' in receipt
             ? html`<strong>Handed to ${receipt.member}.</strong> It is in their
                 Inbox now. Their access stays the same.`
             : `${receipt.email} gets this step when they accept. Until then it stays with ${receipt.owner}.`
@@ -483,8 +489,8 @@ export class PlanHandoff extends LitElement {
           ? html`<p class="need">
                 <strong>${words.title}</strong> · ${words.need}
                 ${
-                  this.receipt.member && this.receipt.owner
-                    ? html`<br />Current owner: ${this.receipt.owner}`
+                  'member' in this.receipt
+                    ? html`<br />Current owner: ${this.receipt.member}`
                     : nothing
                 }
               </p>
