@@ -17,6 +17,7 @@ from preloop.models import models
 from preloop.models.crud import (
     crud_audit_log,
     crud_runtime_session,
+    audit_events,
     crud_user,
     evidence_job as jobs,
 )
@@ -95,6 +96,22 @@ def test_deep_child_and_cursor(
         console.get(EVENTS + "/group", params={"reference": str(uuid4())}).status_code
         == 404
     )
+
+
+def test_capped_count_says_more(
+    console: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A count that passes the cap is marked; the base total stays exact."""
+    monkeypatch.setattr(audit_events, "COUNT_CAP", 5)
+    for _ in range(8):
+        event(db_session, test_user, START, agent_name="Example")
+    event(db_session, test_user, START)
+    assert console.post(
+        EVENTS + "/count", json={**WINDOW, "agent": "Example"}
+    ).json() == {"matched": 5, "total": 9, "matched_more": True, "total_more": False}
 
 
 def make_job(client: TestClient, selection: dict[str, Any]) -> dict[str, Any]:

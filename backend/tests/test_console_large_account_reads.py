@@ -348,3 +348,17 @@ def test_refused_receipts_do_not_probe_the_session_index() -> None:
     receipts, _ = report_usage(uuid4(), text("true"))
     sql = str(select(1).select_from(receipts).compile(dialect=postgresql.dialect()))
     assert "num_nulls(api_usage.runtime_session_id) = " in sql
+
+
+def test_a_group_count_counts_that_group(
+    db_session: Session, busy_day: dict[str, Any]
+) -> None:
+    """``read(count=True, group=...)`` stays scoped to the group."""
+    account = busy_day["account"]
+    assert (
+        audit_events.read(db_session, account, DAY, group="call:call-one", count=True)
+        == 1
+    )
+    assert (
+        audit_events.read(db_session, account, DAY, group="call:none", count=True) == 0
+    )

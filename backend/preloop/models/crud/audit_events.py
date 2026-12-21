@@ -580,6 +580,10 @@ def read(
     events = _events(account_id, filters, group, linked_only=split)
     singles = _singletons(account_id, filters) if split else None
     if count:
+        if group:
+            # One group is never split: count its own lines.
+            lines = select(events.c.group_id).distinct().subquery()
+            return db.scalar(select(func.count()).select_from(lines)) or 0
         return count_groups(db, account_id, filters, cap=cap)[0]
     rows = events
     if not group and not export:
