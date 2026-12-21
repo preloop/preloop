@@ -494,6 +494,10 @@ def session_shares(
     window = dict(
         account_id=account_id, since=start, until=end - timedelta(microseconds=1)
     )
+    # An overflow is known from the index: do not fetch every stored
+    # reference of a large account only to leave sessions out.
+    if crud.work_ref_call_count(db, **window, cap=LINK_LIMIT) >= LINK_LIMIT:
+        return None
     calls = crud.work_ref_calls(db, **window, limit=LINK_LIMIT)
     if len(calls) >= LINK_LIMIT:
         return None

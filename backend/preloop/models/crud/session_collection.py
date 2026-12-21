@@ -749,13 +749,25 @@ def agent_range_cost(
     if not scope.costs:
         return None
     visible = agent_sessions(scope, agent_id, datetime.now(UTC))
-    receipts = _metered(scope).c
+    sessions = db.execute(
+        select(visible.c.target, visible.c.runtime_id, visible.c.conversation_id)
+    ).all()
+    if not sessions:
+        return None
+    # Probe usage by the agent's own runs, as page_facts does. Mapping every
+    # receipt of the account first read about 400 thousand rows a month on a
+    # large account to keep the few belonging to this agent.
+    receipts = _metered(
+        scope,
+        [row.runtime_id for row in sessions if row.runtime_id],
+        [row.conversation_id for row in sessions if row.conversation_id],
+    ).c
     row = db.execute(
         select(
             _single_currency_total(receipts),
             func.count().filter(receipts.estimated_cost.is_(None)),
         ).where(
-            receipts.target.in_(select(visible.c.target)),
+            receipts.target.in_([row.target for row in sessions]),
             receipts.timestamp >= since,
             receipts.timestamp < until,
         )

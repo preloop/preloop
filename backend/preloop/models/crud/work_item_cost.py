@@ -128,6 +128,47 @@ def work_ref_calls(
     )
 
 
+def work_ref_call_count(
+    db: Session,
+    *,
+    account_id: uuid.UUID,
+    since: datetime,
+    until: datetime,
+    cap: int,
+) -> int:
+    """Count the rows :func:`work_ref_calls` would read, stopping at ``cap``.
+
+    Same selection and index as :func:`work_ref_calls`, without the stored
+    dictionaries, so the count reads the index alone.
+
+    Args:
+        db: Request database session.
+        account_id: Selected membership's owning tenant.
+        since: Inclusive window start.
+        until: Inclusive window end.
+        cap: Most rows counted.
+
+    Returns:
+        The number of rows, at most ``cap``.
+    """
+    a = models.RuntimeSessionActivity
+    rows = (
+        # An indexed column, so no heap row is visited for its value.
+        select(a.timestamp)
+        .where(
+            a.account_id == account_id,
+            a.activity_type == "tool_call",
+            a.metadata_.has_key("work_ref"),
+            a.status.in_(WORK_REF_STATUSES),
+            a.timestamp >= _naive(since),
+            a.timestamp <= _naive(until),
+        )
+        .limit(cap)
+        .subquery()
+    )
+    return db.scalar(select(func.count()).select_from(rows)) or 0
+
+
 def contributor_usage(
     db: Session,
     *,
