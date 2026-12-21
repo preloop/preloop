@@ -709,6 +709,8 @@ class CRUDAccessRule:
             for row in db.scalars(
                 select(models.ResourceTag).where(
                     models.ResourceTag.account_id.in_(home_ids),
+                    # Home accounts can also own tags on unrelated subaccounts.
+                    models.ResourceTag.resource_id.in_(home_ids),
                     models.ResourceTag.resource_type == "account",
                 )
             ):

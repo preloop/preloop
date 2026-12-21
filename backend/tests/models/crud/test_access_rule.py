@@ -109,6 +109,33 @@ def test_crud_account_isolation_versions_snapshot_audit(storage: Any) -> None:
     assert crud.rules(account_id=account) == []
 
 
+def test_bundle_skips_unrelated_child_tags_owned_by_home_account(storage: Any) -> None:
+    """A member's home account can own tags for a child outside the bundle."""
+    crud, owners = storage
+    (account, member), (home, primary) = owners
+    child = uuid4()
+    with crud.session() as db, db.begin():
+        person = db.get(models.Person, db.get(models.User, primary).person_id)
+        person.primary_user_id = primary
+        db.get(models.User, member).person_id = person.id
+        for target, value in [(home, "home"), (child, "child")]:
+            db.add(
+                models.ResourceTag(
+                    account_id=home,
+                    resource_type="account",
+                    resource_id=target,
+                    key="region",
+                    value=value,
+                )
+            )
+
+    bundle = crud.bundle(account_id=account)
+    subject = bundle["subjects"][("user", str(member))]
+    assert subject["home_account"]["tags"] == {"region": "home"}
+    assert subject["account"]["tags"] == {}
+    assert str(child) not in bundle["accounts"]
+
+
 def test_mode_generation_replay_and_bundle_secret_boundary(storage: Any) -> None:
     crud, owners = storage
     account, user = owners[0]
