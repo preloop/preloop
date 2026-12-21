@@ -179,11 +179,12 @@ def edit(data: Json, operation: RuleOperation, inventory: ToolInventory) -> None
             conditions.pop(index)
 
 
-def parse(text: str) -> PolicyDocument:
+def parse(text: str, *, draft: bool = False) -> PolicyDocument:
     """Use the same parser and CEL validation as console and CLI import."""
     policy, result = load_policy_from_string(text)
     if not policy or not result.is_valid:
-        raise PolicyDraftError(
+        error_type = PolicyDraftError if draft else ValueError
+        raise error_type(
             "; ".join(f"{e.path} {e.message}" for e in result.errors)[:1500]
         )
     return policy
@@ -204,7 +205,9 @@ def prepare(
     data = current.model_dump(mode="json", exclude_none=True)
     for operation in change.operations or []:
         edit(data, operation, inventory)
-    incoming = parse(change.yaml or canonical(data))
+    # Only the incoming draft is caller input. Failure to validate the
+    # merged policy or the generated import is an operational error.
+    incoming = parse(change.yaml or canonical(data), draft=True)
     live = current.model_dump(mode="json", exclude_none=True)
     patch: Json = {"metadata": {"name": "Policy proposal"}}
     # CLI apply without --prune preserves omitted named entries. Never rewrite
@@ -215,7 +218,9 @@ def prepare(
         if section in ("tools", "tool_sets", "mcp_servers", "approval_workflows"):
             items = {_identity(section, i): i for i in live.get(section, [])}
             updates = {_identity(section, i): i for i in value}
-            if len(updates) != len(value) or len(items) != len(live.get(section, [])):
+            if len(items) != len(live.get(section, [])):
+                raise ValueError(f"Duplicate {section} identity")
+            if len(updates) != len(value):
                 raise PolicyDraftError(f"Duplicate {section} identity")
             changed = [v for k, v in updates.items() if items.get(k) != v]
             if changed:

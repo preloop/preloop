@@ -248,6 +248,25 @@ def test_cel_probe_and_live_failures(caplog: pytest.LogCaptureFixture) -> None:
 
 
 @pytest.mark.asyncio
+async def test_internal_policy_parse(
+    caller: UserContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The merged policy is validated separately from a valid caller draft."""
+    from preloop.services import policy_changes
+
+    load = policy_changes.load_policy_from_string
+    # The incoming document parses. The combined document fails validation.
+    monkeypatch.setattr(
+        policy_changes,
+        "load_policy_from_string",
+        Mock(side_effect=[load("metadata: {name: draft}"), load("version: invalid")]),
+    )
+    with pytest.raises(ToolError, match="version") as failure:
+        await mcp._read("simulate_policy", {"yaml": "metadata: {name: draft}"}, None)
+    assert failure.value.log_level == logging.ERROR
+
+
+@pytest.mark.asyncio
 async def test_internal_policy_failure(
     caller: UserContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
