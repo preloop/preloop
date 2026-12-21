@@ -530,3 +530,40 @@ async def test_cleanup_cannot_replace_a_completed_write(
         assert result.structured_content == {"done": True}
     assert peer.methods.count("tools/call") == 1
     rejected.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_invalid_read_result_is_not_an_outage(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, read_only: bool
+) -> None:
+    """Invalid content must stay private and cannot justify replaying a write."""
+
+    class InvalidPeer(Peer):
+        def respond(self, request: httpx.Request) -> httpx.Response:
+            response = super().respond(request)
+            if self.methods[-1] == "tools/call":
+                body = response.json()
+                body["result"]["content"][0]["text"] = {"private-field": "private-data"}
+                return httpx.Response(200, json=body)
+            return response
+
+    peer = InvalidPeer()
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    expected = (
+        mcp_client_pool.MCPReadValidationError
+        if read_only
+        else MCPToolOutcomeUnknownError
+    )
+    with pytest.raises(expected) as caught:
+        await client.call_tool("echo", {}, read_only=read_only)
+    assert peer.methods.count("tools/call") == 1
+    for secret in ("private-field", "private-data"):
+        assert secret not in caplog.text + str(caught.value)
+    if read_only:
+        assert not mcp_client_pool.is_mcp_unavailable_error(caught.value)
+        assert "field=content.text kind=string_type" in caplog.text
+        assert "could not validate" in str(caught.value)
+    else:
+        assert isinstance(caught.value, MCPToolOutcomeUnknownError)

@@ -171,6 +171,61 @@ class MCPToolOutcomeUnknownError(ConnectionError):
     """A dispatched tool may have executed; no transport recovery may replay it."""
 
 
+class MCPReadValidationError(ValueError):
+    """The SDK could not validate a read during dispatch."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Preloop could not validate the read-only MCP call. Nothing changed. "
+            "Check the tool's MCP format before retrying."
+        )
+
+
+def _log_read_validation_error(error: ValidationError) -> None:
+    """Only log known schema labels. Even locations can contain provider data."""
+    fields = {
+        "content",
+        "text",
+        "structuredContent",
+        "isError",
+        "data",
+        "mimeType",
+        "uri",
+        "resource",
+        "annotations",
+        "arguments",
+        "_meta",
+        "type",
+    }
+    kinds = {
+        "missing",
+        "string_type",
+        "dict_type",
+        "list_type",
+        "bool_type",
+        "literal_error",
+        "value_error",
+        "url_parsing",
+        "extra_forbidden",
+    }
+    errors = error.errors(include_input=False, include_context=False, include_url=False)
+    first = errors[0] if errors else None
+    location = (
+        ".".join(
+            part for part in first["loc"] if isinstance(part, str) and part in fields
+        )
+        if first
+        else ""
+    )
+    kind = first["type"] if first else ""
+    logger.warning(
+        "MCP read validation failed: field=%s kind=%s count=%d",
+        location or "other",
+        kind if kind in kinds else "other",
+        error.error_count(),
+    )
+
+
 class MCPReadOnlyCallError(ConnectionError):
     """A read failed without changing upstream state."""
 
@@ -801,6 +856,9 @@ class MCPClient:
                         insufficient_scope=refusal is not None,
                         required_scope=refusal.required_scope if refusal else None,
                     ) from None
+                if dispatched and safe and isinstance(target_exc, ValidationError):
+                    _log_read_validation_error(target_exc)
+                    raise MCPReadValidationError() from None
                 lost = _lost_response(target_exc)
                 if (dispatched and safe) or (attempt and lost):
                     if lost and not attempt:
