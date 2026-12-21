@@ -678,10 +678,11 @@ def test_newer_opus_release_through_gateway(
             "output_cost_per_token": 0.002,
         },
     )
+    message_id = f"msg_{uuid4().hex}"
     upstream = MagicMock()
     upstream.post.return_value.status_code = 200
     upstream.post.return_value.json.return_value = {
-        "id": "msg_example",
+        "id": message_id,
         "type": "message",
         "role": "assistant",
         "model": new,
@@ -711,7 +712,8 @@ def test_newer_opus_release_through_gateway(
         start=datetime.min,
         end=datetime.max,
     )
-    (usage,) = [row for row in rows if row.api_key_id == context.api_key.id]
+    (usage,) = [row for row in rows if row.upstream_request_id == message_id]
+    assert usage.api_key_id == context.api_key.id
     assert usage.model_alias == "anthropic/" + new
     from preloop.services.model_gateway_events import ModelGatewayEventEmitter
 
