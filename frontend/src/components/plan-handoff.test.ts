@@ -102,6 +102,25 @@ describe('Hand off', () => {
     expect(primary(view).disabled).to.be.true;
   });
 
+  it('marks the signed-in person by ID in the roster', async () => {
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache({
+        scope: 'test',
+        account: 'account-1',
+        person: 'u-1',
+        effectivePerson: 'u-3',
+        accessRevision: '1',
+      }),
+    });
+    const view = await mount();
+    const [other, self] = root(view).querySelectorAll('li[role="option"]');
+    expect(other.textContent).not.to.contain('· you');
+    expect(self.textContent).to.contain('· you');
+    expect(self.getAttribute('aria-disabled')).to.equal('false');
+  });
+
   it('previews the consequence and assigns exactly once', async () => {
     const view = await mount();
     root(view).querySelector<HTMLElement>('li[role="option"]')!.click();
@@ -392,18 +411,27 @@ describe('Hand off', () => {
     });
 
     it('shows a receipt with Copy link and Done after handing to a member', async () => {
+      assign = () =>
+        json({
+          team: {
+            steps: [{ ...step, owner: { id: 'u-2', name: 'Alex Updated' } }],
+          },
+        });
       const view = await mount();
       root(view).querySelector<HTMLElement>('li[role="option"]')!.click();
       await view.updateComplete;
       primary(view).click();
       await waitUntil(() => root(view).querySelector('.receipt'));
+      expect(root(view).querySelector('.need')!.textContent).to.contain(
+        'Current owner: Alex Updated'
+      );
       expect(
         root(view)
           .querySelector('.receipt')!
           .textContent!.replace(/\s+/g, ' ')
           .trim()
       ).to.equal(
-        'Handed to Alex Example. It is in their Inbox now. Their access stays the same.'
+        'Handed to Alex Updated. It is in their Inbox now. Their access stays the same.'
       );
       const write = sinon.stub().resolves();
       sinon.stub(navigator, 'clipboard').value({ writeText: write });

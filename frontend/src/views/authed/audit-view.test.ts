@@ -71,6 +71,69 @@ describe('AuditView', () => {
     }
   });
 
+  it('names the recorded step or choice on all six rollout Audit rows', () => {
+    const view = document.createElement('audit-view') as any;
+    const container = document.createElement('div');
+    for (const [action, resource_type, resource_id, title] of [
+      [
+        'plan_step_handed_off',
+        'console_plan_step',
+        'agents',
+        'Plan step handed off · Onboard agents',
+      ],
+      [
+        'plan_step_handed_back',
+        'console_plan_step',
+        'controls',
+        'Plan step handed back · Controls',
+      ],
+      [
+        'plan_step_skipped',
+        'console_plan_step',
+        'review',
+        'Plan step skipped · First flow, code review',
+      ],
+      [
+        'plan_step_restored',
+        'console_plan_step',
+        'reports',
+        'Plan step restored · Reports',
+      ],
+      [
+        'console_outcome_chosen',
+        'console_outcome',
+        'team',
+        'Console outcome chosen · Roll out to a team',
+      ],
+      [
+        'console_outcome_removed',
+        'console_outcome',
+        'review',
+        'Console outcome removed · Review every pull request',
+      ],
+      ['plan_step_restored', 'console_plan_step', null, 'Plan step restored'],
+    ]) {
+      render(
+        view._renderGroup({
+          outcome: 'success',
+          primary_event: {
+            id: 'event-1',
+            action,
+            resource_type,
+            resource_id,
+            timestamp: '2026-12-01T10:00:00Z',
+            details: {},
+          },
+          sub_events: [],
+        }),
+        container
+      );
+      expect(container.querySelector('.primary-label')!.textContent).to.equal(
+        title
+      );
+    }
+  });
+
   it('shows the statement list before the query', () => {
     const view = document.createElement('audit-view') as any;
     const container = document.createElement('div');

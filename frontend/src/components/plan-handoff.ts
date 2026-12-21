@@ -9,6 +9,7 @@ import {
   type PlanPerson,
   type PlanStep,
 } from '../console-plan-api';
+import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { stepWords } from '../utils/plan-catalogue';
 
@@ -54,7 +55,8 @@ export class PlanHandoff extends LitElement {
   @state() private blocked = false;
   @state() private active = -1;
   /** After a hand-off the form becomes a receipt in the same dialog. */
-  @state() private receipt?: { member?: string; email?: string; owner: string };
+  @state() private receipt?:
+    { member: string } | { email: string; owner: string };
   @state() private copied = '';
   private timer?: number;
   private get canSearch(): boolean {
@@ -288,11 +290,12 @@ export class PlanHandoff extends LitElement {
 
   private async submit(): Promise<void> {
     const step = this.step;
+    const chosen = this.chosen;
     const recipient =
       this.invitation && this.canInvite
         ? { invitation_id: this.invitation.id }
-        : this.chosen
-          ? { owner_id: this.chosen.id }
+        : chosen
+          ? { owner_id: chosen.id }
           : null;
     if (!this.open || !step || !recipient || this.saving || this.blocked)
       return;
@@ -312,8 +315,12 @@ export class PlanHandoff extends LitElement {
               owner: step.owner?.name ?? 'the current owner',
             }
           : {
-              member: this.chosen?.name ?? this.chosen?.email ?? '',
-              owner: step.owner?.name ?? '',
+              member:
+                plan.team?.steps.find((saved) => saved.key === step.key)?.owner
+                  ?.name ??
+                chosen?.name ??
+                chosen?.email ??
+                '',
             };
       this.dispatchEvent(
         new CustomEvent('plan-saved', { detail: plan, bubbles: true })
@@ -359,8 +366,9 @@ export class PlanHandoff extends LitElement {
     const receipt = this.receipt!;
     return html`<div class="receipt summary" role="status">
         ${
-          receipt.member
-            ? `Handed to ${receipt.member}. It is in their Inbox now. Their access stays the same.`
+          'member' in receipt
+            ? html`<strong>Handed to ${receipt.member}.</strong> It is in their
+                Inbox now. Their access stays the same.`
             : `${receipt.email} gets this step when they accept. Until then it stays with ${receipt.owner}.`
         }
         ${this.copied ? html`<div class="copied">${this.copied}</div>` : nothing}
@@ -411,6 +419,7 @@ export class PlanHandoff extends LitElement {
       </p>`;
     }
     if (this.chosen) return nothing;
+    const self = currentConsoleSession()?.cache.scope.effectivePerson;
     return html`<ul role="listbox" id="people" aria-label="People">
       ${this.people.map(
         (person, index) =>
@@ -425,7 +434,7 @@ export class PlanHandoff extends LitElement {
             <span class="who">
               ${person.name ?? person.email}
               <span class="email"
-                >${person.email}${person.role ? ' · ' + person.role : ''}</span
+                >${person.email}${person.role ? ' · ' + person.role : ''}${person.id === self ? ' · you' : ''}</span
               >
             </span>
             ${
@@ -479,6 +488,11 @@ export class PlanHandoff extends LitElement {
         this.receipt && step && words
           ? html`<p class="need">
                 <strong>${words.title}</strong> · ${words.need}
+                ${
+                  'member' in this.receipt
+                    ? html`<br />Current owner: ${this.receipt.member}`
+                    : nothing
+                }
               </p>
               ${this.renderReceipt()}`
           : step && words
