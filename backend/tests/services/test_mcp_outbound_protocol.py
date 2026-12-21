@@ -490,3 +490,43 @@ async def test_member_tool_missing_at_dispatch(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(mcp_client_pool.MCPToolNotAdvertisedError):
         await client.call_tool("removed", {})
     assert "tools/call" not in peer.methods
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 429, None])
+async def test_cleanup_cannot_replace_a_completed_write(
+    monkeypatch: pytest.MonkeyPatch, status: int | None
+) -> None:
+    """Surface cancellation but never lose a result to failed session cleanup."""
+    import asyncio
+    from collections.abc import AsyncIterator
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    peer = Peer(version=LEGACY[-1])
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    original = client._raw_session_context
+    rejected = AsyncMock()
+    monkeypatch.setattr(client, "_mark_rejected", rejected)
+
+    @asynccontextmanager
+    async def failing_close(**kwargs: Any) -> AsyncIterator[tuple[Any, Any]]:
+        """Simulate a transport that propagates the final DELETE failure."""
+        async with original(**kwargs) as session:
+            yield session
+        if status is None:
+            raise asyncio.CancelledError
+        request = httpx.Request("DELETE", client.url)
+        httpx.Response(status, request=request).raise_for_status()
+
+    monkeypatch.setattr(client, "_raw_session_context", failing_close)
+    if status is None:
+        with pytest.raises(asyncio.CancelledError):
+            await client.call_tool("echo", {})
+    else:
+        result = await client.call_tool("echo", {})
+        assert result[0].text == "done"
+        assert result.structured_content == {"done": True}
+    assert peer.methods.count("tools/call") == 1
+    rejected.assert_not_awaited()

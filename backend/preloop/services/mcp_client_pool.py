@@ -500,14 +500,20 @@ class MCPClient:
                 self.oauth_version if self.oauth_server_id else self.connection_version
             )
             yielded = False
+            completed = False
             try:
                 async with self._raw_session_context(
                     sse_read_timeout=sse_read_timeout, correlation_id=correlation_id
                 ) as session:
                     yielded = True
                     yield session
+                    completed = True
                 return
             except BaseException as error:
+                if completed:
+                    # A failed close is not an authentication rejection of the
+                    # operation. Leave its credential and recovery state intact.
+                    raise
                 cause = _unwrap_exception_group(error)
                 if (
                     not yielded
@@ -755,10 +761,15 @@ class MCPClient:
                         name=tool_name, arguments=arguments
                     )
                 break
-            except BaseException as e:
+            except Exception as e:
                 target_exc = _unwrap_exception_group(e)
-                if not isinstance(target_exc, Exception):
-                    raise
+                # Session shutdown cannot change an already received result.
+                if result is not None:
+                    logger.warning(
+                        "MCP session cleanup failed after tool response: error_type=%s",
+                        type(target_exc).__name__,
+                    )
+                    break
                 if isinstance(
                     target_exc, (MCPConnectionChangedError, MCPToolNotAdvertisedError)
                 ):
@@ -779,9 +790,6 @@ class MCPClient:
                     dispatched,
                     attempt + 1,
                 )
-                # Session shutdown cannot change an already received result.
-                if result is not None and _lost_response(target_exc):
-                    break
                 if status in {401, 403}:
                     from preloop.services.external_approval import scope_refusal_detail
 

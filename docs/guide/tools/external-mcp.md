@@ -870,8 +870,11 @@ when a grant expires, is rejected, or a token exchange cannot be confirmed.
 consent. **Cancel connection** also invalidates pending browser authorization.
 Secret fields remain write-only when editing a connection.
 
-If a dispatched tool times out, its outcome may be unknown. Check the provider
-for the result before invoking it again; Preloop does not replay tool calls.
+If a read-only call times out or loses its response, Preloop retries once in
+a fresh session. The provider must mark the tool as read-only or a matching
+rule must verify the call as read-only. For writes and other calls, Preloop
+does not retry. The outcome may be unknown, so check the provider for the
+result before invoking the tool again.
 For self-hosted callback, network, and migration settings, see the
 [upstream OAuth architecture](../../architecture/upstream-mcp-oauth.md).
 
