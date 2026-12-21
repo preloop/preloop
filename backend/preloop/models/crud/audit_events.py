@@ -8,6 +8,7 @@ from sqlalchemy import (
     Float,
     String,
     and_,
+    any_,
     case,
     cast,
     func,
@@ -336,14 +337,19 @@ def _events(
         )
         decisions = decisions.where(Approval.execution_id == run)
     if decider := filters.get("decider"):
-        # A set of approval ids, hashed once. Joined row by row, PostgreSQL
-        # re-ran the deciders subquery once per candidate approval.
-        chosen = Approval.id.in_(
-            select(vote.c.approval_id).where(
-                or_(
-                    _contains(vote.c.decider, decider),
-                    cast(vote.c.decider_id, String) == decider,
+        # An array of approval ids, built once as an InitPlan. As a semijoin,
+        # PostgreSQL estimated the deciders subquery at one row and re-ran it
+        # once per candidate approval inside a nested loop.
+        chosen = Approval.id == any_(
+            func.array(
+                select(vote.c.approval_id)
+                .where(
+                    or_(
+                        _contains(vote.c.decider, decider),
+                        cast(vote.c.decider_id, String) == decider,
+                    )
                 )
+                .scalar_subquery()
             )
         )
         query, decisions = query.where(chosen), decisions.where(chosen)

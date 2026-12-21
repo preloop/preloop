@@ -14,7 +14,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from sqlalchemy.orm import Session
 
@@ -460,8 +460,18 @@ def _pull_request_details(
     return states
 
 
+def _is_share_key(kind: str, key: str) -> bool:
+    """Whether a session's work item receives a pull request share."""
+    return kind == "pull_request" and key.startswith(("https://", "http://"))
+
+
 def session_shares(
-    db: Session, account_id: uuid.UUID, start: datetime, end: datetime
+    db: Session,
+    account_id: uuid.UUID,
+    start: datetime,
+    end: datetime,
+    *,
+    wanted: Callable[[str], bool] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Divide each session's metered spend among all distinct work items.
 
@@ -470,6 +480,10 @@ def session_shares(
         account_id: Authorized tenant.
         start: Inclusive UTC start.
         end: Exclusive UTC end.
+        wanted: Optional test of a pull request key. Sessions that name no
+            wanted pull request are not read; a kept session still divides
+            its spend among all of its work items, so each share is the same
+            as without the test.
 
     Returns:
         Pull request shares, or None when either bounded source overflowed.
@@ -491,14 +505,25 @@ def session_shares(
         if item:
             url = normalize_pr_url(work_url(call.work_ref))
             targets[call.runtime_session_id].add((item[0], url or item[1]))
+    if wanted is not None:
+        targets = defaultdict(
+            set,
+            {
+                sid: items
+                for sid, items in targets.items()
+                if any(_is_share_key(kind, key) and wanted(key) for kind, key in items)
+            },
+        )
     if not targets:
         return []
+    # Shares never use the named dimensions, so their visibility is not read.
     usage = crud.contributor_usage(
         db,
         **window,
         execution_ids=set(),
         session_ids=set(targets),
         limit=USAGE_SLICE_LIMIT,
+        identify=False,
     )
     if len(usage) >= USAGE_SLICE_LIMIT:
         return None
@@ -513,7 +538,7 @@ def session_shares(
         share = 1 / len(items)
         amount = row.get("usd", row["estimated_cost"])
         for kind, key in items:
-            if kind != "pull_request" or not key.startswith(("https://", "http://")):
+            if not _is_share_key(kind, key):
                 continue
             part = result.setdefault(
                 (sid, key),

@@ -7,7 +7,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from statistics import mean, median
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -164,6 +164,55 @@ class Unit:
         )
 
 
+def _wanted(
+    db: Session,
+    account_id: UUID,
+    keys: list[str] | None,
+    project_ids: list[UUID] | None,
+) -> Callable[[str], bool] | None:
+    """Test a session's pull request key against the requested keys and projects.
+
+    Args:
+        db: Request session.
+        account_id: Authorized tenant.
+        keys: Requested pull request keys, or None for every key.
+        project_ids: Requested projects, or None for every project.
+
+    Returns:
+        None when every key is wanted, else a test of one key.
+    """
+    if keys is None and project_ids is None:
+        return None
+    named = set(keys) if keys is not None else None
+    origins: set[tuple[str, str]] | None = None
+    if project_ids is not None:
+        from preloop.services.review_checks import repository_name
+
+        origins = set()
+        for project, url, kind in crud.project_repositories(
+            db, account_id, project_ids
+        ):
+            host = urlsplit(url or "").netloc.lower()
+            if host in ("", "api.github.com", "api.bitbucket.org"):
+                host = {
+                    "github": "github.com",
+                    "gitlab": "gitlab.com",
+                    "bitbucket": "bitbucket.org",
+                }.get(getattr(kind, "value", kind), "")
+            if host:
+                origins.add((host, repository_name(project)))
+
+    def wanted(key: str) -> bool:
+        """Whether this pull request key is requested."""
+        if named is not None and key not in named:
+            return False
+        return origins is None or (
+            (urlsplit(key).netloc.lower(), Unit.repository(key)) in origins
+        )
+
+    return wanted
+
+
 def _read(
     db: Session,
     account_id: UUID,
@@ -216,35 +265,16 @@ def _read(
                 )
             )
     start = window.end - timedelta(days=90) if lifetime else window.start
+    wanted = _wanted(db, account_id, keys, project_ids)
     try:
         with crud.optional_read(db):
-            shares = work_item_cost.session_shares(db, account_id, start, window.end)
+            shares = work_item_cost.session_shares(
+                db, account_id, start, window.end, wanted=wanted
+            )
     except (SQLAlchemyError, ValueError, TimeoutError):
         logger.warning("Session shares unavailable")
         shares = None
-    wanted = set(keys) if keys is not None else None
-    sessions = [s for s in shares or [] if wanted is None or s["key"] in wanted]
-    if sessions and project_ids is not None:
-        from preloop.services.review_checks import repository_name
-
-        origins = set()
-        for project, url, kind in crud.project_repositories(
-            db, account_id, project_ids
-        ):
-            host = urlsplit(url or "").netloc.lower()
-            if host in ("", "api.github.com", "api.bitbucket.org"):
-                host = {
-                    "github": "github.com",
-                    "gitlab": "gitlab.com",
-                    "bitbucket": "bitbucket.org",
-                }.get(getattr(kind, "value", kind), "")
-            if host:
-                origins.add((host, repository_name(project)))
-        sessions = [
-            s
-            for s in sessions
-            if (urlsplit(s["key"]).netloc.lower(), Unit.repository(s["key"])) in origins
-        ]
+    sessions = [s for s in shares or [] if wanted is None or wanted(s["key"])]
     missing = {s["key"] for s in sessions} - units.keys()
     for key, title, state, merged in crud.metadata(db, account_id, list(missing)):
         units[key] = Unit(
