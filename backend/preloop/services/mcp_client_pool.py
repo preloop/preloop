@@ -187,6 +187,7 @@ def _log_read_validation_error(error: ValidationError) -> None:
         "content",
         "text",
         "structuredContent",
+        "resultType",
         "isError",
         "data",
         "mimeType",
@@ -224,6 +225,38 @@ def _log_read_validation_error(error: ValidationError) -> None:
         kind if kind in kinds else "other",
         error.error_count(),
     )
+
+
+async def _recover_untagged_read(
+    session: ClientSession, name: str, error: ValidationError
+) -> types.CallToolResult:
+    """Validate a legacy-shaped completed read on a modern session without replay."""
+    from mcp.types.methods import validate_server_result
+
+    if session.protocol_version != "2026-07-28" or error.error_count() != 2:
+        raise error
+    # The SDK validates both possible response shapes. Only accept the exact
+    # missing-tag pair and ordinary result keys, never input requests or extensions.
+    failures = error.errors(include_context=False, include_url=False)
+    if {item["loc"] for item in failures if item["type"] == "missing"} != {
+        ("CallToolResult", "resultType"),
+        ("InputRequiredResult", "resultType"),
+    }:
+        raise error
+    raw = failures[0]["input"]
+    if (
+        not isinstance(raw, dict)
+        or "content" not in raw
+        or raw.keys() - {"content", "structuredContent", "isError", "_meta"}
+    ):
+        raise error
+    tagged = {**raw, "resultType": "complete"}
+    validate_server_result("tools/call", "2026-07-28", tagged)
+    result = types.CallToolResult.model_validate(tagged, by_name=False)
+    if not result.is_error:
+        await session.validate_tool_result(name, result)
+    logger.info("Validated MCP read with missing resultType")
+    return result
 
 
 class MCPReadOnlyCallError(ConnectionError):
@@ -812,9 +845,16 @@ class MCPClient:
                             "Access denied: upstream connection changed before dispatch"
                         )
                     dispatched = True
-                    result = await session.call_tool(
-                        name=tool_name, arguments=arguments
-                    )
+                    try:
+                        result = await session.call_tool(
+                            name=tool_name, arguments=arguments
+                        )
+                    except ValidationError as validation:
+                        if not safe:
+                            raise
+                        result = await _recover_untagged_read(
+                            session, tool_name, validation
+                        )
                 break
             except Exception as e:
                 target_exc = _unwrap_exception_group(e)
