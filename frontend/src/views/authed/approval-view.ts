@@ -10,6 +10,7 @@ import {
 } from '../../work-case-api';
 import {
   approvalRuleAction,
+  approvalRuleHref,
   OWNER_CONSENT_RULE_REASON,
   hookToolsTab,
   isUnmatchedHookCall,
@@ -347,6 +348,12 @@ export class ApprovalView extends AuthedElement {
 
       .status-badge {
         font-size: 0.875rem;
+      }
+
+      .console-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.5rem;
       }
 
       .content-section {
@@ -1113,6 +1120,8 @@ export class ApprovalView extends AuthedElement {
       // render path reads so the card renders without blowing up.
       this.approvalRequest = {
         ...data,
+        // Older token endpoints included arguments in the decision payload.
+        tool_args: {},
         tool_configuration_id: data.tool_configuration_id ?? '',
         approval_workflow_id: data.approval_workflow_id ?? '',
         account_id: data.account_id ?? '',
@@ -1263,6 +1272,7 @@ export class ApprovalView extends AuthedElement {
         this.approvalRequest = {
           ...this.approvalRequest!,
           status: updated.status,
+          rule_draft_eligible: updated.rule_draft_eligible,
           execution_notice: updated.execution_notice,
           timeout_decision: updated.timeout_decision,
           timeout_approval_notice: updated.timeout_approval_notice,
@@ -1783,6 +1793,35 @@ export class ApprovalView extends AuthedElement {
     `;
   }
 
+  /** Keep token decisions separate from the console's authenticated reads. */
+  private renderPublicConsoleLinks(
+    request: ApprovalRequest
+  ): ReturnType<typeof html> {
+    if (request.tool_name === 'owner_consent')
+      return html`<p>${OWNER_CONSENT_RULE_REASON}</p>`;
+    const ruleHref =
+      request.rule_draft_eligible === true ? approvalRuleHref(request) : null;
+    return html`
+      <p
+        class="console-links"
+        @click=${(event: Event) => event.stopPropagation()}
+      >
+        <a
+          href=${consoleHref(`/console/approval/${encodeURIComponent(request.id)}`)}
+          referrerpolicy="no-referrer"
+          >View call in the console</a
+        >
+        ${
+          ruleHref
+            ? html`<a href=${ruleHref} referrerpolicy="no-referrer"
+                >Create a rule from this call</a
+              >`
+            : nothing
+        }
+      </p>
+    `;
+  }
+
   render() {
     if (isNewConsole() && (this.loading || this.loadFailure)) {
       const failure = this.loadFailure;
@@ -1860,7 +1899,6 @@ export class ApprovalView extends AuthedElement {
       !this.publicOnly && !isNewConsole() && !isQuestion
         ? approvalRuleAction(request, 'none')
         : null;
-
     const target = approvalTarget(request);
     const modelHold = target?.startsWith('model.');
     const content = this.isLive ? this.heldContent : null;
@@ -1950,16 +1988,19 @@ export class ApprovalView extends AuthedElement {
     const runnerFlow = request.rule_context?.runner_flow ?? null;
     // A runner owner decides on the device, flow and harness; the ids the
     // decision binds to are for support, so they sit collapsed.
-    const argsBlock = runnerFlow
-      ? html`
-          <div class="content-section">
-            <details class="runner-flow-ids">
-              <summary>Request ids</summary>
-              <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
-            </details>
-          </div>
-        `
-      : argsSection;
+    const argsBlock =
+      this.publicOnly && !target
+        ? nothing
+        : runnerFlow
+          ? html`
+              <div class="content-section">
+                <details class="runner-flow-ids">
+                  <summary>Request ids</summary>
+                  <args-diff .args=${storedArgs} .raw=${toolArgs}></args-diff>
+                </details>
+              </div>
+            `
+          : argsSection;
     const cardBody = html`
       ${
         isQuestion &&
@@ -2086,14 +2127,9 @@ export class ApprovalView extends AuthedElement {
                     : nothing
                 }
               </p>`
-            : this.publicOnly && request.tool_name === 'owner_consent'
-              ? html`<p>${OWNER_CONSENT_RULE_REASON}</p>`
-              : this.publicOnly && !isQuestion
-                ? html`<p>
-                    Open this approval in the signed-in console to check rule
-                    access.
-                  </p>`
-                : nothing
+            : this.publicOnly && !isQuestion && !target
+              ? this.renderPublicConsoleLinks(request)
+              : nothing
       }
       ${this.renderPublicationDestinations(request)}
       ${isFileDiff ? nothing : argsBlock}
@@ -2112,7 +2148,7 @@ export class ApprovalView extends AuthedElement {
       }
       ${isFileDiff ? argsBlock : nothing}
       ${
-        !runnerFlow && !isQuestion
+        !this.publicOnly && !runnerFlow && !isQuestion
           ? html`<details class="content-section raw-details">
               <summary>Raw details</summary>
               <pre>

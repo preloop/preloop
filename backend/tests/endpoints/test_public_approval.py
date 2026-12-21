@@ -5,13 +5,64 @@ import uuid
 from datetime import datetime, timedelta, UTC
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 
-from preloop.api.endpoints.public_approval import DECISION_FAILED_DETAIL
+from preloop.api.endpoints.public_approval import (
+    DECISION_FAILED_DETAIL,
+    _to_public_request,
+)
+from preloop.models import models
 from preloop.models.crud import crud_approval_workflow
 from preloop.models.models.approval_request import ApprovalRequest
 from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "context", "configured", "eligible"),
+    [
+        ("read", {}, None, False, True),
+        ("read", {}, {"source": "unknown_tools_default"}, False, True),
+        ("read", {}, {"source": "tool_access_rule"}, True, True),
+        ("run", {}, {"source": "agent_permission_hook"}, True, True),
+        ("run", {}, {"source": "agent_permission_hook"}, False, False),
+        ("mcp__tools__read", {}, {"source": "agent_permission_hook"}, True, False),
+        ("read", {"_preloop_tool_origin": "mcp"}, None, True, False),
+        ("read", {}, {"source": "rule_evaluation_error"}, True, False),
+        ("read", {}, {"source": "registry"}, True, False),
+        ("read", {}, {"source": "subject_scoped_rule"}, True, False),
+        ("read", {}, {"source": "future_source"}, True, False),
+        ("read", {}, {"reference_only": True}, True, False),
+        ("read", {}, {"tool_args_redacted": True}, True, False),
+        ("read", {}, {"has_held_content": True}, True, False),
+        ("read", {"_preloop_reference": True}, None, True, False),
+        ("read", {"_preloop_sealed_args": "sample"}, None, True, False),
+        ("read", {"_preloop_policy_held_args": True}, None, True, False),
+        ("read", {"nested": ["text [REDACTED:email]"]}, None, True, False),
+        ("read", {"value": "***REDACTED***"}, None, True, False),
+        ("read", None, None, True, False),
+        ("ask_user", {}, None, True, False),
+        ("read", {"is_question": True}, None, True, False),
+        ("owner_consent", {}, None, True, False),
+    ],
+)
+def test_public_rule_eligibility(
+    name: str, args: dict | None, context: dict | None, configured: bool, eligible: bool
+) -> None:
+    """Only share whether the stored call can seed a rule in the console."""
+    row = models.ApprovalRequest(
+        id=uuid.UUID(int=1),
+        tool_name=name,
+        tool_args=args,
+        rule_context=context,
+        tool_configuration_id=uuid.UUID(int=2) if configured else None,
+        status="approved",
+    )
+    public = _to_public_request(row, [])
+    assert public.rule_draft_eligible is eligible
+    assert public.tool_args == {}
+    assert public.rule_context is None
 
 
 class TestPublicApprovalGetData:
@@ -45,7 +96,7 @@ class TestPublicApprovalGetData:
             approval_workflow_id=workflow.id,
             execution_id="exec-1",
             tool_name="test_tool",
-            tool_args={"arg1": "value1"},
+            tool_args={"arg1": "value1", "items": ["value1"], "question": "value1"},
             agent_reasoning="Test reasoning",
             status="pending",
             requested_at=datetime.now(UTC),
@@ -62,7 +113,9 @@ class TestPublicApprovalGetData:
         data = response.json()
         assert data["id"] == str(approval_request.id)
         assert data["tool_name"] == "test_tool"
-        assert data["tool_args"] == {"arg1": "value1"}
+        assert data["rule_draft_eligible"] is True
+        assert data["tool_args"] == {}
+        assert "value1" not in response.text
         assert data["agent_reasoning"] == "Test reasoning"
         assert data["status"] == "pending"
         assert "requested_at" in data
@@ -203,7 +256,7 @@ class TestPublicApprovalDecide:
         updated_request = MagicMock()
         updated_request.id = approval_request.id
         updated_request.tool_name = "test_tool"
-        updated_request.tool_args = {}
+        updated_request.tool_args = {"arg1": "value1"}
         updated_request.agent_reasoning = None
         updated_request.status = "approved"
         updated_request.requested_at = approval_request.requested_at
@@ -231,6 +284,8 @@ class TestPublicApprovalDecide:
                 assert response.status_code == 200
                 data = response.json()
                 assert data["status"] == "approved"
+                assert data["rule_draft_eligible"] is True
+                assert "value1" not in response.text
                 assert data["id"] == str(approval_request.id)
                 assert data["resolved_at"] is not None
                 assert isinstance(data["history"], list)

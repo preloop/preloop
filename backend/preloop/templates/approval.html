@@ -34,8 +34,6 @@
             --danger: #b91c1c;
             --danger-hover: #991b1b;
             --error-text: #b91c1c;
-            --code-bg: #1f2937;
-            --code-text: #f3f4f6;
             --alert-danger-bg: #fef2f2;
             --alert-danger-border: #fecaca;
             --alert-danger-text: #991b1b;
@@ -79,8 +77,6 @@
                 --danger: #b91c1c;
                 --danger-hover: #dc2626;
                 --error-text: #fca5a5;
-                --code-bg: #0b1220;
-                --code-text: #e2e8f0;
                 --alert-danger-bg: #3b0d0d;
                 --alert-danger-border: #7f1d1d;
                 --alert-danger-text: #fecaca;
@@ -316,18 +312,15 @@
             line-height: 1.5;
         }
 
-        pre {
-            background: var(--code-bg);
-            color: var(--code-text);
-            padding: 1rem;
-            margin: 0;
-            border-radius: var(--radius);
-            overflow-x: auto;
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-            font-size: 0.875rem;
-            text-wrap: auto;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
+        .console-links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem 1.5rem;
+        }
+
+        .console-links a {
+            color: var(--text);
+            text-underline-offset: 0.2em;
         }
 
         .section-gap {
@@ -771,9 +764,9 @@
                     <p><a id="policy-review-link" referrerpolicy="no-referrer">Sign in to review the held content</a></p>
                 </div>
 
-                <div class="info-item section-gap-lg" id="tool-args-section">
-                    <div class="info-label" id="tool-args-label">Tool arguments</div>
-                    <pre id="tool-args" aria-labelledby="tool-args-label" tabindex="0"></pre>
+                <div class="console-links section-gap-lg">
+                    <a id="approval-link" referrerpolicy="no-referrer" hidden>View call in the console</a>
+                    <a id="rule-link" referrerpolicy="no-referrer" hidden>Create a rule from this call</a>
                 </div>
 
                 <div id="expired-banner" class="section-gap" style="display: none;">
@@ -929,18 +922,6 @@
             }
         }
 
-        function formatToolArgs(args) {
-            // Convert args to JSON string with proper formatting
-            const jsonStr = JSON.stringify(args, null, 2);
-
-            // Replace escaped newlines with actual newlines for better readability
-            // This handles strings that contain \n, \r\n, etc.
-            return jsonStr
-                .replace(/\\n/g, '\n')
-                .replace(/\\r/g, '\r')
-                .replace(/\\t/g, '\t');
-        }
-
         async function loadApproval() {
             try {
                 const response = await fetch(`/approval/${requestId}/data?token=${token}`);
@@ -990,7 +971,6 @@
             document.getElementById('tool-name').textContent = approvalData.tool_name;
             document.getElementById('requested-at').textContent = new Date(approvalData.requested_at).toLocaleString();
             const policyHold = isPolicyHold();
-            document.getElementById('tool-args-section').style.display = policyHold ? 'none' : '';
             document.getElementById('policy-review').style.display = policyHold ? '' : 'none';
             if (policyHold) {
                 document.getElementById('policy-rule').textContent = approvalData.rule_context.rule_name;
@@ -998,9 +978,18 @@
                 const reviewLink = document.getElementById('policy-review-link');
                 reviewLink.href = '/console/approval/' + encodeURIComponent(requestId);
                 reviewLink.hidden = approvalData.status !== 'pending';
-            } else {
-                document.getElementById('tool-args').textContent = formatToolArgs(approvalData.tool_args);
             }
+
+            const toolCall = !policyHold && !approvalData.is_question && approvalData.tool_name !== 'owner_consent';
+            const approvalLink = document.getElementById('approval-link');
+            approvalLink.hidden = !toolCall;
+            if (toolCall) approvalLink.href = '/console/approval/' + encodeURIComponent(approvalData.id);
+            else approvalLink.removeAttribute('href');
+
+            const ruleLink = document.getElementById('rule-link');
+            ruleLink.hidden = !toolCall || approvalData.rule_draft_eligible !== true;
+            if (ruleLink.hidden) ruleLink.removeAttribute('href');
+            else ruleLink.href = '/console/rule-editor?from_approval=' + encodeURIComponent(approvalData.id);
 
             if (approvalData.summary) {
                 document.getElementById('summary-section').style.display = 'block';

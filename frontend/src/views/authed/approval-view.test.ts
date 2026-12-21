@@ -614,6 +614,7 @@ describe('ApprovalView', () => {
             id: 'req-1',
             tool_name: 'shell_command',
             tool_args: { command: 'ls -la' },
+            rule_draft_eligible: opts.publicData?.rule_draft_eligible,
             agent_reasoning: null,
             status: 'approved',
             requested_at: '2026-06-01T10:00:00Z',
@@ -2395,9 +2396,9 @@ describe('ApprovalView', () => {
     expect((element as any).publicOnly).to.be.true;
     expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not.to
       .exist;
-    expect(element.shadowRoot!.textContent).to.include(
-      'Open this approval in the signed-in console'
-    );
+    expect(
+      element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
+    ).to.exist;
     expect(element.shadowRoot?.textContent).to.contain('Timed out');
     expect(element.shadowRoot?.textContent).to.contain('Workflow history');
     expect(element.shadowRoot?.textContent).to.contain(
@@ -2433,6 +2434,42 @@ describe('ApprovalView', () => {
       window.history.replaceState({}, '', '/');
     });
 
+    it('links a public call to the console without the token or arguments', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({ rule_draft_eligible: true }),
+      });
+      const root = element.shadowRoot!;
+      const link = root.querySelector('a[href*="from_approval"]')!;
+      expect(link.textContent?.trim()).to.equal('Create a rule from this call');
+      expect(link.getAttribute('href')).to.equal(
+        '/console/rule-editor?from_approval=req-1'
+      );
+      expect(link.getAttribute('referrerpolicy')).to.equal('no-referrer');
+      expect(root.textContent).not.to.contain('ls -la');
+      expect(root.querySelector('approval-request-content, .raw-details')).not
+        .to.exist;
+      expect(root.querySelector('.decision-bar .approve')).to.exist;
+      expect(root.querySelector('.always-allow')).not.to.exist;
+      await (element as any).handleApprove();
+      await element.updateComplete;
+      expect(
+        root.querySelector('a[href*="from_approval"]')?.getAttribute('href')
+      ).to.equal('/console/rule-editor?from_approval=req-1');
+    });
+
+    it('does not infer eligibility from an empty public argument object', async () => {
+      const element = await mountWithToken({
+        getStatus: 403,
+        publicData: pendingRequest({
+          rule_draft_eligible: false,
+          tool_args: {},
+        }),
+      });
+      expect(element.shadowRoot!.querySelector('[href*="from_approval"]')).not
+        .to.exist;
+    });
+
     it('asks signed-out approvers to sign in to review a policy hold', async () => {
       const summary =
         'Example agent wants to send a prompt to example-model. Allow it?';
@@ -2454,6 +2491,7 @@ describe('ApprovalView', () => {
         'Sign in to review the held content.'
       );
       expect(root.querySelector('approval-request-content')).to.equal(null);
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
       expect(
         fetchStub
           .getCalls()
@@ -2489,7 +2527,8 @@ describe('ApprovalView', () => {
         'Runner approval'
       );
       expect(root.querySelector('runner-flow-approval-context')).to.exist;
-      expect(root.querySelector('details.runner-flow-ids')).to.exist;
+      expect(root.querySelector('details.runner-flow-ids')).not.to.exist;
+      expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
 
     // Issue #335: an escalation recipient holding a valid link sees the

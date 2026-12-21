@@ -42,7 +42,8 @@ for (const handoff of [
     const data = {
       id: 'request-example',
       tool_name: 'read_record',
-      tool_args: {},
+      tool_args: { sample: 'argument-value' },
+      rule_draft_eligible: true,
       status: 'pending',
       requested_at: '2026-11-16T12:00:00Z',
       history: [],
@@ -65,6 +66,20 @@ for (const handoff of [
       'https://preloop.example.com/approval/request-example?token=test-token'
     );
     await page.locator('#content').waitFor({ state: 'visible' });
+
+    const rule = page.getByRole('link', {
+      name: 'Create a rule from this call',
+    });
+    assert.equal(await rule.isVisible(), true);
+    assert.equal(
+      await rule.getAttribute('href'),
+      '/console/rule-editor?from_approval=request-example'
+    );
+    assert.equal(await rule.getAttribute('referrerpolicy'), 'no-referrer');
+    assert.doesNotMatch(
+      await page.locator('#content').textContent(),
+      /argument-value/
+    );
 
     if (handoff.timeout_approval_notice) {
       assert.equal(
@@ -118,6 +133,7 @@ for (const handoff of [
         .filter({ hasText: data.execution_notice })
         .waitFor();
       assert.equal(decisions.length, 1);
+      assert.equal(await rule.isVisible(), true);
     }
   });
 }
@@ -173,6 +189,7 @@ test('policy hold links to signed-in review without displaying tool arguments', 
     'Review sensitive text'
   );
   assert.equal(await page.locator('#tool-args').isVisible(), false);
+  assert.equal(await page.locator('[href*="from_approval"]').count(), 0);
   assert.equal(await page.locator('#approve-btn').isVisible(), false);
   await page.locator('#approve-btn').dispatchEvent('click');
   assert.deepEqual(decisions, []);
