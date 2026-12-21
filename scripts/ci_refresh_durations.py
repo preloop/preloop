@@ -105,7 +105,18 @@ def main() -> None:
     root = Path(__file__).resolve().parents[1]
     # Shards upload test-results.<shard>.xml and CI downloads them with
     # merge-multiple, so one shard and many land in the same flat layout.
-    reports = sorted(args.reports.glob("test-results.*.xml"), key=_shard)
+    # Artifacts outlive the attempt that uploaded them, so a re-run that plans
+    # fewer shards still downloads the earlier attempt's higher-numbered ones.
+    # Those belong to another plan: never count them. Every planned shard
+    # still has to be present, and a re-run overwrites its own names.
+    reports = sorted(
+        (
+            report
+            for report in args.reports.glob("test-results.*.xml")
+            if _shard(report) <= args.shards
+        ),
+        key=_shard,
+    )
     if [_shard(p) for p in reports] != list(range(1, args.shards + 1)):
         raise ValueError(f"Require exactly one report from each of {args.shards}")
     if args.summary:

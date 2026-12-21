@@ -101,11 +101,21 @@ GENERIC_NAMES = {
 GRAPH_CACHE = ROOT / ".ci-import-graph.json"
 # Backend Fast runs serially under FAST_TIMEOUT_MINUTES (the job's
 # ``timeout-minutes`` in ci.yml). Setup (checkout, deps, Postgres, schema)
-# takes under a minute; FAST_SETUP_SECONDS leaves room for cold caches.
-# Recorded durations underestimate the real serial run by up to FAST_OVERRUN
-# (a 755 s estimate ran in 824 s). The budget keeps a full lane under half the timeout; every file it leaves out
-# still runs in the sharded Backend Tests job.
+# takes 1.5 to 2.5 minutes before the first test: the job's Postgres is a
+# fresh service container, so the schema template never hits and the schema
+# is always migrated (20 s on hosted runners, up to 150 s on slower ones).
+# FAST_SETUP_SECONDS is the typical case; the halved timeout covers the slow
+# one. Recorded durations underestimate the real serial run by up to
+# FAST_OVERRUN (a 755 s estimate ran in 824 s), but only for files they
+# weigh: an unweighed file costs a fallback, so the selector reads main's
+# latest refresh (CACHED_DURATIONS). The budget keeps a full lane under half
+# the timeout; every file it leaves out still runs in the sharded Backend
+# Tests job.
 FAST_TIMEOUT_MINUTES = 10
+# Per-node durations: main's latest refresh (restored from the Actions cache by
+# the jobs that plan tests), else the committed snapshot.
+CACHED_DURATIONS = ".ci-durations/pytest-durations.json"
+COMMITTED_DURATIONS = ".github/pytest-split-durations.json"
 FAST_SETUP_SECONDS = 120.0
 FAST_OVERRUN = 1.25
 FAST_BUDGET_SECONDS = 144.0
@@ -772,6 +782,28 @@ def last_green_main(head: str) -> str:
     return ""
 
 
+def recorded_durations(root: Path) -> dict[str, float]:
+    """Return per-node test durations, preferring main's latest refresh.
+
+    ``main`` rewrites ``CACHED_DURATIONS`` after every complete backend run,
+    and the shard planner already reads it. The committed file is a fallback
+    that ages: a test file added after it was written has no weight, costs
+    the fallback percentile, and can fill Backend Fast far past its budget.
+
+    Args:
+        root: Repository root.
+
+    Returns:
+        Node ids mapped to seconds.
+    """
+    cached = root / CACHED_DURATIONS
+    if cached.is_file() and cached.stat().st_size:
+        print(f"durations: {CACHED_DURATIONS} (latest main refresh)")
+        return dict(json.loads(cached.read_text()))
+    print(f"durations: {COMMITTED_DURATIONS} (no cached main refresh)")
+    return dict(json.loads((root / COMMITTED_DURATIONS).read_text()))
+
+
 def main() -> int:
     """Write job outputs and the auditable selector receipt."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -836,7 +868,7 @@ def main() -> int:
         paths = changed_paths(base, head)
     elif main_push and _is_commit(base):
         paths = changed_paths(base, head)
-    durations = json.loads((ROOT / ".github/pytest-split-durations.json").read_text())
+    durations = recorded_durations(ROOT)
     receipt = select(
         paths,
         json.loads((ROOT / ".github/ci-policy.json").read_text()),

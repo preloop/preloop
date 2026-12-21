@@ -438,3 +438,73 @@ def test_claude_org_plugin_main_paths_and_manual_events() -> None:
         "claude_org_plugin"
     ]
     assert not select([path], POLICY, INVENTORY, **args)["live"]["claude_org_plugin"]
+
+
+def test_selection_prefers_the_latest_main_durations(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fast packing reads main's refreshed weights when the cache restored them.
+
+    The committed snapshot has no weight for test files added after it, so
+    each of them cost the fallback percentile and a selection estimated at
+    the budget ran three times as long.
+    """
+    from ci_select import CACHED_DURATIONS, COMMITTED_DURATIONS, recorded_durations
+
+    committed = tmp_path / COMMITTED_DURATIONS
+    committed.parent.mkdir(parents=True)
+    committed.write_text(json.dumps({"backend/tests/test_old.py::t": 1.0}))
+    assert recorded_durations(tmp_path) == {"backend/tests/test_old.py::t": 1.0}
+    assert "no cached main refresh" in capsys.readouterr().out
+
+    cached = tmp_path / CACHED_DURATIONS
+    cached.parent.mkdir(parents=True)
+    cached.write_text("")
+    assert recorded_durations(tmp_path) == {"backend/tests/test_old.py::t": 1.0}
+
+    fresh = {"backend/tests/test_old.py::t": 1.0, "backend/tests/test_new.py::t": 90.0}
+    cached.write_text(json.dumps(fresh))
+    assert recorded_durations(tmp_path) == fresh
+    assert "latest main refresh" in capsys.readouterr().out
+
+
+def test_fresh_weights_keep_a_heavy_new_file_out_of_the_fast_lane() -> None:
+    """A heavy file missing from old weights fits; its real weight does not."""
+    from ci_select import FAST_BUDGET_SECONDS
+
+    heavy = "backend/tests/services/test_widget.py"
+    old = {f"{path}::t": 1.0 for path in FAKE_INVENTORY if path != heavy}
+    old["backend/tests/services/test_rare.py::t"] = 50.0
+    args = (["backend/tests/conftest.py", WIDGET], POLICY, FAKE_INVENTORY)
+    before = select(*args, durations=old, read=fake_read, graph=FAKE_GRAPH)
+    after = select(
+        *args,
+        durations={**old, f"{heavy}::t": 2 * FAST_BUDGET_SECONDS},
+        read=fake_read,
+        graph=FAKE_GRAPH,
+    )
+    assert heavy in before["fast_tests"]
+    assert heavy not in after["fast_tests"]
+    assert heavy in after["candidate_tests"]
+
+
+def test_changes_job_restores_main_durations_before_selecting() -> None:
+    """The selector sees the same weights as the shard planner."""
+    import yaml
+
+    from ci_select import CACHED_DURATIONS
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    for job, select_step in (
+        ("changes", "Select jobs and affected backend tests"),
+        ("backend-plan", "Plan shards within the wall-time budget"),
+    ):
+        steps = jobs[job]["steps"]
+        names = [step.get("name") for step in steps]
+        restore = steps[names.index("Restore latest main test durations")]
+        assert names.index("Restore latest main test durations") < names.index(
+            select_step
+        )
+        assert str(restore["uses"]).startswith("actions/cache/restore@")
+        assert restore["with"]["path"] == CACHED_DURATIONS
+        assert restore["with"]["restore-keys"] == "pytest-durations-"
