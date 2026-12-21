@@ -425,3 +425,31 @@ def test_range_cost_reads_only_the_agents_runs(
     )
     assert cost == 3.5
     assert probes == [[session.id]]
+
+
+def test_range_cost_binds_each_run_list_once(db_session: Any, test_user: Any) -> None:
+    """A long run history stays one parameter per list, not one per id."""
+    from sqlalchemy import event, select
+
+    from preloop.models.crud import session_collection
+    from preloop.services.session_reader import reader_scope
+
+    scope = reader_scope(db_session, test_user)
+    assert scope is not None
+    runs = [uuid4() for _ in range(70_000)]
+    threads = [uuid4() for _ in range(70_000)]
+    sizes: list[int] = []
+
+    def record(*args: Any) -> None:
+        parameters = args[3]
+        sizes.append(len(parameters) if hasattr(parameters, "__len__") else 0)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for kept in ((runs, threads), (runs, None)):
+            receipts = session_collection._metered(scope, *kept)
+            assert db_session.execute(select(receipts.c.target)).all() == []
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert sizes and max(sizes) < 40
