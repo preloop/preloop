@@ -567,3 +567,91 @@ async def test_invalid_read_result_is_not_an_outage(
         assert "could not validate" in str(caught.value)
     else:
         assert isinstance(caught.value, MCPToolOutcomeUnknownError)
+
+
+@dataclass
+class UntaggedPeer(Peer):
+    """Advertise modern MCP but return a legacy-shaped tool result."""
+
+    extra: dict[str, Any] = field(default_factory=dict)
+    require_number: bool = False
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        response = super().respond(request)
+        if self.methods[-1] == "tools/list" and self.require_number:
+            body = response.json()
+            body["result"]["tools"][0]["outputSchema"] = {
+                "type": "object",
+                "properties": {"done": {"type": "number"}},
+            }
+            return httpx.Response(200, json=body)
+        if self.methods[-1] == "tools/call":
+            body = response.json()
+            body["result"].pop("resultType")
+            body["result"].update(self.extra)
+            return httpx.Response(200, json=body)
+        return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("is_error", [False, True])
+async def test_untagged_modern_read_preserves_result(
+    monkeypatch: pytest.MonkeyPatch, is_error: bool
+) -> None:
+    """A missing discriminator alone should not erase a finished read."""
+    peer = UntaggedPeer(extra={"isError": is_error})
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    result = await client.call_tool("echo", {}, read_only=True)
+    assert result[0].text == "done"
+    assert result.is_error is is_error
+    assert result.structured_content == {"done": True}
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"requestState": "pending"},
+        {"inputRequests": {}},
+        {"resultType": None},
+        {"content": [{"type": "text", "text": {}}]},
+    ],
+)
+async def test_untagged_read_rejects_ambiguous_or_malformed_results(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
+) -> None:
+    """An incomplete input request or invalid response cannot become a success."""
+    peer = UntaggedPeer(extra=extra)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(mcp_client_pool.MCPReadValidationError):
+        await client.call_tool("echo", {}, read_only=True)
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+async def test_untagged_read_checks_output_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The normal output schema still applies after restoring the discriminator."""
+    peer = UntaggedPeer(require_number=True)
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(mcp_client_pool.MCPReadOnlyCallError):
+        await client.call_tool("echo", {}, read_only=True)
+    assert peer.methods.count("tools/call") == 1
+
+
+@pytest.mark.asyncio
+async def test_untagged_write_keeps_unknown_outcome(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write never enters the read compatibility path."""
+    peer = UntaggedPeer()
+    client = install_peer(monkeypatch, peer)
+    await client.connect()
+    with pytest.raises(MCPToolOutcomeUnknownError):
+        await client.call_tool("echo", {})
+    assert peer.methods.count("tools/call") == 1
