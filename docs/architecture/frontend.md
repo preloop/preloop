@@ -313,6 +313,16 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   returned invitation ID. A tab can resume the confirmation using that ID
   and step revision within its original membership and permission scope.
   Acceptance checks the recipient again before changing ownership.
+  Handing a step over never grants access: the people search marks who
+  lacks it, and a member reading the plan receives only the number and
+  title of steps they do not own. The owner can hand a step back to the
+  person who gave it, with a reason, from the plan or the Inbox.
+- Start reads `GET /api/v1/console/plan/preview` (admins only) to show what
+  is already in place before anything is chosen. The preview derives
+  states and writes nothing; Start gives up after five seconds and offers
+  a retry. `DELETE /api/v1/console/outcomes/{choice}?revision=` stops
+  tracking one outcome. Nothing set up changes, and owners and skip
+  reasons return if the outcome is chosen again.
 - On Home, each setup rail can select an existing resource from
   `GET /api/v1/console/plan/targets/{choice}`. The server filters and pages
   choices, then rechecks the resource on save and on every read. Outcome

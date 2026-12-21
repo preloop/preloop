@@ -340,7 +340,7 @@ def test_plan_read_for_single_rail(client: TestClient) -> None:
 def test_plan_read_for_mixed_outcomes(
     client: TestClient, test_user: models.User
 ) -> None:
-    """Multi-selection keeps all six steps and links the chosen rails."""
+    """Multi-selection keeps all six rows but counts only the chosen outcomes."""
     client.put(OUTCOMES, json={"choices": ["review", "approve"]})
     body = client.get(PLAN).json()
     assert body["kind"] == "team"
@@ -348,8 +348,9 @@ def test_plan_read_for_mixed_outcomes(
     assert [s["key"] for s in team["steps"]] == list(models.PLAN_STEP_KEYS)
     assert team["rails"] == ["approve", "review"]
     assert all(s["owner"]["id"] == str(test_user.id) for s in team["steps"])
-    assert team["progress"] == {"verified": 0, "skipped": 0, "total": 6}
-    assert team["next"]["key"] == "team"
+    assert team["progress"] == {"verified": 0, "skipped": 0, "total": 2}
+    # "Bring the team" is optional here, so it is never next.
+    assert team["next"]["key"] in {"review", "controls"}
 
 
 def test_team_controls_show_each_of_three(

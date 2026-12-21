@@ -317,7 +317,10 @@ export class RolesView extends LitElement {
         html`<sl-badge class="chip" pill variant="neutral"
           >${origin}</sl-badge
         >`,
-        meaning,
+        id === 'member'
+          ? html`Member and Approver share the Executor role. A named workflow
+            routes decisions to an Approver. ${meaning}`
+          : meaning,
         ...(showLabels ? [label ?? '—'] : []),
       ],
       actions: html`${description && description !== meaning ? html`<div>Description · ${description}</div>` : nothing}
