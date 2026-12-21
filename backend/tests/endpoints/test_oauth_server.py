@@ -58,6 +58,42 @@ def client(app):
     return TestClient(app)
 
 
+@pytest.mark.parametrize(
+    ("metadata", "error"),
+    [
+        ({"redirect_uris": ["relative/callback"]}, "invalid_redirect_uri"),
+        ({"client_uri": "relative/client"}, "invalid_client_metadata"),
+    ],
+)
+def test_registration_rejects_invalid_metadata(
+    client: TestClient, metadata: dict[str, object], error: str
+) -> None:
+    """Reject malformed metadata before registration without echoing input."""
+    with patch("preloop.api.endpoints.oauth_consent.get_oauth_provider") as provider:
+        response = client.post(
+            "/oauth/register",
+            json={"redirect_uris": ["https://example.com/callback"], **metadata},
+        )
+
+    assert response.status_code == 400
+    assert response.json()["error"] == error
+    assert "relative/" not in response.text
+    provider.return_value.register_client.assert_not_called()
+
+
+def test_registration_accepts_valid_metadata(client: TestClient) -> None:
+    """Valid clients still reach the provider with parsed redirect URIs."""
+    with patch("preloop.api.endpoints.oauth_consent.get_oauth_provider") as provider:
+        provider.return_value.register_client = AsyncMock()
+        response = client.post(
+            "/oauth/register", json={"redirect_uris": ["https://example.com/callback"]}
+        )
+
+    assert response.status_code == 200
+    assert response.json()["redirect_uris"] == ["https://example.com/callback"]
+    provider.return_value.register_client.assert_awaited_once()
+
+
 # ---------------------------------------------------------------------------
 # POST /oauth/token — redirect_uri enforcement
 # ---------------------------------------------------------------------------
