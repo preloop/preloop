@@ -21,8 +21,10 @@ Your connections** in Classic. A member without a connection gets a
 [personal sign-in link](member-connections.md) before rule evaluation.
 
 Tool settings, tool sets, access rules and approvals still apply account-wide.
-The provider can deny operations for a particular member even when Preloop
-lists the tool. The connection page shows each member's state and last use.
+For OAuth servers, tool lists and search results show only tools the provider
+advertises to your sign-in when Preloop can retrieve that list. If the list
+is unavailable, Preloop keeps the account catalogue visible and checks your
+sign-in again when you call a tool. The connection page shows each member's state and last use.
 Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys

@@ -9,7 +9,7 @@ Phase 1B: Added support for proxied tools from external MCP servers.
 import asyncio
 from copy import deepcopy
 from datetime import datetime
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass, field as dataclass_field, replace
 import hashlib
 import inspect
 import json
@@ -708,6 +708,7 @@ class GrantDispatchSnapshot:
         default_factory=lambda: {"mode": "shared"}
     )
     connection_version: int | None = None
+    read_only_arguments: dict[str, Any] | None = None
 
 
 _grant_dispatch_var: ContextVar[Optional[GrantDispatchSnapshot]] = ContextVar(
@@ -942,7 +943,36 @@ async def _prepare_grant_dispatch(
                 **machine_recovery(snapshot.identity, caller),
             ) from None
         snapshot.client_config["auth_config"] = current.config
+        # A refresh can advance the selected version during preparation.
+        snapshot.client_config["connection_version"] = current.version
+        snapshot = replace(snapshot, connection_version=current.version)
     return snapshot, await _evaluate_snapshot_grant(snapshot) if introspect else None
+
+
+async def _member_inventory(
+    caller: UserContext, server_id: str, exposed_name: str
+) -> set[str] | None:
+    """List a member's upstream names, preserving sign-in prompts on failure."""
+    try:
+        snapshot, grant = await _prepare_grant_dispatch(
+            caller.account_id, exposed_name, caller=caller
+        )
+        if (
+            snapshot is None
+            or snapshot.client_config["server_id"] != server_id
+            or snapshot.identity.get("mode") != "member"
+            or (grant and grant.deny_reason)
+        ):
+            return None
+        client = await get_mcp_client_pool().get_client(**snapshot.client_config)
+        return {tool.name for tool in await client.list_tools()}
+    except SignInRequiredError:
+        return None
+    except Exception as error:
+        # A failed lookup is not evidence that the member has no tools.
+        # Dispatch checks the live inventory again on its own session.
+        logger.warning("Member tool listing failed: %s", type(error).__name__)
+        return None
 
 
 def _audit_grant_kwargs(
@@ -2206,6 +2236,8 @@ class DynamicFastMCP(FastMCP):
             surface is None
             and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
+            and user_context.mcp_catalogue_for_dispatch
+            in (None, _invocation_catalogue.get())
             and not any(
                 tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
             )
@@ -2227,6 +2259,7 @@ class DynamicFastMCP(FastMCP):
         account_meta = {}
         approval_status_available = True
         proxy_server_names: dict[str, str] = {}
+        member_routes: dict[str, str] = {}
 
         try:
             # One shared DB session for all list_tools metadata lookups so we
@@ -2363,6 +2396,37 @@ class DynamicFastMCP(FastMCP):
                     (owner, tool)
                     for owner, tool in proxied_tools_data
                     if surface.allows(owner.id, tool.name)
+                ]
+
+            # Filter after owner and tool-set selection, never falling through
+            # to a shadowed server. Internal routing must not contact unrelated
+            # providers whenever the caller invokes a tool.
+            for owner, tool in proxied_tools_data:
+                if (
+                    getattr(owner, "connection_mode", None) == "per_member"
+                    and owner.auth_type == "oauth"
+                ):
+                    member_routes.setdefault(
+                        str(owner.id), exposed_tool_name(owner.tool_prefix, tool.name)
+                    )
+            if member_routes and not _invocation_catalogue.get():
+                inventories = await asyncio.gather(
+                    *(
+                        _member_inventory(user_context, server_id, name)
+                        for server_id, name in member_routes.items()
+                    )
+                )
+                known = {
+                    server_id: inventory
+                    for server_id, inventory in zip(
+                        member_routes, inventories, strict=True
+                    )
+                    if inventory is not None
+                }
+                proxied_tools_data = [
+                    (owner, tool)
+                    for owner, tool in proxied_tools_data
+                    if str(owner.id) not in known or tool.name in known[str(owner.id)]
                 ]
 
             # Dynamically register wrapper functions for proxied tools
@@ -2654,6 +2718,9 @@ class DynamicFastMCP(FastMCP):
             for tool in available_tools
             if tool.name not in builtin_names
         }
+        user_context.mcp_catalogue_for_dispatch = (
+            _invocation_catalogue.get() if member_routes else None
+        )
         user_context.mcp_tools_cache = available_tools
         return await self._hide_ask_user_for_bridge(user_context, available_tools)
 
@@ -3017,6 +3084,8 @@ async def proxied_tool_wrapper({params_str}):
             _unwrap_exception_group,
             is_mcp_unavailable_error,
             MCPToolOutcomeUnknownError,
+            MCPReadOnlyCallError,
+            MCPToolNotAdvertisedError,
         )
 
         cause = _unwrap_exception_group(e)
@@ -3025,6 +3094,12 @@ async def proxied_tool_wrapper({params_str}):
             "Error executing proxied tool %s: error_type=%s",
             tool_name, type(cause).__name__,
         )
+        if isinstance(cause, MCPReadOnlyCallError):
+            cause = MCPReadOnlyCallError(tool_name)
+        if isinstance(cause, MCPToolNotAdvertisedError):
+            cause = MCPToolNotAdvertisedError(
+                f"Your {{server_label}} sign-in does not include this tool."
+            )
         unavailable = is_mcp_unavailable_error(cause)
         outcome = _proxied_exception_outcome(
             cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
@@ -3035,7 +3110,9 @@ async def proxied_tool_wrapper({params_str}):
             result = _wrapper_tool_error(str(error), status=outcome)
             result.structured_content = error.details
             return result
-        if isinstance(cause, MCPToolOutcomeUnknownError):
+        if isinstance(cause, (
+            MCPToolOutcomeUnknownError, MCPReadOnlyCallError, MCPToolNotAdvertisedError
+        )):
             return _wrapper_tool_error(str(cause), status=outcome)
         from preloop.services.external_approval import scope_refusal_detail
         refusal = scope_refusal_detail(cause)
@@ -3863,6 +3940,11 @@ async def proxied_tool_wrapper({params_str}):
                     await db.commit()
 
             action, approval_workflow_id, reason = _policy_decision
+            if snapshot and getattr(_policy_decision, "read_only", False) is True:
+                snapshot = replace(
+                    snapshot, read_only_arguments=deepcopy(policy_arguments)
+                )
+                _grant_dispatch_var.set(snapshot)
             owner_action = await run_db_off_loop(
                 lambda: _shared_tool_ceiling(
                     user_context.account_id,
@@ -4527,6 +4609,11 @@ async def proxied_tool_wrapper({params_str}):
                 arguments,
                 correlation_id=correlation_id,
                 **(
+                    {"read_only": True}
+                    if snapshot.read_only_arguments == arguments
+                    else {}
+                ),
+                **(
                     {"before_dispatch": lambda: verify_dispatch(snapshot)}
                     if snapshot.grant_revision
                     else {}
@@ -4686,6 +4773,11 @@ async def proxied_tool_wrapper({params_str}):
                     fresh.upstream_name,
                     arguments,
                     correlation_id=correlation_id,
+                    **(
+                        {"read_only": True}
+                        if snapshot.read_only_arguments == arguments
+                        else {}
+                    ),
                     **(
                         {"before_dispatch": lambda: verify_dispatch(fresh)}
                         if fresh.grant_revision

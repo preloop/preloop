@@ -200,6 +200,7 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
+        self.mcp_catalogue_for_dispatch: bool | None = None
         self.mcp_proxy_server_names: dict[str, str] | None = None
         # Human items flag of the account, filled by the first tools/list
         # that reads Account.meta_data; None until then.

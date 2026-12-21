@@ -68,13 +68,16 @@ and its bounded discovery retry are provided by the SDK. Legacy era selection
 is cached on the pool entry; changing connection configuration invalidates that
 entry. Modern connections discover on each short-lived session.
 
-The pool lists modern tool schemas before dispatch so the SDK can emit
-`Mcp-Param-*` headers and exclude invalid `x-mcp-header` definitions. It uses the
-lower-level session API, which does not automatically replay a tool call after
-a header mismatch. HTTP redirects are rejected before the SDK's own redirect
-handler can resend a POST. A lost response, auth error, or disconnect never
-replays a dispatched tool. OAuth lifecycle refresh, when present, remains
-outside this adapter and completes before dispatch.
+For servers advertising tools, the pool fetches the schema on the call session
+before dispatch. This lets the SDK validate a successful result without a
+follow-up listing. On modern sessions it also supplies `Mcp-Param-*` headers
+and excludes tools with invalid `x-mcp-header` definitions.
+
+A lost response permits one new session and dispatch only for a tool with
+`readOnlyHint` or a matching inspection rule that verified the same arguments
+as read-only. The retry repeats the inventory and authorization checks.
+Transport recovery never replays other calls. Auth refusals, header mismatches,
+redirects and tool error results do not trigger this retry.
 
 Modern and legacy calls enter the same `DynamicFastMCP.call_tool` policy and
 approval path. Tests assert that policy denial and approval refusal prevent

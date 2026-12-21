@@ -1,7 +1,7 @@
 """MCP Client Pool for managing connections to external MCP servers.
 
 This module provides connection pooling and management for external MCP servers.
-It maintains persistent HTTP connections and handles authentication.
+It pools connection metadata and opens an authenticated session per operation.
 """
 
 import asyncio
@@ -13,6 +13,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, AsyncIterator, Dict, List, Optional
 from uuid import UUID
 
+import anyio
 import httpx as legacy_httpx
 import httpx2 as httpx
 from mcp import MCPError, types
@@ -168,6 +169,38 @@ class MCPToolNotAdvertisedError(ValueError):
 
 class MCPToolOutcomeUnknownError(ConnectionError):
     """A dispatched tool may have executed; no transport recovery may replay it."""
+
+
+class MCPReadOnlyCallError(ConnectionError):
+    """A read failed without changing upstream state."""
+
+    def __init__(self, tool_name: str) -> None:
+        super().__init__(
+            f"The call to {tool_name} failed; it was read-only, nothing changed."
+        )
+
+
+def _lost_response(error: BaseException) -> bool:
+    """Identify transport failures without retrying a provider's tool refusal."""
+    if isinstance(error, MCPError):
+        return error.code in {types.CONNECTION_CLOSED, types.REQUEST_TIMEOUT} or (
+            error.code == types.INVALID_REQUEST
+            and error.message == "Session terminated"
+        )
+    if isinstance(error, (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError)):
+        return error.response.status_code in {500, 502, 503, 504}
+    return isinstance(
+        error,
+        (
+            ConnectionError,
+            TimeoutError,
+            httpx.TransportError,
+            legacy_httpx.TransportError,
+            anyio.EndOfStream,
+            anyio.ClosedResourceError,
+            anyio.BrokenResourceError,
+        ),
+    )
 
 
 class UpstreamToolContent(list):
@@ -467,14 +500,20 @@ class MCPClient:
                 self.oauth_version if self.oauth_server_id else self.connection_version
             )
             yielded = False
+            completed = False
             try:
                 async with self._raw_session_context(
                     sse_read_timeout=sse_read_timeout, correlation_id=correlation_id
                 ) as session:
                     yielded = True
                     yield session
+                    completed = True
                 return
             except BaseException as error:
+                if completed:
+                    # A failed close is not an authentication rejection of the
+                    # operation. Leave its credential and recovery state intact.
+                    raise
                 cause = _unwrap_exception_group(error)
                 if (
                     not yielded
@@ -628,6 +667,28 @@ class MCPClient:
 
             raise e
 
+    @staticmethod
+    async def _advertised_tool(session: ClientSession, name: str) -> types.Tool:
+        """Load the call schema and hints on the session that will dispatch."""
+        cursor = None
+        seen: set[str] = set()
+        for _ in range(100):
+            page = await session.list_tools(
+                params=types.PaginatedRequestParams(cursor=cursor)
+            )
+            for tool in page.tools:
+                if tool.name == name:
+                    return tool
+            cursor = page.next_cursor
+            if cursor is None:
+                raise MCPToolNotAdvertisedError(
+                    "This sign-in does not include the requested tool."
+                )
+            if cursor in seen:
+                raise ValueError("MCP server returned a repeated tools cursor")
+            seen.add(cursor)
+        raise ValueError("MCP tool listing exceeded the page limit")
+
     async def call_tool(
         self,
         tool_name: str,
@@ -635,6 +696,7 @@ class MCPClient:
         *,
         correlation_id: Optional[str] = None,
         before_dispatch: Callable[[], Awaitable[bool]] | None = None,
+        read_only: bool = False,
     ) -> UpstreamToolContent:
         """Call a tool on the MCP server.
 
@@ -643,6 +705,8 @@ class MCPClient:
             arguments: Tool arguments
             correlation_id: Audit correlation id of this call; sent upstream
                 as ``X-Preloop-Correlation-Id`` on every request of the session
+            before_dispatch: Revalidate authorization before each dispatch.
+            read_only: A rule verified these specific arguments as read-only.
 
         Returns:
             Content blocks, carrying the upstream ``is_error`` and
@@ -654,144 +718,140 @@ class MCPClient:
         if not self._connected:
             raise RuntimeError("Client not connected. Call connect() first.")
 
-        dispatched = False
-        try:
-            async with self._session_context(
-                sse_read_timeout=60.0, correlation_id=correlation_id
-            ) as (
-                session,
-                _init_result,
-            ):
-                # Each operation owns a fresh session. Learn x-mcp-header
-                # annotations before the one and only tools/call dispatch.
-                if session.protocol_version in MODERN_PROTOCOL_VERSIONS:
-                    cursor = None
-                    seen: set[str] = set()
-                    for _ in range(100):
-                        page = await session.list_tools(
-                            params=types.PaginatedRequestParams(cursor=cursor)
+        result = None
+        for attempt in range(2):
+            dispatched = False
+            safe = read_only
+            try:
+                async with self._session_context(
+                    sse_read_timeout=60.0, correlation_id=correlation_id
+                ) as (session, _init_result):
+                    # The SDK fetches missing output schemas *after* a successful
+                    # call. Prime them here so a lost listing cannot erase a result.
+                    # Modern sessions also need x-mcp-header before dispatch.
+                    if (
+                        session.protocol_version in MODERN_PROTOCOL_VERSIONS
+                        or self.connection_id is not None
+                        or isinstance(
+                            getattr(
+                                getattr(session, "server_capabilities", None),
+                                "tools",
+                                None,
+                            ),
+                            types.ToolsCapability,
                         )
-                        if any(tool.name == tool_name for tool in page.tools):
-                            break
-                        cursor = page.next_cursor
-                        if cursor is None:
-                            raise MCPToolNotAdvertisedError(
-                                "This upstream credential cannot access the requested tool. The provider did not advertise it for this identity."
-                            )
-                        if cursor in seen:
-                            raise ValueError(
-                                "MCP server returned a repeated tools cursor"
-                            )
-                        seen.add(cursor)
-                    else:
-                        raise ValueError("MCP tool listing exceeded the page limit")
-                if before_dispatch is not None and not await before_dispatch():
-                    raise MCPConnectionChangedError(
-                        "Access denied: upstream connection changed before dispatch"
+                    ):
+                        tool = await self._advertised_tool(session, tool_name)
+                        hints = tool.annotations
+                        safe = read_only or bool(
+                            hints
+                            and hints.read_only_hint is True
+                            and hints.destructive_hint is not True
+                        )
+                    if attempt and not safe:
+                        raise MCPConnectionChangedError(
+                            "The tool is no longer advertised as read-only."
+                        )
+                    if before_dispatch is not None and not await before_dispatch():
+                        raise MCPConnectionChangedError(
+                            "Access denied: upstream connection changed before dispatch"
+                        )
+                    dispatched = True
+                    result = await session.call_tool(
+                        name=tool_name, arguments=arguments
                     )
-                dispatched = True
-                # Execute tool call
-                result = await session.call_tool(name=tool_name, arguments=arguments)
-
-                # Convert to list and extract all data
-                content_list: list[Any] = []
-                for item in result.content:
-                    # Forward known MCP block types unchanged so audio stays
-                    # audio and resource links are not dropped (#1151).
-                    if isinstance(item, _PASSTHROUGH_CONTENT_TYPES):
-                        content_list.append(item)
-                    elif hasattr(item, "text"):
-                        content_list.append(
-                            types.TextContent(type="text", text=item.text)
-                        )
-                    elif hasattr(item, "data"):
-                        content_list.append(
-                            types.ImageContent(
-                                type="image",
-                                data=item.data,
-                                mimeType=getattr(item, "mime_type", "image/png"),
-                            )
-                        )
-                    elif hasattr(item, "resource"):
-                        content_list.append(
-                            types.EmbeddedResource(
-                                type="resource", resource=item.resource
-                            )
-                        )
-
-                structured = getattr(result, "structured_content", None)
-                return UpstreamToolContent(
-                    content_list,
-                    is_error=getattr(result, "is_error", False) is True,
-                    structured_content=(
-                        structured if isinstance(structured, dict) else None
-                    ),
-                )
-        except BaseException as e:
-            # NOTE: ExceptionGroup (py3.11) subclasses Exception, so it would
-            # otherwise be swallowed by a bare `except Exception` and re-raised
-            # verbatim as "unhandled errors in a TaskGroup (N sub-exceptions)",
-            # hiding the real cause (e.g. an upstream 502 → "Session
-            # terminated"). Unwrap to the meaningful leaf so callers and logs
-            # get an actionable message.
-            target_exc = _unwrap_exception_group(e)
-
-            if (
-                isinstance(
-                    target_exc,
-                    (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError),
-                )
-                and target_exc.response.status_code == 401
-            ):
-                self._oauth_recovery_version = self.oauth_version
-            if isinstance(target_exc, MCPConnectionChangedError):
-                raise target_exc from None
-            if isinstance(target_exc, asyncio.CancelledError):
-                raise
-            message = describe_mcp_connection_error(target_exc)
-            logger.warning(
-                "Upstream MCP tool request failed: error_type=%s",
-                type(target_exc).__name__,
-            )
-            if dispatched and not (
-                isinstance(
-                    target_exc,
-                    (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError),
-                )
-                and target_exc.response.status_code in {401, 403}
-            ):
-                raise MCPToolOutcomeUnknownError(
-                    "The MCP tool request was dispatched but its outcome is unknown. "
-                    "It may have executed. Check the remote result before deciding "
-                    "whether to invoke it again. Preloop did not replay the request."
-                ) from None
-            if isinstance(target_exc, Exception):
+                break
+            except Exception as e:
+                target_exc = _unwrap_exception_group(e)
+                # Session shutdown cannot change an already received result.
+                if result is not None:
+                    logger.warning(
+                        "MCP session cleanup failed after tool response: error_type=%s",
+                        type(target_exc).__name__,
+                    )
+                    break
                 if isinstance(
-                    target_exc, (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError)
-                ) and target_exc.response.status_code in {401, 403}:
+                    target_exc, (MCPConnectionChangedError, MCPToolNotAdvertisedError)
+                ):
+                    raise target_exc from None
+                status = (
+                    target_exc.response.status_code
+                    if isinstance(
+                        target_exc,
+                        (httpx.HTTPStatusError, legacy_httpx.HTTPStatusError),
+                    )
+                    else None
+                )
+                logger.warning(
+                    "Upstream MCP tool request failed: error_type=%s status=%s "
+                    "dispatched=%s attempt=%d",
+                    type(target_exc).__name__,
+                    status,
+                    dispatched,
+                    attempt + 1,
+                )
+                if status in {401, 403}:
                     from preloop.services.external_approval import scope_refusal_detail
 
+                    if status == 401:
+                        self._oauth_recovery_version = self.oauth_version
                     refusal = scope_refusal_detail(target_exc)
                     raise MCPAuthenticationError(
-                        target_exc.response.status_code,
+                        status,
                         insufficient_scope=refusal is not None,
                         required_scope=refusal.required_scope if refusal else None,
                     ) from None
+                lost = _lost_response(target_exc)
+                if (dispatched and safe) or (attempt and lost):
+                    if lost and not attempt:
+                        continue
+                    raise MCPReadOnlyCallError(tool_name) from None
+                if dispatched:
+                    raise MCPToolOutcomeUnknownError(
+                        "The MCP tool request was dispatched but its outcome is unknown. "
+                        "It may have executed. Check the remote result before deciding "
+                        "whether to invoke it again. Preloop did not replay the request."
+                    ) from None
+                message = describe_mcp_connection_error(target_exc)
                 if self.auth_type == "oauth":
                     raise PermissionError(message) from None
                 raise ConnectionError(message) from None
-            if isinstance(e, BaseExceptionGroup):
-                raise MCPToolOutcomeUnknownError(
-                    "MCP tool connection ended; the remote outcome may be unknown. Check it before retrying."
-                ) from None
-            raise
+
+        assert result is not None
+        # Convert to list and extract all data
+        content_list: list[Any] = []
+        for item in result.content:
+            # Forward known MCP block types unchanged so audio stays
+            # audio and resource links are not dropped (#1151).
+            if isinstance(item, _PASSTHROUGH_CONTENT_TYPES):
+                content_list.append(item)
+            elif hasattr(item, "text"):
+                content_list.append(types.TextContent(type="text", text=item.text))
+            elif hasattr(item, "data"):
+                content_list.append(
+                    types.ImageContent(
+                        type="image",
+                        data=item.data,
+                        mimeType=getattr(item, "mime_type", "image/png"),
+                    )
+                )
+            elif hasattr(item, "resource"):
+                content_list.append(
+                    types.EmbeddedResource(type="resource", resource=item.resource)
+                )
+
+        structured = getattr(result, "structured_content", None)
+        return UpstreamToolContent(
+            content_list,
+            is_error=getattr(result, "is_error", False) is True,
+            structured_content=(structured if isinstance(structured, dict) else None),
+        )
 
 
 class MCPClientPool:
     """Pool of MCP clients for external servers.
 
-    Maintains persistent connections to user-configured external MCP servers
-    and provides connection pooling and lifecycle management.
+    Reuses configuration handles without sharing a live transport across tasks.
     """
 
     def __init__(self):

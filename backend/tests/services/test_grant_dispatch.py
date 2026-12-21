@@ -962,3 +962,35 @@ async def test_restricted_approved_dispatch(
     else:
         assert result.is_error
         pool.get_client.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_member_refresh_pools_the_current_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pool metadata must describe the token returned after refresh."""
+    from uuid import uuid4
+
+    row = server()
+    row.id = uuid4()
+    row.connection_mode = "per_member"
+    row.auth_type = "oauth"
+    identity = {"mode": "member", "connection_id": str(uuid4())}
+    monkeypatch.setattr(gateway, "get_db", lambda: iter([MagicMock()]))
+    monkeypatch.setattr(
+        gateway, "_resolve_proxied_tool_server", MagicMock(return_value=row)
+    )
+    monkeypatch.setattr(
+        gateway, "select_connection", MagicMock(return_value=({}, identity, 1))
+    )
+    current = SimpleNamespace(config={"access_token": "example"}, version=2)
+    monkeypatch.setattr(
+        "preloop.services.upstream_mcp_oauth.UpstreamMCPOAuthService.credentials",
+        AsyncMock(return_value=current),
+    )
+    snapshot, _ = await gateway._prepare_grant_dispatch("account", "first_read")
+    assert snapshot is not None
+    assert (
+        snapshot.connection_version == snapshot.client_config["connection_version"] == 2
+    )
+    assert snapshot.client_config["auth_config"] == current.config

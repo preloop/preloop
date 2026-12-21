@@ -1045,6 +1045,17 @@ async def test_real_sdk_transport_never_replays_a_mutation_after_lost_response()
             )
         if message["method"].startswith("notifications/"):
             return httpx.Response(202)
+        if message["method"] == "tools/list":
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "tools": [{"name": "mutate", "inputSchema": {"type": "object"}}]
+                    },
+                },
+            )
         if message["method"] == "tools/call":
             mutations.append(message["params"])
             # The mutation happened; only its response was lost.

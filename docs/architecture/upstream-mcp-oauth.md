@@ -141,9 +141,14 @@ Invalid grants, malformed responses, timeouts, and expired abandoned leases
 require reconnecting because the token might already have been consumed. An
 explicit rate limit releases the lease with a cooldown. At most one recovery
 refresh is allowed for an explicit authentication rejection during session
-setup, before dispatch. A dispatched tool call is never replayed; connection
-loss or timeout returns an **unknown outcome**, instructing the caller to check
-the remote result before deciding to invoke the tool again.
+setup, before dispatch. A lost response to a read-only call permits one retry
+in a fresh session with the current credential and another authorization check.
+For other calls, connection loss or timeout returns an **unknown outcome**.
+Check the remote result before deciding to invoke the tool again.
+
+Immediately before dispatch, Preloop records the member connection's last use.
+This also updates its modification time. A recent modification time alone
+does not establish that the credential rotated.
 
 ## Network and privacy boundaries
 
