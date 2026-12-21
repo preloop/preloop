@@ -57598,6 +57598,11 @@ components:
             format: uuid
           - type: 'null'
           title: Agent Id
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
         credential_id:
           anyOf:
           - type: string
@@ -57636,6 +57641,19 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AgentFirstUse'
           - type: 'null'
+        connected_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Connected At
+        arrivals:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentArrival'
+            type: array
+          - type: 'null'
+          title: Arrivals
         token:
           anyOf:
           - type: string
@@ -57722,6 +57740,11 @@ components:
             format: uuid
           - type: 'null'
           title: Agent Id
+        agent_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Agent Name
         credential_id:
           anyOf:
           - type: string
@@ -57760,6 +57783,19 @@ components:
           anyOf:
           - $ref: '#/components/schemas/AgentFirstUse'
           - type: 'null'
+        connected_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Connected At
+        arrivals:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/AgentArrival'
+            type: array
+          - type: 'null'
+          title: Arrivals
       type: object
       required:
       - operation_id
@@ -57818,6 +57854,9 @@ components:
             $ref: '#/components/schemas/AgentAccessComparison'
           type: array
           title: Samples
+        endpoint:
+          type: string
+          title: Endpoint
       type: object
       required:
       - revision
@@ -57828,6 +57867,7 @@ components:
       - service_server_ids
       - workflow
       - samples
+      - endpoint
       title: AgentAccessReview
       description: Confirmation is always bound to the reviewed providers, routes
         and owner.
@@ -57977,6 +58017,36 @@ components:
       - approval_state
       title: AgentApprovalUpdate
       description: Replace the decision for one agent type.
+    AgentArrival:
+      properties:
+        case_id:
+          type: string
+          format: uuid
+          title: Case Id
+        tool_name:
+          type: string
+          title: Tool Name
+        at:
+          type: string
+          format: date-time
+          title: At
+        result:
+          type: string
+          enum:
+          - allowed
+          - held
+          - refused
+          - failed
+          title: Result
+      type: object
+      required:
+      - case_id
+      - tool_name
+      - at
+      - result
+      title: AgentArrival
+      description: A call that arrived as this agent on this key, and what happened
+        to it.
     AgentControlAttachmentOut:
       properties:
         attachment_id:
@@ -70713,6 +70783,12 @@ components:
         preview_access:
           type: boolean
           title: Preview Access
+        basis:
+          type: string
+          enum:
+          - account
+          - personal
+          title: Basis
         children:
           additionalProperties:
             items:
@@ -70740,6 +70816,7 @@ components:
       - scope
       - permission_revision
       - preview_access
+      - basis
       - children
       - exists
       - sections
@@ -70818,6 +70895,25 @@ components:
           type: array
           maxItems: 11
           title: Revealed
+        hidden:
+          additionalProperties:
+            type: boolean
+          propertyNames:
+            enum:
+            - agents
+            - people
+            - devices
+            - tools
+            - models
+            - rules
+            - flows
+            - runs
+            - sessions
+            - spend
+            - reports
+          type: object
+          maxProperties: 11
+          title: Hidden
         show_everything:
           type: boolean
           title: Show Everything
@@ -70885,6 +70981,11 @@ components:
             type: string
           type: array
           title: Revealed
+        hidden:
+          items:
+            type: string
+          type: array
+          title: Hidden
         show_everything:
           type: boolean
           title: Show Everything
@@ -70926,6 +71027,7 @@ components:
       - impersonating
       - new_console
       - revealed
+      - hidden
       - show_everything
       - sections
       - home_tab

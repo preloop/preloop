@@ -1815,6 +1815,16 @@ describe('ConsoleShell', () => {
       el.shadowRoot?.querySelector('a[href="/console/settings/api-keys"]')
         ?.textContent
     ).to.contain('API keys');
+    // Classic keeps its security places: Personal > Security, Developers >
+    // API keys and the Account page's Single sign-on tab, with no new link.
+    expect(
+      el.shadowRoot?.querySelector('a[href="/console/settings/security"]')
+        ?.textContent
+    ).to.contain('Security');
+    expect(
+      el.shadowRoot?.querySelector('a[href*="tab=sso"]'),
+      'Classic sidebar gains no Single sign-on link'
+    ).to.equal(null);
   });
 
   it('puts the kill switch outside Settings, one click from any page', async () => {

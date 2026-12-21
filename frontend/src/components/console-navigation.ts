@@ -396,6 +396,14 @@ const FOOT: readonly EntrySpec[] = [
         allowed: (a) => a.capability('account_hierarchy'),
       },
       {
+        // A section of the Account page, linked here so sign-on is found
+        // where the second factor and keys are. The section checks again.
+        label: 'Single sign-on',
+        href: '/console/settings/account?tab=sso',
+        allowed: (a) =>
+          a.feature('enterprise_sso') && a.can(['manage_account']),
+      },
+      {
         label: 'API keys',
         href: '/console/settings/integrations/api-keys',
         allowed: always,
@@ -638,6 +646,8 @@ export class ConsoleNavigation extends LitElement {
   @property({ attribute: false }) warm?: (href: string) => void;
 
   @property({ attribute: false }) path = '';
+  /** The query of the current address, to mark a sub-page such as a tab. */
+  @property({ attribute: false }) search = '';
   /** Confirmed outcome choices for this membership. */
   @property({ attribute: false }) outcomes: readonly Outcome[] = [];
   @property({ type: Boolean }) canStart = false;
@@ -652,8 +662,6 @@ export class ConsoleNavigation extends LitElement {
   @state() private _groups: ReadonlySet<NavEntryId> = new Set();
   /** Panel id of the group the person just opened, revealed after render. */
   private _reveal?: string;
-  /** Owner whose branch was last revealed, so a collapse sticks until it changes. */
-  private _revealed: NavEntryId | null = null;
   private _trigger?: HTMLElement;
   private _moreFailed = false;
   private _unsubscribe?: () => void;
@@ -828,6 +836,11 @@ export class ConsoleNavigation extends LitElement {
       .more-panel a:hover {
         background: var(--console-hover-tint);
       }
+      .more-panel a[aria-current='page'] {
+        background: var(--console-selected-tint);
+        color: var(--console-link-color);
+        font-weight: 600;
+      }
       .skeleton {
         height: 14px;
         margin: 10px 20px;
@@ -987,10 +1000,7 @@ export class ConsoleNavigation extends LitElement {
       changed.has('open')
     ) {
       this._moreOpen = false;
-      if (this._scope !== saved.scope) {
-        this._groups = new Set();
-        this._revealed = null;
-      }
+      if (this._scope !== saved.scope) this._groups = new Set();
     }
     this._scope = saved.scope;
     this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
@@ -1007,8 +1017,9 @@ export class ConsoleNavigation extends LitElement {
   }
 
   /**
-   * Reveal the active branch once per owner and drop groups the person can
-   * no longer see, so nothing open leaks across permissions or scopes.
+   * Drop groups the person can no longer see, so nothing open leaks across
+   * permissions or scopes. A group never opens by itself: the sidebar keeps
+   * its length while the person moves, and changes only when they change it.
    */
   private _keepGroups(): void {
     const visible = new Set(
@@ -1017,18 +1028,23 @@ export class ConsoleNavigation extends LitElement {
         .map((entry) => entry.id)
     );
     const next = new Set([...this._groups].filter((id) => visible.has(id)));
-    const owner = this._sidebar.owner ?? this._actions.owner;
-    if (owner && owner !== this._revealed && visible.has(owner)) {
-      next.add(owner);
-      this._revealed = owner;
-    } else if (!owner) {
-      this._revealed = null;
-    }
     if (
       next.size !== this._groups.size ||
       [...next].some((id) => !this._groups.has(id))
     )
       this._groups = next;
+  }
+
+  /**
+   * The sub-page link of an open group that matches this page: an exact
+   * address with its query first, otherwise the same path without one.
+   */
+  private _currentLink(links: readonly NavLink[]): NavLink | undefined {
+    const here = `${this.path}${this.search}`;
+    return (
+      links.find((link) => link.href === here) ??
+      links.find((link) => !link.href.includes('?') && link.href === this.path)
+    );
   }
 
   private _toggleGroup(id: NavEntryId, place: 'static' | 'vnav'): void {
@@ -1167,7 +1183,12 @@ export class ConsoleNavigation extends LitElement {
     extra: TemplateResult | typeof nothing,
     place: 'static' | 'vnav' = 'static'
   ): TemplateResult {
-    const current = (this._sidebar.owner ?? this._actions.owner) === entry.id;
+    const links = entry.links.filter((link) => link.href !== entry.href);
+    const expanded = links.length > 0 && this._groups.has(entry.id);
+    const owner = (this._sidebar.owner ?? this._actions.owner) === entry.id;
+    // In an open group the sub-page carries the marker; closed, the entry.
+    const sub = owner && expanded ? this._currentLink(links) : undefined;
+    const current = owner && !sub;
     const item = html`<a
       class="nav-item"
       href=${entry.href}
@@ -1192,9 +1213,7 @@ export class ConsoleNavigation extends LitElement {
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
       ><span class="label">${entry.label}</span>${extra}</a
     >`;
-    const links = entry.links.filter((link) => link.href !== entry.href);
     if (!links.length) return item;
-    const expanded = this._groups.has(entry.id);
     const panel = `${place}-group-${entry.id}`;
     return html`<div class="group-row">
         ${item}
@@ -1224,6 +1243,7 @@ export class ConsoleNavigation extends LitElement {
                 (link) =>
                   html`<a
                     href=${link.href}
+                    aria-current=${link === sub ? 'page' : nothing}
                     @pointerdown=${pressConsoleLink}
                     @focus=${() => warmDestination(link.href)}
                     @pointerenter=${() => warmDestination(link.href)}
@@ -1267,11 +1287,20 @@ export class ConsoleNavigation extends LitElement {
     return items;
   }
 
+  /** The current page's entry when the person moved it to More. */
+  private _here(): Revealable | null {
+    const owner = this._sidebar.owner;
+    return (
+      this._sidebar.dormant.find((entry) => entry.id === owner)?.id ?? null
+    );
+  }
+
   private _more(): TemplateResult {
     const count = this._sidebar.dormant.length;
     return html`<button
       class="nav-item more"
       type="button"
+      aria-current=${this._here() ? 'page' : nothing}
       aria-haspopup="dialog"
       aria-expanded=${this._moreOpen}
       aria-label=${count ? 'More, ' + count + ' destinations' : 'More'}
@@ -1295,8 +1324,16 @@ export class ConsoleNavigation extends LitElement {
 
   private _moreDialog(): TemplateResult {
     if (customElements.get('navigation-more')) {
+      const saved = preferences.getConsolePreferences();
       return html`<navigation-more
         .entries=${this._sidebar.dormant}
+        .shown=${this._sidebar.visible.filter((entry) =>
+          (preferences.revealableEntries as readonly string[]).includes(
+            entry.id
+          )
+        )}
+        .here=${this._here()}
+        .impersonating=${saved.impersonating}
         .showAll=${this._all}
         .start=${this.canStart ? '/console/start' : null}
         @more-close=${this._closeMore}

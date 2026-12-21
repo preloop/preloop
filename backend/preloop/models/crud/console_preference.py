@@ -137,6 +137,11 @@ def update(
             row.views = {**(row.views or {}), key: scoped}
         if "revealed" in changes:
             row.revealed = sorted(set(row.revealed or []).union(changes["revealed"]))
+        if "hidden" in changes:
+            moved = set(row.hidden or [])
+            for entry, hide in changes["hidden"].items():
+                (moved.add if hide else moved.discard)(entry)
+            row.hidden = sorted(moved)
         if "sections" in changes:
             row.sections = {**(row.sections or {}), **changes["sections"]}
         if "home_tab" in changes:

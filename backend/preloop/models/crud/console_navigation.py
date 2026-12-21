@@ -1,7 +1,7 @@
 """One fixed-size projection of the effective membership's console evidence."""
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import Select, func, literal, or_, select, true
@@ -14,10 +14,15 @@ from preloop.models.crud.session_supervision import _owned_sessions
 from preloop.plugins import account_hooks
 
 PERMANENT = {"home", "inbox", "audit", "settings", "invite", "emergency"}
+Basis = Literal["account", "personal"]
 
 
 def existence(
-    db: Session, user: models.User, children: dict[str, list[str]], owner: UUID | None
+    db: Session,
+    user: models.User,
+    children: dict[str, list[str]],
+    owner: UUID | None,
+    basis: Basis = "account",
 ) -> tuple[dict[str, bool], list[str]]:
     """Probe only readable sources. A group never confers access to its siblings.
 
@@ -26,6 +31,9 @@ def existence(
         user: Effective membership, including during delegation.
         children: Authorized children in tree order.
         owner: Restrict runs and sessions to this member when set.
+        basis: ``personal`` builds the entry bits of a person who cannot set
+            the account up from their own work. Sections always read the
+            account's evidence.
 
     Returns:
         Entry bits and the briefing sections with authorized evidence.
@@ -106,7 +114,13 @@ def existence(
     if "rules" in allowed:
         probe("tool_rule", models.ToolAccessRule)
         probe("access_rule", models.AccessRule)
-        probe("workflow", models.ApprovalWorkflow)
+        # Signup creates the default workflow: it is not something the
+        # account made, so it does not count as having rules.
+        probe(
+            "workflow",
+            models.ApprovalWorkflow,
+            models.ApprovalWorkflow.is_default.is_(False),
+        )
         # PolicyVersionService records applied versions as active snapshots.
         probe(
             "applied", models.PolicySnapshot, models.PolicySnapshot.is_active.is_(True)
@@ -205,6 +219,47 @@ def existence(
             )
             .exists(),
         )
+    personal = basis == "personal"
+    mine = flow.created_by_user_id == user.id
+    if personal and "devices" in allowed:
+        probe(
+            "my_device",
+            models.DiscoveryDevice,
+            models.DiscoveryDevice.reported_by_user_id == user.id,
+        )
+    if personal and "flows" in allowed:
+        probe(
+            "my_flow",
+            flow,
+            ordinary_flow(),
+            flow.is_preset.is_(False),
+            mine,
+            resource=account_hooks.VISIBLE_FLOW,
+        )
+    if personal and "runs" in allowed:
+        probe(
+            "my_run",
+            flow,
+            ordinary_flow(),
+            mine,
+            runs.exists(),
+            resource=account_hooks.VISIBLE_FLOW,
+        )
+    if personal and "delivery" in allowed:
+        probe(
+            "my_delivery",
+            flow,
+            ordinary_flow(),
+            mine,
+            flow.agent_config["report_kind"].as_string() == "delivery_report",
+            runs.where(
+                or_(
+                    func.jsonb_typeof(execution.result) == "object",
+                    execution.status.in_(("FAILED", "TIMEOUT", "TIMED_OUT")),
+                )
+            ).exists(),
+            resource=account_hooks.VISIBLE_FLOW,
+        )
 
     statement = select(*(expr.label(name) for name, expr in probes.items()))
     if resources:
@@ -240,6 +295,19 @@ def existence(
         "spend": any_of("paid", "budget"),
         "reports": any_of("delivery", "weekly") or compliance,
     }
+    if personal:
+        # A person who cannot set the account up gains entries from their own
+        # work. People, Models, Rules and Spend join by a visit or a pin.
+        present.update(
+            devices=any_of("my_device"),
+            flows=any_of("my_flow"),
+            runs=any_of("my_run"),
+            reports=any_of("my_delivery"),
+            people=False,
+            models=False,
+            rules=False,
+            spend=False,
+        )
     bits = {entry: entry in PERMANENT or present[entry] for entry in children}
     sections = {
         "usage": "spend" in allowed and any_of("metered", "paid", "budget"),
