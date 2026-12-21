@@ -1270,6 +1270,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Open the timeline',
       'Filter the events',
       'Share one event',
+      'Create a rule from a tool call',
       'Check that the log is intact',
       'Download DORA exports',
       'Related pages',

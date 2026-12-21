@@ -99,11 +99,21 @@ def describe_event(
     item: tuple[Any, ...],
     rules: dict[str, retention_policy.RetentionSetting],
     user: models.User,
+    *,
+    expanded: bool = False,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
     entry, log, actor, approval, decider, consent, undone = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
+        # The display mask can replace a stored redaction marker. Flag the
+        # change so the rule action can distinguish a literal "Hidden" value.
+        if expanded and log.action == "tool_call":
+            key = (
+                "tool_args" if log.details.get("tool_args") is not None else "arguments"
+            )
+            if details.get(key) != log.details.get(key):
+                details["tool_args_redacted"] = True
         # Numeric metering counts are safe even though credential redaction
         # deliberately masks any field containing "token".
         for key in ("total_tokens", "prompt_tokens", "completion_tokens"):
@@ -242,7 +252,11 @@ def event_page(
         group=located[0] if located else None,
     )
     rules = record_expiry.effective(db, account)
-    items = [describe_event(r, rules, user) for r in rows[:limit]]
+
+    items = [
+        describe_event(row, rules, user, expanded=located is not None)
+        for row in rows[:limit]
+    ]
     if located and not cursor:
         items.sort(key=lambda i: i["id"] != reference)
     if located and not cursor and all(i["id"] != reference for i in items):
@@ -251,7 +265,7 @@ def event_page(
             db, account.id, {"reference": reference}, group=located[0], limit=1
         )
         if focused:
-            items.insert(0, describe_event(focused[0], rules, user))
+            items.insert(0, describe_event(focused[0], rules, user, expanded=True))
     last = rows[limit - 1][0] if len(rows) > limit else None
     return {
         "items": items,

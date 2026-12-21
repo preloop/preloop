@@ -69,6 +69,24 @@ def test_frame_off(client: TestClient) -> None:
     assert client.get("/api/v1/audit-logs/grouped").status_code == 200
 
 
+@pytest.mark.parametrize("field", ["tool_args", "arguments"])
+def test_group_marks_masked_call_arguments(
+    console: TestClient, db_session: Session, test_user: models.User, field: str
+) -> None:
+    """Distinguish a display mask from a literal argument with the same text."""
+    for key, value, masked in [
+        ("password", "[REDACTED]", True),
+        ("visibility", "Hidden", False),
+    ]:
+        args = {"nested": [{key: value}]}
+        call = event(db_session, test_user, START, **{field: args})
+        group = console.get(EVENTS + "/group", params={"reference": str(call.id)})
+        details = group.json()["items"][0]["details"]
+        assert details[field] == {"nested": [{key: "Hidden"}]}
+        assert details.get("tool_args_redacted", False) is masked
+        assert call.details[field] == args
+
+
 def test_deep_child_and_cursor(
     console: TestClient, db_session: Session, test_user: models.User
 ) -> None:
