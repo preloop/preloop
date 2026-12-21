@@ -2375,6 +2375,7 @@ export class InboxView extends LitElement {
         return html`<inbox-notice
           .row=${row}
           .permissions=${this.permissions}
+          .summaryInHeader=${true}
         ></inbox-notice>`;
     }
   }
