@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterator
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -333,3 +333,18 @@ def test_legacy_parent_is_probed_by_approval_id_alone() -> None:
     where = sql[sql.index("WHERE", sql.index("FROM")) :]
     assert "FILTER (WHERE" in sql
     assert "approval_created" not in where
+
+
+def test_refused_receipts_do_not_probe_the_session_index() -> None:
+    """Unlinked receipts are recognised on the row, not through an index.
+
+    ``runtime_session_id IS NULL`` let PostgreSQL AND the session id index,
+    one entry per receipt of every tenant, into the Spend agent and flow
+    reads on a copy of a large installation. Tiny tables never plan it, so
+    the statement's shape is pinned here instead.
+    """
+    from preloop.models.crud.spend_visibility import report_usage
+
+    receipts, _ = report_usage(uuid4(), text("true"))
+    sql = str(select(1).select_from(receipts).compile(dialect=postgresql.dialect()))
+    assert "num_nulls(api_usage.runtime_session_id) = " in sql
