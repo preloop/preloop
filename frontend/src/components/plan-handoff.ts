@@ -9,6 +9,7 @@ import {
   type PlanPerson,
   type PlanStep,
 } from '../console-plan-api';
+import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { stepWords } from '../utils/plan-catalogue';
 
@@ -360,7 +361,8 @@ export class PlanHandoff extends LitElement {
     return html`<div class="receipt summary" role="status">
         ${
           receipt.member
-            ? `Handed to ${receipt.member}. It is in their Inbox now. Their access stays the same.`
+            ? html`<strong>Handed to ${receipt.member}.</strong> It is in their
+                Inbox now. Their access stays the same.`
             : `${receipt.email} gets this step when they accept. Until then it stays with ${receipt.owner}.`
         }
         ${this.copied ? html`<div class="copied">${this.copied}</div>` : nothing}
@@ -411,6 +413,7 @@ export class PlanHandoff extends LitElement {
       </p>`;
     }
     if (this.chosen) return nothing;
+    const self = currentConsoleSession()?.cache.scope.effectivePerson;
     return html`<ul role="listbox" id="people" aria-label="People">
       ${this.people.map(
         (person, index) =>
@@ -425,7 +428,7 @@ export class PlanHandoff extends LitElement {
             <span class="who">
               ${person.name ?? person.email}
               <span class="email"
-                >${person.email}${person.role ? ' · ' + person.role : ''}</span
+                >${person.email}${person.role ? ' · ' + person.role : ''}${person.id === self ? ' · you' : ''}</span
               >
             </span>
             ${
@@ -479,6 +482,11 @@ export class PlanHandoff extends LitElement {
         this.receipt && step && words
           ? html`<p class="need">
                 <strong>${words.title}</strong> · ${words.need}
+                ${
+                  this.receipt.member && this.receipt.owner
+                    ? html`<br />Current owner: ${this.receipt.owner}`
+                    : nothing
+                }
               </p>
               ${this.renderReceipt()}`
           : step && words
