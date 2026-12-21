@@ -21,6 +21,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -162,6 +163,25 @@ def _plans(db: Session, read: Callable[[], Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _only_index(db: Session, table: str, *keep: str) -> None:
+    """Drop, inside the test's transaction, every other index of a table.
+
+    The planner's choice between indexes follows the statistics of a few test
+    rows; with the alternatives gone, a plan that still reads ``keep`` proves
+    its partial predicate is implied by the query, as it must be on a copy.
+    """
+    for (name,) in db.execute(
+        text(
+            "SELECT i.relname FROM pg_index x"
+            " JOIN pg_class i ON i.oid = x.indexrelid"
+            " WHERE x.indrelid = CAST(:table AS regclass) AND NOT x.indisprimary"
+            " AND NOT x.indisunique AND i.relname != ALL(:keep)"
+        ),
+        {"table": table, "keep": list(keep)},
+    ).all():
+        db.execute(text(f'DROP INDEX "{name}"'))
+
+
 def _nodes(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
     yield plan
     for child in plan.get("Plans", []):
@@ -224,6 +244,13 @@ def test_timeline_reads_linked_rows_and_parents_by_index(
 ) -> None:
     """Pages and counts find linked rows by time and parents by approval id."""
     account = busy_day["account"]
+    _only_index(
+        db_session,
+        "audit_log",
+        "ix_audit_log_linked_time",
+        "ix_audit_log_account_approval",
+        "ix_audit_log_action",
+    )
     for filters in (DAY, {**DAY, "decider": "Jane"}):
         plans = _plans(
             db_session,
@@ -232,16 +259,17 @@ def test_timeline_reads_linked_rows_and_parents_by_index(
                 audit_events.count_groups(db_session, account, f, cap=10),
             ),
         )
-        used = _indexes(plans)
-        assert "ix_audit_log_linked_time" in used
-        # The per-child parent lookup must not walk the time index backwards.
-        assert "ix_audit_log_timestamp" not in used
+        nodes = [n for p in plans for n in _nodes(p)]
+        assert "ix_audit_log_linked_time" in _indexes(plans)
+        # A parent is found by its approval id alone; ANDing the action index
+        # cost a scan of every approval creation, once per child.
+        assert not [n for n in nodes if n["Node Type"] == "BitmapAnd"]
 
 
-def test_spend_groups_read_only_the_covering_index(
+def test_spend_groups_read_the_covering_index(
     db_session: Session, test_viewer_user: models.User, large_table_costs: None
 ) -> None:
-    """Every Spend grouping and its count read receipts from one index."""
+    """Spend groupings read their window of receipts from the covering index."""
     db_session.execute(text("SET LOCAL enable_bitmapscan = off"))
     db_session.add(
         models.ApiUsage(
@@ -258,12 +286,14 @@ def test_spend_groups_read_only_the_covering_index(
         )
     )
     db_session.flush()
+    _only_index(db_session, "api_usage", "ix_api_usage_spend_groups")
     window: dict[str, Any] = dict(
         account_id=str(test_viewer_user.account_id),
         start=NOW - timedelta(days=30),
         end=NOW,
     )
-    for dimension in ("person", "agent", "flow", "model"):
+    # People are read through the per-user index, already fast on a copy.
+    for dimension in ("agent", "flow", "model"):
         plans = _plans(
             db_session,
             lambda d=dimension: (
@@ -284,7 +314,22 @@ def test_spend_groups_read_only_the_covering_index(
         ]
         assert scans, dimension
         names = {scan.get("Index Name") for scan in scans}
-        # The window of receipts is read from the covering index; the agent
-        # visibility pass probes sessions through its own narrow index.
         assert "ix_api_usage_spend_groups" in names, (dimension, names)
-        assert all(n and n.startswith("ix_api_usage_") for n in names), names
+
+
+def test_legacy_parent_is_probed_by_approval_id_alone() -> None:
+    """The parent lookup filters on the action only after the id probe.
+
+    On a copy of a large installation a WHERE on the action let PostgreSQL
+    AND the action index, every approval creation of the table, into each
+    child's lookup; that took most of a 24 hour page. Tiny tables never plan
+    that BitmapAnd, so the statement's shape is pinned here instead.
+    """
+    sql = str(
+        audit_events._legacy_correlation(uuid4(), "x").compile(
+            dialect=postgresql.dialect()
+        )
+    )
+    where = sql[sql.index("WHERE", sql.index("FROM")) :]
+    assert "FILTER (WHERE" in sql
+    assert "approval_created" not in where

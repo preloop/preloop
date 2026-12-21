@@ -1,5 +1,6 @@
 """Shared predicates for the timeline, exact counts and frozen evidence."""
 
+import itertools
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -65,25 +66,28 @@ def _group() -> Any:
     )
 
 
+_CTE_IDS = itertools.count()
+
+
 def _legacy_correlation(account_id: UUID, approval_id: Any) -> Any:
     """Older lifecycle children only point to the approval creation event.
 
     An aggregate, not ORDER BY ... LIMIT 1: with a row limit PostgreSQL walks
     the account's whole time index backwards looking for the parent, once
-    per child, instead of probing the approval id index.
+    per child, instead of probing the approval id index. The action and the
+    empty correlation are tested in the aggregate's FILTER so that the action
+    index, which holds hundreds of thousands of creations, is never ANDed in.
     """
     parent = aliased(Log)
     corr = _key(parent, "correlation_id")
     latest = array_agg(
         aggregate_order_by(corr, parent.timestamp.desc(), parent.id.desc())
-    )
+    ).filter(and_(parent.action == "approval_created", corr != ""))
     return (
         select(latest[1])
         .where(
             parent.account_id == account_id,
-            parent.action == "approval_created",
             _key(parent, "approval_id") == approval_id,
-            corr != "",
         )
         .scalar_subquery()
     )
@@ -114,7 +118,10 @@ def _decisions(account_id: UUID) -> Any:
         )
         .distinct(Vote.approval_request_id)
         .order_by(Vote.approval_request_id, Vote.timestamp.desc(), Vote.id.desc())
-        .subquery()
+        # Computed once per statement: as a subquery PostgreSQL re-ran it
+        # inside a nested loop, once per candidate approval.
+        .cte(f"decisions_{next(_CTE_IDS)}")
+        .prefix_with("MATERIALIZED")
     )
 
 
