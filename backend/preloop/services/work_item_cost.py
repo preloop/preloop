@@ -491,7 +491,7 @@ def session_shares(
     from datetime import timedelta
     from preloop.services.flow_pr_binding import normalize_pr_url
 
-    window = dict(
+    window: dict[str, Any] = dict(
         account_id=account_id, since=start, until=end - timedelta(microseconds=1)
     )
     # An overflow is known from the index: do not fetch every stored
