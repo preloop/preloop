@@ -105,6 +105,9 @@ function hookRuleTargetIssue(request: ApprovalRequest): string | null {
   return null;
 }
 
+export const OWNER_CONSENT_RULE_REASON =
+  'Owner consent can’t be used to create a tool rule.';
+
 const REDACTED_REASON =
   'Call arguments were redacted, so they can’t be used to create a rule.';
 
@@ -151,6 +154,8 @@ export function approvalRuleAction(
   argumentSelection?: 'none'
 ): { href: string; reason: null } | { href: null; reason: string } | null {
   if (request.is_question) return null;
+  if (request.tool_name === 'owner_consent')
+    return { href: null, reason: OWNER_CONSENT_RULE_REASON };
   const hookIssue = hookRuleTargetIssue(request);
   if (hookIssue) return { href: null, reason: hookIssue };
   const issue = draftIssue(request);

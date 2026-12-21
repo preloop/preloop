@@ -43,6 +43,15 @@ describe('approval rule drafts', () => {
     ).to.equal(null);
   });
 
+  it('explains why owner consent cannot seed a tool rule', () => {
+    const consent = {
+      tool_name: 'owner_consent',
+      tool_args: {},
+    } as ApprovalRequest;
+    expect(approvalRuleHref(consent)).to.equal(null);
+    expect(approvalRuleAction(consent)?.reason).to.include('Owner consent');
+  });
+
   it('offers neither a draft nor a rule prompt for a question', () => {
     const question = { is_question: true, tool_args: {} } as ApprovalRequest;
     expect(approvalRuleHref(question)).to.equal(null);

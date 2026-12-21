@@ -10,6 +10,7 @@ import {
 } from '../../work-case-api';
 import {
   approvalRuleAction,
+  OWNER_CONSENT_RULE_REASON,
   hookToolsTab,
   isUnmatchedHookCall,
 } from '../../utils/approval-question';
@@ -2085,12 +2086,14 @@ export class ApprovalView extends AuthedElement {
                     : nothing
                 }
               </p>`
-            : this.publicOnly && !isQuestion
-              ? html`<p>
-                  Open this approval in the signed-in console to check rule
-                  access.
-                </p>`
-              : nothing
+            : this.publicOnly && request.tool_name === 'owner_consent'
+              ? html`<p>${OWNER_CONSENT_RULE_REASON}</p>`
+              : this.publicOnly && !isQuestion
+                ? html`<p>
+                    Open this approval in the signed-in console to check rule
+                    access.
+                  </p>`
+                : nothing
       }
       ${this.renderPublicationDestinations(request)}
       ${isFileDiff ? nothing : argsBlock}
@@ -2784,6 +2787,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     request: ApprovalRequest,
     data: ApprovalCase | null
   ) {
+    if (request.tool_name === 'owner_consent')
+      return html`<p class="case-note">${OWNER_CONSENT_RULE_REASON}</p>`;
     if (!data)
       return this.caseError
         ? html`<p class="case-note">
@@ -2799,8 +2804,8 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const draft = data.rule_draft;
     if (!draft)
       return html`<p class="case-note">
-        Only rule managers or approvers can create or propose rules from tool
-        calls.
+        No rule draft is available for this approval. Ask a rule manager to
+        review the tool.
       </p>`;
     return html`<sl-button size="small" href=${draft.href}
       >${draft.propose_only ? 'Propose a rule from this call' : 'Create a rule from this call'}</sl-button

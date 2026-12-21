@@ -2394,9 +2394,13 @@ export class ApprovalsView extends AuthedElement {
       !context?.tool_args_redacted &&
       withoutApprovalMetadata(request.tool_args ?? {});
     const isNew = waiting && this.newIds.includes(request.id);
-    const ruleAction = !this.isQuestion(request)
-      ? approvalRuleAction(request, isNewConsole() ? undefined : 'none')
-      : null;
+    // Only the case response knows whether this viewer can create or propose.
+    const checkCase = isNewConsole() && request.tool_name !== 'owner_consent';
+    const ruleAction = this.isQuestion(request)
+      ? null
+      : checkCase
+        ? { href: approvalDetailUrl(request), reason: null }
+        : approvalRuleAction(request, 'none');
     return html`
       <div
         class="approval-item ${request.status} ${
@@ -2475,7 +2479,7 @@ export class ApprovalsView extends AuthedElement {
                       href=${ruleAction.href}
                       @click=${(event: Event) => event.stopPropagation()}
                     >
-                      Create a rule from this call
+                      ${checkCase ? 'View rule options' : 'Create a rule from this call'}
                     </a>`
                   : nothing
               }

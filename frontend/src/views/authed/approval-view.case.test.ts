@@ -254,12 +254,25 @@ describe('ApprovalView in the new console', () => {
     );
   });
 
+  it('explains owner consent without suggesting a missing permission', async () => {
+    stubFetch(
+      request({ tool_name: 'owner_consent' }),
+      caseOf({ tool_name: 'owner_consent', rule_draft: null })
+    );
+    const { frame } = await mount();
+    expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
+    expect(text(frame.querySelector('[slot="side"]'))).to.include(
+      'Owner consent'
+    );
+    expect(text(frame)).not.to.include('Ask a rule manager');
+  });
+
   it('explains a missing case draft without offering a second link in history', async () => {
     stubFetch(request(), caseOf({ rule_draft: null }));
     const { frame } = await mount();
     expect(frame.querySelector('[href*="from_approval"]')).not.to.exist;
     expect(text(frame.querySelector('[slot="side"]'))).to.include(
-      'Only rule managers or approvers'
+      'No rule draft is available for this approval'
     );
   });
 
