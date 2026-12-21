@@ -1,3 +1,5 @@
+import { caseLines, readPull, type PullDetail } from '../../pull-request-cost';
+import { SpendReadError } from '../../spend-api';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pressConsoleLink } from '../../console-transition';
 import { runtimeSessionPathRedirect } from '../../utils/runtime-session-route';
@@ -1367,6 +1369,39 @@ export class FlowExecutionView extends LitElement {
   @state() private runCaseLoading = false;
   private runCaseKey = '';
   private runCaseAbort?: AbortController;
+  @state() private pullCost?: PullDetail | 'loading' | 'error';
+  private canSeeProjects = false;
+  private async loadPull(id: string, signal: AbortSignal) {
+    if (!this.showCost || !this.canSeeProjects) return;
+    this.pullCost = 'loading';
+    try {
+      const row = await readPull(new URLSearchParams({ run: id }), signal);
+      if (
+        !signal.aborted &&
+        this.executionId === id &&
+        this.showCost &&
+        this.canSeeProjects
+      )
+        this.pullCost = row;
+    } catch (e) {
+      if (!signal.aborted && this.executionId === id)
+        this.pullCost =
+          e instanceof SpendReadError && [403, 404].includes(e.status)
+            ? undefined
+            : 'error';
+    }
+  }
+  private pullLines() {
+    if (!this.canSeeProjects || !this.pullCost) return nothing;
+    if (this.pullCost === 'loading')
+      return html`<div aria-busy="true">Loading pull request costs…</div>`;
+    if (this.pullCost === 'error')
+      return html`<div>
+        Could not load the pull request’s cost.
+        <button @click=${() => this.loadRunCase(true)}>Retry</button>
+      </div>`;
+    return caseLines(this.pullCost);
+  }
 
   @state()
   private logs: FlowExecutionUpdate[] = [];
@@ -2168,6 +2203,8 @@ export class FlowExecutionView extends LitElement {
     this.canEditRules = hasPermission(permissions, 'manage_policies');
     this.canEditTrackers = hasPermission(permissions, 'edit_trackers');
     this.canViewCost = hasPermission(permissions, 'view_cost');
+    this.canSeeProjects = hasPermission(permissions, 'view_projects');
+    if (!this.canViewCost || !this.canSeeProjects) this.pullCost = undefined;
     this.canViewApprovals = hasPermission(permissions, 'view_approvals');
   }
 
@@ -6365,6 +6402,7 @@ ${execution.resolved_input_prompt}</pre>
       this.runCase = null;
       this.repairOpen = false;
     }
+    this.pullCost = undefined;
     this.runCaseKey = key;
     this.runCaseLoading = true;
     this.runCaseError = false;
@@ -6405,6 +6443,7 @@ ${execution.resolved_input_prompt}</pre>
         if (value.cost === null && this.canViewCost && this.execution)
           this.withholdUsage();
         this.runCase = value;
+        if (value.cost) void this.loadPull(id, controller.signal);
         this.runCaseError = false;
         const url = new URL(location.href);
         if (url.searchParams.get('step') !== 'repair') return;
@@ -6745,7 +6784,13 @@ ${execution.resolved_input_prompt}</pre>
         tone: errorLine ? 'bad' : published.length ? 'ok' : undefined,
       },
       ...(this.showCost && (!data || cost)
-        ? [{ id: 'cost', label: 'Cost', body: costText }]
+        ? [
+            {
+              id: 'cost',
+              label: 'Cost',
+              body: html`${costText}${data ? this.pullLines() : nothing}`,
+            },
+          ]
         : []),
     ];
   }
@@ -6909,7 +6954,24 @@ ${execution.resolved_input_prompt}</pre>
                     >Copy link</sl-button
                   >`;
     const approvals = this.runApprovals(data);
+    const pull =
+      data?.cost &&
+      this.showCost &&
+      this.canSeeProjects &&
+      typeof this.pullCost === 'object'
+        ? this.pullCost
+        : null;
     const links = [
+      ...(pull && /^https?:\/\//i.test(pull.url)
+        ? [
+            {
+              kind: 'pull_request',
+              label: pull.repository + ' #' + pull.number,
+              id: pull.key,
+              href: pull.url,
+            },
+          ]
+        : []),
       ...(data?.links ?? []).filter(
         (link) =>
           link.kind !== 'approval' && (this.showCost || link.kind !== 'spend')

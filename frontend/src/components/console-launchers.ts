@@ -140,6 +140,8 @@ export function resultDetail(
     /microsoft teams/i.test(row.excerpt ?? '')
   )
     return 'Microsoft Teams · Chat integration · ' + row.detail;
+  if (row.href === `${DOCS_SITE}chat-connections/`)
+    return 'Chat integration · ' + row.detail;
   if (
     /^\/console\/(people|settings)\/teams(?:[/?#]|$)/.test(row.href) ||
     /(?:manage|account|user) teams/i.test(text)

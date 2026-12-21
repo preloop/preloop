@@ -122,6 +122,8 @@ export function noticeSource(row: InboxRow): string {
 @customElement('inbox-notice')
 export class InboxNotice extends LitElement {
   @property({ type: Boolean }) compact = false;
+  /** The expanded Inbox row already renders the summary in its header. */
+  @property({ type: Boolean }) summaryInHeader = false;
   @property({ attribute: false }) row!: InboxRow;
   @property({ attribute: false }) finding?: MCPFinding;
   /** The caller's permissions, `null` when access control is off. */
@@ -366,7 +368,7 @@ export class InboxNotice extends LitElement {
       >Open step</a
     >`;
     if (e.notice)
-      return html`<p>${this.row.detail}</p>
+      return html`${this.summaryInHeader ? nothing : html`<p>${this.row.detail}</p>`}
         <div class="actions">
           ${open}
           ${

@@ -28,6 +28,14 @@ export interface DeliveryReportRow {
   proposals: number;
   cost_usd?: number | null;
   cost_per_pr?: number | null;
+  cost?: {
+    per_pull_request: number | null;
+    of: number;
+    counted: number;
+    shown: boolean;
+    subtotal: number | null;
+    sessions: string;
+  };
   delivered?: boolean;
   /** Older servers leave the reason for a missing price unspecified. */
   cost_withheld?: boolean;
@@ -178,6 +186,9 @@ export async function getReviewerWeek(
 }
 
 export interface DeliveryReportDocument {
+  pull_request_cost?: import('./pull-request-cost').Coverage & {
+    per_pull_request: import('./pull-request-cost').Average;
+  };
   reviewer_week?: ReviewerWeekReference;
   status?: string;
   reason?: string;

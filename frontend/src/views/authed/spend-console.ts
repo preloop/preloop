@@ -1,3 +1,4 @@
+import '../../components/pull-request-spend';
 import { pinControl } from '../../components/pin-view';
 /**
  * The Spend body of the new console: one notice strip, the cumulative spend
@@ -56,7 +57,7 @@ import {
 
 export const PAGE_SIZE = 50;
 const DIMENSIONS: readonly {
-  value: SpendDimension;
+  value: SpendDimension | 'pull_request';
   label: string;
   plural: string;
 }[] = [
@@ -64,6 +65,7 @@ const DIMENSIONS: readonly {
   { value: 'agent', label: 'Agent', plural: 'agents' },
   { value: 'flow', label: 'Flow', plural: 'flows' },
   { value: 'model', label: 'Model', plural: 'models' },
+  { value: 'pull_request', label: 'Pull request', plural: 'pull requests' },
 ];
 const RANGES: readonly { value: SpendRange; label: string }[] = [
   { value: 'period', label: 'Budget period' },
@@ -84,7 +86,7 @@ type Region<T> =
 export function readSelection(search: string): {
   range?: SpendRange;
   month?: string;
-  dimension: SpendDimension;
+  dimension: SpendDimension | 'pull_request';
   search: string;
   sort: 'amount' | 'name';
   offset: number;
@@ -100,7 +102,7 @@ export function readSelection(search: string): {
       : undefined,
     month: month && /^\d{4}-\d{2}$/.test(month) ? month : undefined,
     dimension: DIMENSIONS.some((d) => d.value === group)
-      ? (group as SpendDimension)
+      ? (group as SpendDimension | 'pull_request')
       : 'person',
     search: params.get('q') ?? '',
     sort: params.get('sort') === 'name' ? 'name' : 'amount',
@@ -728,7 +730,7 @@ export class SpendConsole extends LitElement {
   private get groupQuery(): GroupQuery {
     return {
       ...this.period,
-      dimension: this.selection.dimension,
+      dimension: this.selection.dimension as SpendDimension,
       search: this.selection.search || undefined,
       sort: this.selection.sort,
       limit: PAGE_SIZE,
@@ -801,6 +803,7 @@ export class SpendConsole extends LitElement {
   private loadGroups(): void {
     const generation = ++this.groupGeneration;
     ++this.workGeneration;
+    if (this.selection.dimension === 'pull_request') return;
     const query = this.groupQuery;
     const filters = {
       ...this.periodFilters(),
@@ -859,6 +862,7 @@ export class SpendConsole extends LitElement {
   }
 
   private onPeriod(event: Event): void {
+    replaceListFilters({ start: null, end: null, project_id: null });
     const value = (event.target as HTMLSelectElement).value;
     if (value.startsWith('month:'))
       this.update_({ month: value.slice(6), range: undefined });
@@ -867,9 +871,16 @@ export class SpendConsole extends LitElement {
   }
 
   private onDimension(event: Event): void {
-    const dimension = (event.target as HTMLSelectElement)
-      .value as SpendDimension;
-    this.update_({ dimension });
+    const dimension = (event.target as HTMLSelectElement).value as
+      SpendDimension | 'pull_request';
+    this.update_({ dimension, search: '' });
+    if (dimension !== 'pull_request')
+      replaceListFilters({
+        pr: null,
+        start: null,
+        end: null,
+        project_id: null,
+      });
     this.loadGroups();
   }
 
@@ -912,13 +923,18 @@ export class SpendConsole extends LitElement {
       'spend.work',
       {
         ...this.periodFilters(),
-        dimension: this.selection.dimension,
+        dimension: this.selection.dimension as SpendDimension,
         key: key ?? '',
         offset,
       },
       (signal) =>
         getSpendWork(
-          { ...this.period, dimension: this.selection.dimension, key, offset },
+          {
+            ...this.period,
+            dimension: this.selection.dimension as SpendDimension,
+            key,
+            offset,
+          },
           signal
         ),
       (region) => {
@@ -1417,40 +1433,58 @@ export class SpendConsole extends LitElement {
         .value=${this.selection.search}
         @input=${this.onSearch}
       />
-      <button
-        class="sort-toggle"
-        aria-label="Sort ${info.plural}"
-        @click=${this.toggleSort}
-      >
-        ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
-      </button>
-      ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
-      <div class="pager" aria-live="polite">
-        <span
-          >${rangeLabel(offset, shown, this.count, info.plural)}
-          ${this.countFailed ? html`Count unavailable. <button @click=${() => this.loadCount(this.groupGeneration)}>Retry</button>` : nothing}</span
-        >
-        <button
-          class="icon-button"
-          aria-label="Previous page"
-          ?disabled=${offset === 0}
-          @click=${() => this.page(-1)}
-        >
-          <sl-icon name="chevron-left" aria-hidden="true"></sl-icon>
-        </button>
-        <button
-          class="icon-button"
-          aria-label="Next page"
-          ?disabled=${!hasMore}
-          @click=${() => this.page(1)}
-        >
-          <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
-        </button>
-      </div>
+      ${
+        info.value === 'pull_request'
+          ? nothing
+          : html`<button
+                class="sort-toggle"
+                aria-label="Sort ${info.plural}"
+                @click=${this.toggleSort}
+              >
+                ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
+              </button>
+              ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
+              <div class="pager" aria-live="polite">
+                <span
+                  >${rangeLabel(offset, shown, this.count, info.plural)}
+                  ${this.countFailed ? html`Count unavailable. <button @click=${() => this.loadCount(this.groupGeneration)}>Retry</button>` : nothing}</span
+                >
+                <button
+                  class="icon-button"
+                  aria-label="Previous page"
+                  ?disabled=${offset === 0}
+                  @click=${() => this.page(-1)}
+                >
+                  <sl-icon name="chevron-left" aria-hidden="true"></sl-icon>
+                </button>
+                <button
+                  class="icon-button"
+                  aria-label="Next page"
+                  ?disabled=${!hasMore}
+                  @click=${() => this.page(1)}
+                >
+                  <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
+                </button>
+              </div>`
+      }
     </div>`;
   }
 
   private renderGroups() {
+    if (this.selection.dimension === 'pull_request') {
+      const { month, range } = this.selection;
+      const link = new URLSearchParams(location.search);
+      const gap = this.attention.value?.price_gaps[0];
+      const period = new URLSearchParams();
+      for (const field of ['start', 'end', 'project_id'])
+        for (const v of link.getAll(field)) period.append(field, v);
+      const week = period.has('start') && period.has('end');
+      return html`${week ? html`<p>Pull requests from ${period.get('start')?.slice(0, 10)} until ${period.get('end')?.slice(0, 10)}.</p>` : nothing}<pull-request-spend
+          .fixHref=${gap?.fix_href ? fixPriceHref(gap, location.pathname + location.search) : ''}
+          .period=${week ? period.toString() : month ? 'month=' + month : 'range=' + (range ?? 'period')}
+          .query=${this.selection.search}
+        ></pull-request-spend>`;
+    }
     const region = this.groups;
     const info = this.dimensionInfo();
     const value = region.value;
@@ -1640,8 +1674,8 @@ export class SpendConsole extends LitElement {
       }
       <p class="meta">
         Pull requests across these runs:
-        <a href=${consoleHref('/console/spend?tab=work-items#panel-breakdowns')}
-          >Work items</a
+        <a href=${consoleHref('/console/spend?group=pull_request')}
+          >Group by pull request</a
         >
       </p>`;
   }

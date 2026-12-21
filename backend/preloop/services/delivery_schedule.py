@@ -20,9 +20,8 @@ from preloop.models.crud import delivery_schedule as ledger
 from preloop.models.db.session import get_session_factory
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import delivery_report as reports
-from preloop.services.delivery_report_email import opt_out_url, report_url
+from preloop.services.delivery_report_email import opt_out_url, report_url, cost_line
 from preloop.services.delivery_report_facts import parse_pr_key
-from preloop.services.flow_pr_binding import normalize_pr_url
 from preloop.services.member_scope import own_work_user_id
 from preloop.utils.email import EmailError, email_is_configured, send_email
 
@@ -234,14 +233,7 @@ def _weekly_report(
         policy=effective,
         now=end,
     )
-    # Store a per-unit estimate for the week list without serializing run ids.
-    keys = [normalize_pr_url(change.get("url")) for change in report["shipped"]]
-    if keys:
-        contributions = ledger.contributions(db, schedule.account_id, keys, start, end)
-        for url, change in zip(keys, report["shipped"], strict=True):
-            runs = contributions.get(url, [])
-            if runs and not any(run["unpriced"] for run in runs):
-                change["cost_usd"] = sum(run["cost_usd"] for run in runs)
+    reports.freeze_cost(db, schedule.account_id, report)
     report["project"] = draft.project
     # The account-wide distribution worker must never resend a project report.
     report["distribution"] = {"status": "project_schedule"}
@@ -323,11 +315,13 @@ def deliver_due(db: Session, now: datetime) -> bool:
             stop = opt_out_url(
                 user_id=person.id, account_id=row.account_id, email=person.email
             )
+            line = cost_line(report or {}) if permitted(db, person, "view_cost") else ""
             try:
                 sent = send_email(
                     person.email,
                     "Your weekly delivery report",
-                    f"Open the report in your account\n{link}\n\nStop these emails\n{stop}",
+                    (line + "\n" if line else "")
+                    + f"Open the report in your account\n{link}\n\nStop these emails\n{stop}",
                     timeout=15,
                 )
             except EmailError:

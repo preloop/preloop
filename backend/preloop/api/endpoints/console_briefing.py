@@ -401,10 +401,27 @@ def briefing_delivery_page(
             # records qualifies under the account definition.
             if not result.visible:
                 result.visible = briefing_delivery.has_recorded_outputs(read)
-            return _response(read, result)
-        return _response(
-            read, briefing_delivery.delivery(read, query.kind, query.outcome_id)
-        )
+        else:
+            result = briefing_delivery.delivery(read, query.kind, query.outcome_id)
+        if "cost" in read.rights and not read.anchor:
+            from preloop.services import pull_request_cost
+            from preloop.schemas.pull_request_cost import Window
+
+            summary = pull_request_cost.summary(
+                read.db,
+                read.account,
+                Window(read.window.since_utc, read.window.until_utc),
+                basis="merged",
+            )
+            metric = summary["per_pull_request"]
+            show = metric["mean"] is not None and summary["sessions"] == "counted"
+            result.details.update(
+                per_pull_request_usd=metric["mean"] if show else None,
+                per_review_usd=summary["per_review"]["mean"],
+                counted=metric["counted"] if show else None,
+                merged=metric["of"] if show else None,
+            )
+        return _response(read, result)
     except StalePageError as exc:
         raise HTTPException(409, "Refresh this section.") from exc
 

@@ -253,12 +253,23 @@ export function stepWords(step: PlanStep): StepWords {
 /** The one row button: label and destination, from evidence when present. */
 export function stepAction(step: PlanStep): { label: string; href: string } {
   const words = stepWords(step);
-  if (step.state === 'done')
-    return {
-      label: words.doneAction ?? words.action,
-      href: step.href ?? words.href,
-    };
-  return { label: words.action, href: step.href ?? words.href };
+  const href = step.href ?? words.href;
+  const path = href.split(/[?#]/, 1)[0];
+  if (
+    step.key === 'review' &&
+    /^\/console\/flows\/(?!new$|settings$|executions$)[^/]+$/.test(path)
+  )
+    return { label: 'Open flow', href };
+  if (
+    step.key === 'reports' &&
+    /^\/console\/reports\/delivery\/[^/]+$/.test(path)
+  )
+    return { label: 'Open report', href };
+  return {
+    label:
+      step.state === 'done' ? (words.doneAction ?? words.action) : words.action,
+    href,
+  };
 }
 
 export const STATE_LABEL: Record<StepState, string> = {

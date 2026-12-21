@@ -135,6 +135,37 @@ describe('Inbox, the routed queue', () => {
     resetConsolePreferencesForTest();
   });
 
+  it('shows the owner sentence once in each opened rollout notice', async () => {
+    const sentence = 'Onboard agents is still with Jane Doe.';
+    const notices = ['expired', 'insufficient_access'].map((notice, i) =>
+      approval(i, {
+        id: 'plan-notice:' + notice,
+        kind: 'assignments',
+        deadline: null,
+        detail: sentence,
+        evidence: { step: 'agents', notice },
+      })
+    );
+    pages = () => json({ items: notices, next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    const articles = root(view).querySelectorAll('article');
+    expect(articles).to.have.length(2);
+    for (const article of articles) {
+      const button = article.querySelector<HTMLButtonElement>('button.row')!;
+      if (button.getAttribute('aria-expanded') === 'false') button.click();
+      await waitUntil(() =>
+        article.querySelector('inbox-notice')?.shadowRoot?.querySelector('a')
+      );
+      const notice = article.querySelector('inbox-notice')!;
+      expect(article.querySelector('.detail')!.textContent).to.equal(sentence);
+      expect(notice.shadowRoot!.textContent).not.to.contain(sentence);
+      expect(
+        notice.shadowRoot!.querySelector('a')!.getAttribute('href')
+      ).to.equal('/console/plan#agents');
+    }
+  });
+
   it('lists price notices dismissed for this person apart from account-wide ones', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

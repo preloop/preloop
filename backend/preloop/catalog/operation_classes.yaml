@@ -914,6 +914,12 @@
   get_cost_health_api_v1_cost_health_get
 - W POST /api/v1/cost/ledger-backfill/csv
   backfill_from_provider_ledger_csv_api_v1_cost_ledger_backfill_csv_post
+- R GET /api/v1/cost/pull-request
+  pull_request_detail_api_v1_cost_pull_request_get
+- R GET /api/v1/cost/pull-requests
+  pull_request_page_api_v1_cost_pull_requests_get
+- R GET /api/v1/cost/pull-requests/summary
+  pull_request_summary_api_v1_cost_pull_requests_summary_get
 - R GET /api/v1/cost/report-items
   get_weekly_report_items_api_v1_cost_report_items_get
 - W POST /api/v1/cost/reprice

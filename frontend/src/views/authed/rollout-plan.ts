@@ -34,7 +34,10 @@ import { pageTitle } from '../../utils/page-title';
 import { nextStep, stepAction } from '../../utils/plan-catalogue';
 
 /** The page's single primary action, from the derived states only. */
-export function primaryAction(all: PlanStep[]): {
+export function primaryAction(
+  all: PlanStep[],
+  editor = true
+): {
   label: string;
   href: string | null;
   key?: string;
@@ -60,7 +63,8 @@ export function primaryAction(all: PlanStep[]): {
     };
   const waiting = nextStep(steps.filter((s) => s.facts.reason !== 'no_access'));
   return {
-    label: 'View evidence',
+    label:
+      !editor && waiting?.state === 'waiting' ? 'Continue' : 'View evidence',
     href: waiting ? stepAction(waiting).href : null,
     key: waiting?.key,
   };
@@ -307,7 +311,7 @@ export class RolloutPlan extends LitElement {
   private renderPrimary(steps: PlanStep[]): unknown {
     if (!steps.length || steps.every((s) => s.facts.reason === 'no_access'))
       return nothing;
-    const action = primaryAction(steps);
+    const action = primaryAction(steps, this.plan?.can_edit);
     return action.href
       ? html`<sl-button variant="primary" href=${action.href}
           >${action.label}</sl-button

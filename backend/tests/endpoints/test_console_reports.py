@@ -403,7 +403,9 @@ def test_cross_project_title(
     assert result.status_code == 403
 
 
+@pytest.mark.parametrize("with_cost", [True, False])
 def test_failed_email_is_not_replayed(
+    with_cost: bool,
     client: TestClient,
     reader: models.User,
     db_session: Session,
@@ -429,6 +431,21 @@ def test_failed_email_is_not_replayed(
     _flow(db_session, reader.account_id, report=True)
     crud.crud_user.update(db_session, db_obj=reader, obj_in={"email_verified": True})
     monkeypatch.setattr(schedule, "email_is_configured", lambda: True)
+    from preloop.services import pull_request_cost
+
+    snapshot = dict(
+        per_pull_request=dict(shown=True, counted=5, of=6, mean=1.25, subtotal=6.25),
+        rows=[],
+    )
+    monkeypatch.setattr(pull_request_cost, "snapshot", Mock(return_value=snapshot))
+    original = schedule.permitted
+    monkeypatch.setattr(
+        schedule,
+        "permitted",
+        lambda db, user, action, *args: (
+            with_cost if action == "view_cost" else original(db, user, action, *args)
+        ),
+    )
     mail = Mock(return_value=False)
     monkeypatch.setattr(schedule, "send_email", mail)
     draft = schedule.ScheduleDraft(
@@ -442,6 +459,12 @@ def test_failed_email_is_not_replayed(
     receipt = client.get(BASE + "/schedules").json()["receipts"][0]
     assert receipt["email"] == "failed" and receipt["status"] == "delivered"
     mail.assert_called_once()
+    assert (
+        "Cost per pull request: $1.25 est. (5 of 6)." in mail.call_args.args[2]
+    ) == with_cost
+    snapshot["per_pull_request"]["mean"] = 100
+    saved = client.post(BASE + "/page", json={}).json()["items"][0]
+    assert saved["cost"]["per_pull_request"] == 1.25
     assert (
         client.post(BASE + "/count", json={"state": "Delivered"}).json()["matched"] == 1
     )
@@ -547,3 +570,55 @@ def test_report_spend_refusal_across_reads(
     assert client.post(BASE + "/page", json={}).status_code == 403
     assert client.get(path + "/summary").status_code == 403
     assert client.post(path + "/work/page", json={}).status_code == 403
+
+
+def test_snapshot_visibility(
+    client: TestClient,
+    reader: models.User,
+    db_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Snapshot totals require cost access and names stay on scoped work pages."""
+    from preloop.services.delivery_report_email import render_email
+
+    report = _report()
+    key = "https://github.com/example/app/pull/42"
+    report["shipped"][0]["url"] = key
+    report["pull_request_cost"] = dict(
+        per_pull_request=dict(mean=1.25, shown=True, counted=5, of=6, subtotal=6.25),
+        rows=[dict(key=key, amount=1.25, parts={}, status="Estimated")],
+    )
+    flow = _flow(db_session, reader.account_id, report=True)
+    run = _run(db_session, flow, hours=1, result=report)
+    path = f"{BASE}/{run.id}"
+    row = client.post(BASE + "/page", json={}).json()["items"][0]
+    assert row["cost"]["per_pull_request"] == 1.25
+    assert (
+        "rows"
+        not in client.get(path + "/summary").json()["report"]["pull_request_cost"]
+    )
+    assert (
+        client.post(path + "/work/page", json={}).json()["items"][0]["cost_usd"] == 1.25
+    )
+    for allowed in (False, True):
+        _, text, html = render_email(
+            report,
+            link="https://example.com",
+            opt_out="https://example.com",
+            include_cost=allowed,
+        )
+        for message in (text, html):
+            assert ("$1.25 est. (5 of 6)" in message) == allowed
+    monkeypatch.setattr(
+        delivery_reports, "permitted", lambda db, user, action: action != "view_cost"
+    )
+    assert "pull_request_cost" not in client.get(path).text
+    assert "pull_request_cost" not in client.get(path + "/summary").text
+    assert "cost" not in client.post(BASE + "/page", json={}).json()["items"][0]
+    monkeypatch.setattr(
+        delivery_reports,
+        "permitted",
+        lambda db, user, action: action != "view_projects",
+    )
+    assert "pull_request_cost" not in client.get(path).text
+    assert "parts" not in client.post(path + "/work/page", json={}).json()["items"][0]
