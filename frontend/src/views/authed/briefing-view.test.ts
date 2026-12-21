@@ -776,7 +776,7 @@ describe('Home in the new frame', () => {
         await sendKeys({ press: 'Enter' });
         await waitUntil(() => !shadow.querySelector('.kept-body'));
         expect(shadow.activeElement?.getAttribute('data-id')).to.equal(
-          'limit:price:example-model'
+          'approval:r1'
         );
         expect(writes).to.deep.equal([]);
       });

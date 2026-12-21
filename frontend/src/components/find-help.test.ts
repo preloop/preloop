@@ -159,6 +159,33 @@ describe('Find help and Ask', () => {
     expect(requests()).to.deep.equal([]);
   });
 
+  it('distinguishes account Teams from chat docs for the plain teams query', async () => {
+    const el = await find();
+    el.pages = [
+      {
+        kind: 'page',
+        id: 'teams',
+        label: 'Teams',
+        href: '/console/people/teams',
+        detail: 'People',
+        icon: 'people',
+      },
+    ];
+    await type(el, 'teams');
+    const chat = docRows(el).find(
+      (row) => row.dataset.href === `${DOCS_SITE}chat-connections/`
+    );
+    expect(chat?.querySelector('.meta')?.textContent).to.contain(
+      'Chat integration'
+    );
+    expect(docRows(el).map((row) => row.dataset.href)).to.deep.equal(
+      searchDocs('teams').map(({ page }) => page.url)
+    );
+    expect(
+      q(el, '[data-href="/console/people/teams"] .meta')?.textContent
+    ).to.equal('Account teams · People');
+  });
+
   it('opens a docs page in a new tab by keyboard without moving the console', async () => {
     const el = await find();
     await type(el, QUESTION);
