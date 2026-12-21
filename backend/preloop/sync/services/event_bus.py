@@ -213,7 +213,10 @@ class EventBus:
             pending_msgs,
             pending_bytes,
         )
-        windows[family] = _SlowConsumerWindow()
+        windows[family] = _SlowConsumerWindow(
+            peak_pending_msgs=pending_msgs,
+            peak_pending_bytes=pending_bytes,
+        )
         loop.call_later(
             SLOW_CONSUMER_LOG_INTERVAL_SECONDS,
             _report_slow_consumer_window,

@@ -67,8 +67,8 @@ async def test_slow_consumer_reports_repeats_per_family_across_clients(
         spec=Subscription,
         subject="flow-updates.example-first",
         queue="",
-        pending_msgs=5,
-        pending_bytes=10,
+        pending_msgs=8,
+        pending_bytes=30,
     )
     error = SlowConsumerError("flow-updates.example-first", "", 1, subscription)
     other_bus = EventBus()
@@ -77,6 +77,7 @@ async def test_slow_consumer_reports_repeats_per_family_across_clients(
         await event_bus._error_cb(error)
         subscription.subject = "flow-updates.example-second"
         subscription.pending_msgs = 7
+        subscription.pending_bytes = 12
         await other_bus._error_cb(error)
         subscription.pending_msgs = 6
         subscription.pending_bytes = 24
@@ -92,11 +93,11 @@ async def test_slow_consumer_reports_repeats_per_family_across_clients(
 
         assert caplog.messages == [
             "NATS client error: SlowConsumerError consumer_family=flow_execution_updates "
-            "pending_msgs=5 pending_bytes=10",
+            "pending_msgs=8 pending_bytes=30",
             "NATS client error: SlowConsumerError consumer_family=auth_revocations "
             "pending_msgs=6 pending_bytes=24",
             "NATS client error: SlowConsumerError consumer_family=flow_execution_updates "
-            "suppressed=2 peak_pending_msgs=7 peak_pending_bytes=24",
+            "suppressed=2 peak_pending_msgs=8 peak_pending_bytes=30",
         ]
         _, report, *args = call_later.call_args.args
         report(*args)  # Expire the idle cooldown without logging.
