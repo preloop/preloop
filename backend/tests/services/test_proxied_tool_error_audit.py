@@ -844,3 +844,20 @@ async def test_exhausted_read_names_the_exposed_tool_in_audit_and_response(
     details = _audit_kwargs(audit)
     assert details["error_reason"] == expected
     assert details["error_code"] == "unavailable"
+
+
+async def test_invalid_read_result_audit(
+    monkeypatch: pytest.MonkeyPatch, user_context: UserContext
+) -> None:
+    """A validation failure should not send agents into an outage retry loop."""
+    from preloop.services.mcp_client_pool import MCPReadValidationError
+
+    gateway, _, audit, _ = _setup(
+        monkeypatch, user_context, raises=MCPReadValidationError()
+    )
+    result = await gateway.call_tool("safe_tool", {})
+    assert result.is_error
+    assert "could not validate" in result.content[0].text
+    details = _audit_kwargs(audit)
+    assert details["error_code"] == "MCPReadValidationError"
+    assert details["error_reason"] == result.content[0].text

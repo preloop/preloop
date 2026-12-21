@@ -3085,6 +3085,7 @@ async def proxied_tool_wrapper({params_str}):
             is_mcp_unavailable_error,
             MCPToolOutcomeUnknownError,
             MCPReadOnlyCallError,
+            MCPReadValidationError,
             MCPToolNotAdvertisedError,
         )
 
@@ -3111,7 +3112,8 @@ async def proxied_tool_wrapper({params_str}):
             result.structured_content = error.details
             return result
         if isinstance(cause, (
-            MCPToolOutcomeUnknownError, MCPReadOnlyCallError, MCPToolNotAdvertisedError
+            MCPToolOutcomeUnknownError, MCPReadOnlyCallError,
+            MCPReadValidationError, MCPToolNotAdvertisedError
         )):
             return _wrapper_tool_error(str(cause), status=outcome)
         from preloop.services.external_approval import scope_refusal_detail
