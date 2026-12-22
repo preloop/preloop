@@ -383,8 +383,10 @@ def balances(read: Read, agents_only: bool = False) -> list[dict[str, Any]]:
                     "hard": row.hard_limit_usd,
                     "spend": amount,
                     "forecast": forecast(amount, start, end, read.now),
+                    # A period to date shares the limit's start and has not
+                    # outrun it; a rolling range only does by coincidence.
                     "matches_range": start == read.window.since_utc
-                    and end == read.window.until_utc,
+                    and read.window.until_utc <= end,
                 }
             )
     return facts

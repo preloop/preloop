@@ -647,7 +647,7 @@ describe('Scoped model directory and budgets', () => {
       const providers = await mount();
       await waitUntil(() => content(table(providers)).includes('Review model'));
       at('/console/models');
-      entries = [{ ...row, failures: 4, last_failure: latest }];
+      entries = [{ ...row, unpriced: 0, failures: 4, last_failure: latest }];
       const el = await mount();
       await waitUntil(() => content(table(el)).includes('Review model'));
       expect(paths.some((p) => /dismissals|overview|summary/.test(p))).to.be
@@ -1264,6 +1264,126 @@ describe('Scoped model directory and budgets', () => {
       'Delete model',
     ]);
     expect(writes).to.be.empty;
+  });
+
+  it('shows the account figures and says once why a cost is missing', async () => {
+    entries = [
+      { ...row, cost: null, known_cost: 16.78, cost_withheld: false },
+      { ...row, id: 'second', name: 'Second model', cost: null },
+      { ...row, id: 'third', name: 'Third model', cost: null },
+    ];
+    totals = {
+      health: { Pending: 109, Failing: 2 },
+      requests: 7,
+      cost: null,
+      known_cost: 16.78,
+      cost_withheld: false,
+    };
+    pageFacts = { cost_withheld: false };
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    await waitUntil(() => content(directory).includes('$16.78 est. or more'));
+    const figures = directory
+      .shadowRoot!.querySelector('.figures')!
+      .textContent!.replace(/\s+/g, ' ');
+    for (const words of ['120 configured', '2 failing', '1 without a price'])
+      expect(figures).to.contain(words);
+    const notes = directory.shadowRoot!.querySelectorAll('.cost-note');
+    expect(notes).to.have.length(1);
+    expect(notes[0]!.textContent).to.contain('at least this much');
+    expect(notes[0]!.textContent).to.contain('no cost is known');
+    const list = directory.shadowRoot!.querySelector('console-windowed-list')!;
+    const cells = [
+      ...list.shadowRoot!.querySelectorAll('tr.data td:last-child'),
+    ].map((cell) => cell.textContent!.trim());
+    expect(cells.join(' ')).not.to.contain('Unknown');
+  });
+
+  it('knows a missing price was already dismissed', async () => {
+    alertRead = (path) =>
+      path.includes('/attention/dismissals')
+        ? new Response(
+            JSON.stringify({
+              items: [
+                {
+                  item_id: 'model-unpriced:' + row.alias,
+                  fingerprint: 'unpriced:' + row.alias,
+                  reason: 'expected',
+                  created_at: '2026-12-16T12:00:00Z',
+                  expires_at: null,
+                },
+              ],
+            }),
+            { headers: { 'Content-Type': 'application/json' } }
+          )
+        : undefined;
+    const { details } = await expandModel();
+    await waitUntil(() =>
+      details.innerText.includes('Unpriced requests marked expected')
+    );
+    expect(details.innerText).not.to.contain('Dismiss the missing price');
+  });
+
+  it('dismisses a failure alert from the list, and says so on the row', async () => {
+    const failedAt = '2026-12-16T12:00:00Z';
+    entries = [
+      {
+        ...row,
+        unpriced: 0,
+        price: 'catalog',
+        health: 'Failing',
+        failures: 3,
+        alias_failures: [
+          {
+            alias: row.alias,
+            last_failure_at: failedAt,
+            failed_requests: 3,
+            failed_requests_since: null,
+          },
+        ],
+      } as Partial<ModelRow>,
+    ];
+    let stored: Payload[] = [];
+    alertRead = (path) =>
+      path.includes('/attention/dismissals') && !writes.length
+        ? undefined
+        : path.includes('/attention/dismissals')
+          ? new Response(JSON.stringify({ items: stored }), {
+              headers: { 'Content-Type': 'application/json' },
+            })
+          : undefined;
+    session(['view_ai_models']);
+    const reader = await expandModel();
+    expect(reader.details.innerText).to.contain('3 of 1 request failed');
+    expect(reader.details.innerText).not.to.contain('Dismiss the failure');
+    reader.directory.remove();
+    session();
+    const { directory, details } = await expandModel();
+    const list = directory.shadowRoot!.querySelector('console-windowed-list')!;
+    await waitUntil(() => details.innerText.includes('Dismiss the failure'));
+    stored = [
+      {
+        item_id: 'model:' + row.alias,
+        fingerprint: 'last:' + failedAt,
+        reason: 'fixed',
+        created_at: failedAt,
+        expires_at: null,
+      },
+    ];
+    [...details.querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.trim() === 'Fixed')!
+      .click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0]!.path).to.contain('/attention/dismissals');
+    expect(writes[0]!.data).to.deep.include({
+      fingerprint: 'last:' + failedAt,
+      reason: 'fixed',
+    });
+    await waitUntil(() =>
+      list.shadowRoot!.querySelector('[data-testid="dismissed"]')
+    );
+    expect(content(list)).to.contain('Marked fixed');
   });
 
   it('keeps bulk deletion behind a single review of the affected account models', async () => {

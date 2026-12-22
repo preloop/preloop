@@ -154,6 +154,11 @@ export class ExtensionBulkReview extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property({ attribute: false }) selection: Selection[] = [];
   @property({ type: Number }) excluded = 0;
+  /**
+   * Show every definition on one page with one decision, instead of a page
+   * per definition. The same evidence rules and receipts apply.
+   */
+  @property({ type: Boolean }) together = false;
   @state() private reviews: Review[] = [];
   @state() private step = 1;
   @state() private choice?: Choice;
@@ -291,6 +296,11 @@ export class ExtensionBulkReview extends LitElement {
       for (const r of reviews) this.ids.set(route(r), crypto.randomUUID());
       this.reviews = reviews;
       this.inspected = 1;
+      if (this.together && this.bulk) {
+        this.index = Math.max(0, reviews.length - 1);
+        this.inspected = reviews.length;
+        if (this.manager && this.eligible.length) this.choice = 'Approve';
+      }
       if (
         keys.some(
           (k, i) => k.revision != null && k.revision !== reviews[i].revision
@@ -527,6 +537,29 @@ export class ExtensionBulkReview extends LitElement {
       ${skipped ? html`<p>Excluded · ${!r.decidable ? 'A named definition is required.' : html`Mixed or unreadable content. <a href=${this.individualLink(r)}>Review individually</a>`}</p>` : nothing}
     </div>`;
   }
+  /** One definition on the shared page: what it is, where, and which bytes. */
+  private overview(r: Review): unknown {
+    const skipped = !this.eligible.includes(r);
+    return html`<section class="hash">
+      ${definition(r)}
+      <small
+        >${decisionLabel(r)} · ${r.devices.length}
+        ${r.devices.length === 1 ? 'machine' : 'machines'} · ${r.installations}
+        ${r.installations === 1 ? 'installation' : 'installations'} ·
+        ${loads(r)}</small
+      >
+      ${
+        skipped
+          ? html`<p>
+              Not included ·
+              ${!r.decidable ? 'A named definition is required.' : html`Mixed or unreadable content.`}
+              <a href=${this.individualLink(r)}>Review individually</a>
+            </p>`
+          : html`${r.hashes.map((h) => html`<code>${h}</code>`)}
+              <a href=${this.individualLink(r)}>Read its content</a>`
+      }
+    </section>`;
+  }
   private option(c: Choice): unknown {
     return html`<sl-button
       size="small"
@@ -668,7 +701,12 @@ export class ExtensionBulkReview extends LitElement {
               </div>`
             : html` ${this.bulk || excluded ? html`<p>${this.eligible.length} selected · ${excluded} excluded</p>` : nothing}
               ${
-                this.step === 1 && row
+                this.step === 1 && row && this.bulk && this.together
+                  ? html`${this.bounded(this.reviews, (r) => this.overview(r))}${this.choices()}`
+                  : nothing
+              }
+              ${
+                this.step === 1 && row && !(this.bulk && this.together)
                   ? html`${
                       this.bulk
                         ? html`<div class="bar">

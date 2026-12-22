@@ -62,7 +62,10 @@ import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { ruleArgumentIssue } from '../../utils/rule-arguments';
-import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  ConnectionState,
+  unifiedWebSocketManager,
+} from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -374,6 +377,11 @@ export class AuditView extends AuthedElement {
   // Undefined while the shell owns the skeleton or the view is detached.
   // Only a resolved classic session needs the legacy controls.
   @state() private timeline?: RecordList<AuditEvent> | null;
+  /** Announced since the list was read. The list never moves by itself. */
+  @state() private newEvents = new Set<string>();
+  /** Something else arrived whose event is not named. */
+  @state() private moreNewEvents = false;
+  @state() private socket = unifiedWebSocketManager.getState();
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
   @state() private selected?: GroupPage;
@@ -423,6 +431,8 @@ export class AuditView extends AuthedElement {
   }
 
   private readEvents(): void {
+    this.newEvents = new Set();
+    this.moreNewEvents = false;
     const params = this._timelineParams(0, 50);
     const selection: Selection = {};
     for (const key of [
@@ -1021,6 +1031,7 @@ export class AuditView extends AuthedElement {
                 : nothing
             }
             ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
+            ${this.selected || empty ? nothing : this.renderLive()}
             ${list.render('Events', ['Event', 'Outcome', 'Details'], (row) => this.eventRow(row), empty ? html`<p>Every governed call and decision will appear here. <a href="/console/agents">Connect an agent</a></p>` : html`<p>No events match. <button @click=${this._clearFilters}>Clear filters</button></p>`)}
           </div>
           <aside>
@@ -1127,6 +1138,14 @@ export class AuditView extends AuthedElement {
       'audit',
       onAuditEvent
     );
+    const unwatch = unifiedWebSocketManager.onStateChange((state) => {
+      this.socket = state;
+    });
+    const unsubscribe = this._unsubscribeRealtime;
+    this._unsubscribeRealtime = () => {
+      unsubscribe();
+      unwatch();
+    };
     void unifiedWebSocketManager.connect();
   }
 
@@ -1142,12 +1161,56 @@ export class AuditView extends AuthedElement {
       this._livePulseTimer = null;
     }, 1500);
     const id = this._liveEventId(message);
+    if (this.timeline) {
+      this.noteEvent(id);
+      return;
+    }
     if (id && this._shownEventIds().has(id)) return;
     if (this._liveRefreshInFlight || this._loading) {
       if (id) this._pendingLiveIds.add(id);
       else this._pendingLiveUnknown = true;
     }
     this._armLiveRefresh();
+  }
+
+  /**
+   * Count an announced event instead of reading the list again under a
+   * reader. One request is announced twice, by the gateway and by the audit
+   * writer, so only the writer's row id is counted.
+   */
+  private noteEvent(id: string | null): void {
+    if (!id || id.startsWith('usage:')) {
+      this.moreNewEvents = true;
+      return;
+    }
+    if (!this.newEvents.has(id))
+      this.newEvents = new Set([...this.newEvents, id]);
+  }
+
+  private showNewEvents = (): void => {
+    this.readEvents();
+    this.timeline?.returnToPosition();
+  };
+
+  private renderLive(): unknown {
+    // An event announced while its page was being read is already listed.
+    const shown = new Set(this.timeline?.pager?.rows.map((row) => row.id));
+    const n = [...this.newEvents].filter((id) => !shown.has(id)).length;
+    const some = n || this.moreNewEvents;
+    return html`<div class="live-line" role="status" data-testid="audit-live">
+      ${
+        some
+          ? html`<button @click=${this.showNewEvents}>
+              ${n ? n.toLocaleString() + (n === 1 ? ' new event' : ' new events') : 'New events'}
+              · Show
+            </button>`
+          : this.socket === ConnectionState.CONNECTED
+            ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
+                events are announced here.`
+            : html`Not live.
+                <button @click=${this.showNewEvents}>Refresh</button>`
+      }
+    </div>`;
   }
 
   /**
@@ -3533,6 +3596,22 @@ export class AuditView extends AuthedElement {
         color: var(--console-meta-color);
       }
 
+      .live-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        min-height: var(--target, 32px);
+        margin-block-end: var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .live-line .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-success-500);
+      }
       .live-indicator {
         display: inline-flex;
         align-items: center;

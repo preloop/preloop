@@ -190,6 +190,91 @@ describe('Secondary Settings lists', () => {
     expect(windowRoot(root)).to.equal(undefined);
   });
 
+  it('says on the closed row when a workspace does not work', async () => {
+    const failed = { last_failed_at: '2026-01-02T00:00:00Z' };
+    const rows = [
+      { worker_ready: true },
+      { worker_ready: false },
+      { worker_ready: true, approval_delivery: failed },
+      {
+        worker_ready: true,
+        approval_delivery: {
+          ...failed,
+          last_delivered_at: '2026-01-03T00:00:00Z',
+        },
+      },
+      { worker_ready: false, enabled: false },
+    ].map((row, i) => ({ ...workspace(i + 1), enabled: true, ...row }));
+    serve = ({ searchParams: q }) =>
+      q.has('count_only')
+        ? json({ matched: 5, total: 5 })
+        : json({ connections: rows, can_manage: false });
+    const root = (
+      await fixture(html`<chat-connections-view></chat-connections-view>`)
+    ).shadowRoot!;
+    await waitUntil(
+      () => windowRoot(root)?.querySelectorAll('summary').length === 5
+    );
+    const words = [...windowRoot(root)!.querySelectorAll('summary')].map(
+      (row) => row.querySelector('sl-badge')!.textContent!.trim()
+    );
+    expect(words).to.eql([
+      'Enabled',
+      'Waiting for worker',
+      'Delivery failed',
+      'Enabled',
+      'Disabled',
+    ]);
+  });
+
+  it('says on the closed row how full the fullest window is', async () => {
+    const quota = (used_percent: number | null, state = 'current') => ({
+      key: String(used_percent),
+      label: used_percent === 85 ? 'Weekly' : '5 hours',
+      used_percent,
+      state,
+      observed_at: '2026-01-01T00:00:00Z',
+      source: 'gateway_headers',
+    });
+    const seats = [
+      [quota(40), quota(85), quota(99, 'reset')],
+      [quota(30, 'stale')],
+      [quota(null)],
+    ].map((windows, i) => ({
+      id: String(i),
+      email: `member-${i}@example.com`,
+      identity_source: 'provider_profile',
+      login_ids: [],
+      windows,
+    }));
+    serve = ({ pathname }) =>
+      pathname.endsWith('/count')
+        ? json({ matched: 3, total: 3 })
+        : json({
+            provider_subscriptions: [
+              { provider: 'anthropic', provider_label: 'Claude', seats },
+            ],
+            providers: [],
+            subscriptions: [],
+          });
+    const root = (
+      await fixture(html`<subscriptions-view></subscriptions-view>`)
+    ).shadowRoot!;
+    await waitUntil(
+      () => windowRoot(root)?.querySelectorAll('summary').length === 3
+    );
+    const words = [...windowRoot(root)!.querySelectorAll('summary')].map(
+      (row) =>
+        row.querySelector('.fullest')?.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(words).to.eql([
+      'Weekly: 85% used',
+      '5 hours: 30% used · stale',
+      undefined,
+    ]);
+    expect(windowRoot(root)!.querySelector('.fullest.warning')).to.exist;
+  });
+
   it('rejects reversed searches, keeps a labelled hit on failure and discards it on denial', async () => {
     const slow = later();
     let status = 200;

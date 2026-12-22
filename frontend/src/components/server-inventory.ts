@@ -1796,6 +1796,9 @@ export class ServerInventory extends LitElement {
             ? html`<div class="links">
                 <a href="/console/tools?editor=advanced">What you can call</a>
                 <a href="/console/tools?setup=mcp">Connection setup</a>
+                <a href="/console/tools?editor=advanced"
+                  >Bulk actions and usage</a
+                >
               </div>`
             : nothing
         }

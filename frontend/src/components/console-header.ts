@@ -904,7 +904,6 @@ export class ConsoleHeader extends LitElement {
     this.showNotificationPage(0);
     this.refreshPendingApprovals();
     void this.loadRunningExecutions();
-    void this.requestNotificationPermission();
   }
 
   private closeReview = (): void => {
@@ -970,6 +969,7 @@ export class ConsoleHeader extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    this.phone.addEventListener('change', this.redraw);
     this._attentionSummary = readAttentionSummary();
     window.addEventListener(
       ATTENTION_SUMMARY_EVENT,
@@ -1000,6 +1000,7 @@ export class ConsoleHeader extends LitElement {
     this.closeReview();
     this.closeApprovalNotifications();
     super.disconnectedCallback();
+    this.phone.removeEventListener('change', this.redraw);
     this.userRequestVersion += 1;
     this.runnerNoticeGeneration += 1;
     this.pollingRunnerNotices = false;
@@ -1748,6 +1749,8 @@ export class ConsoleHeader extends LitElement {
   @state() private serverVersion = '';
   /** Installed release (an edition's own version), for display only. */
   @state() private productVersion = '';
+  private phone = window.matchMedia('(max-width: 767px)');
+  private redraw = (): void => this.requestUpdate();
 
   async fetchUserDetails(): Promise<void> {
     const version = ++this.userRequestVersion;
@@ -2197,10 +2200,28 @@ export class ConsoleHeader extends LitElement {
     </sl-dropdown>`;
   }
 
-  /** Help in the new frame's person menu: the same links as the bar's menu. */
+  /**
+   * Help in the new frame's person menu: the same links as the bar's menu. A
+   * phone has no room beside the menu, so there the links stand in the menu.
+   */
   private renderPersonHelp() {
+    const brand = getBrandConfig();
     const links = personHelpLinks(this.serverVersion, this.cloudSupport);
-    if (!links.length) return nothing;
+    const version = html`<div
+      class="dropdown-footer"
+      data-testid="person-help-version"
+    >
+      ${brand.name}
+      ${this.productVersion ? `v${this.productVersion}` : 'version unavailable'}
+    </div>`;
+    if (this.phone.matches)
+      return html`<sl-divider></sl-divider> ${links.map(
+          ([label, url]) =>
+            html`<sl-menu-item data-help @click=${() => openPersonHelp(url)}
+              >${label}</sl-menu-item
+            >`
+        )}
+        ${version}`;
     return html`<sl-menu-item data-testid="person-help">
       <sl-icon name="question-circle" slot="prefix"></sl-icon>
       Help
@@ -2216,6 +2237,7 @@ export class ConsoleHeader extends LitElement {
           ([label, url]) =>
             html`<sl-menu-item value=${url}>${label}</sl-menu-item>`
         )}
+        ${links.length ? html`<sl-divider></sl-divider>` : nothing} ${version}
       </sl-menu>
     </sl-menu-item>`;
   }

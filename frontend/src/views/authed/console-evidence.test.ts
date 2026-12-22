@@ -8,7 +8,10 @@ import {
   setConsoleSession,
   settleConsoleSession,
 } from '../../console-session';
-import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  ConnectionState,
+  unifiedWebSocketManager,
+} from '../../services/unified-websocket-manager';
 import { auditRange, type AuditView } from './audit-view';
 import {
   type ExportEvidence,
@@ -117,6 +120,64 @@ describe('Audit evidence in the new console', () => {
       ).to.have.length(1);
     } finally {
       settleConsoleSession();
+    }
+  });
+
+  it('announces new events without moving the list', async () => {
+    let announce: (message: unknown) => void = () => {};
+    let connection: (state: ConnectionState) => void = () => {};
+    (unifiedWebSocketManager.subscribe as sinon.SinonStub).callsFake(
+      (_topic, callback) => {
+        announce = callback;
+        return () => {};
+      }
+    );
+    sinon
+      .stub(unifiedWebSocketManager, 'onStateChange')
+      .callsFake((listener) => {
+        connection = listener;
+        listener(ConnectionState.CONNECTED);
+        return () => {};
+      });
+    const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const mounted = fixture<AuditView>(html`<audit-view></audit-view>`);
+      await clock.tickAsync(100);
+      const view = await mounted;
+      const reads = () =>
+        requests.filter(({ url }) => url.includes('/events/page')).length;
+      const line = () =>
+        view
+          .shadowRoot!.querySelector('[data-testid=audit-live]')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim();
+      for (let i = 0; i < 50 && !table(view)?.querySelector('.name a'); i++)
+        await clock.tickAsync(20);
+      expect(reads()).to.equal(1);
+      expect(line()).to.contain('Live.');
+      const event = (id: string) => ({ payload: { audit_log_id: id } });
+      announce(event('new-1'));
+      announce(event('new-1'));
+      announce(event('new-2'));
+      announce(event(entry.id));
+      await clock.tickAsync(120_000);
+      await view.updateComplete;
+      expect(line()).to.equal('2 new events · Show');
+      expect(reads(), 'the list stays as it was read').to.equal(1);
+      view
+        .shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid=audit-live] button'
+        )!
+        .click();
+      for (let i = 0; i < 50 && reads() < 2; i++) await clock.tickAsync(20);
+      expect(reads()).to.equal(2);
+      await view.updateComplete;
+      expect(line()).to.contain('Live.');
+      connection(ConnectionState.RECONNECTING);
+      await view.updateComplete;
+      expect(line()).to.contain('Not live.');
+    } finally {
+      clock.restore();
     }
   });
 

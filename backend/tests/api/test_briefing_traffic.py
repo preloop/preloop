@@ -319,3 +319,73 @@ def test_model_buckets_cover_only_the_requested_interval(
     assert partial["dollars"] == 3.75
     assert partial["dollars_series"] == [None, None, *empty, 2.5]
     assert partial["partial_dollars_series"] == [0, 1.25, *empty, None]
+
+
+@pytest.mark.parametrize(
+    ("period", "since", "prior_since", "prior_until", "buckets"),
+    [
+        ("today", (12, 14), (12, 13), (12, 13, 11, 23, 45), 12),
+        ("this-month", (12, 1), (11, 1), (11, 14, 11, 23, 45), 14),
+    ],
+)
+def test_calendar_periods_start_where_budgets_do(
+    db_session: Session,
+    test_user: models.User,
+    period: str,
+    since: tuple[int, ...],
+    prior_since: tuple[int, ...],
+    prior_until: tuple[int, ...],
+    buckets: int,
+) -> None:
+    """Today and This month are UTC periods to date, like the budget counters."""
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 14, 11, 23, 45, tzinfo=UTC)
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), period, now
+    )
+    assert read.window.since_utc == datetime(2026, *since, tzinfo=UTC)
+    assert read.window.until_utc == now
+    assert len(read.window.starts) == buckets
+    # The same elapsed part of the previous period, not all of it.
+    assert read.previous.since_utc == datetime(2026, *prior_since, tzinfo=UTC)
+    assert read.previous.until_utc == datetime(2026, *prior_until, tzinfo=UTC)
+
+
+def test_a_calendar_period_is_never_empty_or_past_its_predecessor(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Midnight on the first, and a month longer than the one before it."""
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    def read(period: str, now: datetime) -> Read:
+        return Read(
+            db_session, test_user, "scope", None, {"cost"}, InboxAccess(), period, now
+        )
+
+    midnight = read("this-month", datetime(2027, 1, 1, tzinfo=UTC))
+    assert midnight.window.since_utc == datetime(2026, 12, 1, tzinfo=UTC)
+    long = read("this-month", datetime(2027, 3, 31, 12, tzinfo=UTC))
+    assert long.previous.since_utc == datetime(2027, 2, 1, tzinfo=UTC)
+    assert long.previous.until_utc == datetime(2027, 3, 1, tzinfo=UTC)
+
+
+def test_this_month_is_measured_against_the_monthly_budget(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The month to date and its monthly limit share a start; 30 days do not."""
+    _save(client, new_console=True)
+    policy = _seed(db_session, test_user, "budget")
+    policy.subject_type = "global"
+    policy.period = models.BudgetPeriod.monthly
+    db_session.flush()
+
+    def matches(period: str) -> bool:
+        data = client.get(ROOT + "usage?range=" + period).json()
+        assert data["range"] == period
+        return bool(data["details"]["budgets"][0]["matches_range"])
+
+    assert matches("this-month")
+    assert not matches("30d")

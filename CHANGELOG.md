@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The new console shows what the classic one did, without opening anything: a
+  run's full error and published pull requests, spend by model and the starting
+  run on a session, model counts and spend with one note about unpriced
+  requests, how full each subscription seat is, and chat workspaces that do not
+  deliver. Compliance names agent types, decision history and its CSV. Help
+  states the server version, and works on phones.
+
+- In the new console you can resume work from the emergency banner, review all
+  waiting extensions together, and read Home for **Today** or **This month**.
+  The audit log announces new events instead of moving the list. The browser
+  asks about alerts only after you press **Turn on**.
+
 - GitHub reviewers with custom review criteria keep Preloop-managed reactions
   and the limited PR update fields when the preset reaction steps are intact.
   Standalone review placeholders no longer count as reviews or repair requests.

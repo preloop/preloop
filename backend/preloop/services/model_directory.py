@@ -45,6 +45,8 @@ class DirectoryRow(BaseModel):
     requests: int | None = None
     tokens: int | None = None
     cost: float | None = None
+    # The priced part of a cost that is not fully known. Never the total.
+    known_cost: float | None = None
     cost_withheld: bool = False
     last_request: datetime | None = None
     last_failure: datetime | None = None
@@ -77,6 +79,7 @@ class DirectoryCount(BaseModel):
     requests: int | None
     tokens: int | None
     cost: float | None
+    known_cost: float | None = None
     prior_cost: float | None
     cost_withheld: bool
 
@@ -184,6 +187,7 @@ def registration(
         and not facts.get("unpriced_request_count")
         and (requests or rate.source != "none")
         else None,
+        known_cost=facts.get("priced_cost", 0) if usage is not None else None,
         last_request=facts.get("last_request_at"),
         last_failure=facts.get("last_failure_at"),
         verified=verified,
@@ -274,7 +278,7 @@ def directory(
     """Apply the same scoped predicate to counts, groups and stable continuations."""
     if not can_view_cost:
         for row in rows:
-            row.cost = None
+            row.cost = row.known_cost = None
             row.cost_withheld = True
     query = q.casefold().strip()
     selected = [
@@ -313,6 +317,9 @@ def directory(
             if can_view_cost
             and usage_available
             and all(r.cost is not None or not r.requests for r in measured)
+            else None,
+            known_cost=sum(r.known_cost or 0 for r in measured)
+            if can_view_cost and usage_available
             else None,
             prior_cost=prior_cost
             if can_view_cost and len(rows) == len(selected)

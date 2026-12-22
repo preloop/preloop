@@ -317,6 +317,94 @@ describe('Grouped extension decisions', () => {
       );
     expect(root.textContent).to.contain('Revision 4');
   });
+  it('approves everything that waits in one review, and leaves mixed content out', async () => {
+    const third = { ...key, extension_id: 'third' };
+    const saved = (item: Key) => ({
+      ...item,
+      status: 'saved',
+      result: { ...receipt, ...item },
+    });
+    api = mockApi({
+      routes: [
+        {
+          path: directory,
+          body: (call: RecordedCall) => {
+            const q = new URLSearchParams(call.search);
+            const base = page().body as (c: RecordedCall) => unknown;
+            if (q.has('freeze')) {
+              expect(q.get('state')).to.equal('waiting');
+              return {
+                items: [key, second, third].map((item) => ({
+                  ...item,
+                  id: item.extension_id,
+                  decidable: true,
+                  revision: 3,
+                })),
+              };
+            }
+            const body = base(call) as Record<string, unknown>;
+            return q.get('view') === 'review' &&
+              q.get('extension_id') === 'third'
+              ? { ...body, hashes: [hash, old] }
+              : body;
+          },
+        },
+        {
+          path: approvals + '/bulk',
+          method: 'POST',
+          body: { items: [saved(key), saved(second)] },
+        },
+      ],
+    });
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${inventory}
+      ></extension-directory>`
+    );
+    await click(el.shadowRoot!, 'Review all 212 together');
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('extension-bulk-review')
+        ?.shadowRoot?.textContent?.includes('2 selected · 1 excluded')
+    );
+    const review = el.shadowRoot!.querySelector(
+      'extension-bulk-review'
+    )!.shadowRoot!;
+    // Everything is on the first page, the one left out included.
+    expect(review.querySelectorAll('section.hash')).to.have.length(3);
+    expect(review.textContent).to.contain('Mixed or unreadable content');
+    expect(find(review, 'Next definition')).to.equal(undefined);
+    await click(review, 'Review');
+    expect(api.callsTo(approvals + '/bulk')).to.have.length(0);
+    await click(review, 'Save decision');
+    await waitUntil(() => !!find(review, 'Done'));
+    const { decisions } = api.callsTo(approvals + '/bulk')[0].body as {
+      decisions: { extension_id: string; decision: Record<string, unknown> }[];
+    };
+    expect(decisions.map((d) => d.extension_id)).to.deep.equal([
+      'lookup',
+      'second',
+    ]);
+    expect(decisions[0].decision).to.deep.include({
+      approval_state: 'approved',
+      expected_revision: 3,
+      evidence_revision: reported.evidence_revision,
+      hashes: [hash],
+    });
+  });
+  it('offers no shared review to a person who may not decide', async () => {
+    session.permissions = ['view_agents'];
+    api = mockApi({ routes: [page()] });
+    const el = await fixture(
+      html`<extension-directory
+        .session=${session}
+        address=${inventory}
+      ></extension-directory>`
+    );
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('50 of 212'));
+    expect(el.shadowRoot!.textContent).not.to.contain('together');
+  });
   it('requires a reason for a name exception and hides pinning when there are no bytes', async () => {
     api = mockApi({
       routes: [

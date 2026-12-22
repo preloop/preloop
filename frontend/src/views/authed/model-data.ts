@@ -38,6 +38,8 @@ export type ModelRow = {
   requests: number | null;
   tokens: number | null;
   cost: number | null;
+  /** The priced part of a cost that is not fully known. */
+  known_cost?: number | null;
   cost_withheld?: boolean;
   last_request: string | null;
   last_failure: string | null;
@@ -102,6 +104,7 @@ export interface ModelCount extends ConsoleCount {
   providers: string[];
   requests: number | null;
   cost: number | null;
+  known_cost?: number | null;
   prior_cost: number | null;
   cost_withheld?: boolean;
 }
@@ -110,7 +113,7 @@ export interface ModelCount extends ConsoleCount {
 export interface ModelSpend {
   amounts: WeakMap<
     ModelRow | ModelCount,
-    { cost: number | null; prior?: number | null }
+    { cost: number | null; known?: number | null; prior?: number | null }
   >;
   refusedSort: () => void;
 }
@@ -256,8 +259,9 @@ export function modelSource(
         : response.cost_withheld;
       checkSort(withheld);
       for (const row of response.items) {
-        if (withheld === false) spend?.amounts.set(row, { cost: row.cost });
-        row.cost = null;
+        if (withheld === false)
+          spend?.amounts.set(row, { cost: row.cost, known: row.known_cost });
+        row.cost = row.known_cost = null;
       }
       return {
         items: response.items,
@@ -273,9 +277,10 @@ export function modelSource(
       if (count.cost_withheld === false)
         spend?.amounts.set(count, {
           cost: count.cost,
+          known: count.known_cost,
           prior: count.prior_cost,
         });
-      count.cost = count.prior_cost = null;
+      count.cost = count.known_cost = count.prior_cost = null;
       return count;
     },
   };

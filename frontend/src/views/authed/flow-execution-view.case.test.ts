@@ -545,6 +545,77 @@ describe('FlowExecutionView in the new console', () => {
       .exist;
   });
 
+  it('shows what the run produced and why it failed without opening anything', async () => {
+    const message =
+      'Verification failed: 2 checks did not pass\n  lint: exit 1\n  unit: exit 1';
+    stubFetch(
+      execution({
+        error_message: message,
+        failure_category: 'verification_failed',
+        model_output_summary: 'Changed the retry order and added a test.',
+        result: {
+          published_prs: [
+            { url: 'https://example.com/example/api/pull/7', branch: 'fix' },
+          ],
+        },
+      }),
+      runCase()
+    );
+    const { view, frame } = await mount();
+    const root = frame.shadowRoot!.querySelector('[data-step="result"]')!;
+    const open = (selector: string) => {
+      const found = root.querySelector(selector);
+      expect(found, selector).to.exist;
+      expect(found!.closest('details'), selector).to.equal(null);
+      return text(found);
+    };
+    expect(open('[data-testid="run-error"]')).to.contain('unit: exit 1');
+    expect(open('[data-testid="run-answer"]')).to.contain(
+      'Changed the retry order'
+    );
+    expect(open('[data-testid="published-prs"]')).to.contain('example/api');
+    const tree = view.shadowRoot!.querySelector('preloop-execution-tree')!;
+    expect(tree.closest('details')).to.equal(null);
+  });
+
+  it('does not repeat an error the Result step already holds', async () => {
+    stubFetch(
+      execution({
+        error_message: 'The model refused the request.',
+        failure_category: 'model_config',
+      }),
+      runCase()
+    );
+    const { frame } = await mount();
+    expect(text(frame.shadowRoot)).to.contain('The model refused the request.');
+    expect(
+      frame.shadowRoot!.querySelector('[data-testid="run-error"]')
+    ).to.equal(null);
+  });
+
+  it('says in the label what the closed details hold', async () => {
+    stubFetch(execution(), runCase());
+    const { view } = await mount();
+    const details = view.shadowRoot!.querySelector('.case-run-details')!;
+    const send = (id: string) =>
+      details.querySelector('summary')!.dispatchEvent(
+        new CustomEvent('run-sessions', {
+          bubbles: true,
+          detail: { id, count: 2, more: false },
+        })
+      );
+    send('another-run');
+    await view.updateComplete;
+    expect(text(details.querySelector('summary'))).to.equal(
+      'Run details: usage, records'
+    );
+    send('exec-1');
+    await view.updateComplete;
+    expect(text(details.querySelector('summary'))).to.equal(
+      'Run details: usage, 2 sessions, records'
+    );
+  });
+
   it('opens the timeline and details without a recovery request or any write', async () => {
     stubFetch(execution(), runCase());
     const { view } = await mount();

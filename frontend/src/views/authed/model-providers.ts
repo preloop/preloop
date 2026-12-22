@@ -14,6 +14,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   DISMISSALS_UNSUPPORTED,
+  dismissAttentionItem,
   getAttentionDismissals,
   type AttentionDismissal,
   getAIModel,
@@ -56,7 +57,9 @@ import { formatCount } from '../../utils/count-format';
 import {
   markerSinceLabel,
   modelAttentionState,
+  unpricedAttentionState,
   type ModelAttentionState,
+  type UnpricedAttentionState,
 } from '../../utils/model-attention';
 import { formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
@@ -244,12 +247,27 @@ export class ModelDirectory extends LitElement {
       typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
         ? formatUsd(amount.cost)
         : null;
-    if (!summary) return cost ?? 'Unknown';
+    // One request without a price hides the total. What is priced is still
+    // known, and is a lower bound.
+    const known =
+      cost === null &&
+      typeof amount?.known === 'number' &&
+      Number.isFinite(amount.known) &&
+      amount.known > 0
+        ? formatUsd(amount.known)
+        : null;
+    if (!summary) return cost ?? (known === null ? 'Unknown' : known + '+');
     const prior =
       typeof amount?.prior === 'number' && Number.isFinite(amount.prior)
         ? ' · ' + formatUsd(amount.prior) + ' prior period'
         : '';
-    return (cost === null ? 'Unknown cost' : cost + ' est.') + prior;
+    return (
+      (cost !== null
+        ? cost + ' est.'
+        : known !== null
+          ? known + ' est. or more'
+          : 'Unknown cost') + prior
+    );
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -386,8 +404,13 @@ export class ModelDirectory extends LitElement {
     pair: string;
     state: ModelAttentionState;
   } | null {
+    const state = this.failureState(row);
+    const marker = state && failureMarker(row.id, this.range, state);
+    return marker && { ...marker, state: state! };
+  }
+  private failureState(row: ModelRow): ModelAttentionState | null {
     if (!row.alias_failures?.length || row.ownership === 'Shared') return null;
-    const state = modelAttentionState(
+    return modelAttentionState(
       {
         failedRequests: row.failures,
         aliasFailures: row.alias_failures.map((group) => ({
@@ -399,8 +422,85 @@ export class ModelDirectory extends LitElement {
       },
       this.dismissals
     );
-    const marker = failureMarker(row.id, this.range, state);
-    return marker && { ...marker, state };
+  }
+  private unpricedState(row: ModelRow): UnpricedAttentionState | null {
+    if (!row.unpriced || row.ownership === 'Shared') return null;
+    return unpricedAttentionState(
+      {
+        modelAlias: row.alias,
+        providerName: row.provider_id,
+        unpricedRequests: row.unpriced,
+      },
+      this.dismissals
+    );
+  }
+  /** Same statement, same record as the model's own page and the Inbox. */
+  private async dismiss(
+    state: { itemId: string; fingerprint: string },
+    reason: 'expected' | 'snoozed' | 'fixed'
+  ): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.message = '';
+    try {
+      await dismissAttentionItem(state.itemId, {
+        fingerprint: state.fingerprint,
+        reason,
+        snooze_days: reason === 'snoozed' ? 7 : undefined,
+      });
+      this.message = 'Alert dismissed. It returns if this changes.';
+    } catch {
+      this.message = 'Could not dismiss that alert. Try again.';
+    } finally {
+      this.busy = false;
+    }
+    this.refresh();
+  }
+  private dismissChoices(row: ModelRow): unknown {
+    if (!this.can('manage_agents')) return nothing;
+    const failure = this.failureState(row);
+    const unpriced = this.unpricedState(row);
+    const choice = (
+      state: { itemId: string; fingerprint: string },
+      reason: 'expected' | 'snoozed' | 'fixed',
+      label: string
+    ) =>
+      html`<sl-button
+        size="small"
+        ?disabled=${this.busy}
+        @click=${() => this.dismiss(state, reason)}
+        >${label}</sl-button
+      >`;
+    const line = (label: string, choices: unknown) =>
+      html`<div
+        role="group"
+        aria-label=${label}
+        style="display:flex;flex-wrap:wrap;gap:var(--sl-spacing-small);align-items:center;margin-top:var(--sl-spacing-small)"
+      >
+        <span>${label}</span>${choices}
+      </div>`;
+    return html`${
+      failure?.dismissable
+        ? line(
+            'Dismiss the failure alert:',
+            html`${choice(failure, 'expected', 'Expected')}
+            ${choice(failure, 'snoozed', 'Snooze 7 days')}
+            ${choice(failure, 'fixed', 'Fixed')}`
+          )
+        : failure?.marked && failure.markerLabel
+          ? html`<div>${failure.markerLabel}. New failures bring it back.</div>`
+          : nothing
+    }${
+      unpriced?.dismissable
+        ? line(
+            'Dismiss the missing price alert:',
+            html`${choice(unpriced, 'expected', 'Expected for this model')}
+            ${choice(unpriced, 'snoozed', 'Snooze 7 days')}`
+          )
+        : unpriced?.markerLabel
+          ? html`<div>${unpriced.markerLabel}.</div>`
+          : nothing
+    }`;
   }
   /** Reuse one dismissal read on continuation pages. Never re-count earlier rows. */
   private async loadRows(more = false): Promise<void> {
@@ -424,7 +524,8 @@ export class ModelDirectory extends LitElement {
       pager.pageFailed ||
       !pages.some((p) =>
         p.items.some(
-          (r) => r.ownership !== 'Shared' && r.alias_failures?.length
+          (r) =>
+            r.ownership !== 'Shared' && (r.alias_failures?.length || r.unpriced)
         )
       )
     ) {
@@ -439,7 +540,7 @@ export class ModelDirectory extends LitElement {
       .then((items) =>
         items === DISMISSALS_UNSUPPORTED
           ? []
-          : items.filter((d) => d.item_id.startsWith('model:'))
+          : items.filter((d) => /^model(-unpriced)?:/.test(d.item_id))
       )
       .catch(() => []);
     const dismissals = await this.dismissalRead;
@@ -945,6 +1046,7 @@ export class ModelDirectory extends LitElement {
         }
         ${!repair && rotate ? button('Rotate credential') : nothing}
       </div>
+      ${this.dismissChoices(row)}
       ${
         remove || canDelete
           ? html`<details
@@ -979,6 +1081,7 @@ export class ModelDirectory extends LitElement {
     >`;
   }
   private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
+    const failure = this.failureState(row);
     const status =
       row.health === 'Failing'
         ? 'Failing'
@@ -1072,7 +1175,11 @@ export class ModelDirectory extends LitElement {
             ${number(count)} failed
             ${markerSinceLabel(marker.state.dismissal?.reason)}
           </span>`
-        : nothing;
+        : failure?.marked
+          ? html`<span data-testid="dismissed" style="display:block"
+              >${failure.markerLabel}</span
+            >`
+          : nothing;
     return {
       id: row.id,
       name,
@@ -1082,7 +1189,11 @@ export class ModelDirectory extends LitElement {
       facts: [
         chip,
         this.wrappingFact(price),
-        ...this.columns.map((key) => this.wrappingFact(facts[key])),
+        ...this.columns.map((key) =>
+          this.wrappingFact(
+            key === 'cost' && facts.cost === 'Unknown' ? '–' : facts[key]
+          )
+        ),
       ],
       detailFacts: false,
       actions: html`<div style="display:var(--model-details,block)">
@@ -1199,18 +1310,6 @@ export class ModelDirectory extends LitElement {
                       >`
                   )}
                 </fieldset>
-                ${
-                  this.can('delete_ai_models')
-                    ? html`<button
-                        @click=${() => {
-                          this.choosing = !this.choosing;
-                          this.selected = new Set();
-                        }}
-                      >
-                        ${this.choosing ? 'Finish selection' : 'Select models'}
-                      </button>`
-                    : nothing
-                }
               `
             : html`<a href="/console/settings/account/subscriptions"
                 >Subscriptions</a
@@ -1219,6 +1318,50 @@ export class ModelDirectory extends LitElement {
         <button @click=${() => this.refresh()}>Refresh</button>
       </div>
     </details>`;
+  }
+  /** The account's models at a glance. The two that need work filter to it. */
+  private figures(count: ModelCount): unknown {
+    const filter = (key: string, value: string, n: number, words: string) =>
+      n || this.filters[key]
+        ? html`<button
+            aria-pressed=${String(this.filters[key] === value)}
+            @click=${() => this.change(key, this.filters[key] === value ? '' : value)}
+          >
+            <b>${n.toLocaleString()}</b> ${words}
+          </button>`
+        : html`<span><b>0</b> ${words}</span>`;
+    return html`<div class="figures" role="group" aria-label="Model figures">
+      <span><b>${count.total.toLocaleString()}</b> configured</span>
+      ${filter('health', 'Failing', count.health.Failing || 0, 'failing')}
+      ${filter('unpriced', 'true', count.unpriced, 'without a price')}
+      <span><b>${number(count.requests)}</b> requests</span>
+      <span><b>${this.costLabel(count, true)}</b></span>
+    </div>`;
+  }
+  /** Why some amounts are missing, once, rather than on every row. */
+  private costNote(): unknown {
+    if (
+      this.providers ||
+      this.costAccess !== 'allowed' ||
+      !this.columns.includes('cost')
+    )
+      return nothing;
+    const labels = new Set(
+      this.pager?.rows.map((row) =>
+        this.costLabel(row).replace(/^\$.*\+$/, '+')
+      )
+    );
+    const lines = [
+      labels.has('+')
+        ? '+ means some requests had no price, so the cost is at least this much.'
+        : '',
+      labels.has('Unknown')
+        ? '– means no cost is known: no request had a price, or the usage is not yours to see.'
+        : '',
+    ].filter(Boolean);
+    return lines.length
+      ? html`<p class="cost-note">${lines.join(' ')}</p>`
+      : nothing;
   }
   private toolbar(count?: ModelCount): unknown {
     return html`<div class="bar filters">
@@ -1240,8 +1383,32 @@ export class ModelDirectory extends LitElement {
       </div>
       <div class="bar secondary">
         ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
-        ${count ? html`<span class="count">${count.health.Failing || 0} failing · ${number(count.requests)} requests · ${this.costLabel(count, true)}</span>` : nothing}
+        ${
+          !count
+            ? nothing
+            : this.providers
+              ? html`<span class="count"
+                  >${count.health.Failing || 0} failing ·
+                  ${number(count.requests)} requests ·
+                  ${this.costLabel(count, true)}</span
+                >`
+              : this.figures(count)
+        }
+        ${
+          !this.providers && this.can('delete_ai_models')
+            ? html`<button
+                class="select"
+                @click=${() => {
+                  this.choosing = !this.choosing;
+                  this.selected = new Set();
+                }}
+              >
+                ${this.choosing ? 'Finish selection' : 'Select models'}
+              </button>`
+            : nothing
+        }
       </div>
+      ${this.costNote()}
       ${
         this.choosing && !this.providers
           ? html`<div class="bar">
@@ -1471,6 +1638,25 @@ export class ModelDirectory extends LitElement {
       .bar.secondary {
         min-height: 1rem;
         margin-block: var(--sl-spacing-small);
+      }
+      .figures {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-large);
+        color: var(--console-meta-color);
+      }
+      .figures b {
+        color: var(--console-body-color, var(--sl-color-neutral-900));
+        font-variant-numeric: tabular-nums;
+      }
+      .secondary .select {
+        margin-inline-start: auto;
+      }
+      .cost-note {
+        margin: 0 0 var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
       }
       .tools input[type='checkbox'] {
         width: auto;
