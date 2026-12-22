@@ -253,7 +253,7 @@ With family autoregistration enabled (the default), a managed agent allowed `ant
 
 The same rule applies to Sonnet, Haiku and Fable. A versioned Claude alias allows that release and newer versions of that family. It grants no older versions or other families. To pin one exact release, enter its AI model ID in **Allowed models** instead of the release alias. Independent API key, flow, gateway subject and shared-owner restrictions still apply.
 
-On subscription OAuth, onboarding leaves stock selectors with Claude Code, including Fable from Claude Code 2.1.321 onward. Older builds retain a Fable mapping. API-key onboarding and `--pin-model-families` retain family mappings. The SessionStart hook checks managed version pins against the live model list and agent policy. It keeps existing pins if discovery fails and leaves custom mappings and local overrides alone.
+On subscription OAuth, onboarding leaves stock selectors with Claude Code, including Fable from Claude Code 2.1.321 onward. Older builds retain a Fable mapping. API-key onboarding and `--pin-model-families` retain family mappings. The SessionStart hook checks managed version pins against the live model list. Before moving a pin it sends a synthetic token-count request through the agent’s gateway to check routing and policy without generating a response. It keeps existing pins if discovery fails and leaves custom mappings and local overrides alone.
 
 On first use the gateway registers a missing model against the subscription credential. For native Anthropic API keys it requires a bound older model in the same family and positive upstream verification. Usage and pricing follow the new model. A context-window selector is passed through to Anthropic and priced against the base release.
 

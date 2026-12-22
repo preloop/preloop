@@ -1,11 +1,45 @@
 package cmd
 
-import "strings"
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Check the exact route with the managed credential. Counting a synthetic
+// message runs registration and policy without requesting a generation.
+func gatewayAdmitsClaudeRelease(base, token, model string) bool {
+	payload := buildAnthropicMessagesLiveValidationPayload(model, "ping")
+	delete(payload, "max_tokens")
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequest(http.MethodPost, base+"/v1/messages/count_tokens", bytes.NewReader(body))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("x-api-key", token)
+	req.Header.Set("anthropic-version", anthropicAPIVersion)
+	req.Header.Set("content-type", "application/json")
+	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close() //nolint:errcheck
+	var count struct {
+		InputTokens *int `json:"input_tokens"`
+	}
+	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&count) == nil && count.InputTokens != nil
+}
 
 // advanceClaudePins only touches concrete releases still owned by enrollment.
 // Selectors already follow Claude Code. Never replace a local override or
 // turn a failed discovery into a downgrade.
-func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModelList, allowed []string) bool {
+func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModelList, admitted func(string) bool) bool {
 	env, _ := asObjectMap(doc["env"])
 	saved, _ := asObjectMap(managed["env"])
 	changed := false
@@ -20,7 +54,7 @@ func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModel
 			return
 		}
 		next := newestFamilyAliasInLiveList(family, live)
-		if !newerClaudeRelease(old, next) || (len(allowed) > 0 && !allowedModelsCoverSelection(allowed, next, nil)) {
+		if !newerClaudeRelease(old, next) {
 			return
 		}
 		if !strings.HasPrefix(old, "anthropic/") {
@@ -28,6 +62,9 @@ func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModel
 		}
 		if strings.HasSuffix(old, "[1m]") {
 			next += "[1m]"
+		}
+		if !admitted(next) {
+			return
 		}
 		current[key] = next
 		original[key] = next
@@ -77,16 +114,7 @@ func syncClaudeReleasePins(agent AgentConfig, state *localEnrollmentState) {
 	if !live.Obtained {
 		return
 	}
-	client, err := newClaudeOAuthSyncClient()
-	if err != nil || strings.TrimRight(client.BaseURL(), "/")+"/anthropic" != base {
-		return
-	}
-	agentRecord, err := getManagedAgentForDiscovered(client, agent)
-	if err != nil || agentRecord == nil {
-		return
-	}
-	governance, err := fetchManagedAgentGovernance(client, agentRecord.ID)
-	if err != nil {
+	if strings.TrimSuffix(base, "/anthropic")+"/mcp/v1" != strings.TrimRight(state.ManagedServerURL, "/") {
 		return
 	}
 	snapshot, err := captureConfig([]string{agent.ConfigPath})
@@ -98,8 +126,18 @@ func syncClaudeReleasePins(agent AgentConfig, state *localEnrollmentState) {
 		return
 	}
 	current, _ := asObjectMap(doc["env"])
-	if strings.TrimRight(lookupString(current, "ANTHROPIC_BASE_URL"), "/") != base ||
-		!advanceClaudePins(doc, managed, live, governanceAllowedModels(governance.Config)) {
+	token := firstNonEmpty(resolveConfigSecret(current["ANTHROPIC_API_KEY"]), resolveConfigSecret(current["ANTHROPIC_AUTH_TOKEN"]))
+	if token == "" || strings.TrimRight(lookupString(current, "ANTHROPIC_BASE_URL"), "/") != base {
+		return
+	}
+	checked := map[string]bool{}
+	admitted := func(model string) bool {
+		if _, ok := checked[model]; !ok {
+			checked[model] = gatewayAdmitsClaudeRelease(base, token, model)
+		}
+		return checked[model]
+	}
+	if !advanceClaudePins(doc, managed, live, admitted) {
 		return
 	}
 	if changes, err := snapshot.writes(); err != nil || len(changes) != 0 {

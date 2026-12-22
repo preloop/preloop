@@ -44,6 +44,7 @@ type claudeSyncFixture struct {
 	beforeExport  func()
 	rejectPush    bool
 	splitSecrets  bool
+	rejectRelease bool
 }
 
 func newClaudeSyncFixture(t *testing.T) *claudeSyncFixture {
@@ -158,8 +159,18 @@ func (f *claudeSyncFixture) handle(w http.ResponseWriter, r *http.Request) {
 			"min_client_version": "1.1.0-rc.8",
 			"max_client_version": "1.1.0-rc.8",
 		})
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/agent-claude-1/governance":
-		_, _ = w.Write([]byte(`{"config":{"allowed_models":["anthropic/claude-opus-5-5"]}}`))
+	case r.Method == http.MethodPost && r.URL.Path == "/anthropic/v1/messages/count_tokens":
+		var body struct {
+			Model string `json:"model"`
+		}
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Model != "anthropic/claude-opus-5-6" || r.Header.Get("x-api-key") != "synthetic" {
+			f.t.Error("wrong route probe")
+		}
+		if f.rejectRelease {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"input_tokens":1}`))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents":
 		_ = json.NewEncoder(w).Encode(managedAgentListResponse{Items: []managedAgentSummary{{
 			ID:                "agent-claude-1",
@@ -1095,6 +1106,7 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	f := newClaudeSyncFixture(t)
 	state := f.state()
 	state.PinModelFamilies = true
+	state.ManagedServerURL = f.server.URL + "/mcp/v1"
 	state.ManagedConfig = map[string]interface{}{
 		"model": "opus",
 		"env": map[string]interface{}{
@@ -1109,6 +1121,7 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	local["env"].(map[string]interface{})["ANTHROPIC_API_KEY"] = "synthetic"
 	local["env"].(map[string]interface{})["ANTHROPIC_MODEL"] = "claude-opus-5-4"
 	if err := writeAgentConfigDocument(f.agent, local); err != nil {
 		t.Fatal(err)
@@ -1121,14 +1134,19 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	anthropicModelsURL = catalog.URL
 	claudeLiveAccessToken = func() string { return "synthetic" }
 	defer func() { anthropicModelsURL, claudeLiveAccessToken = oldURL, oldToken }()
-	for _, prompt := range []bool{true, false} {
+	// An unregistered release on a gateway with autoregistration disabled
+	// returns 404. Keep the known pin until the route becomes available.
+	for i, prompt := range []bool{true, false, false} {
+		f.mu.Lock()
+		f.rejectRelease = i == 1
+		f.mu.Unlock()
 		maybeSyncClaudeOAuthFromHook(prompt)
 		doc, err := loadAgentConfigDocument(f.agent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := "anthropic/claude-opus-5-6"
-		if prompt {
+		if i < 2 {
 			want = "anthropic/claude-opus-5-5"
 		}
 		saved := f.state().ManagedConfig

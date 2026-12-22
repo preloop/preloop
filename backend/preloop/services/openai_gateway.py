@@ -5672,6 +5672,7 @@ class OpenAIGatewayService:
         # Prefer the bound credential already serving this family. API keys
         # can only advance an existing binding on the native Anthropic endpoint.
         template: Optional[models.AIModel] = None
+        fallback_oauth = None
         api_templates = []
         for ai_model, _alias in gateway_enabled_models:
             if (
@@ -5685,8 +5686,8 @@ class OpenAIGatewayService:
                 if sibling:
                     template = ai_model
                     break
-                if template is None:
-                    template = ai_model
+                if fallback_oauth is None:
+                    fallback_oauth = ai_model
             elif (
                 sibling
                 and ai_model.credential_type == "api_key"
@@ -5712,9 +5713,15 @@ class OpenAIGatewayService:
                 )
             }
             candidates = [m for m in api_templates if str(m.id) in bound]
-            if len({m.credentials_secret_id for m in candidates}) != 1:
+            if len({m.credentials_secret_id for m in candidates}) > 1:
                 return None
-            template = candidates[0]
+            if candidates:
+                template = candidates[0]
+        if template is None:
+            template = fallback_oauth
+        if template is None:
+            return None
+        if template.credential_type == "api_key":
             alias = f"anthropic/{base_requested}"
             prospective = models.AIModel(
                 account_id=self.auth_context.account_id,
@@ -5724,8 +5731,6 @@ class OpenAIGatewayService:
                 meta_data={"gateway": {"enabled": True, "model_alias": alias}},
             )
             self._raise_if_model_not_allowed(prospective, {"model": requested_model})
-        if template is None:
-            return None
 
         verification_outcome: Optional[str] = None
         if (

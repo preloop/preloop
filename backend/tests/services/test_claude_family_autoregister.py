@@ -757,9 +757,10 @@ def test_autoregistered_model_outside_allowed_family_gets_generic_denial(
     assert "refresh" not in detail
 
 
+@pytest.mark.parametrize("mixed", [False, True])
 @pytest.mark.parametrize("outcome", ["verified", "unknown", "rejected"])
 def test_bound_native_api_key_advances_only_verified_releases(
-    db_session: Session, test_user: models.User, outcome: str
+    db_session: Session, test_user: models.User, outcome: str, mixed: bool
 ) -> None:
     """Only reuse the bound native credential for a confirmed family release."""
     agent = _make_agent(db_session, test_user)
@@ -775,6 +776,17 @@ def test_bound_native_api_key_advances_only_verified_releases(
         },
     )
     _bind(db_session, test_user, agent, model, alias=PINNED_ALIAS)
+    if mixed:
+        alias = "anthropic/claude-opus-5-5"
+        oauth = _make_subscription_model(db_session, test_user, alias=alias)
+        crud_managed_agent_ai_model_binding.ensure_active_binding(
+            db_session,
+            account_id=str(test_user.account_id),
+            agent_id=str(agent.id),
+            ai_model_id=str(oauth.id),
+            gateway_alias=alias,
+            config_key="opus",
+        )
     _set_agent_allowlist(db_session, test_user, agent, [PINNED_ALIAS])
     service = OpenAIGatewayService(
         db_session, _agent_context(db_session, test_user, agent)

@@ -229,7 +229,7 @@ func claudeNewerFamilyNotAdmittedWarning(
 	newestLive := newestFamilyAliasInLiveList(family, live)
 	if claudeFamilyAliasIsNewer(newestLive, pin) && claudeFamilyAliasIsNewer(newestLive, newestCatalog) {
 		return fmt.Sprintf(
-			"%s: newer release %s is available upstream but not authorized for this agent; keeping %s.",
+			"%s: newer release %s is available upstream but missing from the authorized catalog. Keeping %s until the gateway confirms the route.",
 			family.selector, newestLive, firstNonEmpty(pin, "no pin"),
 		)
 	}

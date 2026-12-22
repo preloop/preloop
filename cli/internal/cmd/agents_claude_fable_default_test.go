@@ -212,7 +212,7 @@ func TestRefreshClaudeMovesFablePinWhenAllowlistAdmitsNewRelease(t *testing.T) {
 	}
 }
 
-func TestRefreshClaudeWarnsWhenLiveListHasUnauthorizedFableRelease(t *testing.T) {
+func TestRefreshClaudeDoesNotCallNewLiveReleaseUnauthorized(t *testing.T) {
 	models := fableRefreshModels()[:1]
 	outcome, err := refreshClaudeManagedModelDocumentWithOptions(
 		AgentConfig{Name: "Claude Code"},
@@ -226,8 +226,8 @@ func TestRefreshClaudeWarnsWhenLiveListHasUnauthorizedFableRelease(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(outcome.Warnings, "\n"), "claude-fable-5-2 is available upstream but not authorized") {
-		t.Fatalf("expected an upstream-release warning, got %#v", outcome.Warnings)
+	if strings.Contains(strings.Join(outcome.Warnings, "\n"), "not authorized") {
+		t.Fatalf("catalog absence does not prove a denial, got %#v", outcome.Warnings)
 	}
 }
 
@@ -345,10 +345,10 @@ func TestClaudeSessionReleasePins(t *testing.T) {
 	env, _ := asObjectMap(doc["env"])
 	env["ANTHROPIC_MODEL"] = "claude-opus-5-5"
 	live := claudeLiveModelList{Obtained: true, IDs: []string{"claude-opus-5-6", "claude-fable-5-2"}}
-	if advanceClaudePins(doc, managed, live, []string{"anthropic/claude-opus-5-5"}) {
+	if advanceClaudePins(doc, managed, live, func(string) bool { return false }) {
 		t.Fatal("unlisted family or local override changed")
 	}
-	if !advanceClaudePins(doc, managed, live, []string{"anthropic/claude-fable-5-1"}) ||
+	if !advanceClaudePins(doc, managed, live, func(string) bool { return true }) ||
 		doc["model"] != "claude-fable-5-2[1m]" || env["ANTHROPIC_DEFAULT_FABLE_MODEL"] != "anthropic/claude-fable-5-2" ||
 		env["ANTHROPIC_CUSTOM_MODEL_OPTION"] != "anthropic/claude-fable-5-2" || env["ANTHROPIC_MODEL"] != "claude-opus-5-5" {
 		t.Fatal("managed pins did not advance together")
