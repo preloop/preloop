@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.config import settings
@@ -15,6 +16,7 @@ from preloop.services.policy import export_current_policy
 from preloop.services.policy.schema import PolicyDocument
 from preloop.services.policy_changes import (
     RANK,
+    PolicyDraftError,
     base_digest,
     canonical,
     digest,
@@ -72,7 +74,7 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
             or args.get("yaml")
             or args.get("operations")
         ):
-            raise ValueError("Choose only one policy source")
+            raise PolicyDraftError("Choose only one policy source")
         queue.expire(db, account)
         row = queue.fetch(db, account, UUID(str(args["proposal_id"])), author=author)
         if not row:
@@ -92,9 +94,12 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
         and args.get("operations") is None
     ):
         return replay(db, account, actor, current, None, args.get("limit", 50))
-    change = Change.model_validate(
-        {k: v for k, v in args.items() if k in ("yaml", "operations")}
-    )
+    try:
+        change = Change.model_validate(
+            {k: v for k, v in args.items() if k in ("yaml", "operations")}
+        )
+    except ValidationError as exc:
+        raise PolicyDraftError(str(exc)) from exc
     return review_change(
         db,
         account,

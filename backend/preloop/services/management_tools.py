@@ -5,6 +5,7 @@ import base64
 import binascii
 import hmac
 import json
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -111,10 +112,15 @@ async def _read(
             if config is None or not config.is_enabled:
                 raise ToolError("This management tool is disabled")
             if name not in ("search_audit_log", "export_policy"):
+                from preloop.services.policy_changes import PolicyDraftError
                 from preloop.services.policy_proposals import manage
 
                 try:
                     return manage(db, caller, name, arguments)
+                except PolicyDraftError as exc:
+                    # FastMCP logs only the tool name at this severity. Keep
+                    # the validation detail in the caller's tool result.
+                    raise ToolError(str(exc), log_level=logging.WARNING) from exc
                 except ValueError as exc:
                     raise ToolError(str(exc)) from exc
             if name == "export_policy":

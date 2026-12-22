@@ -313,6 +313,7 @@ def type_problem(
                 text,
                 args,
                 _inspection_context(profile, args),
+                type_probe=True,
             )
             return None
         except Exception:
