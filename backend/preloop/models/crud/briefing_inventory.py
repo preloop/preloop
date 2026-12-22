@@ -508,13 +508,11 @@ def _activity(read: Read, items: list[dict[str, Any]]) -> None:
     active = [item["id"] for item in items if item["state"] == "active"]
     if not active:
         return
-    listed = crud_managed_agent.list_for_account(
-        read.db, account_id=str(read.account), page_ids=active, limit=None
+    states = crud_managed_agent.activity_statuses(
+        read.db, account_id=str(read.account), agent_ids=active
     )
-    states = {row["id"]: row["activity_status"] for row in listed["items"]}
     for item in items:
-        # A shared agent has no activity here and keeps its lifecycle state.
-        item["state"] = states.get(item["id"]) or item["state"]
+        item["state"] = states.get(item["id"], item["state"])
 
 
 def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Result:

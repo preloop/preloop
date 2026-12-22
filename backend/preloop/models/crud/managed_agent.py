@@ -144,6 +144,56 @@ def _later(*moments: Optional[datetime]) -> Optional[datetime]:
     return max(present) if present else None
 
 
+#: States more traffic cannot change: a lifecycle decision, an ended session,
+#: or an agent already in the narrowest window.
+_SETTLED_ACTIVITY = frozenset({"decommissioned", "suspended", "ended", "active_now"})
+
+
+def agent_activity_status(
+    *,
+    lifecycle_state: str,
+    ended_at: Optional[datetime],
+    last_activity_at: Optional[datetime],
+    last_request_at: Optional[datetime],
+    has_traffic: bool,
+    now: datetime,
+) -> str:
+    """Return the activity state every page shows for one agent.
+
+    "Active now" means traffic recency, never registration recency:
+    ``last_seen_at`` is stamped by CLI enrollment and heartbeats, and
+    ``last_activity_at`` at session-token mint, so counting them alone made a
+    freshly onboarded agent with zero requests render as active. An agent
+    without traffic is idle; once traffic exists, later session activity keeps
+    it fresh.
+
+    Args:
+        lifecycle_state: The agent's lifecycle state.
+        ended_at: When the session the agent is bound to ended.
+        last_activity_at: Last activity of the bound session.
+        last_request_at: Last model or tool request in any session the agent
+            owns: a per-run session keeps it fresh while the bound one is quiet.
+        has_traffic: Whether the agent ever made a request.
+        now: Current time, timezone-aware.
+
+    Returns:
+        ``decommissioned``, ``suspended``, ``ended``, ``active_now``,
+        ``recently_active`` or ``idle``.
+    """
+    if lifecycle_state in ("decommissioned", "suspended"):
+        return lifecycle_state
+    if ended_at is not None:
+        return "ended"
+    latest = _later(last_activity_at, last_request_at) if has_traffic else None
+    if latest is None:
+        return "idle"
+    if now - latest <= MANAGED_AGENT_ACTIVE_WINDOW:
+        return "active_now"
+    if now - latest <= MANAGED_AGENT_RECENT_WINDOW:
+        return "recently_active"
+    return "idle"
+
+
 def _agent_traffic_condition() -> Any:
     """Return a filter that keeps the agent's own gateway calls.
 
@@ -1517,6 +1567,74 @@ def _usage_aggregates_for_principals(
     return results
 
 
+def _last_owned_session_requests(
+    db: Session,
+    *,
+    account_id: str,
+    principals: list[tuple[str, str]],
+    use_stored_totals: bool,
+) -> dict[tuple[str, str], datetime]:
+    """Newest request in each agent's sessions written under another principal.
+
+    The recency part of what :func:`_usage_aggregates_for_principals` adds for
+    owned sessions, with the same ownership rule and row filter.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the agents and sessions.
+        principals: Base principals of the agents.
+        use_stored_totals: Read the stored counters instead of raw requests.
+
+    Returns:
+        Newest request time by principal; agents without such traffic are absent.
+    """
+    if not principals:
+        return {}
+    ownership = _agent_session_ownership(
+        db, account_id=account_id, principals=principals
+    )
+    owned_pairs = [
+        (session_id, principal[0], principal[1])
+        for principal, session_ids in ownership.sessions_by_principal.items()
+        for session_id in session_ids
+    ]
+    if not owned_pairs:
+        return {}
+    owned = _owned_sessions_from(
+        owned_pairs, ("owned_session_id", "owner_type", "owner_id"), "owned_recency"
+    )
+    if use_stored_totals:
+        total = models.AgentUsageTotal
+        source, moment = total, total.last_request_at
+        matches = total.session_id == owned.c.owned_session_id
+        conditions = [
+            total.account_id == account_id,
+            or_(
+                total.principal_type.is_(None),
+                total.principal_id.is_(None),
+                tuple_(total.principal_type, total.principal_id).notin_(
+                    ownership.known_principals
+                ),
+            ),
+        ]
+    else:
+        source, moment = ApiUsage, ApiUsage.timestamp
+        matches = ApiUsage.runtime_session_id == owned.c.owned_session_id
+        conditions = _session_usage_filter(
+            account_id=account_id,
+            known_principals=ownership.known_principals,
+            start_date=None,
+            end_date=None,
+        )
+    rows = db.execute(
+        select(owned.c.owner_type, owned.c.owner_id, func.max(moment).label("latest"))
+        .select_from(owned.join(source, matches))
+        .where(*conditions)
+        .group_by(owned.c.owner_type, owned.c.owner_id)
+    )
+    return {(row.owner_type, row.owner_id): row.latest for row in rows}
+
+
 def _stored_totals_ready(db: Session) -> bool:
     """Whether ``agent_usage_total`` holds every historical gateway row.
 
@@ -2869,6 +2987,111 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
 
         return {"total": total, "items": items}
 
+    def activity_statuses(
+        self, db: Session, *, account_id: str, agent_ids: Sequence[str]
+    ) -> dict[str, str]:
+        """Return the activity state of the account's own agents, without totals.
+
+        The same state :meth:`list_for_account` returns, from the timestamps
+        :func:`agent_activity_status` needs and nothing else. The sessions an
+        agent owns are resolved only when they can still change the answer.
+
+        Args:
+            db: Active database session.
+            account_id: Account that owns the agents.
+            agent_ids: Agents to read. Agents of another account are left out.
+
+        Returns:
+            ``activity_status`` by agent id.
+        """
+        if not agent_ids:
+            return {}
+        stored = models.AgentUsageTotal
+        ready = _stored_totals_ready(db)
+        moment = stored.last_request_at if ready else ApiUsage.timestamp
+
+        def newest(*conditions: Any) -> Any:
+            return (
+                select(func.max(moment))
+                .where(*conditions)
+                .correlate(self.model)
+                .scalar_subquery()
+            )
+
+        if ready:
+            bound = newest(
+                stored.account_id == self.model.account_id,
+                stored.session_id == self.model.runtime_session_id,
+            )
+            own = newest(
+                stored.account_id == self.model.account_id,
+                stored.principal_type == self.model.session_source_type,
+                stored.principal_id == self.model.session_source_id,
+            )
+        else:
+            bound = newest(
+                ApiUsage.runtime_session_id == self.model.runtime_session_id,
+                gateway_action_condition(),
+            )
+            own = newest(
+                ApiUsage.account_id == self.model.account_id,
+                ApiUsage.runtime_principal_type == self.model.session_source_type,
+                ApiUsage.runtime_principal_id == self.model.session_source_id,
+                gateway_action_condition(),
+            )
+        tools = (
+            select(stored.last_request_at)
+            .where(
+                stored.account_id == self.model.account_id,
+                stored.principal_type == _MCP_USAGE,
+                stored.principal_id == cast(self.model.id, String),
+                stored.session_id.is_(None),
+            )
+            .correlate(self.model)
+            .scalar_subquery()
+        )
+        rows = db.execute(
+            select(
+                self.model.id,
+                self.model.session_source_type,
+                self.model.session_source_id,
+                self.model.lifecycle_state,
+                RuntimeSession.ended_at,
+                RuntimeSession.last_activity_at,
+                func.greatest(bound, own, tools).label("last_request_at"),
+            )
+            .outerjoin(
+                RuntimeSession, self.model.runtime_session_id == RuntimeSession.id
+            )
+            .where(self.model.account_id == account_id, self.model.id.in_(agent_ids))
+        ).all()
+        now = _utc_now()
+
+        def status(row: Any, last_request_at: Optional[datetime]) -> str:
+            return agent_activity_status(
+                lifecycle_state=row.lifecycle_state,
+                ended_at=row.ended_at,
+                last_activity_at=row.last_activity_at,
+                last_request_at=last_request_at,
+                has_traffic=last_request_at is not None,
+                now=now,
+            )
+
+        states = {str(row.id): status(row, row.last_request_at) for row in rows}
+        open_rows = [r for r in rows if states[str(r.id)] not in _SETTLED_ACTIVITY]
+        elsewhere = _last_owned_session_requests(
+            db,
+            account_id=account_id,
+            principals=[
+                (r.session_source_type, r.session_source_id) for r in open_rows
+            ],
+            use_stored_totals=ready,
+        )
+        for row in open_rows:
+            latest = elsewhere.get((row.session_source_type, row.session_source_id))
+            states[str(row.id)] = status(row, _later(row.last_request_at, latest))
+        return states
+
     def stored_usage_ready(self, db: Session) -> bool:
         """Return whether all-time totals can be read without raw requests."""
         return _stored_totals_ready(db)
@@ -3399,52 +3622,14 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
     @staticmethod
     def _row_to_summary(row: Any) -> dict[str, Any]:
         """Normalize one list row into API response data."""
-        now = _utc_now()
-        # "Active now" means traffic recency, never registration recency:
-        # last_seen_at is stamped by CLI enrollment/heartbeats and
-        # last_activity_at is stamped at session-token mint, so counting them
-        # unconditionally made a freshly onboarded agent with zero requests
-        # render as active while the dashboard (which requires requests)
-        # showed "No active agents right now". An agent with no gateway
-        # requests is idle; once traffic exists, later session activity keeps
-        # it fresh.
-        has_gateway_traffic = int(row.request_count or 0) > 0
-        # The later of the bound session's activity and the agent's last
-        # request: traffic in a per-run session keeps the agent fresh even
-        # when its bound session has been quiet (B-02).
-        moments = [
-            moment
-            for moment in (
-                _coerce_utc(row.last_activity_at),
-                _coerce_utc(row.last_request_at),
-            )
-            if moment is not None
-        ]
-        last_activity = max(moments) if has_gateway_traffic and moments else None
-        if row.lifecycle_state == "decommissioned":
-            activity_status = "decommissioned"
-            is_active_now = False
-        elif row.lifecycle_state == "suspended":
-            activity_status = "suspended"
-            is_active_now = False
-        elif row.ended_at is not None:
-            activity_status = "ended"
-            is_active_now = False
-        elif (
-            last_activity is not None
-            and (now - last_activity) <= MANAGED_AGENT_ACTIVE_WINDOW
-        ):
-            activity_status = "active_now"
-            is_active_now = True
-        elif (
-            last_activity is not None
-            and (now - last_activity) <= MANAGED_AGENT_RECENT_WINDOW
-        ):
-            activity_status = "recently_active"
-            is_active_now = False
-        else:
-            activity_status = "idle"
-            is_active_now = False
+        activity_status = agent_activity_status(
+            lifecycle_state=row.lifecycle_state,
+            ended_at=row.ended_at,
+            last_activity_at=row.last_activity_at,
+            last_request_at=row.last_request_at,
+            has_traffic=int(row.request_count or 0) > 0,
+            now=_utc_now(),
+        )
         return {
             "id": str(row.id),
             "runtime_session_id": (
@@ -3472,7 +3657,7 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             "lifecycle_reason": row.lifecycle_reason,
             "lifecycle_updated_at": row.lifecycle_updated_at,
             "tags": row.tags or {},
-            "is_active_now": is_active_now,
+            "is_active_now": activity_status == "active_now",
             "activity_status": activity_status,
             "turn_state": getattr(row, "turn_state", None),
             "turn_started_at": getattr(row, "turn_started_at", None),
