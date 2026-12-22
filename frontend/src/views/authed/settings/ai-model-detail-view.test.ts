@@ -1,3 +1,4 @@
+import type SlButton from '@shoelace-style/shoelace/dist/components/button/button.js';
 import { sendKeys } from '@web/test-runner-commands';
 import {
   setNewConsoleForTest,
@@ -2938,12 +2939,7 @@ describe('AIModelDetailView', () => {
     featureFlags = { model_price_overrides: true };
     const element = await mountModel();
 
-    (
-      pricingCard(element).querySelector(
-        '[data-testid="edit-price"]'
-      ) as HTMLElement
-    ).click();
-    await element.updateComplete;
+    await openPriceEditor(element);
 
     (element as any).setPriceField('input', '4');
     (element as any).setPriceField('output', '20');
@@ -2972,13 +2968,28 @@ describe('AIModelDetailView', () => {
     );
   });
 
-  async function saveAPrice(element: AIModelDetailView) {
-    (
-      pricingCard(element).querySelector(
+  async function openPriceEditor(element: AIModelDetailView): Promise<void> {
+    // Pricing can render before the profile confirms edit permission.
+    const editPrice = (): SlButton | null =>
+      pricingCard(element).querySelector<SlButton>(
         '[data-testid="edit-price"]'
-      ) as HTMLElement
-    ).click();
+      );
+    await waitUntil(
+      () => {
+        const button = editPrice();
+        return button !== null && !button.disabled;
+      },
+      'Edit price did not become available',
+      {
+        timeout: 5000,
+      }
+    );
+    editPrice()!.click();
     await element.updateComplete;
+  }
+
+  async function saveAPrice(element: AIModelDetailView): Promise<void> {
+    await openPriceEditor(element);
     (element as any).setPriceField('input', '4');
     (element as any).setPriceField('output', '20');
     (element as any).setPriceField('effectiveFrom', '2026-08-01');
@@ -3058,12 +3069,7 @@ describe('AIModelDetailView', () => {
   it('does not offer to reprice when the new price starts in the future', async () => {
     featureFlags = { model_price_overrides: true };
     const element = await mountModel();
-    (
-      pricingCard(element).querySelector(
-        '[data-testid="edit-price"]'
-      ) as HTMLElement
-    ).click();
-    await element.updateComplete;
+    await openPriceEditor(element);
     (element as any).setPriceField('input', '4');
     (element as any).setPriceField('output', '20');
     (element as any).setPriceField('effectiveFrom', '2027-01-01');
@@ -3379,12 +3385,7 @@ describe('AIModelDetailView', () => {
     featureFlags = { model_price_overrides: true };
     const element = await mountModel();
 
-    (
-      pricingCard(element).querySelector(
-        '[data-testid="edit-price"]'
-      ) as HTMLElement
-    ).click();
-    await element.updateComplete;
+    await openPriceEditor(element);
     (element as any).setPriceField('input', '-2');
     await element.updateComplete;
 
