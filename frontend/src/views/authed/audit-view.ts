@@ -1202,7 +1202,7 @@ export class AuditView extends AuthedElement {
         some
           ? html`<button @click=${this.showNewEvents}>
               ${n ? n.toLocaleString() + (n === 1 ? ' new event' : ' new events') : 'New events'}
-              · Show
+              in this account · Show
             </button>`
           : this.socket === ConnectionState.CONNECTED
             ? html`<span class="live-dot" aria-hidden="true"></span> Live. New

@@ -162,7 +162,7 @@ describe('Audit evidence in the new console', () => {
       announce(event(entry.id));
       await clock.tickAsync(120_000);
       await view.updateComplete;
-      expect(line()).to.equal('2 new events · Show');
+      expect(line()).to.equal('2 new events in this account · Show');
       expect(reads(), 'the list stays as it was read').to.equal(1);
       view
         .shadowRoot!.querySelector<HTMLElement>(

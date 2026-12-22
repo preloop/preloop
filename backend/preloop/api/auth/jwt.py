@@ -394,9 +394,7 @@ def _authenticate_with_api_key(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    api_key.last_used_at = datetime.now(UTC)
-    session.add(api_key)
-    session.commit()
+    crud_api_key.record_usage(session, api_key)
     # Principal context for later authorization. JWT sessions have no key.
     user._auth_api_key = api_key
     return user

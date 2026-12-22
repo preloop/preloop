@@ -144,7 +144,7 @@ async def test_a_flow_that_did_not_select_run_flow_is_not_offered_it():
 
     patches = _list_tools_patches(offered)
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        result = await mcp.list_tools()
+        result = await mcp.list_tools(run_middleware=False)
 
     assert {tool.name for tool in result} == {"get_issue"}
 
@@ -160,7 +160,7 @@ async def test_a_flow_that_selected_run_flow_is_offered_it_despite_default_off()
 
     patches = _list_tools_patches(offered)
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        result = await mcp.list_tools()
+        result = await mcp.list_tools(run_middleware=False)
 
     assert {tool.name for tool in result} == {TOOL_NAME, "get_issue"}
 

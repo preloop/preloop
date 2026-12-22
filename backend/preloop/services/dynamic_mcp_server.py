@@ -12,7 +12,7 @@ from preloop.services.external_approval import agent_visible_comment
 
 import logging
 import time
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from uuid import UUID
 
 from mcp.server import Server
@@ -24,6 +24,9 @@ from preloop.services.audit.async_writer import outbox_enabled
 
 from preloop.models.crud.tool_sets import ToolSurface
 from preloop.models.models.account import Account
+
+if TYPE_CHECKING:
+    from preloop.services.mcp_catalogue import CatalogueTool
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +205,8 @@ class UserContext:
         self.mcp_tools_cache = mcp_tools_cache
         self.mcp_catalogue_for_dispatch: bool | None = None
         self.mcp_proxy_server_names: dict[str, str] | None = None
+        # Entries behind the last listing, by exposed name, for dispatch.
+        self.mcp_proxied_tools: Optional[Dict[str, "CatalogueTool"]] = None
         # Human items flag of the account, filled by the first tools/list
         # that reads Account.meta_data; None until then.
         self.human_items_enabled: Optional[bool] = None
