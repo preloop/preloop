@@ -55,16 +55,18 @@ KINDS = (
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
 # Requests a person asked for (approvals, questions, access) come before
 # every notice, so an approver lands on what needs their decision (#3355).
+# Discoveries come last: with no rule for new extensions an account can have
+# hundreds, and a budget or a failing flow must not wait behind them.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
     "access": 1,
     "limits_hard": 2,
-    "discoveries": 3,
+    "limits": 3,
     "failures": 4,
-    "limits": 5,
-    "assignments": 6,
+    "assignments": 5,
     "mine": 9,
+    "discoveries": 10,
 }
 FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 # Kinds a person asked for and someone must decide. Everything else in the
@@ -1401,7 +1403,7 @@ def _report_entries(
         InboxEntry(
             id=f"report:{r.id}",
             kind="assignments",
-            priority=6,
+            priority=PRIORITY["assignments"],
             deadline=None,
             requested=r.due_at,
             revision=str(r.id),

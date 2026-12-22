@@ -42,6 +42,7 @@ import {
   matchesConsoleReader,
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
+import { acceptedReader, sameReader } from '../../utils/console-reader';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import { findWords } from '../../components/agent-ask';
@@ -86,29 +87,6 @@ export function continueTarget(choices: OutcomeChoice[]): string {
   return choices.length > 1 || choices.includes('team')
     ? '/console/plan'
     : '/console';
-}
-
-/** A completed check belongs only to the reader and cache the shell accepted. */
-function startReader(
-  cache: ConsoleReadCache,
-  login: string | null
-): UserProfile | null {
-  const session = currentConsoleSession();
-  const profile = currentUserProfile();
-  const preferences = getConsolePreferences();
-  return session?.enabled &&
-    isNewConsole() &&
-    session.cache === cache &&
-    preferences.scope &&
-    cache.scope.scope ===
-      preferences.scope + (preferences.impersonating ? ':as' : '') &&
-    login === getConsoleReaderIdentity() &&
-    hasCurrentConsoleLogin() &&
-    hasConsoleIdentity(profile) &&
-    matchesConsoleReader(profile) &&
-    session.permissions === profile.permissions
-    ? profile
-    : null;
 }
 
 function validPlan(plan: ConsoleOutcomes | null): plan is ConsoleOutcomes {
@@ -410,7 +388,7 @@ export class StartView extends LitElement {
 
   private watch(cache: ConsoleReadCache): void {
     const login = getConsoleReaderIdentity();
-    const reader = startReader(cache, login);
+    const reader = acceptedReader(cache, login);
     const editor =
       reader && hasPermission(reader.permissions, 'manage_account');
     this.unwatch = cache.onDispose(() => {
@@ -435,16 +413,10 @@ export class StartView extends LitElement {
       void check.then((next) => {
         if (signal.aborted) return;
         this.pending = undefined;
-        if (!next || !startReader(next, login)) return;
+        if (!next || !acceptedReader(next, login)) return;
         // A different grant list may get a new plan, never the old picks.
         const { scope } = cache;
-        if (
-          !sameScope(scope, {
-            ...next.scope,
-            accessRevision: scope.accessRevision,
-          })
-        )
-          return;
+        if (!sameReader(cache, next)) return;
         this.watch(next);
         void this.reload(
           next,
@@ -461,7 +433,7 @@ export class StartView extends LitElement {
     draft: OutcomeChoice[] = []
   ): Promise<void> {
     const { signal } = this.abort;
-    const reader = startReader(cache, login);
+    const reader = acceptedReader(cache, login);
     if (!reader || signal.aborted) return;
     this.reloadStart = undefined;
     this.pending = 'choices';
@@ -474,7 +446,7 @@ export class StartView extends LitElement {
       if (!signal.aborted) this.pending = undefined;
     }
     if (signal.aborted) return;
-    const current = startReader(cache, login);
+    const current = acceptedReader(cache, login);
     if (!current) return;
     if (
       current !== reader ||

@@ -1,6 +1,16 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
-import { invalidateApiCaches } from '../../api';
+import {
+  getUserProfile,
+  invalidateApiCaches,
+  invalidateUserProfileCache,
+} from '../../api';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleReader, setConsoleSession } from '../../console-session';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import type { ConsolePlan, PlanStep } from '../../console-plan-api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { primaryAction, type RolloutPlan } from './rollout-plan';
@@ -114,6 +124,99 @@ describe('Rollout plan', () => {
     document.title = 'Marketing default';
     await mount();
     expect(document.title).to.match(/^Rollout plan( · .+)?$/);
+  });
+
+  describe('when the navigation revision replaces the session', () => {
+    let cache: ConsoleReadCache;
+
+    async function accept(
+      account = 'account',
+      permissions = ['manage_account']
+    ): Promise<ConsoleReadCache> {
+      (window.fetch as sinon.SinonStub)
+        .withArgs(sinon.match(/auth\/users\/me$/))
+        .resolves(
+          json({
+            id: 'member',
+            person_id: 'reader',
+            account_id: account,
+            permissions,
+          })
+        );
+      const profile = await getUserProfile();
+      setConsoleReader(profile);
+      cache = new ConsoleReadCache({
+        account,
+        person: 'reader',
+        effectivePerson: 'member',
+        scope: 'test',
+        accessRevision: String(Math.random()),
+      });
+      setConsoleSession({
+        enabled: true,
+        permissions: profile.permissions ?? null,
+        cache,
+      });
+      return cache;
+    }
+
+    function withdraw(): (next?: ConsoleReadCache) => void {
+      let finish!: (next?: ConsoleReadCache) => void;
+      cache.permissionCheck = new Promise((resolve) => (finish = resolve));
+      setConsoleSession(null);
+      invalidateUserProfileCache();
+      return finish;
+    }
+
+    beforeEach(async () => {
+      setNewConsoleForTest(true);
+      await accept();
+    });
+
+    afterEach(() => {
+      setConsoleSession(null);
+      setConsoleReader(null);
+      resetConsolePreferencesForTest();
+    });
+
+    it('reads the plan again instead of reporting lost access', async () => {
+      const view = await mount();
+      const finish = withdraw();
+      await view.updateComplete;
+      expect(view.shadowRoot!.querySelector('plan-rows')).to.be.null;
+      expect(view.shadowRoot!.textContent).not.to.contain('access changed');
+      finish(await accept());
+      await waitUntil(() => view.shadowRoot!.querySelector('plan-rows'));
+      expect(rows(view).querySelectorAll('[id]').length).to.be.greaterThan(0);
+      // The next revision is handled the same way.
+      const again = withdraw();
+      again(await accept());
+      await waitUntil(() => view.shadowRoot!.querySelector('plan-rows'));
+    });
+
+    it('says so when the new read is refused', async () => {
+      const view = await mount();
+      const finish = withdraw();
+      status = 403;
+      finish(await accept());
+      await waitUntil(() =>
+        view.shadowRoot!.textContent!.includes('Your access changed.')
+      );
+      expect(view.shadowRoot!.querySelector('plan-rows')).to.be.null;
+    });
+
+    for (const [name, next] of [
+      ['no session follows', async () => undefined],
+      ['another account follows', () => accept('other')],
+    ] as const)
+      it(`says so when ${name}`, async () => {
+        const view = await mount();
+        const finish = withdraw();
+        finish(await next());
+        await waitUntil(() =>
+          view.shadowRoot!.textContent!.includes('Your access changed.')
+        );
+      });
   });
 
   it('offers editors Choose outcomes and Stop tracking, members neither', async () => {

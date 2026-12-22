@@ -12,7 +12,13 @@ import {
   type InboxRow,
 } from '../console-inbox-item';
 import type { InboxDecision } from './inbox-decision';
-import { argumentLine, ruleFromCallHref, timeLeft } from './inbox-decision';
+import {
+  argumentLine,
+  decidedText,
+  ruleFromCallHref,
+  timeLeft,
+  type ApprovalEvidence,
+} from './inbox-decision';
 import './inbox-decision';
 
 const base: InboxRow = {
@@ -248,6 +254,61 @@ describe('inbox-decision', () => {
     await waitUntil(() => posts.length === 1);
   });
 
+  it('sends an answer on Home with the first press, however many options', async () => {
+    const options = ['Friday', 'Monday', 'Ask me again next week'];
+    const el = await fixture<InboxDecision>(
+      html`<inbox-decision
+        compact
+        .row=${row(
+          {
+            tool: 'ask_user',
+            question: 'Deploy on Friday or wait until Monday?',
+            options,
+            allow_free_text: false,
+            arguments: {
+              question: 'Deploy on Friday or wait until Monday?',
+              options,
+              context: 'The release notes are ready. '.repeat(6),
+              timeout_seconds: 80000,
+            },
+          },
+          { kind: 'questions' }
+        )}
+      ></inbox-decision>`
+    );
+    const decided = sinon.spy();
+    el.addEventListener('inbox-decided', decided);
+    const panel = el.shadowRoot!.querySelector('question-answer-panel')!;
+    await panel.updateComplete;
+    [...panel.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+      .find((b) => b.textContent!.trim() === 'Friday')!
+      .click();
+    await waitUntil(() => decided.calledOnce);
+    expect(posts).to.have.length(1);
+    expect(posts[0].body.selected_option).to.equal('Friday');
+    expect(decided.firstCall.args[0].detail.text).to.equal('Answered: Friday');
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[role="alert"]')).to.equal(null);
+    expect(el.shadowRoot!.textContent).to.contain('Answered: Friday');
+  });
+
+  it('says what was recorded, and never that an approved call ran', () => {
+    const facts = base.evidence as unknown as ApprovalEvidence;
+    expect(decidedText(facts, false, true)).to.equal(
+      'Approved stripe_create_refund.'
+    );
+    expect(decidedText(facts, false, false)).to.equal(
+      'Denied stripe_create_refund.'
+    );
+    expect(decidedText(facts, false, true, undefined, 'pending')).to.equal(
+      'Your approval of stripe_create_refund is recorded. Waiting on others.'
+    );
+    expect(decidedText(facts, true, false)).to.contain('Dismissed');
+    expect(
+      decidedText(facts, true, true, { answerText: 'x'.repeat(200) }).length
+    ).to.be.lessThan(100);
+  });
+
   it('offers the separate case suggestion only to a decider without direct authority', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',
@@ -318,9 +379,15 @@ describe('inbox-decision', () => {
     expect(posts[0].url).to.contain('/approval-requests/req-1/approve');
     expect(posts[0].body.approved).to.equal(true);
     await el.updateComplete;
-    expect(el.shadowRoot!.querySelector('sl-badge')!.textContent).to.contain(
-      'Approved'
-    );
+    expect(
+      el.shadowRoot!.querySelector('.readback span')!.textContent
+    ).to.equal('Approved stripe_create_refund.');
+    expect(decided.firstCall.args[0].detail).to.deep.equal({
+      id: 'approval:req-1',
+      approved: true,
+      text: 'Approved stripe_create_refund.',
+      href: '/console/approvals/req-1',
+    });
   });
 
   it('keeps desktop refusal available and links to the filtered record', async () => {

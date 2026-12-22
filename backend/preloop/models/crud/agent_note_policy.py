@@ -4,6 +4,7 @@ import logging
 from typing import Any
 from uuid import UUID, NAMESPACE_URL, uuid5
 
+from sqlalchemy import and_, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,7 @@ _ALLOW_DESCRIPTION = (
 _APPROVAL_DESCRIPTION = (
     "Ask the sender's human before contacting another run they can control"
 )
+_DENY_DESCRIPTION = "Deny notes to runs the sender's human cannot control"
 
 CALLER_APPROVER = "note_caller"
 logger = logging.getLogger(__name__)
@@ -128,7 +130,7 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
             _APPROVAL_DESCRIPTION,
             workflow.id,
         ),
-        ("deny", "true", "Deny notes to runs the sender's human cannot control", None),
+        ("deny", "true", _DENY_DESCRIPTION, None),
     ]
     # Existing account rules keep their priority and continue to win.
     priority = max((r.priority for r in config.access_rules), default=0) + 1000
@@ -149,6 +151,43 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
     config.custom_config = {**(config.custom_config or {}), SEED_KEY: True}
     db.flush()
     return True
+
+
+def seeded_rule() -> Any:
+    """Match a tool rule exactly as this module seeded it.
+
+    An edited rule no longer matches, so it reads as the account's own.
+
+    Returns:
+        A condition on ``ToolAccessRule``.
+    """
+    rule, config = models.ToolAccessRule, models.ToolConfiguration
+    signatures = [
+        (action, expression, description)
+        for allow, allowed in (
+            (_ALLOW, _ALLOW_DESCRIPTION),
+            (_LEGACY_ALLOW, _LEGACY_ALLOW_DESCRIPTION),
+        )
+        for action, expression, description in (
+            ("allow", allow, allowed),
+            ("require_approval", _approval_expression(allow), _APPROVAL_DESCRIPTION),
+        )
+    ] + [("deny", "true", _DENY_DESCRIPTION)]
+    return and_(
+        rule.is_enabled.is_(True),
+        rule.condition_type == "cel",
+        tuple_(rule.action, rule.condition_expression, rule.description).in_(
+            signatures
+        ),
+        rule.tool_configuration_id.in_(
+            select(config.id).where(
+                config.account_id == rule.account_id,
+                config.tool_name == "send_note",
+                config.tool_source == "builtin",
+                config.managed_agent_id.is_(None),
+            )
+        ),
+    )
 
 
 def seed_all_note_policies(db: Session) -> int:

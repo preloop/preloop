@@ -16,7 +16,9 @@ from preloop.api.endpoints import console_outcomes as endpoint
 from preloop.models import models
 from preloop.models.alembic.versions import console_outcome as outcome_migration
 from preloop.models.alembic.versions import console_plan as plan_migration
+from preloop.models.crud import console_outcome as outcomes
 from preloop.models.crud import crud_user
+from preloop.models.crud.agent_note_policy import seed_note_policy
 from preloop.models.crud import user_guide_preference as guide
 from tests.permission_helpers import grant_permission
 
@@ -61,6 +63,63 @@ def test_existing_account_lands_on_briefing(
             account_id=test_user.account_id, name="Docs", url="https://example.com"
         )
     )
+    db_session.flush()
+    assert client.get(URL).json()["landing"] == "briefing"
+
+
+def test_rules_every_account_starts_with_are_not_setup(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Start opens past the seeded rules, never past one of the account's own."""
+    seed_note_policy(db_session, account_id=test_user.account_id)
+    assert client.get(URL).json()["landing"] == "start"
+    rule = (
+        db_session.query(models.ToolAccessRule)
+        .filter_by(account_id=test_user.account_id, action="deny")
+        .one()
+    )
+    rule.condition_expression = "args.amount > 100"
+    db_session.flush()
+    assert client.get(URL).json()["landing"] == "briefing"
+
+
+def test_seeded_rules_do_not_hide_an_own_rule(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The same rule on another tool was written by the account."""
+    seed_note_policy(db_session, account_id=test_user.account_id)
+    config = models.ToolConfiguration(
+        account_id=test_user.account_id,
+        tool_name="create_refund",
+        tool_source="mcp",
+        is_enabled=True,
+    )
+    db_session.add(config)
+    db_session.flush()
+    db_session.add(
+        models.ToolAccessRule(
+            account_id=test_user.account_id,
+            tool_configuration_id=config.id,
+            action="deny",
+            condition_type="cel",
+            condition_expression="true",
+            description="Deny notes to runs the sender's human cannot control",
+            is_enabled=True,
+        )
+    )
+    db_session.flush()
+    assert client.get(URL).json()["landing"] == "briefing"
+
+
+def test_older_account_keeps_its_landing(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An account from before the change is not sent back to Start."""
+    seed_note_policy(db_session, account_id=test_user.account_id)
+    account = db_session.get(models.Account, test_user.account_id)
+    assert account is not None
+    before = outcomes.SEEDED_RULES_IGNORED_SINCE - timedelta(days=1)
+    account.created_at = before.replace(tzinfo=None)
     db_session.flush()
     assert client.get(URL).json()["landing"] == "briefing"
 

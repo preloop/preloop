@@ -493,6 +493,8 @@ def _histogram(
         .filter((c.kind == "approval") & c.status.in_(console_inbox.DECIDED_STATES))
         .label("decided"),
         func.count().filter(c.kind.in_(("audit", "tool"))).label("audit"),
+        # A failed run is a failure even when none of its calls failed.
+        func.count().filter((c.kind == "run") & failed).label("failed_runs"),
     ).group_by(bucket)
     if account_feed:
         # Every tool is already an audit event. Join after grouping to preserve
@@ -516,7 +518,16 @@ def _histogram(
     hist = read.db.execute(histogram).mappings().all()
     counts = {
         key: sum(row[key] for row in hist)
-        for key in ("total", "calls", "errors", "work", "sessions", "decided", "audit")
+        for key in (
+            "total",
+            "calls",
+            "errors",
+            "work",
+            "sessions",
+            "decided",
+            "audit",
+            "failed_runs",
+        )
     }
     by_time = {row["at"]: row for row in hist}
     metric = "calls" if counts["calls"] else "total"
@@ -530,11 +541,33 @@ def _histogram(
         "personal": "audit" not in read.rights or read.owner is not None,
         "histogram": {
             key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
-            for key in ("calls", "errors", "work", "total")
+            for key in ("calls", "errors", "work", "total", "failed_runs")
         },
     }
     result.series = result.details["histogram"][metric]
     return result, query
+
+
+def _failed_runs(read: Read) -> dict[Any, int]:
+    """Count the failed runs of the caller's flows per bucket."""
+    if "flows" not in read.rights:
+        return {}
+    run: Any = models.FlowExecution
+    bucket = func.date_trunc(read.window.granularity, run.start_time)
+    return {
+        at: count
+        for at, count in read.db.execute(
+            select(bucket, func.count())
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(
+                read.flows(),
+                run.start_time >= read.window.since,
+                run.start_time < read.window.until,
+                run.status.in_(ERROR_STATES),
+            )
+            .group_by(bucket)
+        )
+    }
 
 
 def _call_chart(read: Read) -> Result | None:
@@ -555,6 +588,10 @@ def _call_chart(read: Read) -> Result | None:
         key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
         for key in keys
     }
+    # The first paint must not say "0 errors" while runs are failing.
+    failed = _failed_runs(read)
+    counts["failed_runs"] = sum(failed.values())
+    histogram["failed_runs"] = [failed.get(t) for t in read.window.starts]
     return Result(
         "calls",
         counts["calls"],
