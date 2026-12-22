@@ -6328,11 +6328,12 @@ export class DashboardView extends AuthedElement {
           agents: this.managedAgents,
           executions: this.flowExecutions,
           budgetPolicies: this.budgetPolicies,
-          users: this.accountUsers,
+          users:
+            this.fetchingUsers && !this.accountUsers.length
+              ? undefined
+              : this.accountUsers,
         }}
-        ?usersFromHost=${
-          !this.profileResolved || !this.featuresResolved || this.fetchesUsers
-        }
+        usersFromHost
         ?canManageTools=${hasPermission(this.permissions, 'manage_tools') && hasPermission(this.permissions, 'view_audit_logs')}
         ?canDefineOutcomes=${hasPermission(this.permissions, 'manage_budgets')}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}
