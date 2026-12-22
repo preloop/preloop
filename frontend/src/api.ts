@@ -16,6 +16,7 @@ import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
 import { LOCATION_CHANGED, Router } from './router';
+import { isRefusedRead, retryRefusedRead } from './utils/read-retry';
 import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
@@ -204,9 +205,15 @@ const inFlightGets = new Map<
   {
     token: string | null;
     profileScope?: UserProfile | number;
+    page: ReadPage;
     request: Promise<Response>;
   }
 >();
+
+/** The page that last asked for a read. Null: the console frame did. */
+interface ReadPage {
+  path: string | null;
+}
 
 /**
  * Drop the cached profile, and nothing else.
@@ -622,6 +629,11 @@ export interface AuthFetchOptions extends RequestInit {
   verifySession?: () => Promise<boolean>;
   /** 'step-up' permits only an explicit challenge followed by revalidation. */
   retryAuth?: boolean | 'step-up';
+  /**
+   * The answer serves the console frame, not one page. A read refused by a
+   * busy server is otherwise not asked again once its page is left.
+   */
+  outlivesPage?: boolean;
 }
 
 /**
@@ -792,6 +804,9 @@ export async function fetchWithAuth(
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
+  const page: ReadPage = {
+    path: options.outlivesPage ? null : window.location.pathname,
+  };
   if (coalescable) {
     // Passive and active reads of the same URL are coalesced separately. They
     // ask the same question but they answer to different people: joining a
@@ -808,18 +823,22 @@ export async function fetchWithAuth(
       ? (currentUserProfile() ?? userProfileEpoch)
       : undefined;
     if (pending?.token === token && pending.profileScope === profileScope) {
+      // The read now also serves the page that joins it.
+      if (pending.page.path !== null) pending.page.path = page.path;
       return (await pending.request).clone();
     }
-    const request = performFetchWithAuth(url, options, token).finally(() => {
-      if (inFlightGets.get(key)?.request === request) {
-        inFlightGets.delete(key);
+    const request = performFetchWithAuth(url, options, page, token).finally(
+      () => {
+        if (inFlightGets.get(key)?.request === request) {
+          inFlightGets.delete(key);
+        }
       }
-    });
-    inFlightGets.set(key, { token, profileScope, request });
+    );
+    inFlightGets.set(key, { token, profileScope, page, request });
     // The first caller gets a clone too, so every caller reads its own body.
     return (await request).clone();
   }
-  return performFetchWithAuth(url, options);
+  return performFetchWithAuth(url, options, page);
 }
 
 /** What a toast says when the server's 429 carries no sentence of its own. */
@@ -861,7 +880,8 @@ async function rateLimitMessage(response: Response): Promise<string> {
 
 async function performFetchWithAuth(
   url: string,
-  requested: AuthFetchOptions = {},
+  requested: AuthFetchOptions,
+  page: ReadPage,
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
@@ -872,6 +892,7 @@ async function performFetchWithAuth(
     isCurrent,
     verifySession,
     retryAuth = true,
+    outlivesPage: _outlivesPage,
     ...options
   } = requested;
   const passive = isPassive === true;
@@ -918,6 +939,24 @@ async function performFetchWithAuth(
       : null;
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
+  if (
+    isRefusedRead(response) &&
+    ['GET', 'HEAD'].includes((options.method || 'GET').toUpperCase())
+  ) {
+    // A read with a signal lives as long as its owner says. Others end with
+    // the page that asked for them.
+    response = await retryRefusedRead(response, () => fetch(url, options), {
+      key: url,
+      passive,
+      signal: options.signal,
+      wanted: () =>
+        current() &&
+        !!localStorage.getItem('accessToken') &&
+        (!!options.signal ||
+          page.path === null ||
+          page.path === window.location.pathname),
+    });
+  }
 
   if (!current()) return response;
   if (response.status === 401 && retryAuth) {
@@ -5406,7 +5445,9 @@ export async function getUserProfile(): Promise<UserProfile> {
   const readers = [...profileReaders];
   userProfileInflight = (async () => {
     try {
-      const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me');
+      const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me', {
+        outlivesPage: true,
+      });
       if (!response.ok) {
         throw new ApiError('Failed to fetch user profile', response.status);
       }

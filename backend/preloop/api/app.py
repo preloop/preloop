@@ -37,6 +37,7 @@ from starlette.websockets import WebSocketState
 from preloop import __version__
 from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
 from preloop.api.middleware.read_admission import (
+    REFUSAL_HEADER,
     ReadAdmissionMiddleware,
     read_admission_limit,
 )
@@ -2195,8 +2196,12 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
         # Browser-side adapters read the session the gateway attributed the
-        # request to (#1358).
-        expose_headers=["X-Preloop-Runtime-Session-Id"],
+        # request to (#1358). The console retries a refused read.
+        expose_headers=[
+            "X-Preloop-Runtime-Session-Id",
+            "Retry-After",
+            REFUSAL_HEADER,
+        ],
     )
 
     service_role = os.getenv("PRELOOP_SERVICE_ROLE", "all").lower()

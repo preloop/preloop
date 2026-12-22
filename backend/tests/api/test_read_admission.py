@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any
+from unittest.mock import Mock
 
 import anyio.to_thread
 import httpx
@@ -20,14 +21,16 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from preloop.api import heavy_routes
+from preloop.api.auth.jwt import create_access_token
 from preloop.api.middleware import read_admission
 from preloop.api.middleware.read_admission import (
     ReadAdmissionMiddleware,
     read_admission_limit,
 )
 
-SESSION = {"Authorization": "Bearer header.payload.signature"}
+SESSION = {"Authorization": f"Bearer {create_access_token({'sub': 'jane'})}"}
 KEY = {"Authorization": "Bearer an-api-key-without-periods"}
+DOTTED_KEY = {"Authorization": "Bearer synthetic.dotted.credential"}
 THREADS = 4
 CONNECTIONS = 2
 
@@ -89,6 +92,7 @@ async def test_a_read_that_cannot_start_is_refused_and_never_runs() -> None:
         ("POST", "/openai/v1/responses", SESSION),
         ("POST", "/mcp/v1", SESSION),
         ("GET", "/api/v1/approval-requests", KEY),
+        ("GET", "/api/v1/approval-requests", DOTTED_KEY),
         ("POST", "/api/v1/approval-requests/1/approve", SESSION),
         ("GET", "/api/v1/features", {}),
     ],
@@ -402,3 +406,28 @@ def test_the_limit_leaves_connections_for_everything_else(
     assert read_admission_limit() is None
     monkeypatch.setenv("DASHBOARD_READ_WAIT_SECONDS", "nonsense")
     assert read_admission._wait_seconds() == read_admission.DEFAULT_WAIT_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_refusals_are_marked_and_logged_as_a_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The console knows what to retry, and a burst does not flood the log."""
+    warn = Mock()
+    now = [100.0]
+    monkeypatch.setattr(read_admission.logger, "warning", warn)
+    monkeypatch.setattr(read_admission, "monotonic", lambda: now[0])
+    held = _Held()
+    async with _client(ReadAdmissionMiddleware(held, limit=1, wait=0)) as client:
+        first = asyncio.create_task(client.get("/api/v1/flows", headers=SESSION))
+        await held.wait_for(1)
+        for _ in range(5):
+            refused = await client.get("/api/v1/flows", headers=SESSION)
+            assert refused.status_code == 503
+            assert refused.headers["Preloop-Refusal"] == "dashboard-read"
+        assert [call.args[1:] for call in warn.call_args_list] == [(1, 1)]
+        now[0] += read_admission.WARNING_INTERVAL_SECONDS
+        await client.get("/api/v1/flows", headers=SESSION)
+        assert [call.args[1:] for call in warn.call_args_list] == [(1, 1), (5, 1)]
+        held.release.set()
+        assert "Preloop-Refusal" not in (await first).headers

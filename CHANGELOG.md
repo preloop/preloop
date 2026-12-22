@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The API keeps answering when its database connections run out. Permission
   checks read access rules off the event loop on their reserved connections,
   and signed-in dashboard reads beyond what the pool can finish get a quick
-  `503` with `Retry-After` instead of blocking every request.
+  `503` with `Retry-After` instead of blocking every request. The console asks
+  again for such a read a few times before it shows a failure.
   `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
 
 - Listing or searching tools no longer stalls the API process on accounts with

@@ -433,3 +433,48 @@ async def test_other_loops_keep_their_wait(
         with pytest.raises(PoolTimeoutError):
             full_pool.connect()
     assert waited == [True]
+
+
+@pytest.mark.asyncio
+async def test_losing_the_last_connection_to_a_worker_does_not_wait(
+    full_pool: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker may take the last connection while the loop is asking for it."""
+    pool = full_pool.pool
+    assert isinstance(pool, RequestQueuePool)
+    full_pool.connect().close()
+    taken: list[Any] = []
+    get = pool._pool.get
+
+    def raced(block: bool = True, timeout: float | None = None) -> Any:
+        assert not block, "the event loop would wait here"
+        if not taken:
+            worker = threading.Thread(target=lambda: taken.append(get(False)))
+            worker.start()
+            worker.join(5)
+        return get(False)
+
+    monkeypatch.setattr(pool._pool, "get", raced)
+    with refuse_checkout_waits_on_this_loop():
+        with pytest.raises(PoolTimeoutError):
+            full_pool.connect()
+    assert len(taken) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_connect_on_the_loop_gives_its_slot_back() -> None:
+    """A database that is briefly down must not shrink the pool."""
+    attempts: list[bool] = []
+
+    def connect() -> Any:
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError("synthetic")
+        return sqlite3.connect(":memory:", check_same_thread=False)
+
+    pool = RequestQueuePool(connect, pool_size=1, max_overflow=0)
+    with refuse_checkout_waits_on_this_loop():
+        with pytest.raises(sqlite3.OperationalError):
+            pool.connect()
+        pool.connect().close()
+    pool.dispose()

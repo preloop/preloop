@@ -578,7 +578,7 @@ class PreloopOAuthProvider(OAuthProvider):
 
             return None
         finally:
-            db.close()
+            db.close()  # still on the worker that opened it
 
     # -------------------------------------------------------------------------
     # Token Revocation

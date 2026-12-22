@@ -12,6 +12,7 @@ from time import monotonic
 
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.pool import ConnectionPoolEntry, QueuePool
+from sqlalchemy.util import queue as sqla_queue
 
 from .pool_diagnostics import _capture_callsite
 
@@ -54,20 +55,27 @@ class RequestQueuePool(QueuePool):
 
     def _do_get(self) -> ConnectionPoolEntry:
         """Check out a connection, waiting only off the loop."""
-        ceiling = self.size() + self._max_overflow
-        if (
-            self._max_overflow >= 0
-            and self.size() > 0
-            and self.checkedout() >= ceiling
-            and on_serving_loop()
-        ):
-            _warn_refused()
-            raise PoolTimeoutError(
-                f"QueuePool limit of size {self.size()} overflow "
-                f"{self._max_overflow} reached on the event loop",
-                code="3o7r",
-            )
-        return super()._do_get()
+        if not on_serving_loop():
+            return super()._do_get()
+        # The same steps as QueuePool, but no step can wait. Looking at the
+        # counts first and then calling it could: a worker may take the last
+        # connection in between.
+        try:
+            return self._pool.get(False)
+        except sqla_queue.Empty:
+            pass
+        if self._inc_overflow():
+            try:
+                return self._create_connection()
+            except BaseException:
+                self._dec_overflow()
+                raise
+        _warn_refused()
+        raise PoolTimeoutError(
+            f"QueuePool limit of size {self.size()} overflow "
+            f"{self._max_overflow} reached on the event loop",
+            code="3o7r",
+        )
 
 
 def _warn_refused() -> None:

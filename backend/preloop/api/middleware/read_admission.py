@@ -21,17 +21,24 @@ import logging
 import os
 import weakref
 from contextvars import ContextVar
+from time import monotonic
 
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from preloop.api.auth.jwt import decode_token
 from preloop.models.db.session import request_pool_ceiling
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_WAIT_SECONDS = 2.0
 RETRY_AFTER_SECONDS = 2
+#: Tells the console that this read never ran, so asking again is safe and
+#: useful. Other 503s do not carry it.
+REFUSAL_HEADER = "Preloop-Refusal"
+REFUSAL_REASON = "dashboard-read"
+WARNING_INTERVAL_SECONDS = 30.0
 API_PREFIX = "/api/v1/"
 #: Probes and permission checks answer whatever the dashboards are doing.
 EXEMPT_PREFIXES = (
@@ -114,9 +121,10 @@ def current_slot() -> ReadSlot | None:
 def _is_dashboard_read(scope: Scope) -> bool:
     """Whether this is a read made with a user session rather than a key.
 
-    The shape of the credential only decides whether the request may be asked
-    to wait; it proves nothing about the caller. Keys never contain a period,
-    session tokens always do.
+    Only a token this server signed counts as a session. Some older keys
+    contain a period, so the shape of a credential is not enough. This decides
+    who may be asked to wait, nothing else: whatever is not a session goes on
+    to the unchanged authentication.
     """
     if scope["type"] != "http" or scope["method"] not in {"GET", "HEAD"}:
         return False
@@ -125,8 +133,19 @@ def _is_dashboard_read(scope: Scope) -> bool:
         return False
     for name, value in scope["headers"]:
         if name == b"authorization":
-            return value[:7].lower() == b"bearer " and b"." in value
+            return value[:7].lower() == b"bearer " and _is_session(value[7:])
     return False
+
+
+def _is_session(token: bytes) -> bool:
+    """Whether this server signed the token, checked without the database."""
+    if b"." not in token:
+        return False
+    try:
+        decode_token(token.decode("latin-1").strip())
+    except HTTPException:
+        return False
+    return True
 
 
 def refusal() -> HTTPException:
@@ -134,7 +153,10 @@ def refusal() -> HTTPException:
     return HTTPException(
         503,
         "The server is busy. Please retry shortly.",
-        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+        headers={
+            "Retry-After": str(RETRY_AFTER_SECONDS),
+            REFUSAL_HEADER: REFUSAL_REASON,
+        },
     )
 
 
@@ -149,6 +171,20 @@ class ReadAdmissionMiddleware:
         self._gates: weakref.WeakKeyDictionary[
             asyncio.AbstractEventLoop, asyncio.Semaphore
         ] = weakref.WeakKeyDictionary()
+        self._refused = 0
+        self._last_warning = float("-inf")
+
+    def _count_refusal(self) -> None:
+        """Log how many reads were refused, at most twice a minute."""
+        self._refused += 1
+        now = monotonic()
+        if now - self._last_warning < WARNING_INTERVAL_SECONDS:
+            return
+        logger.warning(
+            "Dashboard reads refused: count=%d limit=%d", self._refused, self.limit
+        )
+        self._last_warning = now
+        self._refused = 0
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Run the request now, after a short wait, or not at all."""
@@ -160,7 +196,7 @@ class ReadAdmissionMiddleware:
         )
         slot = ReadSlot(gate, self.wait)
         if not await slot.acquire():
-            logger.warning("Dashboard read refused: limit=%d", self.limit)
+            self._count_refusal()
             error = refusal()
             await JSONResponse(
                 {"detail": error.detail}, error.status_code, headers=error.headers
