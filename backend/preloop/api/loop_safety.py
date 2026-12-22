@@ -26,6 +26,7 @@ from typing import Callable, TypeVar
 from anyio import CancelScope, CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.orm import Session
 
 from preloop.models.db.session import in_permission_check_db_scope
 
@@ -46,7 +47,10 @@ __all__ = ["run_db_off_loop"]
 
 
 async def run_db_off_loop(
-    operation: Callable[[], T], *, releasing_connection: bool = False
+    operation: Callable[[], T],
+    *,
+    releasing_connection: bool = False,
+    session: Session | None = None,
 ) -> T:
     """Run a blocking database call on the threadpool instead of the loop.
 
@@ -62,6 +66,10 @@ async def run_db_off_loop(
         releasing_connection: Use independent capacity when closing a session.
             Otherwise workers waiting for checkouts could prevent the very
             cleanup that returns their connections.
+        session: The session a caller uses in several steps. While it has an
+            open transaction it holds a connection, and a shared worker slot
+            could be waiting for exactly that one, so such a step gets
+            independent capacity too. Pass it for every step after the first.
 
     Returns:
         Whatever ``operation`` returns.
@@ -69,9 +77,10 @@ async def run_db_off_loop(
     # Shield the worker future from raw asyncio cancellation as well as AnyIO
     # cancellation scopes. Dependency cleanup may rollback/close the same
     # request Session as soon as this coroutine exits.
-    if releasing_connection:
-        # Like FastAPI's contextmanager_in_threadpool exit, give cleanup
-        # its own permit even if all shared worker slots are occupied.
+    if releasing_connection or (session is not None and session.in_transaction()):
+        # Like FastAPI's contextmanager_in_threadpool exit, give cleanup, and
+        # work that already has its connection, its own permit even if all
+        # shared worker slots are occupied.
         work = to_thread.run_sync(operation, limiter=CapacityLimiter(1))
     elif in_permission_check_db_scope():
         work = to_thread.run_sync(operation, limiter=_permission_worker_limiter())

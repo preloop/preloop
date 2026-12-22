@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from preloop.api.endpoints import mcp
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 
 
@@ -106,7 +107,8 @@ async def test_concurrent_pr_reads_release_pool_before_provider_wait(
     release = asyncio.Event()
 
     async def valid_token(token: str, db: Session, **kwargs: Any) -> Any:
-        db.execute(text("SELECT 1"))
+        # Like the real check, which never queries on the event loop.
+        await run_db_off_loop(lambda: db.execute(text("SELECT 1")))
         return SimpleNamespace(account_id="account")
 
     async def get_pr(number: int) -> dict[str, Any]:

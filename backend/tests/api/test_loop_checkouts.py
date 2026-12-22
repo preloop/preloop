@@ -10,27 +10,35 @@ from __future__ import annotations
 import asyncio
 import sqlite3
 import threading
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
-from sqlalchemy import Engine, create_engine
+from anyio import to_thread
+from fastapi import HTTPException
+from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import AsyncAdaptedQueuePool, QueuePool
+from starlette.requests import HTTPConnection
+from starlette.websockets import WebSocketDisconnect
 
 from preloop.api.app import create_app
 from preloop.api.auth.jwt import create_access_token, get_user_from_token_if_valid
+from preloop.api.endpoints import mcp, runners
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_api_key, crud_user
 from preloop.models.crud.access_rule import CRUDAccessRule
+from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
 from preloop.models.db import request_pool
 from preloop.models.db import session as sessions
 from preloop.models.db.request_pool import (
@@ -40,6 +48,7 @@ from preloop.models.db.request_pool import (
 from preloop.plugins import account_hooks
 from preloop.services import policy_evaluator
 from preloop.services.execution_event_cost import ExecutionRecipient
+from preloop.services.mcp_http import PreloopBearerAuthBackend
 from preloop.services.oauth_provider import PreloopOAuthProvider
 from preloop.services.websocket_manager import WebSocketManager
 
@@ -478,3 +487,320 @@ async def test_a_failed_connect_on_the_loop_gives_its_slot_back() -> None:
             pool.connect()
         pool.connect().close()
     pool.dispose()
+
+
+@contextmanager
+def recorded_loop_statements(engine: Engine) -> Iterator[list[str]]:
+    """Collect statements sent from this thread, also on a held connection."""
+    found: list[str] = []
+    thread = threading.get_ident()
+
+    def watch(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        if threading.get_ident() == thread:
+            found.append(statement[:120])
+
+    event.listen(engine, "before_cursor_execute", watch)
+    try:
+        yield found
+    finally:
+        event.remove(engine, "before_cursor_execute", watch)
+
+
+@pytest.mark.asyncio
+async def test_a_runner_socket_never_queries_on_the_loop(
+    pools: Engine,
+    identity: Identity,
+    db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Connected runners send these frames all day, several times a minute."""
+    with Session(db_engine) as db, db.begin():
+        runner = models.FlowRunner(
+            account_id=identity.account_id,
+            name="Test runner",
+            token_hash=runners.hash_runner_token("runner-secret"),
+            status="offline",
+            concurrency=1,
+        )
+        db.add(runner)
+        db.flush()
+        runner_id = runner.id
+    unknown = str(uuid4())
+    frames: list[dict[str, Any]] = [
+        {
+            "type": "heartbeat",
+            "concurrency": 2,
+            "docker_available": True,
+            "harness_inventory_hash": "synthetic",
+            "os_idle_seconds": 5,
+        },
+        {"type": "heartbeat", "concurrency": 2},
+        {"type": "status", "execution_id": unknown, "status": "RUNNING"},
+        {"type": "logs", "execution_id": unknown, "lines": ["hello"]},
+        {"type": "session_state", "remote_session_id": unknown, "state": "running"},
+        {"type": "going_to_sleep"},
+    ]
+    count = len(frames)
+    socket = MagicMock(query_params={"token": "runner-secret"}, headers={})
+    socket.accept = AsyncMock()
+    socket.close = AsyncMock()
+    socket.send_json = AsyncMock()
+
+    async def receive() -> dict[str, Any]:
+        if not frames:
+            raise WebSocketDisconnect()
+        return frames.pop(0)
+
+    socket.receive_json = receive
+    with Session(pools) as db, recorded_loop_statements(pools) as statements:
+        with recorded_loop_checkouts(monkeypatch) as checkouts:
+            await runners.runner_ws(socket, runner_id, db)
+    assert not frames
+    assert checkouts == []
+    assert statements == []
+    sent = [call.args[0] for call in socket.send_json.await_args_list]
+    assert sent[0]["type"] == "hello"
+    assert not [frame for frame in sent if frame["type"] == "error"], sent
+    assert len([frame for frame in sent if frame["type"] == "ack"]) >= count - 1
+    with Session(db_engine) as db:
+        saved = db.get(models.FlowRunner, runner_id)
+        assert saved is not None
+        assert saved.reported_concurrency == 2
+        assert saved.status == "offline"
+
+
+@pytest.mark.asyncio
+async def test_a_runner_with_a_wrong_token_is_still_refused(
+    pools: Engine, identity: Identity, db_engine: Engine
+) -> None:
+    """Moving the check to a worker must not admit anybody."""
+    with Session(db_engine) as db, db.begin():
+        runner = models.FlowRunner(
+            account_id=identity.account_id,
+            name="Test runner",
+            token_hash=runners.hash_runner_token("runner-secret"),
+            status="offline",
+            concurrency=1,
+        )
+        db.add(runner)
+        db.flush()
+        runner_id = runner.id
+    socket = MagicMock(query_params={"token": "wrong"}, headers={})
+    for name in ("accept", "close", "send_json", "receive_json"):
+        setattr(socket, name, AsyncMock())
+    with Session(pools) as db:
+        await runners.runner_ws(socket, runner_id, db)
+    socket.send_json.assert_awaited_once_with(
+        {"type": "error", "error": "unauthorized"}
+    )
+    socket.close.assert_awaited_once_with(code=1008)
+    socket.receive_json.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mcp_requests_never_query_on_the_loop(
+    pools: Engine, identity: Identity, db_engine: Engine
+) -> None:
+    """Every MCP request resolves its credential, OAuth clients twice over."""
+    with Session(db_engine) as db:
+        user = db.get(models.User, identity.user_id)
+        assert user is not None
+        crud_oauth_mcp_access_token.create(
+            db,
+            token="synthetic-oauth-token",
+            client_id="synthetic-client",
+            user_id=identity.user_id,
+            account_id=identity.account_id,
+            scopes=[],
+            auth_generation=user.auth_generation,
+            expires_at=int(time.time()) + 600,
+        )
+    backend = PreloopBearerAuthBackend()
+
+    async def authenticate(token: str) -> Any:
+        header = (b"authorization", f"Bearer {token}".encode())
+        return await backend.authenticate(
+            HTTPConnection({"type": "http", "path": "/mcp/v1", "headers": [header]})
+        )
+
+    with recorded_loop_statements(pools) as statements:
+        for token in (
+            identity.session_token,
+            identity.agent_token,
+            "synthetic-oauth-token",
+        ):
+            result = await authenticate(token)
+            assert result is not None, token
+            account = result[1].access_token.user.account_id
+            assert str(account) == str(identity.account_id)
+        assert await authenticate("unknown-token") is None
+        with Session(db_engine) as db:
+            stored = crud_oauth_mcp_access_token.get_by_token(
+                db, token="synthetic-oauth-token"
+            )
+            assert stored is not None
+            crud_oauth_mcp_access_token.revoke(db, obj=stored)
+        assert await authenticate("synthetic-oauth-token") is None
+    assert statements == []
+
+
+@pytest.mark.asyncio
+async def test_issue_tools_never_query_on_the_loop(
+    pools: Engine,
+    identity: Identity,
+    db_engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Agents look issues up all day; another account's issue stays hidden."""
+    keys = {}
+    with Session(db_engine) as db, db.begin():
+        other = crud_account.create(
+            db, obj_in={"organization_name": "Other Org"}, commit=False
+        )
+        db.flush()
+        other_id = other.id
+        for account_id in (identity.account_id, other_id):
+            mark = uuid4().hex[:8]
+            tracker = models.Tracker(
+                account_id=account_id,
+                name=f"Tracker {mark}",
+                tracker_type="github",
+                api_key="synthetic",
+                is_active=True,
+            )
+            organization = models.Organization(
+                name="example", identifier=f"example-{mark}", tracker=tracker
+            )
+            project = models.Project(
+                name="demo",
+                identifier=f"demo-{mark}",
+                slug=f"example-{mark}/demo",
+                organization=organization,
+            )
+            issue = models.Issue(
+                title="Example issue",
+                key=f"example-{mark}/demo#1",
+                external_id=mark,
+                status="opened",
+                project=project,
+                tracker=tracker,
+            )
+            rule = models.TrackerScopeRule(
+                tracker=tracker,
+                scope_type="ORGANIZATION",
+                rule_type="INCLUDE",
+                identifier=organization.identifier,
+            )
+            db.add_all([issue, rule])
+            keys[account_id] = issue.key
+    request = HTTPConnection(
+        {
+            "type": "http",
+            "headers": [
+                (b"authorization", f"Bearer {identity.session_token}".encode())
+            ],
+        }
+    )
+    monkeypatch.setattr(mcp, "get_http_request", lambda: request)
+
+    with recorded_loop_statements(pools) as statements:
+        found = await mcp.get_issue(keys[identity.account_id])
+        assert found.key == keys[identity.account_id]
+        assert found.project == "demo"
+        listed = await mcp.search_issues("")
+        assert [row.item.key for row in listed.results] == [keys[identity.account_id]]
+    assert statements == []
+
+    with pytest.raises(HTTPException) as refused:
+        await mcp.get_issue(keys[other_id])
+    assert refused.value.status_code == 404
+
+
+@pytest_asyncio.fixture
+async def two_workers() -> AsyncIterator[None]:
+    """Leave the process fewer shared worker threads than callers."""
+    limiter = to_thread.current_default_thread_limiter()
+    before = limiter.total_tokens
+    limiter.total_tokens = 2
+    yield
+    limiter.total_tokens = before
+
+
+@pytest.mark.asyncio
+async def test_a_step_that_holds_a_connection_needs_no_shared_worker(
+    full_pool: Engine,
+) -> None:
+    """Otherwise the workers wait for the connection and it waits for them."""
+    limiter = to_thread.current_default_thread_limiter()
+    before, limiter.total_tokens = limiter.total_tokens, 1
+    try:
+        with Session(full_pool) as holder:
+            await run_db_off_loop(lambda: holder.execute(text("SELECT 1")))
+            waiter = asyncio.create_task(
+                run_db_off_loop(lambda: full_pool.connect().close())
+            )
+            while not limiter.borrowed_tokens:
+                await asyncio.sleep(0)
+            await asyncio.wait_for(
+                run_db_off_loop(
+                    lambda: holder.execute(text("SELECT 1")), session=holder
+                ),
+                5,
+            )
+            await run_db_off_loop(holder.close, releasing_connection=True)
+            await asyncio.wait_for(waiter, 5)
+    finally:
+        limiter.total_tokens = before
+
+
+@pytest.mark.asyncio
+async def test_a_burst_of_runners_and_mcp_requests_cannot_wedge_the_pool(
+    pools: Engine, identity: Identity, db_engine: Engine, two_workers: None
+) -> None:
+    """Neither is admitted like a dashboard read, so each must finish alone."""
+    count = 12
+    with Session(db_engine) as db, db.begin():
+        rows = [
+            models.FlowRunner(
+                account_id=identity.account_id,
+                name=f"Test runner {number}",
+                token_hash=runners.hash_runner_token(f"runner-secret-{number}"),
+                status="offline",
+                concurrency=1,
+            )
+            for number in range(count)
+        ]
+        db.add_all(rows)
+        db.flush()
+        runner_ids = [row.id for row in rows]
+    backend = PreloopBearerAuthBackend()
+
+    async def connect(number: int) -> None:
+        socket = MagicMock(
+            query_params={"token": f"runner-secret-{number}"}, headers={}
+        )
+        for name in ("accept", "close", "send_json"):
+            setattr(socket, name, AsyncMock())
+        socket.receive_json = AsyncMock(
+            side_effect=[{"type": "heartbeat"}] * 3 + [WebSocketDisconnect()]
+        )
+        with Session(pools) as db:
+            await runners.runner_ws(socket, runner_ids[number], db)
+        sent = [call.args[0]["type"] for call in socket.send_json.await_args_list]
+        assert sent == ["hello", "ack", "ack", "ack"]
+
+    async def sign_in() -> None:
+        header = (b"authorization", f"Bearer {identity.agent_token}".encode())
+        connection = HTTPConnection(
+            {"type": "http", "path": "/mcp/v1", "headers": [header]}
+        )
+        assert await backend.authenticate(connection) is not None
+
+    await asyncio.wait_for(
+        asyncio.gather(
+            *(connect(number) for number in range(count)),
+            *(sign_in() for _ in range(count)),
+        ),
+        30,
+    )
+    assert pools.pool.checkedout() == 0  # type: ignore[attr-defined]
