@@ -149,6 +149,12 @@ def range_facts(
             )
             .exists()
         )
+        # The gateway writes a tool-set refusal before it knows the principal,
+        # with the agent it authenticated.
+        outside_set = and_(
+            audit.details["reason_code"].as_string() == "tool_set_denied",
+            audit.details["managed_agent_id"].as_string() == str(agent_id),
+        )
         standalone, refusals, latest = db.execute(
             select(
                 _call_count(audit, audit.details),
@@ -164,16 +170,24 @@ def range_facts(
                 audit.timestamp < _naive(until),
                 audit.details["runtime_session_id"].as_string().is_(None),
                 audit.details["preview"].as_string().is_(None),
-                audit.details["runtime_principal_type"].as_string() == "managed_agent",
-                audit.details.op("->>")(literal_column("'runtime_principal_id'"))
-                == str(agent_id),
-                audit.details["api_key_id"]
-                .as_string()
-                .in_(
-                    select(cast(credential.api_key_id, String)).where(
-                        credential.account_id == account_id,
-                        credential.managed_agent_id == agent_id,
-                    )
+                or_(
+                    outside_set,
+                    and_(
+                        audit.details["runtime_principal_type"].as_string()
+                        == "managed_agent",
+                        audit.details.op("->>")(
+                            literal_column("'runtime_principal_id'")
+                        )
+                        == str(agent_id),
+                        audit.details["api_key_id"]
+                        .as_string()
+                        .in_(
+                            select(cast(credential.api_key_id, String)).where(
+                                credential.account_id == account_id,
+                                credential.managed_agent_id == agent_id,
+                            )
+                        ),
+                    ),
                 ),
             )
         ).one()

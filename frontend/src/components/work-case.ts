@@ -83,6 +83,8 @@ export class WorkCase extends LitElement {
   @property() chip = '';
   @property() chipTone: ChipTone = '';
   @property({ attribute: false }) facts: string[] = [];
+  /** Why it failed. On a phone the chain that says so is a screen lower. */
+  @property() cause = '';
   @property({ attribute: false }) steps: CaseStep[] = [];
   @property({ attribute: false }) links: CaseLink[] = [];
   @property({ attribute: false }) record?: CaseRecord;
@@ -220,6 +222,9 @@ export class WorkCase extends LitElement {
         gap: 4px;
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
+      }
+      .cause {
+        display: none;
       }
       .actions {
         display: flex;
@@ -426,6 +431,15 @@ export class WorkCase extends LitElement {
         }
       }
       @media (max-width: 767px) {
+        .cause {
+          display: -webkit-box;
+          -webkit-box-orient: vertical;
+          -webkit-line-clamp: 4;
+          overflow: hidden;
+          overflow-wrap: anywhere;
+          margin: var(--sl-spacing-x-small) 0 0;
+          font-size: var(--console-text-body);
+        }
         header {
           flex-direction: column;
         }
@@ -819,6 +833,7 @@ export class WorkCase extends LitElement {
             }
             ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
           </div>
+          ${this.cause ? html`<p class="cause" data-testid="case-cause">${this.cause}</p>` : nothing}
         </div>
         ${below ? nothing : actions}
       </header>

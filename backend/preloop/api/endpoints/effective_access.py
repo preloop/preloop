@@ -630,6 +630,7 @@ def samples(
         proposal = _proposal(db, user, payload)
         rows = preview_samples(
             db,
+            show_conditions=has_permission(user, "view_policies", db),
             include_client_history=payload.subject.kind == "client"
             and has_permission(user, "view_approvals", db),
             account_id=user.account_id,

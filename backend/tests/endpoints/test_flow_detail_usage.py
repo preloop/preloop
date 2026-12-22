@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import ANY, Mock
 from uuid import uuid4
 
 import pytest
@@ -105,6 +105,8 @@ def test_flow_detail_usage(
                     last_seen_at=seen,
                     lifetime_runs=2,
                     lifetime_failed=1,
+                    recent_runs=1,
+                    recent_failed=1,
                     has_priced_usage=cost is not None,
                     lifetime_unpriced=int(cost is None),
                     estimated_cost=cost if cost is not None else 0.0,
@@ -126,6 +128,9 @@ def test_flow_detail_usage(
             "last_seen_at": None if idle else seen.isoformat(),
             "runs": 0 if idle else 2,
             "failed": 0 if idle else 1,
+            "recent_days": 30,
+            "recent_runs": 0 if idle else 1,
+            "recent_failed": 0 if idle else 1,
             "has_ci_health": True,
             "first_execution_id": None if idle else first.return_value,
             "estimated_cost": cost if allowed else None,
@@ -134,7 +139,9 @@ def test_flow_detail_usage(
         }
         lookup.assert_called_with(db=db, id=flow.id, account_id=user.account_id)
         skips.assert_called_with(db, account_id=user.account_id, flow_id=flow.id)
-        stats.assert_called_with(db, [flow.id], include_lifetime_usage=allowed)
+        stats.assert_called_with(
+            db, [flow.id], include_lifetime_usage=allowed, recent_since=ANY
+        )
 
 
 def test_ci_flow_preflight_skips_usage(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -112,6 +112,10 @@ export interface FlowExecutionStats {
   /** What the hold measured (rule, count, limit); null if not held. */
   hold?: import('./utils/flow-governor').GovernorHoldDetail | null;
   running_execs?: number;
+  /** Runs that started in the last `recent_days`, and how many failed. */
+  recent_days?: number;
+  recent_runs?: number;
+  recent_failed?: number;
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */
   estimated_cost?: number | null;
@@ -1320,6 +1324,19 @@ export interface SubjectGovernanceResponse {
   subject_type: string;
   subject_id: string;
   config: SubjectGovernanceConfig;
+  tool_limit?: AgentToolLimit | null;
+  /** A limit may exist, but this reader or this read could not see it. */
+  tool_limit_unknown?: boolean;
+}
+
+/** The tool sets that limit an agent and every tool they still allow. */
+export interface AgentToolLimit {
+  sets: string[];
+  tools: {
+    server_id: string | null;
+    name: string;
+    decision: 'allow' | 'require_approval';
+  }[];
 }
 
 /**

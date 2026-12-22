@@ -100,6 +100,41 @@ AUDIT_ACTIONS = (
 )
 
 
+def _refusing_sets(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Name the tool set behind each refused call the reader made or may audit.
+
+    Args:
+        read: The scoped reader.
+        rows: Rows already selected for this reader.
+
+    Returns:
+        Set names by event id, only for calls outside a tool set.
+    """
+    log = models.AuditLog
+    audits = "audit" in read.rights and not read.owner
+    ids = [
+        UUID(row.id)
+        for row in rows
+        if row.kind == "tool"
+        and row.status not in ("ran", "succeeded", "success")
+        and (audits or row.caller == str(read.user.id))
+    ]
+    if not ids:
+        return {}
+    name = log.details["tool_set"].astext
+    return {
+        str(uid): label
+        for uid, label in read.db.execute(
+            select(log.id, name).where(
+                log.account_id == read.account,
+                log.id.in_(ids),
+                log.details["reason_code"].astext == "tool_set_denied",
+                name.is_not(None),
+            )
+        )
+    }
+
+
 def _audit_object(read: Read) -> Any:
     """Select only resource fields whose stored meaning is known."""
     log = models.AuditLog
@@ -493,6 +528,8 @@ def _histogram(
         .filter((c.kind == "approval") & c.status.in_(console_inbox.DECIDED_STATES))
         .label("decided"),
         func.count().filter(c.kind.in_(("audit", "tool"))).label("audit"),
+        # A failed run is a failure even when none of its calls failed.
+        func.count().filter((c.kind == "run") & failed).label("failed_runs"),
     ).group_by(bucket)
     if account_feed:
         # Every tool is already an audit event. Join after grouping to preserve
@@ -516,7 +553,16 @@ def _histogram(
     hist = read.db.execute(histogram).mappings().all()
     counts = {
         key: sum(row[key] for row in hist)
-        for key in ("total", "calls", "errors", "work", "sessions", "decided", "audit")
+        for key in (
+            "total",
+            "calls",
+            "errors",
+            "work",
+            "sessions",
+            "decided",
+            "audit",
+            "failed_runs",
+        )
     }
     by_time = {row["at"]: row for row in hist}
     metric = "calls" if counts["calls"] else "total"
@@ -530,11 +576,33 @@ def _histogram(
         "personal": "audit" not in read.rights or read.owner is not None,
         "histogram": {
             key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
-            for key in ("calls", "errors", "work", "total")
+            for key in ("calls", "errors", "work", "total", "failed_runs")
         },
     }
     result.series = result.details["histogram"][metric]
     return result, query
+
+
+def _failed_runs(read: Read) -> dict[Any, int]:
+    """Count the failed runs of the caller's flows per bucket."""
+    if "flows" not in read.rights:
+        return {}
+    run: Any = models.FlowExecution
+    bucket = func.date_trunc(read.window.granularity, run.start_time)
+    return {
+        at: count
+        for at, count in read.db.execute(
+            select(bucket, func.count())
+            .join(models.Flow, models.Flow.id == run.flow_id)
+            .where(
+                read.flows(),
+                run.start_time >= read.window.since,
+                run.start_time < read.window.until,
+                run.status.in_(ERROR_STATES),
+            )
+            .group_by(bucket)
+        )
+    }
 
 
 def _call_chart(read: Read) -> Result | None:
@@ -555,6 +623,10 @@ def _call_chart(read: Read) -> Result | None:
         key: [by_time[t][key] if t in by_time else None for t in read.window.starts]
         for key in keys
     }
+    # The first paint must not say "0 errors" while runs are failing.
+    failed = _failed_runs(read)
+    counts["failed_runs"] = sum(failed.values())
+    histogram["failed_runs"] = [failed.get(t) for t in read.window.starts]
     return Result(
         "calls",
         counts["calls"],
@@ -645,6 +717,7 @@ def activity(
                 .having(func.bool_and(priced()))
             )
         }
+    refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
     previous = None
     last = None
     for row in rows[:MAX_EVENTS]:
@@ -656,7 +729,8 @@ def activity(
         if approval and row.kind == "audit" and row.subject.startswith("approval_"):
             target = approval[1]
         run = row.execution if row.execution in runs else None
-        fold = (row.subject, row.actor, row.caller, row.status, aid, run)
+        refused = refused_by.get(row.id)
+        fold = (row.subject, row.actor, row.caller, row.status, aid, run, refused)
         if row.kind == "tool" and previous == fold:
             item = result.items[-1]
             item["count"] += 1
@@ -684,6 +758,7 @@ def activity(
                     "agent_name": agents.get(row.actor),
                     "actor_name": callers.get(row.caller) if not row.actor else None,
                     "object_name": target,
+                    **({"tool_set": refused} if refused else {}),
                     **(
                         {"estimated_cost": costs.get(row.id)}
                         if row.kind == "run" and "cost" in read.rights

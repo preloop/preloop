@@ -8,7 +8,7 @@ import smtplib
 
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Optional
+from typing import Literal, Optional
 
 from typing import Dict, Any
 from preloop.services.approval_review import Excerpt, Review
@@ -620,7 +620,7 @@ async def send_approval_request_email(
     policy_review: Optional[Review] = None,
     excerpt: Optional[Excerpt] = None,
     escalation_notice: Optional[str] = None,
-) -> None:
+) -> Literal["sent", "failed", "not_configured"]:
     """Send an approval request email to an approver.
 
     Args:
@@ -876,12 +876,15 @@ async def send_approval_request_email(
     try:
         # Run send_email in a separate thread to avoid blocking asyncio event loop
         loop = asyncio.get_event_loop()
-        await loop.run_in_executor(
+        handed_over = await loop.run_in_executor(
             None, send_email, user_email, subject, body_text, body_html
         )
+        if not handed_over:
+            return "not_configured"
         logger.info(
             f"Approval request email sent to {user_email} for tool '{tool_name}'"
         )
+        return "sent"
     except EmailError as e:
         # Log error but don't raise to avoid breaking the flow in dev/CI environments
         logger.warning(f"Failed to send approval request email: {type(e).__name__}")
@@ -890,6 +893,7 @@ async def send_approval_request_email(
             f"An unexpected error occurred while sending approval request email: {type(e).__name__}"
         )
         # Log unexpected errors but don't raise
+    return "failed"
 
 
 def send_escalation_email(

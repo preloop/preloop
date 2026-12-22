@@ -1157,7 +1157,7 @@ export class WriteRule extends LitElement {
         ' · ' +
         (Number(sample.amount) / 100).toFixed(2)
       );
-    return this.sample ? 'Your sample' : 'No arguments';
+    return this.sample ? 'Your sample' : 'Any call';
   }
   private next(): void {
     if (!this.manager || this.controller?.signal.aborted) return;

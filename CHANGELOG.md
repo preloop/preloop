@@ -46,6 +46,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New console, Audit log: a call made with an agent's own credential names that
+  agent instead of "System". Searching for an agent finds its allowed, held,
+  denied, failed and refused calls, and the export holds the same events.
+
+- New console, Home and Inbox: a decision stays as one line that says what was
+  recorded, and answering a question needs one press. Home also names failing
+  flows, their cause and the budgets past a warning, with links to each. The
+  Inbox shows new discoveries as one row.
+
+- New console: failed runs count as errors on Home. A flow's failure rate
+  covers the last 30 days, says so, and shows its last runs beside it.
+
+- Audit log: a free-text search over a long range answers about twice as fast,
+  and its count stops at "more than 10,000" without reading further.
+
+- Home and the Agents page: a request whose stored cost is not in US dollars,
+  or is marked as unpriced, counts as missing a price. It is no longer dropped
+  from Home without a word or added to an agent's spend.
+
+- Previews of what a person or an agent may do show a rule that depends on the
+  call's arguments with its condition ("Held when amount > 100"), never as
+  allowed. A rule review names the people who can approve.
+
+- New console: an agent limited by a tool set shows the tools that set leaves
+  it, and its refused calls are counted. A refused call names the tool set.
+
+- New console: a session names the arguments of its tool calls and says that
+  their values are not kept. A new
+  account lands on its first steps even though it already has built-in rules.
+  In the rollout plan, **Onboard** and **Choose presets** open the right dialog
+  and page. An invitation on a server without email points to creating the user
+  directly. A failed run shows its cause under the title on a phone, and an
+  answered question shows its answer.
+
+- The audit log records an approval email as sent, failed or not configured,
+  as the mail sender reported. Earlier records are not changed.
+
+- Connecting a server at a private address says that private addresses are not
+  allowed and names the setting. The check itself is unchanged.
+
 - The API keeps answering when its database connections run out. Permission
   checks read access rules off the event loop on their reserved connections,
   and signed-in dashboard reads beyond what the pool can finish get a quick

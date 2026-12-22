@@ -1,6 +1,7 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
+import { invalidateApiCaches } from '../api';
 import { setConsoleSession } from '../console-session';
 import { InvitePerson, NO_TOOLS, invitationBody } from './invite-person';
 import './invite-person';
@@ -65,6 +66,7 @@ function stubApi(
     sendStatus?: number;
     delayed?: Promise<Response>;
     emailSent?: boolean;
+    mail?: boolean;
     setsStatus?: number;
     canManage?: boolean;
   } = {}
@@ -154,6 +156,7 @@ function stubApi(
           user_management: true,
           team_management: true,
           rbac: options.rbac ?? true,
+          email_delivery: options.mail ?? true,
         },
       });
     if (url.endsWith('/tool-sets/mine'))
@@ -803,6 +806,30 @@ describe('invite-person', () => {
     expect(root(el).textContent).to.contain(
       'Choose the workflow this approver decides for.'
     );
+  });
+
+  it('offers a direct user when the server cannot send email', async () => {
+    localStorage.setItem('accessToken', 'test');
+    invalidateApiCaches();
+    permissions.push('manage_users');
+    stubApi({ mail: false });
+    const el = await openDialog();
+    await waitUntil(() =>
+      root(el).querySelector('[data-testid=invite-direct]')
+    );
+    const link = root(el).querySelector<HTMLAnchorElement>(
+      '[data-testid=invite-direct] a'
+    )!;
+    expect(link.getAttribute('href')).to.equal('/console/people?dialog=create');
+    let asked = 0;
+    el.addEventListener('invite-create-direct', (e) => {
+      asked += 1;
+      e.preventDefault();
+    });
+    link.click();
+    expect(asked).to.equal(1);
+    permissions.pop();
+    invalidateApiCaches();
   });
 
   it('retries delivery against the same invitation', async () => {

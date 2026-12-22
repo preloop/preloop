@@ -86,8 +86,18 @@ def test_activity(
         path + "?limit=1", headers={"X-Preloop-Lean-Activity": "1"}
     ).json()
     assert lean["details"]["totals_deferred"] is True
-    assert lean["details"]["counts"] == {"work": 3, "calls": 4, "errors": 1}
-    assert set(lean["details"]["histogram"]) == {"work", "calls", "errors"}
+    assert lean["details"]["counts"] == {
+        "work": 3,
+        "calls": 4,
+        "errors": 1,
+        "failed_runs": 1,
+    }
+    assert set(lean["details"]["histogram"]) == {
+        "work",
+        "calls",
+        "errors",
+        "failed_runs",
+    }
     assert lean["items"] == data["items"][:1]
     # The presentation option does not change membership or invalidate cursors.
     assert client.get(path, params={"cursor": lean["next_cursor"]}).status_code == 200
@@ -651,6 +661,7 @@ def test_error_activity_keeps_effective_failures_across_pages(
         "sessions": 0,
         "decided": 2,
         "audit": 4,
+        "failed_runs": 0,
     }
     assert sorted(row["status"] for row in whole["items"]) == [
         "FAILED",
@@ -665,6 +676,31 @@ def test_error_activity_keeps_effective_failures_across_pages(
     assert first["details"] == second["details"]
     assert first["items"] + second["items"] == whole["items"]
     assert client.get(path, params={"cursor": first["next_cursor"]}).status_code == 409
+
+
+def test_failed_runs_count_as_errors(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    test_viewer_user: models.User,
+) -> None:
+    """The totals and the Errors list agree when only runs failed."""
+    _save(client, new_console=True)
+    for _ in range(2):
+        _seed(db_session, test_user, "failed")
+    _seed(db_session, test_viewer_user, "failed")
+    now = datetime.now(UTC)
+    _audit(db_session, test_user.account_id, "tool_call", "executed", now, {}, "a")
+    db_session.flush()
+    path = ROOT + "activity"
+    first = client.get(path, params={"range": "24h"}).json()["details"]
+    assert first["counts"]["failed_runs"] == 2
+    assert sum(n or 0 for n in first["histogram"]["failed_runs"]) == 2
+    for params in ({"kind": "run"}, {"filter": "errors"}):
+        read = client.get(path, params={"range": "24h", **params}).json()
+        assert read["details"]["counts"]["failed_runs"] == 2
+        assert sum(n or 0 for n in read["details"]["histogram"]["failed_runs"]) == 2
+        assert [row["kind"] for row in read["items"]].count("run") == 2
 
 
 def test_account_tool_buckets(
@@ -780,3 +816,35 @@ def test_delivery_unit_costs(
         )
         assert "per_review_usd" not in client.get(ROOT + "delivery").text
         cost.assert_not_called()
+
+
+def test_refused_call_names_its_tool_set(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A call outside the tool set says which set refused it, and to whom."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    refusal = {"reason_code": "tool_set_denied", "tool_set": "Lookup only"}
+    _audit(
+        db_session,
+        test_user.account_id,
+        "tool_call",
+        "declined",
+        now - timedelta(seconds=1),
+        refusal,
+        "db_delete_table",
+    )
+    # A set recorded on any other outcome is not a reason for it.
+    _audit(
+        db_session,
+        test_user.account_id,
+        "tool_call",
+        "failed",
+        now - timedelta(seconds=2),
+        {"tool_set": "Lookup only"},
+        "db_read_table",
+    )
+    db_session.flush()
+    items = client.get(ROOT + "activity?kind=tool").json()["items"]
+    named = {item["subject"]: item.get("tool_set") for item in items}
+    assert named == {"db_delete_table": "Lookup only", "db_read_table": None}

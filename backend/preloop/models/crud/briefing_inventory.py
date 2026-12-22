@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models import models
-from preloop.models.crud.api_usage import unpriced_execution_condition
+from preloop.models.crud.api_usage import missing_price_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
@@ -325,11 +325,12 @@ def _metrics() -> tuple[Any, ...]:
     return (
         func.count().label("requests"),
         func.sum(tokens()).label("tokens"),
-        # The Agents page's rule: the priced sum, with the token-bearing requests
-        # it leaves out counted beside it. A failed call without tokens costs
+        # The Agents page's rule: the priced sum, with every token-bearing
+        # request it leaves out counted beside it, also one whose stored cost
+        # is untrusted or not in dollars. A failed call without tokens costs
         # nothing and is not a missing price.
         func.sum(U.estimated_cost).filter(priced()).label("spend"),
-        func.count().filter(unpriced_execution_condition()).label("unpriced"),
+        func.count().filter(missing_price_condition()).label("unpriced"),
     )
 
 

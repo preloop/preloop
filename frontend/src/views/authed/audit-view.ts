@@ -665,7 +665,13 @@ export class AuditView extends AuthedElement {
     }
   }
 
+  private isNotice(row: AuditEvent): boolean {
+    return row.action === 'approval_notification_sent';
+  }
+
   private actorFor(row: AuditEvent): string {
+    // Preloop itself tells the reviewers; no person or agent sent this.
+    if (!row.actor && this.isNotice(row)) return 'Preloop';
     return (
       row.actor || (row.user_id || row.approval ? 'Not recorded' : 'System')
     );
@@ -681,7 +687,8 @@ export class AuditView extends AuthedElement {
         (row.details?.change?.target || row.resource_id || '')
       );
     return [
-      row.agent,
+      // The actor line already names an agent that acted for itself.
+      row.agent === row.actor ? null : row.agent,
       this._getPrimaryLabel(row),
       row.resource_type === 'approval' ? row.resource_id : null,
     ]
@@ -767,7 +774,7 @@ export class AuditView extends AuthedElement {
       annotation: this.agentActions(row),
       facts: [
         this.eventBadge(row),
-        html`${row.decider || this.actorFor(row)} ·
+        html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
         ${relativeTime(row.timestamp)}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
@@ -2405,6 +2412,8 @@ export class AuditView extends AuthedElement {
         return { variant: 'warning', label: 'Partial' };
       case 'no_devices':
         return { variant: 'neutral', label: 'Not delivered' };
+      case 'not_configured':
+        return { variant: 'neutral', label: 'Not configured' };
       case 'skipped':
         return { variant: 'neutral', label: 'Skipped' };
       default:
@@ -2490,6 +2499,8 @@ export class AuditView extends AuthedElement {
             d.channel === 'mobile_push' ? ' (no registered devices)' : '';
           return `${channel} notification not delivered${reason}`;
         }
+        if (sub.status === 'not_configured')
+          return `${channel} notification not sent: no mail server is configured`;
         if (sub.status === 'failed' || sub.status === 'skipped') {
           return `${channel} notification ${sub.status}${d.error ? ` (${d.error})` : ''}`;
         }

@@ -9,6 +9,7 @@ import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialo
 import {
   ApiError,
   createInvitation,
+  getFeatures,
   getMCPServers,
   getToolsSummary,
   resendInvitation,
@@ -19,6 +20,7 @@ import {
   sessionOwner,
 } from '../controllers/invitation-session';
 import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import {
   ACCESS_UNAVAILABLE,
   InviteAccessError,
@@ -187,6 +189,8 @@ export class InvitePerson extends LitElement {
   @state() private sendError = '';
   @state() private sending = false;
   @state() private sent: Sent | null = null;
+  /** The server said it has no mail server; unknown reads as false. */
+  @state() private mailMissing = false;
   @state() private preview: AllowsState | null = null;
   /**
    * invite_users without tool-set authority: the server accepts a plain
@@ -472,6 +476,11 @@ export class InvitePerson extends LitElement {
       if (!(await this.renewal.verified()) || !current()) return;
       if (!Array.isArray(sets)) throw new InviteAccessError(ACCESS_UNAVAILABLE);
       this.delegated = options.delegated;
+      void getFeatures()
+        .then(({ features }) => {
+          if (current()) this.mailMissing = features?.email_delivery === false;
+        })
+        .catch(() => undefined);
       this.rolesEnforced = options.rbac;
       this.roles = options.roles;
       this.teams = options.teams;
@@ -818,6 +827,34 @@ export class InvitePerson extends LitElement {
     );
   }
 
+  /**
+   * On a server without email the invitation cannot arrive. Point at the
+   * form that creates the member directly, for those who may use it.
+   */
+  private renderDirect() {
+    if (
+      !this.mailMissing ||
+      !hasPermission(
+        currentConsoleSession()?.permissions ?? null,
+        'manage_users'
+      )
+    )
+      return nothing;
+    return html`<p data-testid="invite-direct">
+      This server cannot send email.
+      <a
+        href="/console/people?dialog=create"
+        @click=${(e: Event) => {
+          const taken = !this.dispatchEvent(
+            new CustomEvent('invite-create-direct', { cancelable: true })
+          );
+          if (taken) e.preventDefault();
+        }}
+        >Set up a user without email delivery</a
+      >
+    </p>`;
+  }
+
   private async resend(): Promise<void> {
     const generation = this.generation;
     const current = (): boolean => this.current(generation);
@@ -872,6 +909,7 @@ export class InvitePerson extends LitElement {
           >Only the address identifies them.</span
         >
       </label>
+      ${this.renderDirect()}
       ${
         this.rolesEnforced
           ? html`<fieldset>
@@ -1226,6 +1264,7 @@ export class InvitePerson extends LitElement {
         Delivery is not access: their first call shows which sign-in they used.
       </p>
       ${this.sendError ? html`<p role="alert">${this.sendError}</p>` : nothing}
+      ${delivered ? nothing : this.renderDirect()}
       ${
         delivered || this.handoffStep
           ? nothing

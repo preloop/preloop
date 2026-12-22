@@ -765,6 +765,8 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "action": action,
+                        "workflow_id": approval_workflow_id,
                         "matched": bool(matches),
                         "error": None,
                     }
@@ -841,6 +843,8 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "action": action,
+                        "workflow_id": approval_workflow_id,
                         "matched": False,
                         "error": str(e),
                     }
@@ -969,6 +973,10 @@ def _evaluate_loaded_access_rules(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "action": rule.action,
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": bool(matches),
                         "error": None,
                     }
@@ -1039,6 +1047,10 @@ def _evaluate_loaded_access_rules(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "action": rule.action,
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": False,
                         "error": str(e),
                     }

@@ -306,14 +306,18 @@ def _personal_samples(
     can: setup.Can,
 ) -> list[dict[str, Any]]:
     """Use the gateway evaluator for this membership only, never an arbitrary subject."""
+    show_rules = can("view_policies")
     samples = preview_samples(
-        db, account_id=user.account_id, subject_kind="member", subject_id=str(user.id)
+        db,
+        account_id=user.account_id,
+        subject_kind="member",
+        subject_id=str(user.id),
+        show_conditions=show_rules,
     )
     visible = setup.visible_servers(
         db, user, {UUID(s.tool_id.split("/")[0]) for s in samples}
     )
     rows = []
-    show_rules = can("view_policies")
     for sample in samples:
         sid = UUID(sample.tool_id.split("/")[0])
         if sid not in visible:

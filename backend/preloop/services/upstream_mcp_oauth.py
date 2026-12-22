@@ -66,6 +66,10 @@ class OAuthHostError(OAuthError):
     """The hostname could not be resolved before making a request."""
 
 
+class OAuthPrivateAddressError(OAuthError):
+    """The address is private and the operator has not allowed its network."""
+
+
 class OAuthDiscoveryError(OAuthError):
     """Report a fixed discovery reason without forwarding provider text or URLs."""
 
@@ -143,6 +147,7 @@ class OAuthHTTP:
             ]
             if not answers:
                 raise ValueError
+            private = False
             for answer in answers:
                 address = ipaddress.ip_address(answer)
                 address = getattr(address, "ipv4_mapped", None) or address
@@ -152,13 +157,25 @@ class OAuthHTTP:
                     or address.is_multicast
                     or address.is_unspecified
                     or address.is_reserved
-                    or (not address.is_global and not allowed)
-                    or (parsed.scheme != "https" and not allowed)
                 ):
                     raise ValueError
+                if (not address.is_global and not allowed) or (
+                    parsed.scheme != "https" and not allowed
+                ):
+                    # The same refusal as before. Only its reason is kept, for
+                    # the one case an operator can change in the settings.
+                    private = private or not address.is_global
+                    if not private:
+                        raise ValueError
+            if private:
+                raise OAuthPrivateAddressError(
+                    "OAuth URL is invalid or targets a blocked network."
+                )
             return httpx.URL(url), answers[0]
         except socket.gaierror:
             raise OAuthHostError("Could not resolve the server hostname.") from None
+        except OAuthPrivateAddressError:
+            raise
         except (ValueError, TypeError, OSError):
             raise OAuthError(
                 "OAuth URL is invalid or targets a blocked network."

@@ -38,10 +38,29 @@ class SubjectGovernanceConfig(BaseModel):
     )
 
 
+class LimitedTool(BaseModel):
+    """One tool an agent's sets leave it, by the name it is called with."""
+
+    server_id: str | None
+    name: str
+    decision: Literal["allow", "require_approval"]
+
+
+class AgentToolLimitView(BaseModel):
+    """The sets that limit an agent and every tool they still allow."""
+
+    sets: list[str]
+    tools: list[LimitedTool]
+
+
 class SubjectGovernanceResponse(BaseModel):
     subject_type: str
     subject_id: str
     config: SubjectGovernanceConfig
+    #: Set only for an agent whose tools are limited by a tool set.
+    tool_limit: AgentToolLimitView | None = None
+    #: The agent may be limited, but its sets could not be read.
+    tool_limit_unknown: bool = False
 
 
 class AccountGovernanceDefaults(BaseModel):

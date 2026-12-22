@@ -75,7 +75,10 @@ def test_windowed_usage_reads_subscription_rows_once() -> None:
         ownership=_AgentSessionOwnership(),
         include_latest_model=False,
     )
-    statement = str(db.execute.call_args.args[0])
+    statements = [str(call.args[0]) for call in db.execute.call_args_list]
+    scans = [s for s in statements if "api_usage.cost_source = 'subscription'" in s]
+    assert len(scans) == 1
+    statement = scans[0]
     assert statement.count("api_usage.cost_source = 'subscription'") == 1
     assert "covered_null_cost" in statement
     assert "sub_equivalent" in statement

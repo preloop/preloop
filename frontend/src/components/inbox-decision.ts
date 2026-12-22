@@ -69,10 +69,61 @@ export interface ApprovalEvidence {
 export interface InboxDecidedDetail {
   id: string;
   approved: boolean;
+  /** What was recorded, in one sentence, for the place the row leaves. */
+  text: string;
+  /** The case, where the whole record stays. */
+  href: string;
+}
+
+/** A person's own decision, kept on the page as one line. */
+export interface DecidedLine {
+  id: string;
+  text: string;
+  href: string;
+}
+
+/** Longest question or answer a confirmation repeats; the case has it all. */
+const ANSWER_LENGTH = 80;
+
+const clip = (text: string): string =>
+  text.length > ANSWER_LENGTH ? text.slice(0, ANSWER_LENGTH - 1) + '…' : text;
+
+/**
+ * What the server recorded, in the words of the control that was pressed.
+ * An approval permits a call: it never says that the call ran.
+ */
+export function decidedText(
+  evidence: ApprovalEvidence,
+  question: boolean,
+  approved: boolean,
+  answer?: QuestionAnswerDetail,
+  recorded?: string,
+  title = ''
+): string {
+  if (question) {
+    // Several questions can wait at once, so the line says which one.
+    const asked = title.trim() ? ` “${clip(title.trim())}”` : '';
+    if (!approved) return `Dismissed the question${asked}. The agent was told.`;
+    const given = (answer?.answerText ?? answer?.selectedOption ?? '').trim();
+    if (!given) return `Answered${asked}. The form was sent.`;
+    return `Answered${asked}: ${clip(given)}`;
+  }
+  if (recorded === 'pending')
+    return `Your ${approved ? 'approval' : 'denial'} of ${evidence.tool} is recorded. Waiting on others.`;
+  return `${approved ? 'Approved' : 'Denied'} ${evidence.tool}.`;
 }
 
 /** One literal chip per decision state; the chip check reads each variant. */
-export function decisionChip(status: string): unknown {
+export function decisionChip(status: string, question = false): unknown {
+  // A question is answered or dismissed; nobody approved anything.
+  if (question && status === 'approved')
+    return html`<sl-badge class="chip" variant="success" pill
+      >Answered</sl-badge
+    >`;
+  if (question && status === 'declined')
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Dismissed</sl-badge
+    >`;
   switch (status) {
     case 'approved':
       return html`<sl-badge class="chip" variant="success" pill
@@ -257,6 +308,8 @@ export class InboxDecision extends LitElement {
   @state() private busy: 'approve' | 'deny' | null = null;
   @state() private message = '';
   @state() private done: boolean | null = null;
+  /** The confirmation of the decision made here. */
+  private said = '';
   /** Home: the full argument list was opened (or Approve asked for it). */
   @state() private allArguments = false;
 
@@ -272,7 +325,7 @@ export class InboxDecision extends LitElement {
     super.connectedCallback();
     this.releaseScope = currentConsoleSession()?.cache.onDispose(() => {
       this.row = undefined;
-      this.reason = this.message = '';
+      this.reason = this.message = this.said = '';
       this.done = null;
     });
   }
@@ -525,8 +578,11 @@ export class InboxDecision extends LitElement {
       return;
     const id = this.row.id;
     if (approved && evidence.can_approve === false) return;
+    const question = this.row.kind === 'questions';
     // Never approve from a summary: the first press shows every argument.
-    if (approved && this.summarised(evidence)) {
+    // A question shows its text and options in full, and pressing one of
+    // them is the answer.
+    if (approved && !question && this.summarised(evidence)) {
       this.allArguments = true;
       this.message = 'Review every argument, then approve.';
       return;
@@ -541,6 +597,10 @@ export class InboxDecision extends LitElement {
     }
     this.busy = approved ? 'approve' : 'deny';
     this.message = '';
+    // The place around the row keeps it until the server has answered.
+    this.dispatchEvent(
+      new CustomEvent('inbox-deciding', { bubbles: true, composed: true })
+    );
     const settle = pendingDecision();
     const options = {
       comment: reason || null,
@@ -549,18 +609,38 @@ export class InboxDecision extends LitElement {
       answer: answer?.answer,
     };
     try {
-      if (approved) await approveRequest(evidence.request_id, options);
-      else await declineRequest(evidence.request_id, options);
+      const result = (await (approved
+        ? approveRequest(evidence.request_id, options)
+        : declineRequest(evidence.request_id, options))) as {
+        status?: string;
+      } | null;
+      if (this.isConnected && this.row?.id === id) {
+        this.done = approved;
+        const text = decidedText(
+          evidence,
+          question,
+          approved,
+          answer,
+          result?.status,
+          this.row?.title
+        );
+        this.said = text;
+        // Before the counts settle: the last row must not leave the page
+        // without the line that says what was decided.
+        this.dispatchEvent(
+          new CustomEvent<InboxDecidedDetail>('inbox-decided', {
+            detail: {
+              id,
+              approved,
+              text,
+              href: `/console/approvals/${encodeURIComponent(evidence.request_id)}`,
+            },
+            bubbles: true,
+            composed: true,
+          })
+        );
+      }
       settle(false);
-      if (!this.isConnected || this.row?.id !== id) return;
-      this.done = approved;
-      this.dispatchEvent(
-        new CustomEvent<InboxDecidedDetail>('inbox-decided', {
-          detail: { id: this.row.id, approved },
-          bubbles: true,
-          composed: true,
-        })
-      );
     } catch (error) {
       settle(true);
       if (!this.isConnected || this.row?.id !== id) return;
@@ -771,8 +851,12 @@ export class InboxDecision extends LitElement {
       .filter(Boolean)
       .join(', ');
     const when = row.decided_at;
+    if (this.done !== null && this.said)
+      return html`<div class="readback" role="status">
+        <span>${this.said}</span>${this.renderCaseLinks(evidence)}
+      </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status)}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions')}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when

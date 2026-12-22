@@ -1062,6 +1062,8 @@ export class AIModelDetailView extends LitElement {
     this.controller = undefined;
     this.release?.();
     this.activity?.disconnect();
+    // The next model does not wait out the rest of this one's slow read.
+    this.liveReads.reset();
     this.requests?.disconnect();
     this.activity = this.requests = undefined;
     this.detailSpend = undefined;

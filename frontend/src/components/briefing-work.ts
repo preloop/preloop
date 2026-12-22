@@ -441,6 +441,13 @@ abstract class WorkFeed<
   }
 }
 
+/** Failed calls and failed runs in one number, naming the runs among them. */
+function errorText(counts: NonNullable<ActivityDetails['counts']>): string {
+  const runs = counts.failed_runs ?? 0;
+  const text = plural(counts.errors + runs, 'error');
+  return runs ? `${text} (${plural(runs, 'failed run')})` : text;
+}
+
 /**
  * Activity, expanded: tool call totals and the histogram with All, Errors
  * and Work; one newest-first list of case sentences, filtered by kind or
@@ -730,6 +737,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             : nothing
         }</span
       >
+      ${
+        item.tool_set
+          ? html`<span
+              >The tool set ${item.tool_set} does not include this tool. An
+              administrator can add it.</span
+            >`
+          : nothing
+      }
       ${open ? html`<a href=${open}>Open case</a>` : nothing}
       ${item.kind === 'session' && item.case_id ? sessionWindow(item.case_id) : nothing}
       ${this.copyFailed ? html`<span role="alert">Could not copy. ID ${item.id}</span>` : nothing}
@@ -810,7 +825,15 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         ? [
             {
               name: 'Errors',
-              values: values(histogram.errors),
+              // A failed run is an error even when none of its calls failed.
+              values: values(
+                histogram.errors.map((n, i) => {
+                  const runs = histogram.failed_runs?.[i];
+                  return n == null && runs == null
+                    ? null
+                    : (n ?? 0) + (runs ?? 0);
+                })
+              ),
               color: '--sl-color-danger-500',
             },
           ]
@@ -890,8 +913,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
           ${
             counts
               ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
-                · ${plural(counts.errors, 'error')} ·
-                ${formatCount(counts.work)} work`
+                · ${errorText(counts)} · ${formatCount(counts.work)} work`
               : nothing
           }
           ·

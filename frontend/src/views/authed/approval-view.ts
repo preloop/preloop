@@ -1791,13 +1791,15 @@ export class ApprovalView extends AuthedElement {
   private undeliveredNotification(event: ApprovalTimelineEntry): string | null {
     if (event.event_type !== 'notification_sent') return null;
     const match =
-      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped|failed)\)$/.exec(
+      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|not_configured|skipped|failed)\)$/.exec(
         event.detail
       );
     if (!match) return null;
     const channel = match[1] === 'email' ? 'Email' : 'Mobile push';
     const status = match[2];
     if (status === 'failed') return `${channel} notification failed`;
+    if (status === 'not_configured')
+      return `${channel} notification not sent: no mail server is configured`;
     const reason =
       channel === 'Mobile push' && status === 'no_devices'
         ? ' (no registered devices)'

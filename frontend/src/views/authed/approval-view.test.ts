@@ -2281,6 +2281,7 @@ describe('ApprovalView', () => {
         ['mobile_push', 'no_devices'],
         ['email', 'failed'],
         ['mobile_push', 'failed'],
+        ['email', 'not_configured'],
       ].map(([channel, status]) => ({
         event_type: 'notification_sent',
         detail: `Notification via ${channel} to 1 recipient (${status})`,
@@ -2300,7 +2301,10 @@ describe('ApprovalView', () => {
     expect(timeline.textContent).to.contain('Mobile push notification failed');
     expect(
       timeline.querySelectorAll('sl-icon[name="info-circle"]')
-    ).to.have.length(4);
+    ).to.have.length(5);
+    expect(timeline.textContent).to.contain(
+      'Email notification not sent: no mail server is configured'
+    );
     expect(element.shadowRoot!.textContent).to.contain(
       'Claude Code, signed in as Example member'
     );

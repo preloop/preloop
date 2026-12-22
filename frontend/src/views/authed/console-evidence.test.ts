@@ -183,6 +183,51 @@ describe('Audit evidence in the new console', () => {
     }
   });
 
+  it('names the agent that made a call once, never "System"', async () => {
+    const saved = { ...entry };
+    Object.assign(entry, {
+      actor: 'Example Agent',
+      actor_kind: 'agent',
+      agent: 'Example Agent',
+      via_agent: false,
+      decider: null,
+    });
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      const row = table(view)!.querySelector('.name a')!.closest('tr')!;
+      expect(row.textContent).not.to.contain('System');
+      expect(table(view)!.querySelector('.name a')!.textContent).not.to.contain(
+        'Example Agent'
+      );
+      expect(row.textContent).to.contain('Example Agent');
+    } finally {
+      Object.assign(entry, saved);
+    }
+  });
+
+  it('names Preloop as the sender of a notice, not the reviewer', async () => {
+    const saved = { ...entry };
+    Object.assign(entry, {
+      action: 'approval_notification_sent',
+      actor: null,
+      actor_kind: null,
+      agent: 'Example Agent',
+      via_agent: false,
+      decider: 'Jane Doe',
+    });
+    try {
+      const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      const row = table(view)!.querySelector('.name a')!.closest('tr')!;
+      expect(row.textContent).to.contain('Preloop ·');
+      expect(row.textContent).not.to.contain('Not recorded');
+      expect(row.textContent).not.to.contain('Jane Doe ·');
+    } finally {
+      Object.assign(entry, saved);
+    }
+  });
+
   it('says what the default range leaves out and widens it in one press', async () => {
     history.replaceState(null, '', '/console/audit');
     const view = await fixture<AuditView>(html`<audit-view></audit-view>`);

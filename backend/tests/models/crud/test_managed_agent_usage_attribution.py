@@ -747,6 +747,11 @@ def test_list_skips_subscription_metadata_reads(
     assert result["items"]
     assert all(item["subscription_usage_computed"] for item in result["items"])
     usage_reads = [statement for statement in statements if "api_usage" in statement]
+    # An index-only search finds costs that no total may add, such as another
+    # currency, and reads only those rows.
+    untrusted = [s for s in usage_reads if "untrusted_price_moments" in s]
+    assert len(untrusted) == 1
+    usage_reads = [s for s in usage_reads if s not in untrusted]
     # One primary-key lookup of each listed agent's newest row (is it one of
     # Preloop's own calls?) is bounded by the page; nothing scans history.
     latest_row_checks = [
