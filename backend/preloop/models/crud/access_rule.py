@@ -17,7 +17,11 @@ from sqlalchemy.orm import ORMExecuteState, Session
 from sqlalchemy.sql.dml import Delete
 
 from preloop.models import models
-from preloop.models.db.session import get_engine
+from preloop.models.db.session import (
+    get_engine,
+    get_session_factory,
+    in_permission_check_db_scope,
+)
 from preloop.models.models.access_values import SHARE_RESOURCE_TYPES
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
@@ -342,7 +346,14 @@ class CRUDAccessRule:
 
     @contextmanager
     def session(self) -> Iterator[Session]:
-        with Session(self.engine or get_engine(), expire_on_commit=False) as db:
+        # A decision reads its rules on the connections reserved for permission
+        # checks, so a full request pool cannot hold it up.
+        engine = self.engine or (
+            get_session_factory().kw["bind"]
+            if in_permission_check_db_scope()
+            else get_engine()
+        )
+        with Session(engine, expire_on_commit=False) as db:
             yield db
 
     def rules(self, *, account_id: UUID) -> list[dict[str, Any]]:

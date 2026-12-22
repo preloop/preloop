@@ -107,6 +107,13 @@ ten of them took every thread and connection, and light shell calls
 (#1593). Mark a new endpoint heavy only when it aggregates over history. A
 handler that returns one row stays on the shared pool.
 
+All signed-in dashboard reads pass `ReadAdmissionMiddleware` first. It admits
+three quarters of the request pool at once (`DASHBOARD_READ_CONCURRENCY`
+overrides the number, 0 disables it) and refuses the rest with `503` and
+`Retry-After` after `DASHBOARD_READ_WAIT_SECONDS` (default 2). A heavy handler
+gives its place back while it queues, and is refused after 10 seconds. See
+[the decision record](decisions.md#refuse-dashboard-reads-before-they-deadlock-the-request-pool).
+
 `GET /api/v1/health` reports each engine's checked-out/pool-size numbers and a
 `saturated` flag, plus the usage-writer queue counters (see
 `api_usage_recorder.py`). It deliberately does not fail readiness on

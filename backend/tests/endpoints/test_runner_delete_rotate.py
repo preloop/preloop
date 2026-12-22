@@ -28,6 +28,9 @@ from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 
 
+pytestmark = pytest.mark.usefixtures("shared_runner_session")
+
+
 @pytest.fixture(autouse=True)
 def _quiet_events(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runners, "emit_runner_updated", lambda *args: None)

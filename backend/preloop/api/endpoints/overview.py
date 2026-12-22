@@ -426,6 +426,7 @@ def stream_reads(
                             for name in (
                                 "content-type",
                                 "retry-after",
+                                "preloop-refusal",
                                 "www-authenticate",
                             )
                             if name in response.headers

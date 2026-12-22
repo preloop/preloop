@@ -1136,7 +1136,7 @@ def list_mcp_servers(
     "/mcp-servers/{server_id}", response_model=SharedResourceRead | MCPServerResponse
 )
 @require_permission("view_mcp_servers")
-async def get_mcp_server(
+def get_mcp_server(
     server_id: UUID,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),

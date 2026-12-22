@@ -39,6 +39,7 @@ import anyio
 import anyio.to_thread
 from sqlalchemy.orm import Session
 
+from preloop.api.middleware.read_admission import current_slot, refusal
 from preloop.models.db.session import release_transaction
 
 logger = logging.getLogger(__name__)
@@ -46,6 +47,8 @@ logger = logging.getLogger(__name__)
 F = TypeVar("F", bound=Callable[..., Any])
 
 DEFAULT_HEAVY_ROUTE_CONCURRENCY = 8
+#: How long a dashboard read may wait for a heavy slot before it is refused.
+HEAVY_QUEUE_SECONDS = 10.0
 
 __all__ = [
     "DEFAULT_HEAVY_ROUTE_CONCURRENCY",
@@ -133,10 +136,29 @@ def heavy_route(func: F) -> F:
             # reloads them: one primary-key SELECT each, which is cheap next
             # to holding a pooled connection for the whole queue wait.
             await anyio.to_thread.run_sync(_release_all, sessions)
-        return await anyio.to_thread.run_sync(
-            functools.partial(func, *args, **kwargs),
-            limiter=heavy_route_limiter(),
-        )
+        limiter = heavy_route_limiter()
+        borrower = object()
+        # Queueing here needs no thread and no connection, so let a light read
+        # use this request's place in the dashboard gate meanwhile.
+        slot = current_slot()
+        if slot is not None:
+            slot.release()
+        try:
+            async with asyncio.timeout(HEAVY_QUEUE_SECONDS if slot else None):
+                await limiter.acquire_on_behalf_of(borrower)
+        except TimeoutError:
+            raise refusal() from None
+        try:
+            if slot is not None and not await slot.acquire():
+                raise refusal()
+            return await anyio.to_thread.run_sync(
+                functools.partial(func, *args, **kwargs),
+                # The heavy slot is held already; a private limiter only keeps
+                # this thread out of the shared pool.
+                limiter=anyio.CapacityLimiter(1),
+            )
+        finally:
+            limiter.release_on_behalf_of(borrower)
 
     wrapper.__heavy_route__ = True  # type: ignore[attr-defined]
     return wrapper  # type: ignore[return-value]

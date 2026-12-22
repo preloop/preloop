@@ -42,6 +42,7 @@ from preloop.api.endpoints.issues import (
     create_issue as api_create_issue,
     extract_label_strings,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.endpoints.search import (
     perform_search,
     SearchResponse as ApiSearchResponse,
@@ -1053,7 +1054,10 @@ async def _find_or_sync_issue(db: Session, identifier: str, current_user: Any) -
     from preloop.sync.exceptions import TrackerIssueIsPullRequestError
 
     try:
-        return _find_issue_by_identifier(db, identifier, current_user.account_id)
+        return await run_db_off_loop(
+            lambda: _find_issue_by_identifier(db, identifier, current_user.account_id),
+            session=db,
+        )
     except (IssueAmbiguousError, IssueIsPullRequestError):
         raise
     except IssueNotFoundError as missing:
@@ -1531,19 +1535,6 @@ async def get_issue(
     except IssueNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    project_name = issue_obj.project.name
-    organization_name = issue_obj.project.organization.name
-    project_identifier = issue_obj.project.identifier or issue_obj.project.slug
-
-    # Get compliance results using CRUD layer
-    compliance_results = crud_issue_compliance_result.get_for_issue(
-        db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
-    )
-    settings = get_settings()
-    meta_data = issue_obj.meta_data or {}
-    labels_list = extract_label_strings(meta_data.get("labels", []))
-    assignee = _extract_assignee_name(meta_data.get("assignee"))
-
     triage: Dict[str, Any] = {}
     if requested:
         context = await _read_triage_context(db, current_user, issue)
@@ -1558,27 +1549,43 @@ async def get_issue(
             triage["expected_revision"] = context.expected_revision
             triage["provider_issue"] = context.issue
 
-    return GetIssueResponse(
-        id=str(issue_obj.id),
-        external_id=issue_obj.external_id,
-        key=issue_obj.key,
-        title=issue_obj.title,
-        description=issue_obj.description,
-        status=issue_obj.status,
-        priority=issue_obj.priority,
-        organization=organization_name,
-        project=project_name,
-        project_id=str(issue_obj.project_id),
-        project_identifier=project_identifier,
-        url=_issue_web_url(issue_obj, settings.preloop_url),
-        created_at=issue_obj.created_at,
-        updated_at=issue_obj.updated_at,
-        meta_data=meta_data,
-        labels=labels_list,
-        assignee=assignee,
-        compliance_results=_enrich_compliance_results(compliance_results),
-        **triage,
-    )
+    def build_response() -> GetIssueResponse:
+        project_name = issue_obj.project.name
+        organization_name = issue_obj.project.organization.name
+        project_identifier = issue_obj.project.identifier or issue_obj.project.slug
+
+        # Get compliance results using CRUD layer
+        compliance_results = crud_issue_compliance_result.get_for_issue(
+            db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
+        )
+        settings = get_settings()
+        meta_data = issue_obj.meta_data or {}
+        labels_list = extract_label_strings(meta_data.get("labels", []))
+        assignee = _extract_assignee_name(meta_data.get("assignee"))
+
+        return GetIssueResponse(
+            id=str(issue_obj.id),
+            external_id=issue_obj.external_id,
+            key=issue_obj.key,
+            title=issue_obj.title,
+            description=issue_obj.description,
+            status=issue_obj.status,
+            priority=issue_obj.priority,
+            organization=organization_name,
+            project=project_name,
+            project_id=str(issue_obj.project_id),
+            project_identifier=project_identifier,
+            url=_issue_web_url(issue_obj, settings.preloop_url),
+            created_at=issue_obj.created_at,
+            updated_at=issue_obj.updated_at,
+            meta_data=meta_data,
+            labels=labels_list,
+            assignee=assignee,
+            compliance_results=_enrich_compliance_results(compliance_results),
+            **triage,
+        )
+
+    return await run_db_off_loop(build_response, session=db)
 
 
 @_with_tool_db
@@ -2052,8 +2059,11 @@ async def search_issues(
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    project_obj = crud_project.get_by_slug_or_identifier(
-        db, slug_or_identifier=project, account_id=str(current_user.account_id)
+    project_obj = await run_db_off_loop(
+        lambda: crud_project.get_by_slug_or_identifier(
+            db, slug_or_identifier=project, account_id=str(current_user.account_id)
+        ),
+        session=db,
     )
     if project_obj:
         project = project_obj.slug or project_obj.identifier
@@ -2925,12 +2935,15 @@ async def get_pull_request(
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
@@ -3138,12 +3151,15 @@ async def update_pull_request(
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
