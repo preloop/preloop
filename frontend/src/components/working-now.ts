@@ -23,6 +23,13 @@ function who(row: SessionRow): string {
   );
 }
 
+/** "Agent: task", without the name twice when the title starts with it. */
+function label(row: SessionRow): string {
+  const name = who(row);
+  const title = row.display_title;
+  return title.startsWith(`${name}:`) ? title : `${name}: ${title}`;
+}
+
 /**
  * What agents are doing now, on one line of Home. It reads the first rows of
  * the Live list, and keeps the same height while loading, empty or full, so
@@ -145,7 +152,7 @@ export class WorkingNow extends LitElement {
             (row, i) =>
               html`${i ? ' · ' : ''}<a
                   href=${sessionCaseHref(row.id, { mode: 'live' })}
-                  >${who(row)}: ${row.display_title}</a
+                  >${label(row)}</a
                 >`
           )}${rest > 0 ? ` · ${rest.toLocaleString()} more` : ''}</span
       >

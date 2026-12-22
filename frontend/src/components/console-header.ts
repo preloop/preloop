@@ -643,6 +643,8 @@ export class ConsoleHeader extends LitElement {
     }
     .notification-badge {
       position: absolute;
+      /* The avatar is positioned too and would paint over the number. */
+      z-index: 1;
       top: -4px;
       right: -4px;
       min-width: 18px;

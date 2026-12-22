@@ -265,6 +265,12 @@ describe('console-header in the new frame', () => {
     expect(
       trigger().querySelector('.notification-badge')!.textContent!.trim()
     ).to.equal('2');
+    // The number is on top of the avatar, not behind it.
+    const badge = trigger().querySelector('.notification-badge')!;
+    const box = badge.getBoundingClientRect();
+    expect(
+      root.elementFromPoint(box.left + box.width / 2, box.bottom - 3) === badge
+    ).to.equal(true);
     expect(root.querySelector('.notice-words')!.textContent).to.equal(
       '2 new notices'
     );

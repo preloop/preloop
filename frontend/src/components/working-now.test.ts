@@ -76,6 +76,27 @@ describe('working-now', () => {
     ).to.equal('/console/sessions?status=live');
   });
 
+  it('does not repeat a name the title already starts with', async () => {
+    reply = () =>
+      new Response(
+        JSON.stringify({
+          items: [
+            {
+              ...row(1),
+              agent_name: 'Review',
+              display_title: 'Review: Tidy cache keys',
+            },
+          ],
+          total: 1,
+          next_cursor: null,
+        })
+      );
+    const el = await mount();
+    await waitUntil(() => text(el).includes('1 working now'));
+    expect(text(el)).to.contain('Review: Tidy cache keys');
+    expect(text(el)).not.to.contain('Review: Review');
+  });
+
   it('says so when nothing is live', async () => {
     reply = () => page(0);
     const el = await mount();

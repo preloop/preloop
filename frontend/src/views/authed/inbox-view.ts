@@ -634,7 +634,7 @@ export class InboxView extends LitElement {
         min-inline-size: 0;
       }
       .filters sl-select[aria-label='Range'] {
-        inline-size: 6rem;
+        inline-size: 7.5rem;
       }
       .filters sl-select[aria-label='Kind'],
       .filters sl-select[aria-label='Tool'] {
