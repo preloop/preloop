@@ -8569,6 +8569,40 @@ export async function getToolsSummary(
   return response.json();
 }
 
+/** One server page of tool summaries. */
+export interface ToolSummaryPage {
+  items: ToolSummary[];
+  /** Tools matching the filters on every page, or null if not sent. */
+  total: number | null;
+}
+
+/** Read one page of tools, filtered and searched by the server. */
+export async function getToolsSummaryPage(params: {
+  limit: number;
+  offset: number;
+  search?: string;
+  sources?: ToolSummary['source'][];
+  signal?: AbortSignal;
+}): Promise<ToolSummaryPage> {
+  const query = new URLSearchParams({
+    limit: String(params.limit),
+    offset: String(params.offset),
+  });
+  if (params.search) query.set('q', params.search);
+  for (const source of params.sources ?? []) query.append('source', source);
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tools/summary?${query}`,
+    { signal: params.signal }
+  );
+  if (!response.ok) {
+    throw new ApiError('Failed to fetch tool summaries', response.status);
+  }
+  const items: ToolSummary[] = await response.json();
+  const header = response.headers.get('X-Total-Count');
+  const total = header === null ? NaN : Number(header);
+  return { items, total: Number.isFinite(total) ? total : null };
+}
+
 /** One tool's identity and policy state, as the Policies page needs it. */
 export interface ToolRuleIndexRow {
   free_form_code?: boolean;
@@ -9737,14 +9771,6 @@ export async function getMCPServerTools(serverId: string): Promise<any[]> {
 }
 
 // Tools API - Get all available tools (built-in and external)
-export async function getAllTools(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools');
-  if (!response.ok) {
-    throw new Error('Failed to fetch tools');
-  }
-  return response.json();
-}
-
 // Approval Requests API
 export async function getApprovalRequest(requestId: string): Promise<any> {
   const response = await fetchWithAuth(

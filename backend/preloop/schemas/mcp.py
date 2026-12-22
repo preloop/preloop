@@ -221,6 +221,8 @@ class PullRequestResponse(BaseModel):
     merge_commit_sha: Optional[str] = None
     # Missing, inaccessible, or truncated checks must not imply success.
     checks: List[dict] = []
+    # None means review history was unavailable, incomplete or not requested.
+    head_reviews: Optional[List[dict]] = None
     is_draft: bool = False
     comments: List[dict] = []
     changes: Optional[dict] = None  # Diff/changes information

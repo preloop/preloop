@@ -1,6 +1,8 @@
 """Tests for email utility."""
 
 import logging
+import re
+
 import pytest
 from unittest.mock import MagicMock, patch
 from preloop.utils.email import (
@@ -12,6 +14,7 @@ from preloop.utils.email import (
     send_tracker_registered_email,
     send_product_notification_email,
     send_approval_request_email,
+    send_escalation_email,
 )
 
 
@@ -879,3 +882,68 @@ async def test_approval_email_reports_what_the_sender_returned(
             )
             == outcome
         )
+
+
+def _assert_button_sets_inline_text_color(body_html: str, label: str) -> None:
+    """Check that a button link carries its own text color.
+
+    Email clients can override a color set only in a ``<style>`` block with
+    their default link color, which left blue text on a blue button (#3438).
+
+    Args:
+        body_html: The HTML body of the email.
+        label: The button's visible text.
+    """
+    match = re.search(rf"<a\b([^>]*)>{re.escape(label)}</a>", body_html)
+    assert match is not None, f"No {label!r} link in the email"
+    attributes = match.group(1)
+    assert 'class="button"' in attributes
+    style = re.search(r'style="([^"]*)"', attributes)
+    assert style is not None, f"{label!r} has no inline style"
+    assert "color: #ffffff" in style.group(1)
+    assert "text-decoration: none" in style.group(1)
+
+
+class TestButtonTextColor:
+    """Button labels stay readable when a client restyles links."""
+
+    @patch("preloop.utils.email.send_email")
+    def test_invitation_button(self, mock_send_email: MagicMock) -> None:
+        """The invitation button sets its text color inline."""
+        send_invitation_email(
+            user_email="invitee@example.com",
+            token="token",
+            organization_name="Test Org",
+            invited_by="admin@example.com",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Accept Invitation")
+
+    @pytest.mark.asyncio
+    @patch("preloop.utils.email.send_email")
+    async def test_approval_button(self, mock_send_email: MagicMock) -> None:
+        """The approval request button sets its text color inline."""
+        await send_approval_request_email(
+            user_email="approver@example.com",
+            tool_name="shell_command",
+            tool_args={"command": "ls -la"},
+            approval_url="https://preloop.example.com/console/approval/example",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Review Request")
+
+    @patch("preloop.utils.email.send_email")
+    def test_escalation_button(self, mock_send_email: MagicMock) -> None:
+        """The escalation button sets its text color inline."""
+        send_escalation_email(
+            user_email="approver@example.com",
+            tool_name="shell_command",
+            request_id="example",
+            approval_token="token",
+            base_url="https://preloop.example.com",
+        )
+
+        body_html = mock_send_email.call_args[0][3]
+        _assert_button_sets_inline_text_color(body_html, "Review & Respond")

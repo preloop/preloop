@@ -1294,6 +1294,82 @@ def _review_receipt_repository(
     return given or (f"{owner}/{repo}" if owner and repo else None) or slug
 
 
+async def _check_github_approval_summary(
+    db: Session,
+    user: Any,
+    body: str | None,
+    repository: str,
+    number: Any,
+    tracker: Any,
+) -> None:
+    """Require a fresh approval or verify this flow's prior approval on GitHub."""
+    if (
+        not body
+        or "<!-- preloop-review:" not in body
+        or not re.search(
+            r"(?im)^\s*\*\*Review Status\*\*:\s*(?:✅\s*)?Approved\b", body
+        )
+    ):
+        return
+    execution_id = _review_receipt_execution_id(db, user)
+    if not execution_id:
+        return
+
+    from preloop.models.crud import crud_flow, crud_review_publication_receipt
+    from preloop.services.review_publication import (
+        managed_github_reviewer,
+        normalize_repository,
+    )
+
+    execution = crud_flow_execution.get_without_workspace(
+        db, id=execution_id, account_id=user.account_id
+    )
+    if execution is None:
+        return
+    flow = crud_flow.get(db, id=execution.flow_id, account_id=user.account_id)
+    if not managed_github_reviewer(flow, execution.trigger_event_details):
+        return
+
+    marker = re.search(r"preloop-review:reviewed-sha:([a-fA-F0-9]{40})\s*-->", body)
+    receipts = crud_review_publication_receipt.list_for_execution(
+        db, account_id=user.account_id, execution_id=execution_id
+    )
+    if marker and any(
+        row.provider == "github"
+        and row.repository == normalize_repository(repository)
+        and str(row.pull_request) == str(number)
+        and row.head_sha == marker[1].lower()
+        and row.review_action.lower() == "approve"
+        for row in receipts
+    ):
+        return
+    # A deliberate skip can reuse only this flow's still-standing approval.
+    # A differing receipt on this run must not fall back to an older review.
+    if marker and not receipts:
+        sha = marker[1].lower()
+        prior = crud_review_publication_receipt.find_for_target(
+            db,
+            account_id=user.account_id,
+            repository=repository,
+            pull_request=number,
+            head_sha=sha,
+            github_approval_flow_id=execution.flow_id,
+        )
+        if prior is not None and prior.provider_review_id:
+            review_id = str(prior.provider_review_id)
+            db.close()
+            if await tracker.approval_still_stands(str(number), sha, review_id):
+                return
+    raise HTTPException(
+        status_code=409,
+        detail="No confirmed GitHub approval for this flow, PR and reviewed SHA. "
+        "Check the current head and existing reviews. If your instructions permit approval, you omitted the review "
+        "and the head is unchanged, submit it with update_pull_request and "
+        "review_action='approve' before retrying the summary. Never duplicate "
+        "a submitted review. If delivery is uncertain, report a blocker.",
+    )
+
+
 def _record_review_receipt(
     db: Session,
     *,
@@ -2602,6 +2678,10 @@ async def add_comment(
         tracker_client = await get_tracker_client(
             project_obj.organization_id, project_obj.id, db, current_user
         )
+        if (tracker_client.tracker_type or "").lower() == "github":
+            await _check_github_approval_summary(
+                db, current_user, comment, project_path, pr_mr_number, tracker_client
+            )
         # Release the read transaction before the external tracker request.
         db.close()
 
@@ -4308,6 +4388,10 @@ async def update_comment(
     tracker_client = await get_tracker_client(
         project_obj.organization_id, project_obj.id, db, current_user
     )
+    if (tracker_client.tracker_type or "").lower() == "github":
+        await _check_github_approval_summary(
+            db, current_user, body, project_path, pr_mr_number, tracker_client
+        )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
 

@@ -1934,6 +1934,87 @@ class FlowExecutionOrchestrator:
             logger.warning("GitHub review reaction unavailable: %s", type(exc).__name__)
         return None
 
+    def _preserve_review_status(self, state: str, context: str) -> bool:
+        """Leave the prior GitHub status alone during an opted-in delivery retry.
+
+        Only the status write is suppressed. Never manufacture a successful
+        check, accept a summary as a receipt or change an execution outcome.
+        """
+        from preloop.services.review_publication import (
+            REASON_NO_RECEIPT,
+            REVIEW_PUBLICATION_INCOMPLETE,
+            STATUS_NOT_PUBLISHED,
+            trigger_pull_request,
+        )
+
+        current = getattr(self, "execution_log", None)
+        original_id = getattr(current, "retry_of_execution_id", None)
+        if not original_id or not self._review_publication_required():
+            return False
+        config = self.flow.git_clone_config
+        if (
+            config["review_publication"].get("preserve_success_on_retry") is not True
+            or config.get("publication_mode") == "read_only"
+            or self.trigger_event_data.get("source") != "github"
+        ):
+            return False
+        if state != "pending":
+            result = current.result
+            if (
+                state != "failure"
+                or current.status != "FAILED"
+                or current.error_message
+                != f"{REVIEW_PUBLICATION_INCOMPLETE}: {REASON_NO_RECEIPT}"
+                or not isinstance(result, dict)
+                or result.get("blocker")
+                or result.get("findings_count")
+                or result.get("findings")
+                or result.get("review_action") not in (None, "approve")
+                or result.get("status") not in (None, "success")
+                or result.get("_review_integrity") is not None
+                or result.get("review_publication")
+                != {"status": STATUS_NOT_PUBLISHED, "reason": REASON_NO_RECEIPT}
+            ):
+                return False
+            review = result.get("review")
+            if review is not None and (
+                not isinstance(review, dict)
+                or review.get("findings")
+                or review.get("action") not in (None, "approve")
+            ):
+                return False
+        target = trigger_pull_request(self.trigger_event_data)
+        if not all(target):
+            return False
+        try:
+            original = crud_flow_execution.get_without_workspace(
+                self.db, id=original_id, account_id=self.flow.account_id
+            )
+        except SQLAlchemyError:
+            self.db.rollback()
+            logger.warning("Cannot verify the original review status", exc_info=True)
+            return False
+        if (
+            original is None
+            or original.flow_id != current.flow_id
+            or original.status != "SUCCEEDED"
+            or not isinstance(original.trigger_event_details, dict)
+            or original.trigger_event_details.get("source") != "github"
+            or trigger_pull_request(original.trigger_event_details) != target
+        ):
+            return False
+        record = crud_flow_execution.commit_status_record(original)
+        started = record.get("pending")
+        finished = record.get("final")
+        return (
+            isinstance(started, dict)
+            and started.get("sha") == self._commit_sha
+            and started.get("context") == context
+            and isinstance(finished, dict)
+            and finished.get("state") == "success"
+            and bool(finished.get("posted_at"))
+        )
+
     async def _update_commit_status(
         self,
         state: str,
@@ -1993,6 +2074,12 @@ class FlowExecutionOrchestrator:
         status_target = "the triggering repository"
         claimed_final = False
         try:
+            # A pending status already posted by this run must always settle.
+            if pending is None and self._preserve_review_status(state, status_context):
+                logger.info(
+                    "[CommitStatus] Preserving the previous review status on retry"
+                )
+                return
             logger.info(
                 f"[CommitStatus] Getting tracker client. "
                 f"Flow ID: {self.flow_id}, "

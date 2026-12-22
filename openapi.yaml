@@ -17193,31 +17193,91 @@ paths:
       tags:
       - Tools
       summary: List Tool Summaries
-      description: 'Return list metadata and policy state without input schemas/parameters.
-
-
-        The full ``/tools`` catalogue remains available for editors that need the
-
-        input definitions. Estimates are calculated from those same full definitions.'
+      description: "Return list metadata and policy state without input schemas/parameters.\n\
+        \nThe full ``/tools`` catalogue remains available for editors that need the\n\
+        input definitions. Estimates are calculated from those same full definitions.\n\
+        \nWith ``limit`` the list is paged and the ``X-Total-Count`` header carries\n\
+        how many tools matched the filters. Without it every match is returned.\n\n\
+        Args:\n    response: Receives the ``X-Total-Count`` header.\n    limit: Page\
+        \ size, or None for every match.\n    offset: Rows to skip, when paging.\n\
+        \    q: Name, description or server search.\n    source: Tool sources to list,\
+        \ or None for all of them.\n    account: Current user's account.\n    current_user:\
+        \ The authenticated user.\n    db: Database session.\n\nReturns:\n    One\
+        \ row per matching tool."
       operationId: list_tool_summaries_api_v1_tools_summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 200
+            minimum: 1
+          - type: 'null'
+          description: Page size. Omit to list every tool.
+          title: Limit
+        description: Page size. Omit to list every tool.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          description: Rows to skip. Applies only with limit.
+          default: 0
+          title: Offset
+        description: Rows to skip. Applies only with limit.
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          description: Case-insensitive name, description or server search.
+          default: ''
+          title: Q
+        description: Case-insensitive name, description or server search.
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - builtin
+              - mcp
+              - agent
+              type: string
+          - type: 'null'
+          description: Repeatable tool source. Omit to list every source.
+          title: Source
+        description: Repeatable tool source. Omit to list every source.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ToolSummaryResponse'
-                type: array
                 title: Response List Tool Summaries Api V1 Tools Summary Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/tools/presets/destructive-shell:
     get:
@@ -100159,6 +100219,13 @@ components:
           title: Required
           description: Fail the run unless a review the code host accepted is on record
             for the triggering pull request
+          default: false
+        preserve_success_on_retry:
+          type: boolean
+          title: Preserve Success On Retry
+          description: On GitHub, keep this flow's successful status on the same PR
+            head while retrying and if only the delivery receipt is missing. The execution
+            still fails without required delivery proof.
           default: false
       additionalProperties: false
       type: object

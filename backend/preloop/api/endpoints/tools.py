@@ -716,9 +716,83 @@ def list_all_tools(
     return _list_tools(account=account, db=db, current_user=current_user)
 
 
+def _filter_tools(
+    rows: List[Dict], *, query: str, sources: Optional[List[str]]
+) -> List[Dict]:
+    """Keep the catalogue rows a list asked for.
+
+    Args:
+        rows: Catalogue rows from ``_list_tools``.
+        query: Text to find in the name, description or server name. Case and
+            surrounding spaces are ignored, and an empty query matches all.
+        sources: Tool sources to keep, or None for every source.
+
+    Returns:
+        The matching rows, in their original order.
+    """
+    needle = query.strip().lower()
+    return [
+        row
+        for row in rows
+        if (not sources or row["source"] in sources)
+        and (
+            not needle
+            or needle
+            in f"{row['name']} {row['description']} {row['source_name']}".lower()
+        )
+    ]
+
+
+def _page_tools(rows: List[Dict], *, limit: int, offset: int) -> List[Dict]:
+    """Cut one page in an order that is the same for every request.
+
+    Servers and built-in tools already have a fixed order, but the tools of
+    one server come back in whatever order the database reads them. Without a
+    sort, a tool could appear on two pages or on none.
+
+    Args:
+        rows: Filtered catalogue rows.
+        limit: Page size.
+        offset: Rows to skip.
+
+    Returns:
+        The rows of the page.
+    """
+    groups: Dict[tuple, int] = {}
+    for row in rows:
+        groups.setdefault((row["source"], row["source_id"]), len(groups))
+
+    def position(row: Dict) -> tuple[int, str, str]:
+        group = groups[(row["source"], row["source_id"])]
+        if row["source"] == "builtin":
+            return group, "", ""
+        return group, row["name"], row["config_id"] or ""
+
+    return sorted(rows, key=position)[offset : offset + limit]
+
+
 @router.get("/tools/summary", response_model=List[ToolSummaryResponse])
 @require_permission("view_tools")
 def list_tool_summaries(
+    response: Response,
+    limit: Annotated[
+        Optional[int],
+        Query(ge=1, le=200, description="Page size. Omit to list every tool."),
+    ] = None,
+    offset: Annotated[
+        int, Query(ge=0, description="Rows to skip. Applies only with limit.")
+    ] = 0,
+    q: Annotated[
+        str,
+        Query(
+            max_length=200,
+            description="Case-insensitive name, description or server search.",
+        ),
+    ] = "",
+    source: Annotated[
+        Optional[List[Literal["builtin", "mcp", "agent"]]],
+        Query(description="Repeatable tool source. Omit to list every source."),
+    ] = None,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -727,15 +801,34 @@ def list_tool_summaries(
 
     The full ``/tools`` catalogue remains available for editors that need the
     input definitions. Estimates are calculated from those same full definitions.
+
+    With ``limit`` the list is paged and the ``X-Total-Count`` header carries
+    how many tools matched the filters. Without it every match is returned.
+
+    Args:
+        response: Receives the ``X-Total-Count`` header.
+        limit: Page size, or None for every match.
+        offset: Rows to skip, when paging.
+        q: Name, description or server search.
+        source: Tool sources to list, or None for all of them.
+        account: Current user's account.
+        current_user: The authenticated user.
+        db: Database session.
+
+    Returns:
+        One row per matching tool.
     """
     from uuid import UUID
     from preloop.models.crud import tool_sets
 
     surface = tool_sets.resolve(db, account.id, None, None, user_id=current_user.id)
-    rows = [
-        ToolSummaryResponse.model_validate(row)
-        for row in _list_tools(account, db, current_user)
-    ]
+    matches = _filter_tools(
+        _list_tools(account, db, current_user), query=q, sources=source
+    )
+    if limit is not None:
+        response.headers["X-Total-Count"] = str(len(matches))
+        matches = _page_tools(matches, limit=limit, offset=offset)
+    rows = [ToolSummaryResponse.model_validate(row) for row in matches]
     if surface:
         for tool in rows:
             if tool.source == "agent":

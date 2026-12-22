@@ -778,6 +778,21 @@ prompt_template: |
 
   **Step 4.4: Submit the Review**
 
+  A summary comment is never proof of a submitted review, even on the same SHA.
+  On GitHub, only if Step 4.1 and the review instructions permit approval
+  and an Approved summary already covers this head, check the formal reviews
+  in get_pull_request.head_reviews. If empty and the head is unchanged,
+  submit the omitted approval once. If this reviewer already approved and
+  that approval still stands, skip the duplicate and record review_posted
+  false and review_action null in Step 8.2. If the list is null, identity
+  is unclear or an approval was dismissed, never assume a missing approval.
+  Report a blocker if delivery cannot be verified.
+  This step also runs in FAST_PATH with zero findings. Wait for confirmation
+  before publishing an Approved summary. If you skipped the call, check that
+  the reviewed head is current and the review is absent, then submit it once
+  before retrying the summary. Never repeat an accepted or ambiguous submission.
+  If you cannot confirm delivery, report a blocker instead of claiming approval.
+
   Use `update_pull_request` with:
   - `pull_request`: {{trigger_event.payload.object_attributes.url}}
   - `review_action`: "approve" | "request_changes" | "comment"

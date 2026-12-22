@@ -2150,6 +2150,71 @@ class GitHubTracker(BaseTracker):
                     checks.append({"state": "unknown"})
         return checks
 
+    async def _head_reviews(self, pr_path: str, sha: str) -> Optional[List[dict]]:
+        """Return formal reviews of this head, or None for uncertain history."""
+        try:
+            rows, headers = await self._request_with_headers(
+                "GET", f"{pr_path}/reviews", params={"per_page": 100}
+            )
+        except (
+            TrackerAuthenticationError,
+            TrackerConnectionError,
+            TrackerRateLimitError,
+            TrackerResponseError,
+            TrackerPermissionError,
+            httpx.HTTPError,
+        ):
+            return None
+        if not isinstance(rows, list) or any(
+            key.lower() == "link" and 'rel="next"' in value
+            for key, value in headers.items()
+        ):
+            return None
+        reviews = []
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("commit_id"):
+                return None
+            if row["commit_id"] != sha:
+                continue
+            author = row.get("user")
+            if (
+                not isinstance(author, dict)
+                or not author.get("login")
+                or not row.get("state")
+            ):
+                return None
+            reviews.append(
+                {
+                    "id": str(row.get("id") or ""),
+                    "author": author["login"],
+                    "state": row["state"],
+                }
+            )
+        return reviews
+
+    async def approval_still_stands(
+        self, number: str, sha: str, review_id: str
+    ) -> bool:
+        """Check the exact prior review against GitHub's chronological history."""
+        if not number.isdigit() or not review_id:
+            return False
+        pr = await self.get_pull_request(number, metadata_only=True)
+        if pr.get("head_sha") != sha:
+            return False
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        rows = await self._head_reviews(f"/repos/{owner}/{repo}/pulls/{number}", sha)
+        if not rows:
+            return False
+        for index, row in enumerate(rows):
+            if row["id"] == review_id:
+                return row["state"] == "APPROVED" and not any(
+                    later["author"] == row["author"]
+                    and later["state"] in {"CHANGES_REQUESTED", "DISMISSED"}
+                    for later in rows[index + 1 :]
+                )
+        return False
+
     async def get_pull_request(
         self, pr_identifier: str, *, metadata_only: bool = False
     ) -> Dict[str, Any]:
@@ -2284,6 +2349,15 @@ class GitHubTracker(BaseTracker):
                 "merged_at": pr_data.get("merged_at"),
                 "head_sha": head_sha,
                 "checks": checks,
+                "head_reviews": (
+                    await self._head_reviews(pr_path, head_sha)
+                    if head_sha
+                    and any(
+                        "<!-- preloop-review:" in (comment.get("body") or "")
+                        for comment in issue_comments
+                    )
+                    else None
+                ),
                 "merge_commit_sha": pr_data.get("merge_commit_sha"),
                 "is_draft": pr_data.get("draft", False),
                 "comments": all_comments,

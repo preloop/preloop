@@ -282,6 +282,14 @@ class ReviewPublication(BaseModel):
             "for the triggering pull request"
         ),
     )
+    preserve_success_on_retry: bool = Field(
+        default=False,
+        description=(
+            "On GitHub, keep this flow's successful status on the same PR head "
+            "while retrying and if only the delivery receipt is missing. "
+            "The execution still fails without required delivery proof."
+        ),
+    )
 
 
 class PlatformReviewStatus(BaseModel):
