@@ -10,6 +10,7 @@ was, a second stop changes nothing, and an automatic stop records why.
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.models.crud import crud_flow, crud_flow_execution
 from preloop.models.schemas.flow import FlowCreate
@@ -19,10 +20,10 @@ from tests.bound_session import bound_session_factory
 
 
 @pytest.fixture(autouse=True)
-def _module_sessions(db_session, monkeypatch):
+def _module_sessions(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bind only the cached factory so lazy imports keep the real accessor."""
     monkeypatch.setattr(
-        "preloop.models.db.session.get_session_factory",
-        lambda: bound_session_factory(db_session),
+        "preloop.models.db.session._session_factory", bound_session_factory(db_session)
     )
 
 
