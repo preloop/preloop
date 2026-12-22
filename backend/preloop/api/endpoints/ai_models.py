@@ -85,6 +85,7 @@ from preloop.schemas.ai_model_pricing import (
     AIModelPriceQuote,
     AIModelPricingResponse,
 )
+from preloop.services.shared_read import InFlight
 from preloop.services.ai_model_pricing import (
     PriceFetchUnavailableError,
     PriceFetchUnsupportedError,
@@ -652,6 +653,9 @@ def preview_catalog_price(
     return catalog_pricing(model)
 
 
+_DIRECTORY_USAGE: InFlight[list[dict[str, Any]]] = InFlight()
+
+
 @router.get("/ai-models/directory", tags=["AI Models"])
 @heavy_route
 @require_permission("view_ai_models")
@@ -736,7 +740,14 @@ def get_model_directory(
 
     if ids:
         try:
-            usage = _collapse_usage_by_model(usage_groups(start, end))
+            # The page asks for its rows and their count together, over the
+            # same models and window.
+            usage = _collapse_usage_by_model(
+                _DIRECTORY_USAGE.read(
+                    (account_id, tuple(sorted(ids)), start, end),
+                    lambda: usage_groups(start, end),
+                )
+            )
             if (
                 can_view_cost
                 and count_only

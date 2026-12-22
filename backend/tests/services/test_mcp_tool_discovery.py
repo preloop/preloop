@@ -4,6 +4,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.orm import Session
 
 from preloop.services.mcp_tool_discovery import (
     get_all_enabled_proxied_tools,
@@ -13,6 +14,7 @@ from preloop.services.mcp_tool_discovery import (
 from preloop.models.models.mcp_server import MCPServer
 from preloop.models.models.mcp_tool import MCPTool
 from preloop.models.models.tool_configuration import ToolConfiguration
+from preloop.models.models.user import User
 
 pytestmark = pytest.mark.asyncio
 
@@ -389,121 +391,42 @@ class TestGetCachedToolsForServer:
         assert result == []
 
 
-class TestGetAllEnabledProxiedTools:
-    """Test get_all_enabled_proxied_tools function."""
+async def test_enabled_proxied_tools(db_session: Session, test_user: User) -> None:
+    """Tools are enabled unless a configuration row disables them."""
+    account_id = str(test_user.account_id)
+    assert await get_all_enabled_proxied_tools(account_id, db_session) == []
+    server = MCPServer(
+        account_id=test_user.account_id, name="Test Server", url="https://example.com"
+    )
+    db_session.add(server)
+    db_session.flush()
+    for name in ("tool2", "tool1"):
+        db_session.add(
+            MCPTool(
+                mcp_server_id=server.id,
+                name=name,
+                input_schema={},
+                discovered_at="2026-01-01",
+            )
+        )
+    db_session.commit()
 
-    async def test_get_enabled_proxied_tools_default_enabled(self):
-        """Test getting proxied tools with default enabled state."""
-        mock_db = MagicMock()
-        account_id = str(uuid.uuid4())
+    result = await get_all_enabled_proxied_tools(account_id, db_session)
+    assert [(s.id, tool.name) for s, tool in result] == [
+        (server.id, "tool1"),
+        (server.id, "tool2"),
+    ]
 
-        # Mock MCP server
-        server = MagicMock(spec=MCPServer)
-        server.id = uuid.uuid4()
-        server.name = "Test Server"
-        server.status = "active"
-        server.tool_prefix = None
-
-        # Mock tools
-        tool1 = MagicMock(spec=MCPTool)
-        tool1.name = "tool1"
-        tool1.mcp_server_id = server.id
-
-        tool2 = MagicMock(spec=MCPTool)
-        tool2.name = "tool2"
-        tool2.mcp_server_id = server.id
-
-        # Mock database queries
-        def mock_query_side_effect(*args):
-            mock_query = MagicMock()
-            if args[0] == MCPServer:
-                mock_query.filter.return_value.order_by.return_value.all.return_value = [
-                    server
-                ]
-            elif args[0] == ToolConfiguration:
-                mock_query.filter.return_value.all.return_value = []  # No configs
-            elif args[0] == MCPTool:
-                mock_query.filter.return_value.all.return_value = [tool1, tool2]
-            return mock_query
-
-        mock_db.query.side_effect = mock_query_side_effect
-
-        # Execute
-        result = await get_all_enabled_proxied_tools(account_id, mock_db)
-
-        # Verify - should include both tools as default is enabled
-        assert len(result) == 2
-        assert result[0] == (server, tool1)
-        assert result[1] == (server, tool2)
-
-    async def test_get_enabled_proxied_tools_with_disabled_tool(self):
-        """Test getting proxied tools with one explicitly disabled."""
-        mock_db = MagicMock()
-        account_id = str(uuid.uuid4())
-
-        # Mock MCP server
-        server = MagicMock(spec=MCPServer)
-        server.id = uuid.uuid4()
-        server.name = "Test Server"
-        server.status = "active"
-        server.tool_prefix = None
-
-        # Mock tools
-        tool1 = MagicMock(spec=MCPTool)
-        tool1.name = "tool1"
-        tool1.mcp_server_id = server.id
-
-        tool2 = MagicMock(spec=MCPTool)
-        tool2.name = "tool2"
-        tool2.mcp_server_id = server.id
-
-        # Mock tool configuration (tool2 is disabled)
-        config = MagicMock(spec=ToolConfiguration)
-        config.tool_name = "tool2"
-        config.upstream_name = "tool2"
-        config.mcp_server_id = server.id
-        config.is_enabled = False
-
-        # Mock database queries
-        def mock_query_side_effect(*args):
-            mock_query = MagicMock()
-            if args[0] == MCPServer:
-                mock_query.filter.return_value.order_by.return_value.all.return_value = [
-                    server
-                ]
-            elif args[0] == ToolConfiguration:
-                mock_query.filter.return_value.all.return_value = [config]
-            elif args[0] == MCPTool:
-                mock_query.filter.return_value.all.return_value = [tool1, tool2]
-            return mock_query
-
-        mock_db.query.side_effect = mock_query_side_effect
-
-        # Execute
-        result = await get_all_enabled_proxied_tools(account_id, mock_db)
-
-        # Verify - should only include tool1
-        assert len(result) == 1
-        assert result[0] == (server, tool1)
-
-    async def test_get_enabled_proxied_tools_no_servers(self):
-        """Test getting proxied tools when no servers exist."""
-        mock_db = MagicMock()
-        account_id = str(uuid.uuid4())
-
-        # Mock database queries
-        def mock_query_side_effect(*args):
-            mock_query = MagicMock()
-            if args[0] == MCPServer:
-                mock_query.filter.return_value.all.return_value = []
-            elif args[0] == ToolConfiguration:
-                mock_query.filter.return_value.all.return_value = []
-            return mock_query
-
-        mock_db.query.side_effect = mock_query_side_effect
-
-        # Execute
-        result = await get_all_enabled_proxied_tools(account_id, mock_db)
-
-        # Verify
-        assert len(result) == 0
+    db_session.add(
+        ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="mcp",
+            tool_name="tool2",
+            upstream_name="tool2",
+            mcp_server_id=server.id,
+            is_enabled=False,
+        )
+    )
+    db_session.commit()
+    result = await get_all_enabled_proxied_tools(account_id, db_session)
+    assert [tool.name for _, tool in result] == ["tool1"]

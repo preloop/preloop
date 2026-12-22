@@ -1,9 +1,9 @@
 """CRUD operations for MCPServer model."""
 
-from typing import Any, List, Optional, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import Row, and_, func, select
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -389,6 +389,46 @@ class CRUDMCPServer(CRUDBase[models.MCPServer]):
             .all()
         )
         return own + [server for server in shared if server.id not in own_ids]
+
+    def get_active_visible_routes(
+        self, db: Session, *, account_id: str
+    ) -> Sequence[Row[Any]]:
+        """Listing columns of ``get_active_visible_by_account``, same order.
+
+        Credentials are neither read nor decrypted.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            One row per server, named like the fields of
+            ``preloop.services.mcp_catalogue.CatalogueServer``.
+        """
+        from preloop.plugins.account_hooks import (
+            VISIBLE_MCP_SERVER,
+            extra_visible_ids,
+        )
+
+        columns = select(
+            self.model.id,
+            self.model.name,
+            self.model.tool_prefix,
+            self.model.connection_mode,
+            self.model.auth_type,
+        ).where(self.model.status == "active")
+        order = (self.model.created_at, self.model.id)
+        own = db.execute(
+            columns.where(self.model.account_id == account_id).order_by(*order)
+        ).all()
+        shared_ids = extra_visible_ids(db, account_id, VISIBLE_MCP_SERVER)
+        if not shared_ids:
+            return own
+        own_ids = {row.id for row in own}
+        shared = db.execute(
+            columns.where(self.model.id.in_(shared_ids)).order_by(*order)
+        ).all()
+        return [*own, *(row for row in shared if row.id not in own_ids)]
 
     def get_active_visible_for_tool(
         self,
