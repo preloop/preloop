@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Calling a tool contacts only the server that provides it. Before, clients on
   the current MCP protocol made Preloop list every server with member sign-ins
   first. Listings and searches wait at most 5 seconds for such a server.
+
+- Full garbage collections no longer pause the API for over 100 ms. They skip
+  what startup loaded, and a tool call resolves settings for that tool only.
 - An upstream OAuth refresh is stored even if the request that started it is
   cancelled, so a rotated refresh token is no longer lost.
 - External MCP tools whose parameter names use compatibility characters, such as

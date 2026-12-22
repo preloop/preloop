@@ -21,6 +21,7 @@ or wrap their synchronous body in :func:`run_db_off_loop`.
 from __future__ import annotations
 
 import asyncio
+import gc
 from typing import Callable, TypeVar
 
 from anyio import CancelScope, CapacityLimiter, to_thread
@@ -31,6 +32,19 @@ from preloop.models.db.session import in_permission_check_db_scope
 
 T = TypeVar("T")
 _permission_workers: RunVar[CapacityLimiter] = RunVar("permission_check_workers")
+
+
+def exempt_startup_objects_from_gc() -> None:
+    """Keep full garbage collections from walking the loaded application.
+
+    A full collection holds the interpreter lock, so it stops the event loop
+    from whichever thread it starts in. Imports leave about a million objects
+    that live as long as the process, and walking them takes over 100 ms each
+    time. Call this once, at the end of startup: later objects are collected as
+    usual.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 def _permission_worker_limiter() -> CapacityLimiter:

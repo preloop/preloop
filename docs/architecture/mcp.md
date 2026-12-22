@@ -200,6 +200,16 @@ before a modern call to compare its `Mcp-Param-*` headers with the tool's schema
 `DynamicFastMCP` answers that lookup with the called tool alone, and only if its
 schema declares `x-mcp-header`. Dispatch checks the called server's live inventory
 on its own session, whatever a listing showed.
+Dispatch still selects the route from the caller's whole catalogue, but resolves
+justification settings for the called tool only. A listing never reuses that
+catalogue.
+
+**Garbage collection:**
+A full Python collection stops every thread, the event loop included. At the end
+of startup the API exempts all objects loaded so far (`gc.freeze`), so a full
+collection walks only what requests created. Work that creates objects for every
+tool on every call makes full collections more frequent; reuse the catalogue's
+shared entries instead.
 
 **Tool Registration:**
 All built-in tools are registered in `preloop/services/initialize_mcp.py` using

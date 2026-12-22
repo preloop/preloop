@@ -127,9 +127,10 @@ logger = logging.getLogger(__name__)
 
 # Invocation uses the same account/tool catalogue as discovery, but does not
 # grant the caller discovery authority. Keep this internal lookup local to the
-# current task and reset it before dispatching any tool implementation.
-_invocation_catalogue: ContextVar[bool] = ContextVar(
-    "invocation_catalogue", default=False
+# current task and reset it before dispatching any tool implementation. The value
+# is the called tool's exposed name (possibly empty), or None in a listing.
+_invocation_catalogue: ContextVar[Optional[str]] = ContextVar(
+    "invocation_catalogue", default=None
 )
 
 # The tool named by the ``tools/call`` whose headers the SDK is checking. It
@@ -2348,7 +2349,7 @@ class DynamicFastMCP(FastMCP):
             or not await self._may_declare_param_headers(caller.account_id, name)
         ):
             return []
-        token = _invocation_catalogue.set(True)
+        token = _invocation_catalogue.set(name)
         try:
             visible = await self.list_tools()
         finally:
@@ -2434,15 +2435,14 @@ class DynamicFastMCP(FastMCP):
         """
         if _binding_app_tools.get():
             return []
-        if (called := _header_check_name.get()) is not None:
+        if (checked := _header_check_name.get()) is not None:
             token = _header_check_name.set(None)
             try:
-                return await self._header_check_tools(called)
+                return await self._header_check_tools(checked)
             finally:
                 _header_check_name.reset(token)
-        if not _invocation_catalogue.get() and not self._api_key_scope_allowed(
-            "mcp:read"
-        ):
+        called = _invocation_catalogue.get()
+        if called is None and not self._api_key_scope_allowed("mcp:read"):
             return []
         user_context = self._get_current_user_context()
         if getattr(user_context, "tool_set_unavailable", False) is True:
@@ -2459,7 +2459,7 @@ class DynamicFastMCP(FastMCP):
             visible = list(await super().list_tools(run_middleware=True))
             # Only change the protocol list. Dispatch and approval replay use
             # the full caller-specific catalogue, including its route metadata.
-            if discovery and not _invocation_catalogue.get() and visible:
+            if discovery and called is None and visible:
                 return discovery_tools()
             return visible
 
@@ -2540,8 +2540,7 @@ class DynamicFastMCP(FastMCP):
             surface is None
             and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
-            and user_context.mcp_catalogue_for_dispatch
-            in (None, _invocation_catalogue.get())
+            and user_context.mcp_catalogue_use in (None, (called,))
             and not any(
                 tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
             )
@@ -2595,20 +2594,23 @@ class DynamicFastMCP(FastMCP):
                         allowed_resources = {
                             str(grant.server_id): set(grant.tools) for grant in grants
                         }
+                    # Keep the shared pairs. New tuples for every tool of a large
+                    # account, on every call, bring on full garbage collections.
                     proxied = [
-                        (owner, as_catalogue_tool(owner, tool))
-                        for owner, tool in _get_proxied_tools_sync(
-                            user_context.account_id, db
-                        )
+                        pair
+                        if isinstance(pair[1], CatalogueTool)
+                        else (pair[0], as_catalogue_tool(*pair))
+                        for pair in _get_proxied_tools_sync(user_context.account_id, db)
                     ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
                         # duplicate exposed names. Filtering that owner cannot
                         # fall through to a shadowed, separately granted server.
                         proxied = [
-                            (owner, tool)
-                            for owner, tool in proxied
-                            if tool.name in allowed_resources.get(str(owner.id), set())
+                            pair
+                            for pair in proxied
+                            if pair[1].name
+                            in allowed_resources.get(str(pair[0].id), set())
                         ]
                     configs = crud_tool_configuration.get_multi_by_account(
                         db, account_id=str(user_context.account_id), limit=None
@@ -2636,10 +2638,16 @@ class DynamicFastMCP(FastMCP):
                         user_context,
                         meta,
                         visible,
-                        (tool.name for tool in filtered_tools),
+                        # Dispatch reads no other tool's settings.
+                        (
+                            tool.name
+                            for tool in filtered_tools
+                            if called is None or tool.name == called
+                        ),
                         (
                             (tool.exposed_name, owner.id, tool.name, owner.name)
                             for owner, tool in proxied
+                            if called is None or tool.exposed_name == called
                         ),
                     )
                     approval_status = True
@@ -2679,15 +2687,16 @@ class DynamicFastMCP(FastMCP):
                     # form is kept, so an unchanged tool costs one lookup.
                     usable, invalid, failures = [], 0, 0
                     shown: dict[str, Tool] = {}
-                    for owner, tool in proxied:
+                    for pair in proxied:
+                        tool = pair[1]
                         if not is_valid_mcp_tool_name(tool.exposed_name):
                             invalid += 1
                         elif not _wrapper_can_be_built(tool):
                             failures += 1
                         else:
-                            usable.append((owner, tool))
+                            usable.append(pair)
                             shown[tool.exposed_name] = tool.advertised(
-                                modes.get((False, tool.exposed_name))
+                                modes.get((False, tool.exposed_name)) if modes else None
                             )
                     if invalid or failures:
                         logger.warning(
@@ -2717,9 +2726,9 @@ class DynamicFastMCP(FastMCP):
 
             if surface is not None:
                 proxied_tools_data = [
-                    (owner, tool)
-                    for owner, tool in proxied_tools_data
-                    if surface.allows(owner.id, tool.name)
+                    pair
+                    for pair in proxied_tools_data
+                    if surface.allows(pair[0].id, pair[1].name)
                 ]
 
             # Filter after owner and tool-set selection, never falling through
@@ -2728,7 +2737,7 @@ class DynamicFastMCP(FastMCP):
             for owner, entry in proxied_tools_data:
                 if _member_listed(owner):
                     member_routes.setdefault(str(owner.id), entry.exposed_name)
-            if member_routes and not _invocation_catalogue.get():
+            if member_routes and called is None:
                 inventories = await asyncio.gather(
                     *(
                         _member_inventory(user_context, server_id, name)
@@ -2933,8 +2942,10 @@ class DynamicFastMCP(FastMCP):
             len(available_tools),
             len(user_context.mcp_proxy_server_names),
         )
-        user_context.mcp_catalogue_for_dispatch = (
-            _invocation_catalogue.get() if member_routes else None
+        # A dispatch catalogue describes only the called tool completely and is
+        # not filtered by member inventories, so nothing else may reuse it.
+        user_context.mcp_catalogue_use = (
+            (called,) if called is not None or member_routes else None
         )
         user_context.mcp_tools_cache = available_tools
         return await self._hide_ask_user_for_bridge(user_context, available_tools)
@@ -3750,7 +3761,7 @@ async def proxied_tool_wrapper({params_str}):
 
         # Use the caller's catalogue to choose the route before applying
         # name-based builtin configuration or translating to a proxy wrapper.
-        catalogue_token = _invocation_catalogue.set(True)
+        catalogue_token = _invocation_catalogue.set(name)
         try:
             available_tools = await self.list_tools(run_middleware=run_middleware)
         finally:
@@ -6080,7 +6091,7 @@ async def proxied_tool_wrapper({params_str}):
             ):
                 return _tool_error_result(denial)
         if getattr(user_context, "tool_surface", None) is not None:
-            token = _invocation_catalogue.set(True)
+            token = _invocation_catalogue.set(client_name)
             try:
                 visible = await self.list_tools(run_middleware=False)
             finally:

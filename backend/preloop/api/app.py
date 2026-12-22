@@ -35,6 +35,7 @@ from starlette.types import ASGIApp
 from starlette.websockets import WebSocketState
 
 from preloop import __version__
+from preloop.api.loop_safety import exempt_startup_objects_from_gc
 from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
 from preloop.api.middleware.server_version import ServerVersionMiddleware
 from preloop.api.permission_check_monitor import PermissionCheckMiddleware
@@ -802,6 +803,9 @@ async def _app_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         identity_worker = asyncio.create_task(run_identity_backfill())
     set_model_io_approval_loop(asyncio.get_running_loop())
+    if not is_testing:
+        # Tests start many applications in one process; none is the last.
+        exempt_startup_objects_from_gc()
     try:
         yield
     finally:
