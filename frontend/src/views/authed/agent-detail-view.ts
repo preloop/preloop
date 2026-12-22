@@ -1445,6 +1445,21 @@ export class AgentDetailView extends LitElement {
 
   private pendingReturnFocus: string | null = null;
 
+  /** Spend for this agent over the period this page shows. */
+  private spendHref(): string {
+    const { key } = this.pageRange;
+    const window = agentRangeWindow(this.pageRange);
+    return (
+      '/console/spend?' +
+      new URLSearchParams({
+        agent: this.agentId,
+        ...(key === 'custom' && window.end
+          ? { start_date: window.start, end_date: window.end }
+          : { range: key }),
+      })
+    );
+  }
+
   onBeforeEnter(location: { params: { agentId?: string }; search?: string }) {
     const nextAgentId = location.params.agentId ?? '';
     const changed = this.agentId !== nextAgentId;
@@ -5894,7 +5909,18 @@ export class AgentDetailView extends LitElement {
           </p>
         </div>
         <div class="ap-head-actions">
-          ${this.renderRangeSelect()} ${this.renderMoreMenu()}
+          ${this.renderRangeSelect()}
+          <capability-extension
+            name="resource-access"
+            style="display: contents;"
+            .context=${{
+              kind: 'managed_agent',
+              resourceId: agent.id,
+              sharedFrom: agent.is_shared ? agent.owner_name : undefined,
+              readOnly: agent.read_only || agent.is_shared,
+            }}
+          ></capability-extension>
+          ${this.renderMoreMenu()}
           ${
             session
               ? html`<a
@@ -6417,7 +6443,7 @@ export class AgentDetailView extends LitElement {
                   : 'Tokens not loaded yet'
               }
               ${this.renderWithoutSubscriptions(this.aggregate)} ·
-              <a href=${consoleHref('/console/cost/spend')}>Open Spend</a>
+              <a href=${this.spendHref()}>Open Spend</a>
             </p>
           </section>
           ${this.editorContextReady ? nothing : this.renderEditorWait()}

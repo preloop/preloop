@@ -25,6 +25,12 @@ import { currentConsoleSession } from '../../console-session';
 import { readRunCase } from '../../work-case-api';
 import { randomUuid } from '../../utils/random-uuid';
 import { RunWindow } from './run-window';
+import {
+  countAllRuns,
+  readAllRuns,
+  sortLoadedRuns,
+  type AllRunsFilters,
+} from './all-runs';
 import { caseHref, runTime, runSubject, runColumns } from './run-columns';
 import {
   ListTable,
@@ -115,8 +121,11 @@ const RANGES: Record<RunRange, { ms: number; words: string }> = {
   all: { ms: 0, words: 'across all dates' },
 };
 
+/** The grouped views, and every run in one list. */
+export type RunsView = RunGroupBy | 'all';
+
 export interface RunsState {
-  by: RunGroupBy;
+  by: RunsView;
   search: string;
   flow: string;
   runner: string;
@@ -149,11 +158,20 @@ function outcomeVariant(outcome: RunOutcome): StatusTone {
   return 'neutral';
 }
 
-const TABS: ReadonlyArray<[RunGroupBy, string]> = [
+const TABS: ReadonlyArray<[RunsView, string]> = [
   ['flow', 'Flow'],
   ['outcome', 'Outcome'],
   ['cause', 'Cause'],
+  ['all', 'All runs'],
 ];
+
+/** Filters only the grouped reads have, by the name the panel gives them. */
+const GROUP_ONLY = [
+  ['runner', 'runner'],
+  ['tracker', 'tracker'],
+  ['cause', 'cause'],
+  ['before', 'end date'],
+] as const;
 
 interface Visit extends PagePlace<RunsState> {
   groupPages: number;
@@ -251,7 +269,10 @@ export function defaultRunsState(search = ''): RunsState {
     ? legacy[raw]
     : (raw as RunRange);
   return {
-    by: group === 'outcome' || group === 'cause' ? group : 'flow',
+    by:
+      group === 'outcome' || group === 'cause' || group === 'all'
+        ? group
+        : 'flow',
     search: (params.get('q') ?? '').slice(0, FLOW_EXECUTION_QUERY_MAX),
     exact: isFlowExecutionStatus(exact) ? exact : 'all',
     cause: params.get('cause') ?? '',
@@ -328,6 +349,8 @@ export class ConsoleRunsPage extends LitElement {
   @state() private state: RunsState = defaultRunsState();
   @state() private count?: RunCount;
   @state() private countFailed = false;
+  /** Filters taken off because the flat list cannot apply them. */
+  @state() private dropped: string[] = [];
   @state() private open: string | null = null;
   private readonly expandedRuns = new Set<string>();
   @state() private filtersOpen = false;
@@ -386,6 +409,7 @@ export class ConsoleRunsPage extends LitElement {
       this.memberPages.clear();
       this.state = { ...this.state, sort: order };
       this.writeUrl();
+      // The flat list orders what is loaded; the read stays newest first.
       if (this.open) this.expand(this.open, 1, true);
     },
   });
@@ -451,7 +475,7 @@ export class ConsoleRunsPage extends LitElement {
       );
       const members = this.memberWindow.measure(
         root.querySelector('.run-rows'),
-        this.members?.rows.map((r) => r.id) ?? [],
+        this.listedRuns.map((r) => r.id),
         this.compact ? 104 : 66
       );
       if (groups || members) this.requestUpdate();
@@ -636,6 +660,7 @@ export class ConsoleRunsPage extends LitElement {
     this.table.setSorting(
       sorting.length ? sorting : [{ id: 'started', desc: true }]
     );
+    this.dropGroupFilters();
     this.lastAnchor = place?.focus ?? null;
     this.filtersOpen = !!place?.filtersOpen && !this.narrow;
     this.resize = new ResizeObserver(this.measure);
@@ -789,6 +814,63 @@ export class ConsoleRunsPage extends LitElement {
     return cleanFilters({ ...runFilters(this.state), ...extra });
   }
 
+  /** The flat list says which filters it dropped; it never ignores one. */
+  private dropGroupFilters(): void {
+    this.dropped =
+      this.state.by === 'all'
+        ? GROUP_ONLY.filter(([key]) => this.state[key]).map(([, name]) => name)
+        : [];
+    if (this.dropped.length)
+      this.state = {
+        ...this.state,
+        runner: '',
+        tracker: '',
+        cause: '',
+        before: '',
+      };
+  }
+
+  private allFilters(): AllRunsFilters {
+    const { search, flow, outcomes, exact } = this.state;
+    const { started_after, include_skipped } = runFilters(this.state);
+    return {
+      search,
+      flow,
+      outcomes,
+      exact,
+      skipped: include_skipped ?? true,
+      startedAfter: started_after,
+    };
+  }
+
+  /** Read every run, newest first, a page at a time. */
+  private readAll(pages: number, previous?: CursorChain<RunRow>) {
+    const filters = this.allFilters();
+    // The list read has no snapshot. This only opens the row actions that
+    // wait for one, and is dropped again on the way back to the groups.
+    if (!this.state.asOf)
+      this.state = { ...this.state, asOf: this.state.anchor };
+    if (!previous) {
+      this.memberWindow.clear();
+      this.expandedRuns.clear();
+      this.memberCount = undefined;
+    }
+    this.groups = undefined;
+    this.open = null;
+    this.readCount();
+    const access = { cost: this.canViewCost, execute: this.canExecute };
+    this.members = new CursorChain<RunRow>(
+      this.cache,
+      'runs.group.runs',
+      cleanFilters({ by: 'all', ...access, ...filters }),
+      (cursor, limit, signal) =>
+        readAllRuns(filters, access, cursor, limit, signal),
+      () => this.requestUpdate()
+    );
+    if (previous?.ready) this.members.retain(previous);
+    return { groups: this.members.load(Math.max(1, pages)) };
+  }
+
   /** (Re)read the groups and count for the current state. */
   private start(
     open: string | null = null,
@@ -796,7 +878,9 @@ export class ConsoleRunsPage extends LitElement {
     groupPages = 1,
     refresh = false
   ): { groups: Promise<void>; members?: Promise<void> } {
-    const previous = refresh ? this.groups : undefined;
+    const all = this.state.by === 'all';
+    const previousRows = refresh ? this.members : undefined;
+    const previous = refresh ? (all ? this.members : this.groups) : undefined;
     if (!previous) this.groupWindow.clear();
     this.memberPages.clear();
     this.countRequest?.abort();
@@ -812,8 +896,10 @@ export class ConsoleRunsPage extends LitElement {
       this.members = undefined;
       this.open = null;
     }
+    if (this.state.by === 'all') return this.readAll(pages, previousRows);
     const by = this.state.by;
     const filters = runFilters(this.state);
+    const previousGroups = refresh ? this.groups : undefined;
     this.groups = new CursorChain<RunGroup>(
       this.cache,
       'runs.groups',
@@ -842,7 +928,7 @@ export class ConsoleRunsPage extends LitElement {
         }
       }
     );
-    if (previous?.ready) this.groups.retain(previous);
+    if (previousGroups?.ready) this.groups.retain(previousGroups);
     if (this.state.asOf) this.readCount();
     const members =
       this.state.asOf && open ? this.expand(open, pages) : undefined;
@@ -853,6 +939,7 @@ export class ConsoleRunsPage extends LitElement {
     this.countRequest?.abort();
     const request = (this.countRequest = new AbortController());
     const filters = runFilters(this.state);
+    const all = this.state.by === 'all' ? this.allFilters() : null;
     this.countFailed = false;
     let read: ReturnType<typeof readCount<RunCount>>;
     try {
@@ -860,9 +947,20 @@ export class ConsoleRunsPage extends LitElement {
         this.cache,
         'runs.count',
         // A count added up from one page knows only this grouping.
-        this.keyFilters({ by: this.state.by }),
-        (signal) =>
-          known ? Promise.resolve(known) : runCount(filters, signal),
+        all
+          ? cleanFilters({ by: 'all', ...all })
+          : this.keyFilters({ by: this.state.by }),
+        all
+          ? async (signal) => {
+              const matched = await countAllRuns(all, signal);
+              return {
+                matched,
+                total: matched,
+                groups: { flow: 0, outcome: 0, cause: 0 },
+              };
+            }
+          : (signal) =>
+              known ? Promise.resolve(known) : runCount(filters, signal),
         request.signal
       );
     } catch {
@@ -871,12 +969,14 @@ export class ConsoleRunsPage extends LitElement {
     if (read.hit) {
       this.count = read.hit;
       this.countTime = read.savedAt;
+      if (all) this.memberCount = read.hit.matched;
     }
     read.refresh.then(
       (count) => {
         if (!request.signal.aborted) {
           this.count = count;
           this.countTime = Date.now();
+          if (all) this.memberCount = count.matched;
         }
       },
       () => {
@@ -911,6 +1011,7 @@ export class ConsoleRunsPage extends LitElement {
       return;
     }
     const by = this.state.by;
+    if (by === 'all') return;
     const filters = runFilters(this.state);
     this.open = key;
     const sort = this.state.sort;
@@ -933,6 +1034,7 @@ export class ConsoleRunsPage extends LitElement {
     if (!this.open) return;
     const key = this.open;
     const by = this.state.by;
+    if (by === 'all') return;
     const filters = runFilters(this.state);
     this.memberRequest?.abort();
     this.memberCountFailed = false;
@@ -964,6 +1066,7 @@ export class ConsoleRunsPage extends LitElement {
   /** Change the view, keeping the snapshot so counts stay comparable. */
   private change(patch: Partial<RunsState>): void {
     clearTimeout(this.searchTimer);
+    const leavingAll = this.state.by === 'all' && (patch.by ?? 'all') !== 'all';
     const draft =
       this.renderRoot.querySelector<HTMLInputElement>('.search input')?.value;
     this.state = {
@@ -971,6 +1074,8 @@ export class ConsoleRunsPage extends LitElement {
       search: draft ?? this.state.search,
       ...patch,
     };
+    if (leavingAll) this.state = { ...this.state, asOf: undefined };
+    this.dropGroupFilters();
     this.menu.toggle(null, undefined, false);
     this.writeUrl();
     this.start();
@@ -1216,6 +1321,7 @@ export class ConsoleRunsPage extends LitElement {
     );
     if (!dialog) return;
     const by = this.state.by;
+    if (by === 'all') return;
     const filters = runFilters(this.state);
     const { as_of, ...rest } = filters;
     const reviewed = this.state;
@@ -1480,22 +1586,24 @@ export class ConsoleRunsPage extends LitElement {
       >
         ${renderListCells(this.table, run)}
         <td>
-          ${this.runActions(run)}
-          <button
-            type="button"
-            class="btn text detail-toggle"
-            aria-label=${label}
-            aria-expanded=${expanded}
-            aria-controls=${expanded ? 'run-details-' + run.id : nothing}
-            data-anchor=${'details:' + run.id}
-            @click=${() => {
-              if (expanded) this.expandedRuns.delete(run.id);
-              else this.expandedRuns.add(run.id);
-              this.requestUpdate();
-            }}
-          >
-            Details
-          </button>
+          <div class="run-tools">
+            ${this.runActions(run)}
+            <button
+              type="button"
+              class="btn text detail-toggle"
+              aria-label=${label}
+              aria-expanded=${expanded}
+              aria-controls=${expanded ? 'run-details-' + run.id : nothing}
+              data-anchor=${'details:' + run.id}
+              @click=${() => {
+                if (expanded) this.expandedRuns.delete(run.id);
+                else this.expandedRuns.add(run.id);
+                this.requestUpdate();
+              }}
+            >
+              Details
+            </button>
+          </div>
         </td>
       </tr>
       ${
@@ -1513,21 +1621,24 @@ export class ConsoleRunsPage extends LitElement {
     </tbody>`;
   }
 
-  private memberRows(group: RunGroup, members: CursorChain<RunRow>): unknown {
+  private memberRows(
+    label: string,
+    members: CursorChain<RunRow>,
+    list: RunRow[] = members.rows
+  ): unknown {
     if (!members.ready && members.loading)
       return html`<div class="member placeholder" aria-hidden="true">
         <span class="stroke wide"></span>
       </div>`;
     const pinned = this.lastAnchor?.split(':').pop() ?? null;
     const rows = this.memberWindow.render(
-      members.rows,
+      list,
       (r) => r.id,
-      this.compact ? 104 : 66,
+      this.compact ? 104 : this.state.by === 'all' ? 45 : 66,
       [pinned],
       (r, index) => this.renderRun(r, index),
       this.compact ? 0 : this.table.visibleColumns.length + 1
     );
-    const label = 'Runs in ' + group.label;
     return this.compact
       ? html`<div class="run-rows" role="list" aria-label=${label}>
           ${rows}
@@ -1535,7 +1646,7 @@ export class ConsoleRunsPage extends LitElement {
       : html`<div class="table-wrap">
           <table
             class="run-rows"
-            style=${'min-width:' + (this.table.visibleColumns.reduce((width, column) => width + (this.table.widthOfColumn(column.id) ?? column.minWidth ?? 0), 0) + 128) + 'px'}
+            style=${'min-width:' + (this.table.visibleColumns.reduce((width, column) => width + (this.table.widthOfColumn(column.id) ?? column.minWidth ?? 0), 0) + (this.state.by === 'all' ? 224 : 128)) + 'px'}
             aria-label=${label}
             aria-rowcount=${this.memberCount === undefined ? -1 : this.memberCount + 1}
           >
@@ -1548,6 +1659,57 @@ export class ConsoleRunsPage extends LitElement {
             ${rows}
           </table>
         </div>`;
+  }
+
+  /** The rows in the order the page shows them. */
+  private get listedRuns(): RunRow[] {
+    const rows = this.members?.rows ?? [];
+    return this.state.by === 'all'
+      ? sortLoadedRuns(rows, this.state.sort, this.columns)
+      : rows;
+  }
+
+  /** Every run in one list: the answer to "what ran, in order". */
+  private renderAll(members: CursorChain<RunRow>): unknown {
+    if (!members.ready && members.failed) return nothing;
+    if (!members.ready) return placeholderGroups();
+    if (!members.rows.length) return this.renderNoRuns();
+    const rows = this.listedRuns;
+    const loaded = rows.length.toLocaleString();
+    return html`<div class="card all-runs" data-testid="all-runs">
+      <div class="group-tools">
+        <span class="grow" role="status">
+          ${
+            this.state.sort === '-started'
+              ? `Newest first · ${loaded}`
+              : `Sorted within the ${loaded} loaded runs`
+          }
+          ${
+            this.count && this.state.sort === '-started'
+              ? `of ${plural(this.count.matched, 'run')}`
+              : nothing
+          }
+        </span>
+        ${this.compact ? nothing : html`<span class="columns-tool">${renderHeaderColumnPicker(this.table, false)}</span>`}
+      </div>
+      ${this.compact ? this.sortPicker() : nothing}
+      ${this.memberRows('All runs', members, rows)}
+      ${
+        members.hasMore
+          ? html`<div class="more-row">
+              <button
+                type="button"
+                class="btn"
+                data-more="members"
+                ?disabled=${members.loading}
+                @click=${() => void members.more()}
+              >
+                Show more
+              </button>
+            </div>`
+          : nothing
+      }
+    </div>`;
   }
 
   private sortPicker(): unknown {
@@ -1687,7 +1849,7 @@ export class ConsoleRunsPage extends LitElement {
                   : nothing
               }
               ${this.compact ? this.sortPicker() : nothing}
-              ${this.memberRows(group, members)}
+              ${this.memberRows('Runs in ' + group.label, members)}
               ${
                 members.hasMore
                   ? html`<div class="more-row">
@@ -1758,42 +1920,50 @@ export class ConsoleRunsPage extends LitElement {
           )}
         </select>
       </label>
-      <label
-        >Runner
-        <select
-          @change=${(event: Event) => this.change({ runner: (event.target as HTMLSelectElement).value })}
-        >
-          <option value="" ?selected=${!state.runner}>Any runner</option>
-          ${state.runner && !this.runnerChoices.some((r) => r.id === state.runner) ? html`<option value=${state.runner} selected>Linked runner</option>` : nothing}
-          ${this.runnerChoices.map(
-            (runner) =>
-              html`<option
-                value=${runner.id}
-                ?selected=${state.runner === runner.id}
-              >
-                ${runner.name}
-              </option>`
-          )}
-        </select>
-      </label>
-      <label
-        >Tracker
-        <select
-          @change=${(event: Event) => this.change({ tracker: (event.target as HTMLSelectElement).value })}
-        >
-          <option value="" ?selected=${!state.tracker}>Any tracker</option>
-          ${state.tracker && !this.trackerChoices.some((r) => r.id === state.tracker) ? html`<option value=${state.tracker} selected>Linked tracker</option>` : nothing}
-          ${this.trackerChoices.map(
-            (tracker) =>
-              html`<option
-                value=${tracker.id}
-                ?selected=${state.tracker === tracker.id}
-              >
-                ${tracker.name}
-              </option>`
-          )}
-        </select>
-      </label>
+      ${
+        state.by === 'all'
+          ? nothing
+          : html`<label
+                >Runner
+                <select
+                  @change=${(event: Event) => this.change({ runner: (event.target as HTMLSelectElement).value })}
+                >
+                  <option value="" ?selected=${!state.runner}>
+                    Any runner
+                  </option>
+                  ${state.runner && !this.runnerChoices.some((r) => r.id === state.runner) ? html`<option value=${state.runner} selected>Linked runner</option>` : nothing}
+                  ${this.runnerChoices.map(
+                    (runner) =>
+                      html`<option
+                        value=${runner.id}
+                        ?selected=${state.runner === runner.id}
+                      >
+                        ${runner.name}
+                      </option>`
+                  )}
+                </select>
+              </label>
+              <label
+                >Tracker
+                <select
+                  @change=${(event: Event) => this.change({ tracker: (event.target as HTMLSelectElement).value })}
+                >
+                  <option value="" ?selected=${!state.tracker}>
+                    Any tracker
+                  </option>
+                  ${state.tracker && !this.trackerChoices.some((r) => r.id === state.tracker) ? html`<option value=${state.tracker} selected>Linked tracker</option>` : nothing}
+                  ${this.trackerChoices.map(
+                    (tracker) =>
+                      html`<option
+                        value=${tracker.id}
+                        ?selected=${state.tracker === tracker.id}
+                      >
+                        ${tracker.name}
+                      </option>`
+                  )}
+                </select>
+              </label>`
+      }
       <label
         >Range
         <select
@@ -1860,40 +2030,45 @@ export class ConsoleRunsPage extends LitElement {
     return this.filtersOpen ? panel : nothing;
   }
 
+  private renderNoRuns(): unknown {
+    return filtered(this.state)
+      ? html`<div class="card">
+          <div class="empty">
+            No matching runs.
+            <button
+              type="button"
+              class="btn"
+              @click=${() => this.change({ ...cleared })}
+            >
+              Show all runs
+            </button>
+          </div>
+        </div>`
+      : html`<div class="card">
+          <div class="empty">
+            ${
+              this.state.range !== 'all'
+                ? html`No runs ${RANGES[this.state.range].words}.
+                    <button
+                      class="btn"
+                      @click=${() => this.change({ range: 'all' })}
+                    >
+                      Show all time
+                    </button>`
+                : html`Runs show what happened when a flow started.
+                    <a class="btn" href="/console/flows">Open Flows</a>`
+            }
+          </div>
+        </div>`;
+  }
+
   private renderBody(): unknown {
+    if (this.state.by === 'all')
+      return this.members ? this.renderAll(this.members) : nothing;
     const groups = this.groups;
     if (!groups) return nothing;
     if (!groups.ready && !groups.failed) return placeholderGroups();
-    if (groups.ready && !groups.rows.length)
-      return filtered(this.state)
-        ? html`<div class="card">
-            <div class="empty">
-              No matching runs.
-              <button
-                type="button"
-                class="btn"
-                @click=${() => this.change({ ...cleared })}
-              >
-                Show all runs
-              </button>
-            </div>
-          </div>`
-        : html`<div class="card">
-            <div class="empty">
-              ${
-                this.state.range !== 'all'
-                  ? html`No runs ${RANGES[this.state.range].words}.
-                      <button
-                        class="btn"
-                        @click=${() => this.change({ range: 'all' })}
-                      >
-                        Show all time
-                      </button>`
-                  : html`Runs show what happened when a flow started.
-                      <a class="btn" href="/console/flows">Open Flows</a>`
-              }
-            </div>
-          </div>`;
+    if (groups.ready && !groups.rows.length) return this.renderNoRuns();
     return html`<div class="card" role="list" aria-label="Run groups">
         ${this.groupWindow.render(
           groups.rows,
@@ -1909,7 +2084,7 @@ export class ConsoleRunsPage extends LitElement {
             html`<div
               role="listitem"
               aria-posinset=${index + 1}
-              aria-setsize=${this.count?.groups[this.state.by] ?? -1}
+              aria-setsize=${(this.state.by === 'all' ? undefined : this.count?.groups[this.state.by]) ?? -1}
               data-window=${group.key}
             >
               ${this.renderGroup(group)}
@@ -1944,7 +2119,11 @@ export class ConsoleRunsPage extends LitElement {
   private countText(): unknown {
     const count = this.count;
     if (!count) return html`<span class="stroke" data-skeleton-count></span>`;
-    return `${formatCount(count.matched)} of ${plural(count.total, 'run')} · ${this.state.after || this.state.before ? 'Custom' : this.state.range}`;
+    const range =
+      this.state.after || this.state.before ? 'Custom' : this.state.range;
+    if (this.state.by === 'all')
+      return `${plural(count.matched, 'run')} · ${range}`;
+    return `${formatCount(count.matched)} of ${plural(count.total, 'run')} · ${range}`;
   }
 
   protected render(): unknown {
@@ -1961,14 +2140,17 @@ export class ConsoleRunsPage extends LitElement {
       </section>`;
     const state = this.state;
     const groups = this.groups;
+    const list = state.by === 'all' ? this.members : groups;
     const sentence =
-      this.count && !this.count.total
-        ? 'See what ran and what needs fixing.'
-        : this.count && !state.after && !state.before
-          ? `${plural(this.count.total, 'run')} ${RANGES[state.range].words}. Open a group to inspect individual attempts.`
-          : state.after || state.before || this.countFailed || groups?.failed
-            ? 'See what ran and what needs fixing.'
-            : null;
+      state.by === 'all'
+        ? 'Every run across your flows, in the order they started.'
+        : this.count && !this.count.total
+          ? 'See what ran and what needs fixing.'
+          : this.count && !state.after && !state.before
+            ? `${plural(this.count.total, 'run')} ${RANGES[state.range].words}. Open a group to inspect individual attempts.`
+            : state.after || state.before || this.countFailed || groups?.failed
+              ? 'See what ran and what needs fixing.'
+              : null;
     const activeChips: Array<[string, () => void]> = [];
     if (state.exact !== 'all')
       activeChips.push([
@@ -2015,7 +2197,7 @@ export class ConsoleRunsPage extends LitElement {
     return html`<section
       class="page"
       @focusin=${this.rememberFocus}
-      aria-busy=${!!groups?.loading && !groups.ready}
+      aria-busy=${!!list?.loading && !list.ready}
     >
       <header class="page-head">
         <div>
@@ -2034,7 +2216,7 @@ export class ConsoleRunsPage extends LitElement {
           </button>
         </div>
       </header>
-      <div class="tabs" role="tablist" aria-label="Group runs by">
+      <div class="tabs" role="tablist" aria-label="Run views">
         ${TABS.map(
           ([by, label]) =>
             html`<button
@@ -2106,7 +2288,7 @@ export class ConsoleRunsPage extends LitElement {
           class="count"
           role="status"
           title=${this.count ? this.count.matched.toLocaleString() + ' of ' + this.count.total.toLocaleString() + ' runs' : nothing}
-          >${!groups?.rows.length && groups?.ready && !filtered(state) ? nothing : this.countFailed && !this.count ? 'Count unavailable' : this.countText()}</span
+          >${!list?.rows.length && list?.ready && !filtered(state) ? nothing : this.countFailed && !this.count ? 'Count unavailable' : this.countText()}</span
         >
       </div>
       ${this.countFailed ? html`<div class="notice" role="alert">Run count could not refresh. ${this.age(this.countTime)} <button class="btn" @click=${() => this.readCount()}>Retry</button></div>` : nothing}
@@ -2129,13 +2311,22 @@ export class ConsoleRunsPage extends LitElement {
           : nothing
       }
       ${
-        groups?.failed
+        this.dropped.length
+          ? html`<div class="notice" role="status" data-testid="dropped">
+              All runs cannot be filtered by ${this.dropped.join(' or ')}, so
+              that filter was taken off. Flow, Outcome and Cause can use it.
+            </div>`
+          : nothing
+      }
+      ${
+        list?.failed
           ? html`<div class="notice" role="alert">
-              Run groups could not refresh. ${this.age(groups.savedAt)}
+              ${state.by === 'all' ? 'Runs' : 'Run groups'} could not refresh.
+              ${this.age(list.savedAt)}
               <button
                 type="button"
                 class="btn"
-                @click=${() => void groups.retry()}
+                @click=${() => void list.retry()}
               >
                 Retry
               </button>
@@ -2297,6 +2488,47 @@ export class ConsoleRunsPage extends LitElement {
       }
       .actions-heading {
         width: 8rem;
+      }
+      .all-runs .group-tools {
+        padding-block: var(--sl-spacing-x-small);
+      }
+      /* One line a run in the wide list. Names cut here keep the whole text in
+         their title, and the runner is in the row's details. */
+      .all-runs tr.member td {
+        padding-block: 0;
+      }
+      .all-runs tr.member td > a,
+      .all-runs tr.member .subject {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .all-runs tr.member .runner {
+        display: none;
+      }
+      .all-runs tr.member .execution-subject,
+      .all-runs tr.member .execution-subject-link {
+        max-width: 100%;
+        min-width: 0;
+        flex-wrap: nowrap;
+      }
+      .all-runs tr.member .execution-subject-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .all-runs .actions-heading {
+        width: 14rem;
+      }
+      .all-runs .run-tools {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+      }
+      .run-tools:has(.refusal) {
+        flex-wrap: wrap;
       }
       .sort-button {
         min-height: var(--hit);

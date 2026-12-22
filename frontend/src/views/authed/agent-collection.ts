@@ -187,9 +187,12 @@ export abstract class AgentCollection<
       }
       @media (min-width: 1200px) {
         tool-directory-list[label='Agents'] {
-          --console-columns: minmax(0, 1.6fr) minmax(8rem, 1fr)
-            minmax(0, 1.25fr) minmax(10rem, 1.5fr) minmax(7rem, 1fr)
-            minmax(8rem, 1fr) 5rem;
+          --console-columns: var(
+            --agent-columns,
+            minmax(0, 1.6fr) minmax(7.5rem, 0.9fr) minmax(0, 1.1fr)
+              minmax(0, 1.4fr) minmax(5.5rem, 0.8fr) minmax(5.5rem, 0.7fr)
+              minmax(5rem, 0.7fr) minmax(6.5rem, 0.9fr) 5rem
+          );
         }
         tool-directory-list[label='Connections'] {
           --console-columns: minmax(0, 1.5fr) minmax(8rem, 1fr)
@@ -354,7 +357,7 @@ export abstract class AgentCollection<
     if (this.live && (!this.directory || changes.has('address') || newScope)) {
       this.activeAddress = this.address || location.href;
       const params = new URL(this.activeAddress, location.origin).searchParams;
-      const next = { ...this.defaults };
+      let next = { ...this.defaults };
       for (const name in next)
         next[name] =
           params.get(
@@ -371,6 +374,7 @@ export abstract class AgentCollection<
         !params.has('state')
       )
         next.state = 'all';
+      next = this.permit(next);
       this.query = next.query;
       if (isHistoryTraversal())
         this.restoreAnchor = anchors
@@ -383,6 +387,10 @@ export abstract class AgentCollection<
       )
         this.read(next);
     }
+  }
+  /** Drop a linked choice this reader cannot have. */
+  protected permit(next: Record<string, string>): Record<string, string> {
+    return next;
   }
   protected resetDraft(): void {}
   protected startScope(): void {}
@@ -541,12 +549,16 @@ export abstract class AgentCollection<
       )}
     </sl-select>`;
   }
+  /** What the total is made of, where a page counts more than one set. */
+  protected includes(): string {
+    return '';
+  }
   /** Matched of total, the noun agreeing with the total ("1 of 1 agent"). */
   protected count(label: string, one: string): unknown {
     const counts = this.directory?.totals;
     return html`${this.filtered ? html`<sl-button size="small" variant="text" @click=${this.clear}>Clear filters</sl-button>` : nothing}
       <span class="count" data-skeleton-count aria-live="polite"
-        >${counts ? (counts.total ? `${formatCount(counts.matched)} of ${formatCount(counts.total)} ${counts.total === 1 ? one : label}` : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+        >${counts ? (counts.total ? `${formatCount(counts.matched)} of ${formatCount(counts.total)} ${counts.total === 1 ? one : label}${this.includes()}` : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
       >`;
   }
   protected sort = (v: string): void => this.change('sort', v);

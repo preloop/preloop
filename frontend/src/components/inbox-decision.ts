@@ -505,7 +505,8 @@ export class InboxDecision extends LitElement {
     return Boolean(target);
   }
 
-  private async decide(
+  /** Record a vote from a button here, or from a key on the row around it. */
+  async decide(
     approved: boolean,
     answer?: QuestionAnswerDetail
   ): Promise<void> {

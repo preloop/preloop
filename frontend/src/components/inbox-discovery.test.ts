@@ -68,6 +68,31 @@ describe('inbox-discovery', () => {
     });
   }
 
+  it('shows a nameless device and the content as short hashes to copy', async () => {
+    const device = 'ab12cd34'.repeat(8);
+    const content = `sha256:${'0f9e8d7c'.repeat(8)}`;
+    const el = await mount(
+      discovery({
+        device_refs: ['laptop-a', device],
+        content_hash: content,
+      })
+    );
+    const hashes = [...el.shadowRoot!.querySelectorAll('short-hash')];
+    await Promise.all(hashes.map((hash) => hash.updateComplete));
+    expect(
+      hashes.map((hash) =>
+        hash.shadowRoot!.querySelector('code')!.textContent!.trim()
+      )
+    ).to.deep.equal(['ab12cd34', '0f9e8d7c']);
+    expect(
+      hashes.map(
+        (hash) => hash.shadowRoot!.querySelector('sl-copy-button')!.value
+      )
+    ).to.deep.equal([device, content]);
+    expect(el.shadowRoot!.textContent).to.contain('laptop-a');
+    expect(el.shadowRoot!.textContent).not.to.contain(device);
+  });
+
   it('focuses review first and falls back to details for readers', async () => {
     const row = discovery({
       effective_state: 'content_changed',

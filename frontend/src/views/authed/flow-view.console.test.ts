@@ -963,6 +963,10 @@ describe('FlowView in the new console', () => {
       'Attempts that posted no review: 1'
     );
     expect(text(q(card, 'section'))).to.include('Cost per run');
+    // Spend reads `flow`; `flow_id` was dropped on arrival.
+    expect(
+      q(el, 'review-cost a[href^="/console/spend"]')!.getAttribute('href')
+    ).to.equal('/console/spend?flow=flow-1');
   });
 
   it('shows the run mean above the tabs for a non-reviewer', async () => {

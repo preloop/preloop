@@ -1127,9 +1127,9 @@ export class CostView extends AuthedElement {
       !isNewConsole() ||
       params.has('tab') ||
       params.has('panel') ||
-      params.has('start_date') ||
-      params.has('end_date') ||
-      Object.keys(requestScope()).length ||
+      // Spend itself reads dates, a flow, an agent or a model.
+      params.has('provider') ||
+      params.has('account_id') ||
       location.hash.startsWith('#panel-')
     ) {
       this.startBreakdowns();
@@ -5257,6 +5257,7 @@ export class CostView extends AuthedElement {
                       model: null,
                       provider: null,
                       flow: null,
+                      flow_id: null,
                     });
                   }}
                   >Clear filters</sl-button
@@ -5393,6 +5394,9 @@ export class CostView extends AuthedElement {
     const deepLink =
       params.has('tab') ||
       (params.has('panel') && params.get('panel') !== 'budgets') ||
+      // Only the breakdowns can answer for a provider or another account.
+      params.has('provider') ||
+      params.has('account_id') ||
       location.hash.startsWith('#panel-');
     const canBudget = this.editPermissions.allows('manage_budgets');
     return html`

@@ -2305,7 +2305,7 @@ class ReportWeek extends DeliveryPage<Work, Week> {
       content,
       html`<h2>Related</h2>
         <a href="/console/reports/delivery">Delivery</a>
-        ${cost && d ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from?.slice(0, 10) ?? '', end_date: d.window.to?.slice(0, 10) ?? '' })}>Spend this week</a>` : nothing}
+        ${cost && d?.window.from && d.window.to ? html`<a href=${'/console/spend?' + new URLSearchParams({ start_date: d.window.from, end_date: d.window.to })}>Spend this week</a>` : nothing}
         ${d ? html`<a href=${'/console/flows/' + d.flow_id}>Open flow</a>` : nothing}
         <a href=${'/console/runs/' + this.id}>Report run</a>
         ${this.submission?.runId ? html`<a href=${'/console/runs/' + encodeURIComponent(this.submission.runId)}>Open new run</a>` : nothing}

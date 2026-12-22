@@ -285,7 +285,7 @@ OPTIONS = {
         "retired": "shown",
     },
     "runs": {
-        "group": "flow outcome cause",
+        "group": "flow outcome cause all",
         "cause": (
             "runner_conflict runner_error launch_payload_too_large model_transient "
             "model_auth model_quota provider_billing budget_exceeded "

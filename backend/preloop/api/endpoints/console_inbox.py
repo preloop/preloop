@@ -29,7 +29,10 @@ RANGES = {
     "30d": timedelta(days=30),
     "1y": timedelta(days=365),
 }
+#: Rolling periods, shared with Home and saved views.
 Range = Literal["24h", "7d", "30d", "1y"]
+#: Inbox only: ``all`` has no lower bound. Reads stay paged.
+InboxRange = Literal["24h", "7d", "30d", "1y", "all"]
 HistoryStatus = Literal["pending", "approved", "declined", "expired", "cancelled"]
 Kind = Literal[
     "approvals",
@@ -121,7 +124,9 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
     )
 
 
-def _since(range_: Range) -> datetime:
+def _since(range_: InboxRange) -> datetime | None:
+    if range_ == "all":
+        return None
     return datetime.now(UTC) - RANGES[range_]
 
 
@@ -156,7 +161,7 @@ def read_inbox(
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
     q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
-    range_: Range = Query("30d", alias="range"),
+    range_: InboxRange = Query("30d", alias="range"),
     cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
     routed: Literal["me"] | None = None,
@@ -205,7 +210,7 @@ def read_inbox_count(
     status: HistoryStatus | None = None,
     tool: str | None = Query(None, min_length=1, max_length=255),
     q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
-    range_: Range = Query("30d", alias="range"),
+    range_: InboxRange = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),

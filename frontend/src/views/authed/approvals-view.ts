@@ -62,6 +62,7 @@ import {
 import {
   approvalActions,
   approvalDetailUrl,
+  denyConfirmation,
   isApprovalQuestion,
   isDecidableRequest,
   requestNeedsForm,
@@ -1703,12 +1704,13 @@ export class ApprovalsView extends AuthedElement {
   private async handleRowDeny(request: ApprovalRequest) {
     if (!this.ensureStillWaiting(request)) return;
     this.confirming = true;
-    const confirmed = await confirmDialog({
-      title: 'Deny this request?',
-      message: `Record your decline for ${request.tool_name}?`,
-      confirmLabel: 'Deny',
-      variant: 'danger',
-    });
+    const confirmed = await confirmDialog(
+      denyConfirmation({
+        tool: request.tool_name,
+        agent: request.managed_agent_name,
+        // The list does not carry how many approvals a request needs.
+      })
+    );
     this.confirming = false;
     if (!confirmed) return;
     if (!this.ensureStillWaiting(request)) return;

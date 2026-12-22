@@ -122,6 +122,14 @@ interface GroupPage {
   focus_at: string;
 }
 
+/** What each bounded range leaves out, and the next wider one to offer. */
+const WIDER: Record<string, { shown: string; next: string; label: string }> = {
+  '24h': { shown: 'the last 24 hours', next: '7d', label: '7 days' },
+  night: { shown: 'last night', next: '7d', label: '7 days' },
+  '7d': { shown: 'the last 7 days', next: '30d', label: '30 days' },
+  '30d': { shown: 'the last 30 days', next: 'all', label: 'any time' },
+};
+
 export function auditRange(
   range: string,
   now = new Date()
@@ -469,6 +477,31 @@ export class AuditView extends AuthedElement {
         ? selection
         : { ...selection, start: this.range, end: '' }
     );
+  }
+
+  private changeRange(range: string): void {
+    this.range = range;
+    this._startDate = this._throughDate = '';
+    this._dropExactWindow();
+    this._applyFilters();
+  }
+
+  /** Say what the range leaves out, with one press to widen it. */
+  private renderWider(buttonOnly = false): unknown {
+    const wider = WIDER[this.range];
+    if (!wider || this.selected) return nothing;
+    const button = html`<button
+      class="link"
+      data-wider-range
+      @click=${() => this.changeRange(wider.next)}
+    >
+      Show ${wider.label}
+    </button>`;
+    return buttonOnly
+      ? button
+      : html`<span class="meta" data-range-note
+          >Only ${wider.shown}. Earlier events are not counted. ${button}</span
+        >`;
   }
 
   private changeRecord(key: string, value: string): void {
@@ -952,10 +985,7 @@ export class AuditView extends AuthedElement {
                 aria-label="Time range"
                 .value=${this.range}
                 @change=${(e: Event) => {
-                  this.range = (e.target as HTMLSelectElement).value;
-                  this._startDate = this._throughDate = '';
-                  this._dropExactWindow();
-                  this._applyFilters();
+                  this.changeRange((e.target as HTMLSelectElement).value);
                 }}
               >
                 <option value="24h">24 hours</option>
@@ -978,7 +1008,7 @@ export class AuditView extends AuthedElement {
                 Filters
               </button>
               ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
-              ${empty ? nothing : list.count()}
+              ${empty ? nothing : html`${list.count()} ${this.renderWider()}`}
             </div>
             ${
               this.moreFilters || this.range === 'custom'
@@ -1008,7 +1038,23 @@ export class AuditView extends AuthedElement {
             }
             ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
             ${this.selected || empty ? nothing : this.renderLive()}
-            ${list.render('Events', ['Event', 'Outcome', 'Details'], (row) => this.eventRow(row), empty ? html`<p>Every governed call and decision will appear here. <a href="/console/agents">Connect an agent</a></p>` : html`<p>No events match. <button @click=${this._clearFilters}>Clear filters</button></p>`)}
+            ${list.render(
+              'Events',
+              ['Event', 'Outcome', 'Details'],
+              (row) => this.eventRow(row),
+              empty
+                ? html`<p>
+                      No events in the last 24 hours. ${this.renderWider(true)}
+                    </p>
+                    <p>
+                      Every governed call and decision will appear here.
+                      <a href="/console/agents">Connect an agent</a>
+                    </p>`
+                : html`<p>
+                    No events match.
+                    <button @click=${this._clearFilters}>Clear filters</button>
+                  </p>`
+            )}
           </div>
           <aside>
             <h2>In this account</h2>

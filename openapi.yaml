@@ -25432,6 +25432,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -25560,6 +25561,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -32518,6 +32520,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32629,6 +32653,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32708,6 +32754,28 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Search
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32806,6 +32874,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32864,6 +32954,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -110379,13 +110491,16 @@ components:
     SpendWindow:
       properties:
         range:
-          type: string
-          enum:
-          - period
-          - 24h
-          - 7d
-          - 30d
-          - 1y
+          anyOf:
+          - type: string
+            enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+          - type: string
+            const: custom
           title: Range
         start:
           type: string

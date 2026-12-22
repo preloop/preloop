@@ -725,6 +725,7 @@ describe('Home in the new frame', () => {
             'button.show-inbox'
           );
         await waitUntil(button);
+        expect(button()!.textContent!.trim()).to.equal('Show 3 waiting items');
         expect(rail.getBoundingClientRect().top).to.equal(before);
         button()!.focus();
         await sendKeys({ press: 'Enter' });

@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import { denyConfirmation } from '../../actions/approval-actions';
 import { invalidateApiCaches } from '../../api';
 import './approval-view';
 import type { ApprovalView } from './approval-view';
@@ -332,8 +334,9 @@ describe('ApprovalView in the new console', () => {
       calls.getBoundingClientRect().top
     );
     expect(text(details)).not.to.include(reason);
+    // The statement is part of the call, which is open; only history folds.
     expect(
-      text(details.querySelector('section.content-section code'))
+      text(frame.querySelector('[slot="call"] section.content-section code'))
     ).to.include('SELECT');
     expect(decisions).to.deep.equal([]);
   });
@@ -367,15 +370,248 @@ describe('ApprovalView in the new console', () => {
     expect(decisions).to.deep.equal(['approve']);
   });
 
-  it('votes once without an extra confirmation', async () => {
+  /** The open confirmation, and a press of one of its buttons. */
+  async function confirmation(press: 'confirm' | 'cancel'): Promise<string> {
+    const root = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(
+      () => Boolean(root()?.querySelector('sl-dialog[open]')),
+      'no confirmation'
+    );
+    const shown = text(root());
+    expect(decisions).to.deep.equal([]);
+    (press === 'confirm'
+      ? root()!.querySelector<HTMLElement>(
+          '[data-testid="confirm-dialog-confirm"]'
+        )!
+      : root()!.querySelector<HTMLElement>('sl-button[slot="footer"]')!
+    ).click();
+    return shown;
+  }
+
+  for (const how of ['button', 'D key'] as const) {
+    const deny = (view: ApprovalView) =>
+      how === 'button'
+        ? view
+            .shadowRoot!.querySelector<HTMLElement>(
+              'work-case > sl-button.deny'
+            )!
+            .click()
+        : document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
+
+    it(`asks before denying from the ${how}`, async () => {
+      stubFetch(request(), caseOf());
+      const { view } = await mount();
+      deny(view);
+      const said = await confirmation('confirm');
+      expect(said).to.include('create_refund will not run.');
+      expect(said).to.include('is told it was denied.');
+      await waitUntil(() => decisions.length === 1);
+      expect(decisions).to.deep.equal(['decline']);
+    });
+
+    it(`keeps the request when the ${how} confirmation is dismissed`, async () => {
+      stubFetch(request(), caseOf());
+      const { view } = await mount();
+      deny(view);
+      await confirmation('cancel');
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(decisions).to.deep.equal([]);
+    });
+  }
+
+  /** The open call, outside the folded history. */
+  function call(view: ApprovalView): HTMLElement {
+    const node = view.shadowRoot!.querySelector<HTMLElement>(
+      'work-case > [data-testid="held-call"]'
+    )!;
+    if (!node) throw new Error('the call is not on the page');
+    expect(Boolean(node.closest('details'))).to.equal(false);
+    return node;
+  }
+
+  it('shows every argument by name before the decision, nested ones too', async () => {
+    stubFetch(
+      request({
+        tool_args: {
+          amount: 24000,
+          currency: 'gbp',
+          customer: 'cus_1',
+          reason: 'duplicate',
+          metadata: { order: 'A-17', lines: ['first', 'second'] },
+        },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    const content = call(view).querySelector('approval-request-content')!;
+    await content.updateComplete;
+    const shown = text(content.shadowRoot);
+    for (const part of [
+      'amount',
+      '24000',
+      'currency',
+      'customer',
+      'cus_1',
+      'reason',
+      'metadata',
+      'order',
+      'A-17',
+      'second',
+    ])
+      expect(shown).to.include(part);
+    expect(content.getBoundingClientRect().height).to.be.greaterThan(0);
+    // Said once: the folded part keeps the history, not a second copy.
+    expect(
+      view.shadowRoot!.querySelectorAll('approval-request-content')
+    ).to.have.length(1);
+  });
+
+  it('shows a file edit as a diff and SQL as statements, unfolded', async () => {
+    stubFetch(
+      request({
+        tool_name: 'Edit',
+        tool_args: {
+          file_path: '/srv/app.py',
+          old_string: 'retries = 3',
+          new_string: 'retries = 0',
+        },
+      }),
+      caseOf({ tool_name: 'Edit' })
+    );
+    const { view } = await mount();
+    const diff = call(view).querySelector('args-diff')!;
+    await diff.updateComplete;
+    expect(text(diff.shadowRoot)).to.include('retries = 0');
+    expect(diff.getBoundingClientRect().height).to.be.greaterThan(0);
+  });
+
+  it('says beside Approve how much of a long call is hidden', async () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `line ${i + 1}`);
+    stubFetch(
+      request({
+        tool_name: 'Write',
+        tool_args: { file_path: '/srv/a.txt', content: lines.join('\n') },
+      }),
+      caseOf({ tool_name: 'Write' })
+    );
+    const { view } = await mount();
+    const root = view.shadowRoot!;
+    await waitUntil(
+      () => root.querySelector('[data-testid="hidden-call"]'),
+      'the hidden part is named'
+    );
+    const note = root.querySelector<HTMLElement>(
+      'work-case > [slot="actions"][data-testid="hidden-call"]'
+    )!;
+    expect(text(note)).to.match(/About [\d,]+ more lines are hidden/);
+    note.querySelector('button')!.click();
+    await waitUntil(() => !root.querySelector('[data-testid="hidden-call"]'));
+    expect(text(call(view).querySelector('args-diff')!.shadowRoot)).to.include(
+      'line 400'
+    );
+  });
+
+  it('says nothing is hidden when nothing is', async () => {
     stubFetch(request(), caseOf());
     const { view } = await mount();
-    view
-      .shadowRoot!.querySelector<HTMLElement>('work-case > sl-button.deny')!
-      .click();
-    await waitUntil(() => decisions.length === 1);
-    expect(decisions).to.deep.equal(['decline']);
-    expect(document.querySelector('sl-dialog[open]')).not.to.exist;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(
+      Boolean(view.shadowRoot!.querySelector('[data-testid="hidden-call"]'))
+    ).to.equal(false);
+  });
+
+  it('puts a required form with the decision and sends its answer', async () => {
+    stubFetch(
+      request({
+        question_schema: {
+          type: 'object',
+          required: ['ticket'],
+          properties: { ticket: { type: 'string', title: 'Change ticket' } },
+        },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const root = view.shadowRoot!;
+    const form = root.querySelector<HTMLElement>('answer-form.decision-form')!;
+    if (!form) throw new Error('no form');
+    expect(Boolean(form.closest('details')), 'folded').to.equal(false);
+    expect(form.getBoundingClientRect().height).to.be.greaterThan(0);
+    // The buttons follow the form at every width.
+    const approve = root.querySelector<HTMLElement>(
+      'work-case > sl-button.approve'
+    )!;
+    expect(form.getBoundingClientRect().bottom).to.be.at.most(
+      approve.getBoundingClientRect().top
+    );
+    expect(frame.actionsAt).to.equal('decision');
+    approve.click();
+    await view.updateComplete;
+    expect(decisions).to.deep.equal([]);
+    await waitUntil(() => Boolean(form.shadowRoot!.activeElement), 'focus');
+  });
+
+  it('puts the call above the buttons on a phone', async () => {
+    stubFetch(request(), caseOf());
+    const { view, frame } = await mount();
+    expect(frame.actionsAt).to.equal('narrow-decision');
+    (frame as unknown as { narrow: boolean }).narrow = true;
+    await frame.updateComplete;
+    const approve = view.shadowRoot!.querySelector<HTMLElement>(
+      'work-case > sl-button.approve'
+    )!;
+    // The page's own scroller, as the console frame has one.
+    const scroller = view.parentElement as HTMLElement;
+    scroller.style.cssText =
+      'height: 360px; overflow-y: auto; width: 390px; padding: 16px; box-sizing: border-box';
+    await setViewport({ width: 390, height: 844 });
+    await frame.updateComplete;
+    const bar = () =>
+      frame.shadowRoot!.querySelector('.actions')!.getBoundingClientRect();
+    const edge = () => scroller.getBoundingClientRect().bottom;
+    scroller.scrollTop = 0;
+    expect(Math.abs(bar().bottom - edge())).to.be.below(2);
+    expect(approve.getBoundingClientRect().bottom).to.be.at.most(edge());
+    // At the end the bar has its own place, so it covers nothing.
+    scroller.scrollTop = scroller.scrollHeight;
+    const last = view.shadowRoot!.querySelector('.case-side-actions')!;
+    expect(last.getBoundingClientRect().bottom).to.be.at.most(bar().top);
+    // The call is still read before the buttons.
+    const slot = frame.shadowRoot!.querySelector('slot[name=call]')!;
+    expect(
+      slot.compareDocumentPosition(
+        frame.shadowRoot!.querySelector('.actions')!
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    await setViewport({ width: 1440, height: 900 });
+  });
+
+  it('does not promise the end of a request that needs several approvals', () => {
+    const several = denyConfirmation({
+      tool: 'create_refund',
+      agent: 'Example agent',
+      approvalsRequired: 2,
+    });
+    expect(several.message).to.equal(
+      'create_refund will not run unless enough other people approve it.'
+    );
+    expect(several.detail).to.equal(
+      'Example agent is told when the request closes.'
+    );
+  });
+
+  it('never shows a redacted call as if it had no arguments', async () => {
+    stubFetch(
+      request({
+        tool_args: {},
+        rule_context: { reference_only: true, tool_args_redacted: true },
+      }),
+      caseOf()
+    );
+    const { view } = await mount();
+    expect(text(call(view))).to.include(
+      'The policy kept the original content redacted.'
+    );
   });
 
   it('tells an agent credential why it cannot decide and shows no decision buttons', async () => {

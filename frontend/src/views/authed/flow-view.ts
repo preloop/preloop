@@ -3743,7 +3743,7 @@ export class FlowView extends LitElement {
             saved estimate when metering is unavailable.
             <a
               href=${consoleHref(
-                `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
+                `/console/spend?flow=${encodeURIComponent(this.flowId || '')}`
               )}
               >Open Spend</a
             >

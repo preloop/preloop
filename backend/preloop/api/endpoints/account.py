@@ -1998,6 +1998,7 @@ def agent_directory_page(
     from preloop.services.harness_inventory import viewer_is_account_admin
 
     require_agent_reader(db, current_user, account.id)
+    access = AgentAccess.for_reader(db, current_user)
     try:
         page = agent_directory.agents(
             db,
@@ -2017,6 +2018,7 @@ def agent_directory_page(
             identify=identify,
             manage_all=can_manage_any_agent(db, current_user),
             admin=viewer_is_account_admin(db, current_user),
+            cost_access=access,
         )
     except ValueError as exc:
         raise HTTPException(400, "Invalid agent filter or cursor") from exc
@@ -2039,7 +2041,6 @@ def agent_directory_page(
         result = crud_managed_agent.list_for_account(
             db, account_id=str(account.id), page_ids=list(selected), limit=limit
         )
-        access = AgentAccess.for_reader(db, current_user)
         for summary in _enrich_managed_agent_summaries(
             db, account_id=str(account.id), summaries=result["items"]
         ):
