@@ -18,7 +18,14 @@ export type Target = 'tool' | ModelIORule['target'];
 export type Mode = 'every' | 'conditions' | 'words' | 'call' | 'expression';
 export type Decision = ModelIORule['conditions'][number]['action'];
 
+export interface CallerScope {
+  kind: 'agent' | 'client';
+  id: string;
+  label: string;
+}
+
 export interface RuleDraft {
+  caller?: CallerScope;
   target: Target;
   keys: string[];
   mode: Mode;

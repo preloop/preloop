@@ -81,6 +81,7 @@ export interface Draft {
   agent_id?: string;
   member_id?: string;
   agent_only: boolean;
+  client_id?: string;
   widen: boolean;
   description: string;
   remove: boolean;

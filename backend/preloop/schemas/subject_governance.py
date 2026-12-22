@@ -52,6 +52,7 @@ class AccountGovernanceDefaults(BaseModel):
     fallback when both are unset is "enforce" (fail safe).
     """
 
+    prefix_builtin_tools: bool = False
     justification_mode: Literal["off", "optional", "required"] = "off"
     native_tool_approvals: Optional[Literal["enforce", "off"]] = Field(
         None,

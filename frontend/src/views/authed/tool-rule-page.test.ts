@@ -1387,6 +1387,72 @@ describe('Shared rule page', () => {
       'Draft and check'
     );
   });
+  for (const kind of ['client', 'agent']) {
+    it(
+      'saves only the selected ' + kind + ' after the Classic check',
+      async () => {
+        overrides['auth/users/me'] = {
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            'manage_policies',
+            'view_policies',
+            'view_approvals',
+            'view_agents',
+            'manage_own_agents',
+          ],
+        };
+        overrides['connected-mcp-clients'] = ['first', 'second'].map(
+          (client_id) => ({
+            client_id,
+            client_name: 'Desktop',
+            user_id: 'member',
+            user_name: 'Member',
+          })
+        );
+        overrides['scoped-rules/agents'] = [{ id: 'one', name: 'Runner' }];
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        const page = await mount(url + '&step=scope');
+        const root = page.shadowRoot!;
+        const field = root.querySelector('rule-caller')!.shadowRoot!;
+        const pick = (select: HTMLSelectElement, value: string): void => {
+          select.value = value;
+          select.dispatchEvent(new Event('change'));
+        };
+        pick(field.querySelector('select')!, kind);
+        const id = kind === 'client' ? 'member:second' : 'one';
+        await waitUntil(
+          () => !!field.querySelector('option[value="' + id + '"]')
+        );
+        pick(field.querySelectorAll('select')[1], id);
+        await page.updateComplete;
+        enter(page, url + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Deny');
+        enter(page, url + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent).to.contain(
+          kind === 'client' ? 'Only Desktop · Member · second' : 'Only Runner'
+        );
+        click(page, 'Save rule');
+        const body = await saved('/scoped-rules/apply');
+        expect(body).to.deep.include({
+          ids: ['payments/issue_refund'],
+          revision: 'reviewed',
+          action: 'deny',
+          agent_only: kind === 'agent',
+          [kind + '_id']: id,
+        });
+        expect(
+          fetch
+            .getCalls()
+            .some((c) => String(c.args[0]).endsWith('/access-rules'))
+        ).to.be.false;
+      }
+    );
+  }
   it('keeps the existing evaluator and spelling when editing only the decision', async () => {
     for (const expression of [
       '  record_id == "example.contains(value)"  ',

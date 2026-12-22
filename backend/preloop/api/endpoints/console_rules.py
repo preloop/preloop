@@ -20,6 +20,7 @@ from preloop.models.crud import (
     crud_approval_workflow,
     crud_managed_agent,
     crud_user,
+    oauth_mcp_connection,
     tool_sets,
 )
 from preloop.models.crud.access_request import digest
@@ -35,7 +36,7 @@ from preloop.services.account_governance_cache import (
 )
 from preloop.services.member_scope import can_view_others_work, ensure_can_manage_agent
 from preloop.services.subject_governance import (
-    SUBJECT_TYPE_MANAGED_AGENTS,
+    SUBJECT_TYPE_MCP_CLIENTS,
     get_account_governance_defaults,
     get_subject_governance,
     set_subject_governance,
@@ -57,6 +58,7 @@ def enabled(
         raise HTTPException(404, "Open the new console to use this editor.")
 
 
+scoped_router = APIRouter(prefix="/scoped-rules")
 router = APIRouter(prefix="/console/rules", dependencies=[Depends(enabled)])
 
 
@@ -526,8 +528,31 @@ def close_proposal(
         raise HTTPException(409, "Proposal unavailable.") from exc
 
 
+def check_client(db: Session, user: models.User, client_id: str) -> None:
+    """Check registration ownership and active sign-in on every write."""
+    from preloop.services.effective_access import parse_client_id
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    try:
+        member, registration = parse_client_id(client_id)
+    except ValueError as exc:
+        raise HTTPException(422, "Choose a connected client.") from exc
+    if (
+        client_id != f"{member}:{registration}"
+        or (member != user.id and not viewer_is_account_admin(db, user))
+        or not oauth_mcp_connection.has_usable_grant(
+            db, account_id=user.account_id, user_id=member, client_id=registration
+        )
+    ):
+        raise HTTPException(404, "Client unavailable.")
+
+
 def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> None:
-    """Keep member and agent previews within the same authorized account."""
+    """Keep caller previews within the same authorized account."""
+    if change.client_id:
+        if change.agent_id or change.agent_only or change.member_id:
+            raise HTTPException(422, "Choose a single caller.")
+        check_client(db, user, change.client_id)
     if change.agent_id:
         if change.member_id:
             raise HTTPException(422, "Choose a single caller.")
@@ -618,12 +643,12 @@ def review(
                     raise ValueError("Check the condition expression.") from exc
         for t in chosen:
             ordered, draft, existing = rules.ordered(t, change, user)
-            if change.agent_only:
+            if change.scoped:
                 if len([item for item in targets if item["name"] == t["name"]]) > 1:
                     raise ValueError(
-                        "This tool name is ambiguous for an agent override."
+                        "This tool name is ambiguous for a caller override."
                     )
-                rules.agent_rules(account, t, change, draft)
+                rules.scoped_rules(account, t, change, draft)
             if (
                 not change.remove
                 and draft.is_enabled
@@ -715,10 +740,10 @@ def review_rule(
             result["order"] = [
                 r.description or r.action for r in sequence if r.is_enabled
             ]
-            if change.agent_only:
+            if change.scoped:
                 result["order"] = [
                     r.get("description") or r["action"]
-                    for r in rules.agent_rules(account, selected, change, draft)
+                    for r in rules.scoped_rules(account, selected, change, draft)
                     if r.get("is_enabled", True)
                 ]
     except (ValueError, LookupError) as exc:
@@ -776,21 +801,26 @@ def apply_rules(
     try:
         for target in chosen:
             ordered, draft, existing = rules.ordered(target, change, current_user)
-            if change.agent_only:
+            if change.scoped:
+                kind, key = change.subject
                 config = get_subject_governance(
                     account.meta_data,
-                    subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                    subject_id=str(change.agent_id),
+                    subject_type=kind,
+                    subject_id=key,
                 ).copy()
                 config["tool_rules"] = {
                     **config.get("tool_rules", {}),
-                    target["name"]: rules.agent_rules(account, target, change, draft),
+                    target["name"]: rules.scoped_rules(account, target, change, draft),
                 }
-                account.meta_data = set_subject_governance(
-                    account.meta_data,
-                    subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                    subject_id=str(change.agent_id),
-                    config=config,
+                crud_account.save_metadata(
+                    db,
+                    account=account,
+                    meta_data=set_subject_governance(
+                        account.meta_data,
+                        subject_type=kind,
+                        subject_id=key,
+                        config=config,
+                    ),
                 )
                 ids.append(draft.id)
             else:
@@ -819,9 +849,98 @@ def apply_rules(
         else "updated"
         if change.rule_id
         else "created",
-        new_value={"ids": list(map(str, ids))},
+        new_value={
+            "ids": list(map(str, ids)),
+            **(
+                {"subject_type": change.subject[0], "subject_id": change.subject[1]}
+                if change.scoped
+                else {}
+            ),
+        },
     )
     return dict(ids=ids, revision=revision)
+
+
+@scoped_router.get("/agents")
+def scoped_agents(db: Database, current_user: User) -> list[dict[str, str]]:
+    """Offer only agents whose governance the caller can manage."""
+    require_rule_write(db, current_user)
+    require(db, current_user, "view_agents")
+    require(db, current_user, "manage_own_agents")
+    items = []
+    for key, label in store.agents(db, current_user.account_id):
+        try:
+            ensure_can_manage_agent(db, current_user, key)
+        except HTTPException:
+            continue
+        items.append({"id": str(key), "name": label})
+    return items
+
+
+@scoped_router.post("/review")
+def review_scoped(
+    change: rules.RuleChange, db: Database, current_user: User
+) -> dict[str, str]:
+    """Bind the Classic check step to the selected caller and tool revisions."""
+    if not change.scoped:
+        raise HTTPException(422, "Choose a caller.")
+    return {"revision": review(db, current_user, change)[3]}
+
+
+@scoped_router.post("/apply")
+def apply_scoped(
+    change: rules.Confirm, db: Database, current_user: User
+) -> dict[str, Any]:
+    """Use the same locked write and audit as the full editor."""
+    if not change.scoped:
+        raise HTTPException(422, "Choose a caller.")
+    return apply_rules(change, db, current_user)
+
+
+@scoped_router.delete("/clients/{rule_id}")
+def delete_client_rule(
+    rule_id: UUID, client_id: str, db: Database, current_user: User
+) -> dict[str, UUID]:
+    """Remove only the selected restriction under the account governance lock."""
+    require_rule_write(db, current_user)
+    require(db, current_user, "view_policies")
+    account = account_for(db, current_user, lock=True)
+    check_client(db, current_user, client_id)
+    config = get_subject_governance(
+        account.meta_data, subject_type=SUBJECT_TYPE_MCP_CLIENTS, subject_id=client_id
+    )
+    tools = config.get("tool_rules", {})
+    for name, rules_for_tool in list(tools.items()):
+        remaining = [r for r in rules_for_tool if r["id"] != str(rule_id)]
+        if len(remaining) == len(rules_for_tool):
+            continue
+        if remaining:
+            tools[name] = remaining
+        else:
+            del tools[name]
+        break
+    else:
+        raise HTTPException(404, "Rule unavailable.")
+    meta = set_subject_governance(
+        account.meta_data,
+        subject_type=SUBJECT_TYPE_MCP_CLIENTS,
+        subject_id=client_id,
+        config=config if tools else None,
+    )
+    crud_account.update(db, db_obj=account, obj_in={"meta_data": meta})
+    invalidate_account_governance_cache(str(account.id))
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="tool_rule",
+        action="deleted",
+        new_value={
+            "ids": [str(rule_id)],
+            "subject_type": SUBJECT_TYPE_MCP_CLIENTS,
+            "subject_id": client_id,
+        },
+    )
+    return {"id": rule_id}
 
 
 class NativeChange(BaseModel):

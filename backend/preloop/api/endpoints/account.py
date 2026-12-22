@@ -2733,7 +2733,10 @@ def _governance_defaults_response(
     return AccountGovernanceDefaultsResponse(
         mcp_default=mcp_default,
         defaults=AccountGovernanceDefaults.model_validate(
-            get_account_governance_defaults(account.meta_data or {})
+            dict(
+                get_account_governance_defaults(account.meta_data or {}),
+                prefix_builtin_tools=account.prefix_builtin_tools,
+            )
         ),
         override_agent_ids=override_agent_ids,
     )
@@ -2789,9 +2792,16 @@ async def update_account_governance_defaults_endpoint(
         """Merge only fields the editor owns under the account write lock."""
         locked = crud_account.lock_for_update(db, account_id=account.id)
         defaults = get_account_governance_defaults(locked.meta_data)
-        defaults.update(payload.model_dump(exclude_unset=True))
-        meta = set_account_governance_defaults(locked.meta_data, defaults=defaults)
-        return crud_account.update(db, db_obj=locked, obj_in={"meta_data": meta})
+        changes = payload.model_dump(exclude_unset=True)
+        update = {}
+        if "prefix_builtin_tools" in changes:
+            update["prefix_builtin_tools"] = changes.pop("prefix_builtin_tools")
+        if changes:
+            defaults.update(changes)
+            update["meta_data"] = set_account_governance_defaults(
+                locked.meta_data, defaults=defaults
+            )
+        return crud_account.update(db, db_obj=locked, obj_in=update)
 
     account = await run_db_off_loop(save_defaults)
     invalidate_account_governance_cache(str(account.id))

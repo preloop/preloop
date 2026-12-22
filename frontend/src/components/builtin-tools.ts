@@ -1,3 +1,4 @@
+import './builtin-prefix-setting';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -300,6 +301,7 @@ export class BuiltinTools extends LitElement {
         </div>
       </header>
       ${tabs('Servers')}
+      ${this.can('view_policies') && this.can('manage_policies') ? html`<builtin-prefix-setting></builtin-prefix-setting>` : nothing}
       <div class="bar">
         <sl-input
           size="small"

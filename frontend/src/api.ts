@@ -9636,6 +9636,15 @@ export async function scanMCPServer(serverId: string): Promise<any> {
 }
 
 export interface ConnectedMcpClient {
+  scoped_rules?:
+    | {
+        id: string;
+        tool: string;
+        action: string;
+        condition: string;
+        enabled: boolean;
+      }[]
+    | null;
   tool_set_name?: string | null;
   tool_set_id?: string | null;
   /** Sets that apply through the member or their teams. */

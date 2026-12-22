@@ -1,4 +1,4 @@
-"""Helpers for subject-scoped agent and API-key governance."""
+"""Helpers for caller-scoped governance."""
 
 from __future__ import annotations
 
@@ -13,12 +13,14 @@ from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 SUBJECT_GOVERNANCE_KEY = "subject_governance"
 SUBJECT_TYPE_MANAGED_AGENTS = "managed_agents"
+SUBJECT_TYPE_MCP_CLIENTS = "mcp_clients"
 SUBJECT_TYPE_API_KEYS = "api_keys"
 # Per-flow overrides: govern the traffic of every execution of one flow.
 SUBJECT_TYPE_FLOWS = "flows"
 # Developers behind a trusted upstream gateway key (``gateway_subject`` rows).
 SUBJECT_TYPE_GATEWAY_SUBJECTS = "gateway_subjects"
 SUBJECT_TYPES = (
+    SUBJECT_TYPE_MCP_CLIENTS,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_API_KEYS,
     SUBJECT_TYPE_FLOWS,
@@ -34,6 +36,7 @@ ACCOUNT_DEFAULTS_KEY = "account_defaults"
 def empty_subject_governance_store() -> dict[str, Any]:
     return {
         SUBJECT_TYPE_MANAGED_AGENTS: {},
+        SUBJECT_TYPE_MCP_CLIENTS: {},
         SUBJECT_TYPE_API_KEYS: {},
         SUBJECT_TYPE_GATEWAY_SUBJECTS: {},
         SUBJECT_TYPE_FLOWS: {},
@@ -214,17 +217,37 @@ def build_subject_context_from_api_key(api_key: Any) -> dict[str, Optional[str]]
     }
 
 
+def oauth_subject(context: Any) -> dict[str, str]:
+    """Carry the verified OAuth pair into auxiliary tool policy checks."""
+    if getattr(context, "runtime_principal_type", None) != "mcp_oauth":
+        return {}
+    registration = getattr(context, "oauth_client_id", None)
+    if not registration or not context.user_id:
+        return {}
+    return {
+        "runtime_principal_type": "mcp_oauth",
+        "runtime_principal_id": registration,
+        "user_id": str(context.user_id),
+    }
+
+
 def subject_scope_chain(
     subject_context: dict[str, Optional[str]],
 ) -> list[tuple[str, str]]:
     """Return governance scopes, most specific first.
 
-    Order: gateway subject (only for a trusted upstream request naming a
-    developer), API key, flow (only for a flow execution's credential),
-    managed agent. Every scope must permit a model. Account defaults are resolved separately by the callers that
-    support them (native tool approvals and approval workflow).
+    A signed-in MCP client is scoped by membership and OAuth registration.
+    Other callers use gateway subject, API key, flow and managed agent, in
+    that order. Every scope must permit a model. Callers resolve account
+    defaults for native tool approvals and approval workflows separately.
     """
     scopes: list[tuple[str, str]] = []
+    is_oauth = subject_context.get("runtime_principal_type") == "mcp_oauth"
+    if is_oauth and not subject_context.get("api_key_id"):
+        member = subject_context.get("user_id")
+        registration = subject_context.get("runtime_principal_id")
+        if member and registration:
+            scopes.append((SUBJECT_TYPE_MCP_CLIENTS, f"{member}:{registration}"))
     gateway_subject_id = subject_context.get("gateway_subject_id")
     if gateway_subject_id:
         scopes.append((SUBJECT_TYPE_GATEWAY_SUBJECTS, str(gateway_subject_id)))

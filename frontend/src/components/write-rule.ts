@@ -1,3 +1,5 @@
+import './rule-caller';
+import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
 import { canReviewToolRule } from '../utils/rule-authority';
@@ -174,6 +176,19 @@ export class WriteRule extends LitElement {
       this.params.get('from_approval') || this.params.get('fromCase') || ''
     );
   }
+  private callerChoice?: CallerScope;
+  private get caller(): CallerScope | undefined {
+    return (
+      this.callerChoice ??
+      (this.data.agent_only
+        ? {
+            kind: 'agent',
+            id: this.data.agent_id || '',
+            label: 'the selected agent',
+          }
+        : undefined)
+    );
+  }
   private get canOverride(): boolean {
     return hasPermission(this.session.permissions, 'manage_own_agents');
   }
@@ -272,6 +287,7 @@ export class WriteRule extends LitElement {
     ++this.version;
     this.controller?.abort();
     this.data = blank();
+    this.callerChoice = undefined;
     this.writeDenied = false;
     this.selected = undefined;
     this.detail = undefined;
@@ -478,6 +494,7 @@ export class WriteRule extends LitElement {
   }
   private prepared(): Draft {
     const d = this.data;
+    if (this.caller && !this.caller.id) throw Error('Choose a caller.');
     if (!d.ids.length && !d.pattern.trim())
       throw Error('Choose a tool or a name pattern.');
     if (this.caseId && !d.widen && d.action === 'allow')
@@ -622,7 +639,7 @@ export class WriteRule extends LitElement {
         ? 'Rule deleted.'
         : 'Rule saved. Verification pending.';
       this.dispatchEvent(new CustomEvent('rule-saved'));
-      if (!draft.remove && !draft.agent_only) {
+      if (!draft.remove && !draft.agent_only && !draft.client_id) {
         const saved = await request<Detail>(
           root + '/detail?rule_id=' + encodeURIComponent(this.savedId),
           { signal }
@@ -643,7 +660,9 @@ export class WriteRule extends LitElement {
               : 'Rule saved and verified.') +
             (saved.case ? '' : ' Waiting for a real call.');
         }
-      } else if (draft.agent_only)
+      } else if (draft.client_id)
+        this.receipt = 'Client override saved. Waiting for a real call.';
+      else if (draft.agent_only)
         this.receipt = 'Agent override saved. Waiting for a real call.';
       const verified = await send<{ results: Result[] }>(
         '/verify',
@@ -726,6 +745,7 @@ export class WriteRule extends LitElement {
       this.caseId ||
       d.agent_id ||
       d.agent_only ||
+      d.client_id ||
       d.pattern ||
       d.exclude.length ||
       d.ids.length !== 1 ||
@@ -856,19 +876,27 @@ export class WriteRule extends LitElement {
             >`
           : nothing
       }
-      ${hasPermission(this.session.permissions, 'view_agents') ? html`<rule-picker kind="agents" .label=${this.edit || !this.canOverride ? 'Test as agent' : 'Agent'} .placeholder=${this.edit || !this.canOverride ? 'No agent selected' : 'All agents'} .session=${this.session} .selected=${d.agent_id || ''} @choose=${(e: CustomEvent) => this.patch({ agent_id: e.detail?.id, member_id: undefined, agent_only: !!e.detail && !this.edit && this.canOverride })}></rule-picker>` : nothing}
       ${
-        d.agent_id && !this.edit && this.canOverride
-          ? html`<label class="check"
-                ><input
-                  type="checkbox"
-                  .checked=${d.agent_only}
-                  @change=${(e: Event) => this.patch({ agent_only: checked(e) })}
-                />Only this agent</label
-              >
-              <small
-                >${d.agent_only ? 'Existing agent rules run first. An unmatched new restriction leaves the remaining checks in place.' : 'The rule applies to everyone. Test as this agent.'}</small
-              >`
+        !this.edit
+          ? html`<rule-caller
+              .agents=${this.canOverride && hasPermission(this.session.permissions, 'view_agents')}
+              .caller=${this.caller}
+              @caller-change=${(e: CustomEvent<CallerScope | undefined>) => {
+                const caller = e.detail;
+                this.callerChoice = caller;
+                this.patch({
+                  agent_only: caller?.kind === 'agent',
+                  agent_id: caller?.kind === 'agent' ? caller.id : undefined,
+                  client_id: caller?.kind === 'client' ? caller.id : undefined,
+                  member_id: undefined,
+                  position: undefined,
+                  action:
+                    caller && d.action === 'allow'
+                      ? 'require_approval'
+                      : d.action,
+                });
+              }}
+            ></rule-caller>`
           : nothing
       }
       <label
@@ -964,7 +992,14 @@ export class WriteRule extends LitElement {
         >Decision<select
           @change=${(e: Event) => this.patch({ action: value(e) as Action })}
         >
-          ${Object.entries(actions).map(([id, label]) => html`<option value=${id} ?selected=${d.action === id}>${label}</option>`)}
+          ${Object.entries(actions)
+            .filter(([id]) => !this.caller || id !== 'allow')
+            .map(
+              ([id, label]) =>
+                html`<option value=${id} ?selected=${d.action === id}>
+                  ${label}
+                </option>`
+            )}
         </select></label
       >
       ${
@@ -1014,8 +1049,10 @@ export class WriteRule extends LitElement {
         @toggle=${(e: Event) => (this.optionsOpen = (e.currentTarget as HTMLDetailsElement).open)}
       >
         <summary>More options</summary>
+        ${this.optionsOpen && !this.caller && hasPermission(this.session.permissions, 'view_agents') ? html`<rule-picker kind="agents" label="Test as agent" placeholder="No agent selected" .session=${this.session} .selected=${d.agent_id || ''} @choose=${(e: CustomEvent) => this.patch({ agent_id: e.detail?.id, member_id: undefined })}></rule-picker>` : nothing}
         ${
           this.optionsOpen &&
+          !this.caller &&
           !d.agent_id &&
           hasPermission(this.session.permissions, 'view_users') &&
           hasPermission(this.session.permissions, 'manage_account')
@@ -1041,7 +1078,7 @@ export class WriteRule extends LitElement {
           />Enable when saved</label
         >
         ${
-          !d.agent_only
+          !this.caller
             ? html`<label
                 >Order<select
                   @change=${(e: Event) => this.patch({ position: value(e) === '' ? undefined : Number(value(e)) })}
@@ -1089,7 +1126,7 @@ export class WriteRule extends LitElement {
                   ${this.data.description} · ${review.sample}
                 </p>
                 <small
-                  >${this.data.agent_only ? 'Only the selected agent' : this.data.agent_id ? 'All callers · Testing as the selected agent' : this.data.member_id ? 'All callers · Testing as ' + this.memberName : 'All callers · Testing as you'}
+                  >${this.caller ? 'Only ' + this.caller.label + ' · Before general rules' : this.data.agent_id ? 'All callers · Testing as the selected agent' : this.data.member_id ? 'All callers · Testing as ' + this.memberName : 'All callers · Testing as you'}
                   ·
                   ${actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
                 >
@@ -1231,7 +1268,7 @@ export class WriteRule extends LitElement {
       return html`<div class="surface" role="status">
         ${this.receipt}
         ${this.readback.map((row, i) => html`<div class="line"><strong>${this.sampleLabel(i)}</strong>${effect(row)}</div>`)}
-        ${this.detail?.case && !this.data.remove && !this.data.agent_only ? html`<p><a href=${'/console/approvals/' + this.detail.case.id}>Open first matching approval</a></p>` : nothing}
+        ${this.detail?.case && !this.data.remove && !this.caller ? html`<p><a href=${'/console/approvals/' + this.detail.case.id}>Open first matching approval</a></p>` : nothing}
         ${this.source?.proposal_id && !this.params.has('proposal') ? html`<sl-button size="small" @click=${() => this.proposal(true)}>Withdraw pending proposal</sl-button>` : nothing}
       </div>`;
     if (this.source && (!this.manager || (this.step === 0 && !this.full)))

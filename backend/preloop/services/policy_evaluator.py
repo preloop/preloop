@@ -1306,6 +1306,15 @@ def evaluate_policy(
                 "deny", None, "Tool disabled by agent or API key configuration"
             )
 
+        if (
+            user_id
+            and (subject_context or {}).get("runtime_principal_type") == "mcp_oauth"
+        ):
+            subject_context = {
+                **(subject_context or {}),
+                "user_id": str(user_id),
+                "tool_source": tool_source,
+            }
         scoped_rules = get_scoped_tool_rules(
             account_meta,
             tool_name=tool_name,
@@ -2089,6 +2098,15 @@ async def evaluate_policy_async(
         ):
             return PolicyDecision("allow", None, None)
 
+        if (
+            user_id
+            and (subject_context or {}).get("runtime_principal_type") == "mcp_oauth"
+        ):
+            subject_context = {
+                **(subject_context or {}),
+                "user_id": str(user_id),
+                "tool_source": tool_source,
+            }
         scoped_rules = get_scoped_tool_rules(
             account_meta_data,
             tool_name=tool_name,

@@ -15,6 +15,7 @@ from preloop.services.subject_governance import (
     _tool_enabled_override_names,
     get_account_governance_defaults,
     get_scoped_tool_rules,
+    oauth_subject,
 )
 
 if TYPE_CHECKING:
@@ -100,6 +101,7 @@ def justification_modes(
             if key in overrides:
                 continue
             subject: dict[str, str | None] = {
+                **oauth_subject(context),
                 "api_key_id": context.api_key_id,
                 "flow_id": context.flow_id,
                 "managed_agent_id": context.managed_agent_id,

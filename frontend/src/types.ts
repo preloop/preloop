@@ -1327,6 +1327,7 @@ export interface SubjectGovernanceResponse {
  * carries no explicit per-agent value. Final fallback is "enforce".
  */
 export interface AccountGovernanceDefaults {
+  prefix_builtin_tools?: boolean;
   justification_mode?: 'off' | 'optional' | 'required';
   native_tool_approvals?: 'enforce' | 'off' | null;
   approval_workflow_id?: string | null;

@@ -217,3 +217,36 @@ def test_unrelated_server_cannot_opt_out_an_approval() -> None:
         [("execute", server, "execute", "example")],
     )
     assert modes == {(False, "execute"): "required"}
+
+
+def test_client_only_hold_requires_justification() -> None:
+    """A scoped hold activates the account default on that connection only."""
+    from preloop.services.subject_governance import (
+        SUBJECT_TYPE_MCP_CLIENTS,
+        set_subject_governance,
+    )
+
+    caller = UserContext(
+        str(uuid4()),
+        str(uuid4()),
+        "member",
+        runtime_principal_type="mcp_oauth",
+        oauth_client_id="first",
+    )
+    meta = set_subject_governance(
+        set_account_governance_defaults(
+            {}, defaults={"justification_mode": "required"}
+        ),
+        subject_type=SUBJECT_TYPE_MCP_CLIENTS,
+        subject_id=f"{caller.user_id}:first",
+        config={
+            "tool_rules": {
+                "search": [{"action": "require_approval", "source": "builtin"}]
+            }
+        },
+    )
+    assert justification_modes(MagicMock(), caller, meta, [], ["search"], []) == {
+        (True, "search"): "required"
+    }
+    caller.oauth_client_id = "second"
+    assert not justification_modes(MagicMock(), caller, meta, [], ["search"], [])

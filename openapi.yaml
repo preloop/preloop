@@ -18908,6 +18908,158 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/scoped-rules/agents:
+    get:
+      tags:
+      - Tools
+      summary: Scoped Agents
+      description: Offer only agents whose governance the caller can manage.
+      operationId: scoped_agents_api_v1_scoped_rules_agents_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties:
+                    type: string
+                  type: object
+                type: array
+                title: Response Scoped Agents Api V1 Scoped Rules Agents Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/review:
+    post:
+      tags:
+      - Tools
+      summary: Review Scoped
+      description: Bind the Classic check step to the selected caller and tool revisions.
+      operationId: review_scoped_api_v1_scoped_rules_review_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Review Scoped Api V1 Scoped Rules Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/apply:
+    post:
+      tags:
+      - Tools
+      summary: Apply Scoped
+      description: Use the same locked write and audit as the full editor.
+      operationId: apply_scoped_api_v1_scoped_rules_apply_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirm'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Apply Scoped Api V1 Scoped Rules Apply Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/clients/{rule_id}:
+    delete:
+      tags:
+      - Tools
+      summary: Delete Client Rule
+      description: Remove only the selected restriction under the account governance
+        lock.
+      operationId: delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Rule Id
+      - name: client_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Client Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Delete Client Rule Api V1 Scoped Rules Clients  Rule
+                  Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}/consent-status:
     get:
       tags:
@@ -56709,6 +56861,10 @@ components:
       description: Account-scoped gateway usage summary.
     AccountGovernanceDefaults:
       properties:
+        prefix_builtin_tools:
+          type: boolean
+          title: Prefix Builtin Tools
+          default: false
         justification_mode:
           type: string
           enum:
@@ -64954,6 +65110,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -64971,6 +65128,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -65006,6 +65164,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -65017,6 +65176,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -65099,6 +65259,7 @@ components:
         file:
           anyOf:
           - type: string
+            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -65130,6 +65291,7 @@ components:
       properties:
         audio:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -65146,6 +65308,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -65156,6 +65319,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -65166,6 +65330,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -65200,6 +65365,7 @@ components:
       properties:
         file:
           type: string
+          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -70043,6 +70209,33 @@ components:
       title: CliSessionResponse
       description: One CLI login session (``preloop auth login``) of the signed-in
         user.
+    ClientRestriction:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        condition:
+          type: string
+          title: Condition
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - id
+      - tool
+      - action
+      - condition
+      - enabled
+      title: ClientRestriction
+      description: Minimal details for a policy manager reviewing an existing restriction.
     CodePreset:
       properties:
         name:
@@ -70488,6 +70681,14 @@ components:
           type: boolean
           title: Agent Only
           default: false
+        client_id:
+          anyOf:
+          - type: string
+            maxLength: 292
+            minLength: 1
+          - type: 'null'
+          title: Client Id
+          description: Connected client as <member UUID>:<OAuth registration ID>
         member_id:
           anyOf:
           - type: string
@@ -70647,6 +70848,13 @@ components:
           - type: string
           - type: 'null'
           title: Tool Set Name
+        scoped_rules:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ClientRestriction'
+            type: array
+          - type: 'null'
+          title: Scoped Rules
         tool_calls:
           type: integer
           title: Tool Calls
@@ -100986,6 +101194,14 @@ components:
           type: boolean
           title: Agent Only
           default: false
+        client_id:
+          anyOf:
+          - type: string
+            maxLength: 292
+            minLength: 1
+          - type: 'null'
+          title: Client Id
+          description: Connected client as <member UUID>:<OAuth registration ID>
         member_id:
           anyOf:
           - type: string

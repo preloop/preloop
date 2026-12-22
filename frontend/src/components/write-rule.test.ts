@@ -115,6 +115,25 @@ describe('Write a rule · inspection and account settings', () => {
           permissions: renewedAccess ? session.permissions : [],
         });
       }
+      if (path === '/connected-mcp-clients')
+        return Response.json(
+          ['first', 'second'].map((client_id) => ({
+            client_id,
+            client_name: 'Desktop',
+            user_id: 'member',
+            user_name: 'Member',
+          }))
+        );
+      if (path.endsWith('/agents'))
+        return Response.json([{ id: 'first', name: 'Runner' }]);
+      if (path.endsWith('/review'))
+        return Response.json({
+          revision: 'reviewed',
+          items: [],
+          totals: { Matched: 1 },
+          comparison: [],
+          nextCursor: null,
+        });
       if (path.endsWith('/directory'))
         return Response.json({
           items: [tool],
@@ -439,6 +458,54 @@ describe('Write a rule · inspection and account settings', () => {
         expect(changes()).to.be.empty;
       }
     );
+
+  it('reviews a specific registration and clears both identifiers on All callers', async () => {
+    session.permissions!.push('manage_own_agents', 'view_agents');
+    const node = await mount();
+    await waitUntil(() => !!node.shadowRoot?.querySelector('rule-caller'));
+    choose(node, tool);
+    const field = node.shadowRoot!.querySelector('rule-caller')!.shadowRoot!;
+    const set = (select: HTMLSelectElement, value: string): void => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    const scope = field.querySelector('select')!;
+    for (const kind of ['agent', 'client', 'all']) {
+      set(scope, kind);
+      await node.updateComplete;
+      if (kind !== 'all') {
+        const id = kind === 'agent' ? 'first' : 'member:second';
+        await waitUntil(
+          () => !!field.querySelector('option[value="' + id + '"]')
+        );
+        set(field.querySelectorAll('select')[1], id);
+      }
+      await node.updateComplete;
+      const decision = node.shadowRoot!.querySelector<HTMLSelectElement>(
+        'label > select:has(option[value="deny"])'
+      )!;
+      set(decision, 'deny');
+      const count = calls.length;
+      await node.updateComplete;
+      click(node, 'Review rule');
+      await waitUntil(() =>
+        calls.slice(count).some((c) => c.path.endsWith('/review'))
+      );
+      const body = calls
+        .slice(count)
+        .find((c) => c.path.endsWith('/review'))!.body;
+      expect(body.client_id).to.equal(
+        kind === 'client' ? 'member:second' : undefined
+      );
+      expect(body.agent_id).to.equal(kind === 'agent' ? 'first' : undefined);
+      expect(body.agent_only).to.equal(kind === 'agent');
+      await waitUntil(() => !!node.shadowRoot!.querySelector('rule-matches'));
+      if (kind === 'client')
+        expect(node.shadowRoot!.textContent).to.contain(
+          'Only Desktop · Member · second'
+        );
+    }
+  });
 
   it('omits unsupported tools and never broadens agent scope', async () => {
     session.permissions!.push('manage_own_agents');

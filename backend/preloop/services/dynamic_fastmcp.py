@@ -96,6 +96,7 @@ from preloop.services.tool_schema_tokens import apply_justification_to_schema
 from preloop.services.subject_governance import (
     _tool_enabled_override_names,
     get_scoped_tool_rules,
+    oauth_subject,
     tool_enabled_check,
 )
 from preloop.services.sensitive_data import tool_policy as sensitive_tool_policy
@@ -2059,6 +2060,31 @@ class _ProxiedToolProvider(LocalProvider):
         return []
 
 
+def _builtin_aliases(caller: UserContext, tools: list[Tool]) -> dict[str, str]:
+    """Map public names only to built-ins on this caller's filtered surface."""
+    proxies = caller.mcp_proxy_server_names or {}
+    return {
+        "preloop_" + tool.name: tool.name
+        for tool in tools
+        if tool.name not in proxies and not tool.name.startswith("preloop_")
+    }
+
+
+def _public_tools(caller: UserContext | None, tools: list[Tool]) -> list[Tool]:
+    """Project the wire catalogue without mutating shared tools or route keys."""
+    if caller is None or getattr(caller, "prefix_builtin_tools", False) is not True:
+        return tools
+    aliases = _builtin_aliases(caller, tools)
+    # As in the canonical catalogue, a visible built-in owns a collision.
+    return [
+        tool.model_copy(update={"name": "preloop_" + tool.name})
+        if "preloop_" + tool.name in aliases
+        else tool
+        for tool in tools
+        if tool.name not in aliases
+    ]
+
+
 class DynamicFastMCP(FastMCP):
     """FastMCP extension with per-user dynamic tool filtering.
 
@@ -2239,7 +2265,11 @@ class DynamicFastMCP(FastMCP):
             # the full caller-specific catalogue, including its route metadata.
             if discovery and not _invocation_catalogue.get() and visible:
                 return discovery_tools()
-            return visible
+            return (
+                visible
+                if _invocation_catalogue.get()
+                else _public_tools(user_context, visible)
+            )
 
         logger.debug("User context available: %s", user_context is not None)
 
@@ -2566,6 +2596,7 @@ class DynamicFastMCP(FastMCP):
         ]
         if user_context.allowed_flow_tools is None or surface is not None:
             subject_context = {
+                **oauth_subject(user_context),
                 "api_key_id": user_context.api_key_id,
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
             }
@@ -2681,6 +2712,7 @@ class DynamicFastMCP(FastMCP):
         # ── Apply subject governance to filter out disabled tools ─────────
         try:
             subject_context = {
+                **oauth_subject(user_context),
                 "api_key_id": user_context.api_key_id,
                 "flow_id": getattr(user_context, "flow_id", None),
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
@@ -3250,6 +3282,14 @@ async def proxied_tool_wrapper({params_str}):
             mapped[target] = value
         return mapped
 
+    async def _invocation_tools(self) -> list[Tool]:
+        """Get canonical tools for dispatch, including on the discovery endpoint."""
+        token = _invocation_catalogue.set(True)
+        try:
+            return await self.list_tools()
+        finally:
+            _invocation_catalogue.reset(token)
+
     async def call_tool(
         self,
         name: str,
@@ -3302,6 +3342,17 @@ async def proxied_tool_wrapper({params_str}):
             except ValidationError:
                 return _tool_error_result(f"Invalid arguments for {name}")
 
+        invocation_tools = None
+        if (
+            run_middleware
+            and caller is not None
+            and getattr(caller, "prefix_builtin_tools", False) is True
+            and name.startswith("preloop_")
+            and not _is_proxy_translation_var.get(False)
+        ):
+            invocation_tools = await self._invocation_tools()
+            name = _builtin_aliases(caller, invocation_tools).get(name, name)
+
         # Check even on FastMCP re-entry and approval replay. Scope grants do
         # not replace the account, tool, runtime or policy checks below.
         # A bridge read needs only read authority. The broker additionally
@@ -3322,11 +3373,19 @@ async def proxied_tool_wrapper({params_str}):
             # FastMCP applies list middleware and re-enters list_tools with
             # run_middleware=False, just like a direct catalogue request.
             visible = list(await super().list_tools(run_middleware=True))
+            servers = caller.mcp_proxy_server_names or {}
+            if caller.prefix_builtin_tools:
+                aliases = _builtin_aliases(caller, visible)
+                servers = {
+                    name: label
+                    for name, label in servers.items()
+                    if name not in aliases
+                }
             return await asyncio.to_thread(
                 search_tools,
                 search,
-                visible,
-                caller.mcp_proxy_server_names or {},
+                _public_tools(caller, visible),
+                servers,
                 BUILTIN_SERVER_NAME,
             )
 
@@ -3531,11 +3590,11 @@ async def proxied_tool_wrapper({params_str}):
 
         # Use the caller's catalogue to choose the route before applying
         # name-based builtin configuration or translating to a proxy wrapper.
-        catalogue_token = _invocation_catalogue.set(True)
-        try:
-            available_tools = await self.list_tools(run_middleware=run_middleware)
-        finally:
-            _invocation_catalogue.reset(catalogue_token)
+        available_tools = (
+            invocation_tools
+            if invocation_tools is not None
+            else await self._invocation_tools()
+        )
         listed = any(tool.name == name for tool in available_tools)
         if discovery and not listed:
             # Do not reveal configuration or justification rules for a hidden tool.
@@ -3639,6 +3698,7 @@ async def proxied_tool_wrapper({params_str}):
                             timeout=30,
                         )
                         call_subject_context = {
+                            **oauth_subject(user_context),
                             "api_key_id": user_context.api_key_id,
                             "managed_agent_id": getattr(
                                 user_context, "managed_agent_id", None
@@ -5769,6 +5829,7 @@ async def proxied_tool_wrapper({params_str}):
                 if execution_id and execution is None:
                     return "Access denied: approval execution is unavailable"
                 subject_context = {
+                    **oauth_subject(self._get_current_user_context()),
                     "api_key_id": str(request.api_key_id)
                     if getattr(request, "api_key_id", None)
                     else None,
@@ -6179,6 +6240,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
             runtime_principal_name = user.username
         elif api_key is None and isinstance(oauth_caller, str) and oauth_caller:
             runtime_principal_type = "mcp_oauth"
+            runtime_principal_id = getattr(
+                auth_user.access_token, "oauth_client_id", None
+            )
             runtime_principal_name = oauth_caller
 
         user_context = UserContext(
@@ -6227,6 +6291,9 @@ def create_user_context_from_scope(scope: dict) -> Optional[UserContext]:
 
         from preloop.models.crud import tool_sets
 
+        user_context.prefix_builtin_tools = (
+            getattr(account, "prefix_builtin_tools", False) is True
+        )
         user_context.github_reviewer = bool(
             flow_execution_id
             and api_key

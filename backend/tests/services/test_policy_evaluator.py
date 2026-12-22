@@ -775,3 +775,68 @@ async def test_proxied_send_note_does_not_defer_its_deny_rule() -> None:
             record=False,
         )
     assert decision.action == "deny"
+
+
+@pytest.mark.asyncio
+async def test_client_scope_before_general_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Match the authenticated pair only, and keep general rules on a miss."""
+    from preloop.services.subject_governance import (
+        SUBJECT_TYPE_MCP_CLIENTS,
+        set_subject_governance,
+    )
+
+    user = uuid4()
+    rule = {
+        "condition_expression": "args.amount > 1",
+        "condition_type": "cel",
+        "source": "builtin",
+        "action": "deny",
+        "inherit_on_miss": True,
+    }
+    metadata = set_subject_governance(
+        {},
+        subject_type=SUBJECT_TYPE_MCP_CLIENTS,
+        subject_id=f"{user}:first",
+        config={"tool_rules": {"search": [rule]}},
+    )
+    monkeypatch.setattr(
+        "preloop.services.policy_evaluator.get_meta_data_async",
+        AsyncMock(return_value=metadata),
+    )
+    config = MagicMock(id=uuid4(), approval_workflow_id=None, tool_source="builtin")
+    general = MagicMock(
+        id=uuid4(),
+        is_enabled=True,
+        condition_type="simple",
+        condition_expression="true",
+        action="require_approval",
+        approval_workflow_id=uuid4(),
+        description="General rule",
+    )
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = config
+    result.scalars.return_value.all.return_value = [general]
+    db = MagicMock(execute=AsyncMock(return_value=result))
+    for member, kind, client, quantity, expected in (
+        (user, "mcp_oauth", "first", 2, "deny"),
+        (user, "mcp_oauth", "first", 1, "require_approval"),
+        (user, "mcp_oauth", "second", 2, "require_approval"),
+        (user, "managed_agent", "first", 2, "require_approval"),
+        (uuid4(), "mcp_oauth", "first", 2, "require_approval"),
+    ):
+        decision = await evaluate_policy_async(
+            db=db,
+            tool_name="search",
+            tool_args={"amount": quantity},
+            tool_source="builtin",
+            account_id=uuid4(),
+            user_id=member,
+            subject_context={
+                "runtime_principal_type": kind,
+                "runtime_principal_id": client,
+                "runtime_principal_name": "Same label",
+            },
+        )
+        assert decision.action == expected

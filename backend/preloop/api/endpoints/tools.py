@@ -3205,3 +3205,4 @@ async def delete_access_rule(
 
 
 router.include_router(console_rules.router)
+router.include_router(console_rules.scoped_router)

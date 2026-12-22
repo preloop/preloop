@@ -316,7 +316,13 @@ def _resolve_subject(
     signed_in = kind == "consent" or oauth_mcp_connection.has_usable_grant(
         db, account_id=account_id, user_id=user_id, client_id=client_id
     )
-    caller = _Caller(account, str(user_id), oauth_client_id=client_id)
+    caller = _Caller(
+        account,
+        str(user_id),
+        oauth_client_id=client_id,
+        runtime_principal_type="mcp_oauth",
+        runtime_principal_id=client_id,
+    )
     bound = tool_sets.client_binding(db, account_id, user_id, client_id)
     if not owner.is_active:
         stage = Stage(

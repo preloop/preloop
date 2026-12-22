@@ -13,10 +13,15 @@ from preloop.models import models
 from preloop.models.crud import (
     agent_directory,
     crud_user,
+    crud_account,
     oauth_mcp_connection,
     tool_sets,
 )
 from preloop.models.db.session import get_db_session
+from preloop.services.subject_governance import (
+    SUBJECT_TYPE_MCP_CLIENTS,
+    normalize_subject_governance_store,
+)
 from preloop.services.harness_inventory import viewer_is_account_admin
 
 router = APIRouter(prefix="/connected-mcp-clients", tags=["Connected MCP clients"])
@@ -30,6 +35,16 @@ class InheritedSet(BaseModel):
     name: str
 
 
+class ClientRestriction(BaseModel):
+    """Minimal details for a policy manager reviewing an existing restriction."""
+
+    id: UUID
+    tool: str
+    action: str
+    condition: str
+    enabled: bool
+
+
 class ConnectedClient(BaseModel):
     """A signed-in client and activity observed on the MCP endpoint."""
 
@@ -41,6 +56,7 @@ class ConnectedClient(BaseModel):
     last_use: datetime | None
     tool_set_id: UUID | None = None
     tool_set_name: str | None = None
+    scoped_rules: list[ClientRestriction] | None = None
     tool_calls: int
     #: Sets reaching this client through its member and teams. They apply even
     #: when the client itself has no binding.
@@ -65,6 +81,18 @@ def list_clients(
     rows = oauth_mcp_connection.list_connections(
         db, account_id=current_user.account_id, user_id=own_id
     )
+    from preloop.api.endpoints.console_rules import may, may_write_rules
+
+    clients = None
+    if (
+        rows
+        and may(db, current_user, "view_policies")
+        and may_write_rules(db, current_user)
+    ):
+        account = crud_account.get(db, id=current_user.account_id)
+        clients = normalize_subject_governance_store(
+            account.meta_data if account else None
+        )[SUBJECT_TYPE_MCP_CLIENTS]
     sources = tool_sets.member_assignment_sources(
         db, current_user.account_id, {row["user_id"] for row in rows}
     )
@@ -78,11 +106,31 @@ def list_clients(
         ConnectedClient.model_validate(
             {
                 **row,
+                "scoped_rules": _restrictions(
+                    clients, f"{row['user_id']}:{row['client_id']}"
+                )
+                if clients is not None
+                else None,
                 "tool_set_name": names.get(row["tool_set_id"]),
                 "inherited_tool_sets": _inherited(sources[row["user_id"]], names),
             }
         )
         for row in rows
+    ]
+
+
+def _restrictions(clients: dict[str, Any], key: str) -> list[ClientRestriction]:
+    """Project only rules on this visible connection."""
+    return [
+        ClientRestriction(
+            id=rule["id"],
+            tool=name,
+            action=rule["action"],
+            condition=rule["condition_expression"],
+            enabled=rule.get("is_enabled", True),
+        )
+        for name, rules in clients.get(key, {}).get("tool_rules", {}).items()
+        for rule in rules
     ]
 
 

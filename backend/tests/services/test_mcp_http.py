@@ -83,7 +83,7 @@ class TestPreloopBearerAuthBackend:
             account_id=uuid4(),
             username="member",
             full_name=full_name,
-            account=SimpleNamespace(),
+            account=SimpleNamespace(prefix_builtin_tools=True),
         )
         db = MagicMock()
         token = SimpleNamespace(
@@ -118,6 +118,8 @@ class TestPreloopBearerAuthBackend:
         assert context is not None
         assert context.user_id == str(user.id)
         assert context.runtime_principal_type == "mcp_oauth"
+        assert context.prefix_builtin_tools
+        assert context.runtime_principal_id == "registered-client"
         assert context.oauth_client_id == "registered-client"
         assert context.oauth_token_id == token.id
         assert context.runtime_principal_name == expected
