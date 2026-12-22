@@ -88,6 +88,40 @@ describe('Home Usage and Gateway bodies', () => {
     expect(text).to.contain('Previous 30d: $1,000.00 est.');
   });
 
+  it('measures This month against the monthly limit and the same part of last month', async () => {
+    const el = await fixture<BriefingUsage>(
+      html`<briefing-usage
+        .data=${usage(
+          {
+            current: facts,
+            prior: { ...facts, dollars: 1000, requests: 20000 },
+            budgets: [
+              {
+                id: 'b',
+                subject_id: null,
+                period: 'monthly',
+                start: at,
+                end: at,
+                soft: 1500,
+                hard: 2000,
+                spend: 1284,
+                forecast: null,
+                matches_range: true,
+              },
+            ],
+          },
+          { range: 'this-month', prior: 1000 }
+        )}
+      ></briefing-usage>`
+    );
+    const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('this month · 26.3K requests');
+    expect(text).to.contain('+28% vs the same part of last month');
+    expect(text).to.contain('Same part of last month: $1,000.00 est.');
+    expect(text).to.contain('Monthly limit');
+    expect(text).not.to.contain('compared separately');
+  });
+
   it('labels a calendar budget separately from the range and shows a forecast only when given', async () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage

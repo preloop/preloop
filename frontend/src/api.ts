@@ -5455,8 +5455,9 @@ export function clearBootAccount(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener(LOCATION_CHANGED, () => {
-    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
-      clearBootAccount();
+    // A page that already took the pending answer keeps it.
+    const boot = userProfileCache?.bootAccount;
+    if (boot && boot.pathname !== location.pathname) clearBootAccount();
   });
 }
 

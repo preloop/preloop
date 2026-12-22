@@ -1,3 +1,4 @@
+import { quiet } from '../../utils/when-quiet';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './console-shell';
@@ -13,6 +14,7 @@ describe('ConsoleShell capability gating', () => {
   let matchMediaStub: sinon.SinonStub;
 
   beforeEach(() => {
+    quiet.ms = 0;
     (window as any).BRAND_CONFIG = {
       name: 'Preloop',
       domain: 'preloop.ai',
@@ -39,6 +41,7 @@ describe('ConsoleShell capability gating', () => {
   });
 
   afterEach(() => {
+    quiet.ms = 2_500;
     api?.restore();
     api = undefined;
     matchMediaStub.restore();

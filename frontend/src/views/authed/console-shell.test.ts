@@ -18,6 +18,7 @@ import type { ConsoleShell } from './console-shell';
 import { resetPricingContentForTests } from '../../utils/pricing-content';
 import {
   getNavigation,
+  isNewConsole,
   loadNavigation,
   prepareConsoleFrame,
   resetConsolePreferencesForTest,
@@ -194,6 +195,52 @@ describe('ConsoleShell', () => {
       resetConsolePreferencesForTest();
     }
   });
+
+  for (const works of [true, false])
+    it(`opens New for the visit when the choice cannot be read: ${works}`, async () => {
+      const start = location.href;
+      history.replaceState(null, '', '/console/inbox');
+      resetConsolePreferencesForTest();
+      fetchStub
+        .withArgs('/api/v1/console/me')
+        .callsFake(async () => Response.json({}, { status: 503 }));
+      const navigation = fetchStub.withArgs('/api/v1/console/navigation');
+      navigation.callsFake(async () =>
+        works
+          ? Response.json({
+              scope: 'test',
+              permission_revision: 'p1',
+              children: {},
+              exists: {},
+              sections: [],
+            })
+          : Response.json({}, { status: 503 })
+      );
+      try {
+        const el = await fixture<ConsoleShell>(
+          html`<console-shell></console-shell>`
+        );
+        const button = (): HTMLElement | null =>
+          el.shadowRoot!.querySelector('permission-denied > sl-button');
+        await waitUntil(button);
+        button()!.click();
+        if (works) {
+          await waitUntil(() => el.canRenderChildren() && isNewConsole());
+          expect(localStorage.getItem('preloop.console.frame')).to.equal(null);
+        } else {
+          await waitUntil(() => (el as any)._openNewFailed);
+          await el.updateComplete;
+          expect(button()).to.exist;
+          expect(isNewConsole()).to.equal(false);
+          expect(
+            (el.shadowRoot!.querySelector('permission-denied') as any).message
+          ).to.contain('could not load either');
+        }
+      } finally {
+        history.replaceState(null, '', start);
+        resetConsolePreferencesForTest();
+      }
+    });
 
   it('clears the document title synchronously when replacing the identity', async () => {
     const el = await fixture<ConsoleShell>(

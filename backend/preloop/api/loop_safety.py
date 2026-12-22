@@ -45,7 +45,9 @@ def _permission_worker_limiter() -> CapacityLimiter:
 __all__ = ["run_db_off_loop"]
 
 
-async def run_db_off_loop(operation: Callable[[], T]) -> T:
+async def run_db_off_loop(
+    operation: Callable[[], T], *, releasing_connection: bool = False
+) -> T:
     """Run a blocking database call on the threadpool instead of the loop.
 
     The request-scoped ``Session`` stays the same object; only the blocking
@@ -57,6 +59,9 @@ async def run_db_off_loop(operation: Callable[[], T]) -> T:
     Args:
         operation: Zero-argument callable performing the synchronous database
             work, usually a closure over the request-scoped session.
+        releasing_connection: Use independent capacity when closing a session.
+            Otherwise workers waiting for checkouts could prevent the very
+            cleanup that returns their connections.
 
     Returns:
         Whatever ``operation`` returns.
@@ -64,11 +69,14 @@ async def run_db_off_loop(operation: Callable[[], T]) -> T:
     # Shield the worker future from raw asyncio cancellation as well as AnyIO
     # cancellation scopes. Dependency cleanup may rollback/close the same
     # request Session as soon as this coroutine exits.
-    work = (
-        to_thread.run_sync(operation, limiter=_permission_worker_limiter())
-        if in_permission_check_db_scope()
-        else run_in_threadpool(operation)
-    )
+    if releasing_connection:
+        # Like FastAPI's contextmanager_in_threadpool exit, give cleanup
+        # its own permit even if all shared worker slots are occupied.
+        work = to_thread.run_sync(operation, limiter=CapacityLimiter(1))
+    elif in_permission_check_db_scope():
+        work = to_thread.run_sync(operation, limiter=_permission_worker_limiter())
+    else:
+        work = run_in_threadpool(operation)
     worker = asyncio.create_task(work)
     try:
         return await asyncio.shield(worker)

@@ -5343,7 +5343,7 @@ export class ToolsView extends LitElement {
       user && hasPermission(user.permissions, 'manage_tools')
     );
     return html`<tools-page-header
-      heading="Native tools"
+      heading=${new URLSearchParams(location.search).get('editor') === 'advanced' ? 'Usage and tool settings' : 'Native tools'}
       state="See which native calls ask for approval."
       active="Native tools"
     >
@@ -5561,11 +5561,15 @@ export class ToolsView extends LitElement {
     const connections =
       isNewConsole() && !this.detailId && this.activeTab === 'clients';
     const native = this.nativePage;
+    const bulk =
+      isNewConsole() &&
+      this.activeTab === 'mcp' &&
+      new URLSearchParams(location.search).get('editor') === 'advanced';
     return html`
       ${native ? this._renderNativeHeader() : nothing}
       <view-header
         style=${native ? 'display:none' : ''}
-        headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
+        headerText=${this.detailId ? detail?.name || 'MCP server' : bulk ? 'Bulk actions and usage' : 'Tools'}
         description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
         .tabCounts=${this._tabCounts()}

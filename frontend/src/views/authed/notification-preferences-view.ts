@@ -9,6 +9,7 @@ import {
 } from '../../console-session';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
+import '../../components/browser-alerts';
 import '../../components/view-header';
 import { loadCapabilities } from '../../capabilities';
 import { REST_API_PREFIX } from '../../api-path';
@@ -1479,6 +1480,9 @@ export class NotificationPreferencesView extends AuthedElement {
                         <a href="/console/spend/budgets">Budgets</a>.
                       </div>
                     </div>
+                  </div>
+                  <div class="preference-row">
+                    <browser-alerts></browser-alerts>
                   </div>
                   ${Object.keys(this.pending).length ? html`<p role="status">Changes pending</p>` : ''}
                   ${!this.preferences ? html`<sl-button @click=${() => this.loadPreferences()}>Retry</sl-button>` : ''}

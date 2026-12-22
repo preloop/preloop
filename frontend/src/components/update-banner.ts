@@ -2,6 +2,7 @@ import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { fetchWithAuth, getUserProfile } from '../api';
+import { whenQuiet } from '../utils/when-quiet';
 
 interface VersionStatus {
   version: string;
@@ -40,6 +41,7 @@ const DISMISS_KEY = 'updateBannerDismissed';
 export class UpdateBanner extends LitElement {
   @state() private _status: VersionStatus | null = null;
   @state() private _dismissed = false;
+  private _cancel?: () => void;
 
   static styles = css`
     :host {
@@ -73,12 +75,14 @@ export class UpdateBanner extends LitElement {
 
   connectedCallback() {
     super.connectedCallback();
-    this._check();
+    // News for an administrator. The page they opened comes first.
+    this._cancel = whenQuiet(() => void this._check());
     window.addEventListener('auth-change', this._onAuthChange);
   }
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this._cancel?.();
     window.removeEventListener('auth-change', this._onAuthChange);
   }
 

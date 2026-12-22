@@ -9,6 +9,9 @@ import type {
 
 const base = REST_API_PREFIX + '/console';
 
+/** The server answered, but not with a console preference. */
+export class InvalidConsoleAnswer extends Error {}
+
 async function request<T extends { scope: string }>(
   path: string,
   signal: AbortSignal,
@@ -27,8 +30,13 @@ async function request<T extends { scope: string }>(
   if (response.status === 404 || response.status === 405) return null;
   if (!response.ok)
     throw new ApiError('Console request failed.', response.status);
-  const data = await response.json();
-  if (!data?.scope) throw new Error('Invalid console response.');
+  const data = await response.json().catch((error: unknown) => {
+    // A page instead of data. A dropped connection stays a network error.
+    if (error instanceof SyntaxError)
+      throw new InvalidConsoleAnswer('Invalid console response.');
+    throw error;
+  });
+  if (!data?.scope) throw new InvalidConsoleAnswer('Invalid console response.');
   return data;
 }
 

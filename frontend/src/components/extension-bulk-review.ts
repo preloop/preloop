@@ -26,6 +26,7 @@ import {
   type Selection,
 } from './extension-evidence';
 import { invalidateVersionConstraints } from '../extension-inventory-api';
+import './extension-summary';
 import { when } from '../views/authed/agent-collection';
 
 type Choice =
@@ -154,6 +155,11 @@ export class ExtensionBulkReview extends LitElement {
   @property({ attribute: false }) session!: ConsoleSession;
   @property({ attribute: false }) selection: Selection[] = [];
   @property({ type: Number }) excluded = 0;
+  /**
+   * Show every definition on one page with one decision, instead of a page
+   * per definition. The same evidence rules and receipts apply.
+   */
+  @property({ type: Boolean }) together = false;
   @state() private reviews: Review[] = [];
   @state() private step = 1;
   @state() private choice?: Choice;
@@ -291,6 +297,10 @@ export class ExtensionBulkReview extends LitElement {
       for (const r of reviews) this.ids.set(route(r), crypto.randomUUID());
       this.reviews = reviews;
       this.inspected = 1;
+      if (this.together && this.bulk) {
+        this.index = Math.max(0, reviews.length - 1);
+        this.inspected = reviews.length;
+      }
       if (
         keys.some(
           (k, i) => k.revision != null && k.revision !== reviews[i].revision
@@ -527,6 +537,45 @@ export class ExtensionBulkReview extends LitElement {
       ${skipped ? html`<p>Excluded · ${!r.decidable ? 'A named definition is required.' : html`Mixed or unreadable content. <a href=${this.individualLink(r)}>Review individually</a>`}</p>` : nothing}
     </div>`;
   }
+  /** One definition on the shared page: what it is, where, and which bytes. */
+  private overview(r: Review, outcome = ''): unknown {
+    const excluded = this.eligible.includes(r)
+      ? ''
+      : !r.decidable
+        ? 'A named definition is required.'
+        : 'Mixed or unreadable content.';
+    return html`<extension-summary
+      .review=${r}
+      .hashes=${this.available(r)}
+      href=${this.individualLink(r)}
+      excluded=${excluded}
+      outcome=${outcome}
+    ></extension-summary>`;
+  }
+  /** What a shared decision does, once, with how many it covers. */
+  private total(): unknown {
+    const n = this.eligible.length;
+    const left = this.reviews.length - n;
+    const deny = this.choice === 'Deny';
+    return html`<h2 data-total>
+        ${n} ${n === 1 ? 'extension' : 'extensions'} will be
+        ${deny ? 'denied' : 'approved'}
+      </h2>
+      <p>
+        ${deny ? 'Deny covers every version of each name, where supported.' : 'Only the listed content is accepted, where a hash check is supported.'}
+        This covers the full account. No provider access is granted. Other rules
+        still apply.
+        ${left ? html`${left} ${left === 1 ? 'is' : 'are'} not included and ${left === 1 ? 'keeps its' : 'keep their'} current decision.` : nothing}
+      </p>
+      ${this.bounded(this.eligible, (r) => this.overview(r, this.pinned(r)))}`;
+  }
+  /** Say what happens to versions accepted earlier; empty without any. */
+  private pinned(r: Review): string {
+    const n = pins(r).length;
+    if (!n || this.choice === 'Deny') return '';
+    const words = `${n} earlier accepted ${n === 1 ? 'version' : 'versions'}`;
+    return this.retain ? `Keeps ${words}` : `Replaces ${words}`;
+  }
   private option(c: Choice): unknown {
     return html`<sl-button
       size="small"
@@ -548,7 +597,8 @@ export class ExtensionBulkReview extends LitElement {
       </p>`;
     if (!r) return nothing;
     const remove = this.choice === 'Unpin';
-    return html`<div class="choices">
+    return html`${this.together && this.bulk && !this.choice ? html`<p data-undecided>No decision selected. Choose one for all ${this.eligible.length}.</p>` : nothing}
+      <div class="choices">
         ${this.available(r).length && this.available(r).length <= 50 ? this.option('Approve') : nothing}
         ${!this.bulk && this.available(r).length ? this.option('Pin') : nothing}
         ${this.option('Deny')}
@@ -620,9 +670,15 @@ export class ExtensionBulkReview extends LitElement {
       .present=${(r: (typeof rows)[number]): ConsoleRow => ({ id: r.id, name: r.item.extension_id, href: '', facts: [], content: html`<div class="row">${render(r.item)}</div>` })}
     ></tool-directory-list>`;
   }
+  private get saveLabel(): string {
+    if (!this.together || !this.bulk) return 'Save decision';
+    return `${this.choice} ${this.eligible.length}`;
+  }
   private verify(): unknown {
     const conflicts = this.outcomes.filter((r) => r.status === 'conflicted');
-    return html`${this.bounded(
+    const saved = this.outcomes.filter((r) => r.status === 'saved').length;
+    const rest = this.outcomes.length - saved;
+    return html`${this.together && this.bulk ? html`<h2 data-total>${saved} ${this.choice === 'Deny' ? 'denied' : 'approved'}${rest ? ` · ${rest} not saved` : ''}</h2>` : nothing}${this.bounded(
       this.outcomes,
       (r) =>
         html`<div class="line">
@@ -668,7 +724,12 @@ export class ExtensionBulkReview extends LitElement {
               </div>`
             : html` ${this.bulk || excluded ? html`<p>${this.eligible.length} selected · ${excluded} excluded</p>` : nothing}
               ${
-                this.step === 1 && row
+                this.step === 1 && row && this.bulk && this.together
+                  ? html`${this.bounded(this.reviews, (r) => this.overview(r))}${this.choices()}`
+                  : nothing
+              }
+              ${
+                this.step === 1 && row && !(this.bulk && this.together)
                   ? html`${
                       this.bulk
                         ? html`<div class="bar">
@@ -691,7 +752,12 @@ export class ExtensionBulkReview extends LitElement {
                   : nothing
               }
               ${
-                this.step === 2
+                this.step === 2 && this.together && this.bulk
+                  ? html`${this.total()}${this.note ? html`<p>Reason · ${this.note}</p>` : nothing}`
+                  : nothing
+              }
+              ${
+                this.step === 2 && !(this.together && this.bulk)
                   ? html`<h2>What this allows</h2>
                       ${this.bounded(this.eligible, (r) => this.consequence(r))}${this.note ? html`<p>Reason · ${this.note}</p>` : nothing}`
                   : nothing
@@ -718,7 +784,7 @@ export class ExtensionBulkReview extends LitElement {
                     this.go(2);
                   } else void this.save();
                 }}
-                >${this.busy ? 'Saving…' : this.step === 2 ? 'Save decision' : this.choice ? 'Review' : 'Select a decision'}</sl-button
+                >${this.busy ? 'Saving…' : this.step === 2 ? this.saveLabel : this.choice ? 'Review' : 'Select a decision'}</sl-button
               >`
             : nothing
         }

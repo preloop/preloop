@@ -22,7 +22,14 @@ export const BRIEFING_SECTIONS = [
 ] as const;
 export type BriefingSectionId = (typeof BRIEFING_SECTIONS)[number];
 
-export const BRIEFING_RANGES = ['24h', '7d', '30d', '1y'] as const;
+export const BRIEFING_RANGES = [
+  '24h',
+  '7d',
+  '30d',
+  '1y',
+  'today',
+  'this-month',
+] as const;
 export type BriefingRange = (typeof BRIEFING_RANGES)[number];
 export const DEFAULT_BRIEFING_RANGE: BriefingRange = '30d';
 

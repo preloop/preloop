@@ -149,6 +149,149 @@ describe('ConsolePager', () => {
     expect(pager.rows).to.deep.equal([{ id: 'new' }]);
     expect(pager.pageFailed).to.be.true;
   });
+
+  describe('when something changed elsewhere', () => {
+    type Row = { id: string; state?: string };
+    const query = { resource: 'agents' };
+    const pages = (...states: string[]) => {
+      const page = sinon.stub();
+      states.forEach((state, i) =>
+        page
+          .onCall(i)
+          .resolves({ items: [{ id: 'a', state }], nextCursor: null })
+      );
+      return page;
+    };
+
+    it('lets a first read finish instead of starting it again', async () => {
+      const first = Promise.withResolvers<CursorPage<Row>>();
+      const page = sinon.stub().returns(first.promise);
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      const read = pager.refresh();
+      await waitUntil(() => page.called);
+      const signal: AbortSignal = page.firstCall.args[2];
+      const live = pager.revalidate();
+      expect(signal.aborted).to.be.false;
+      first.resolve({ items: [{ id: 'a' }], nextCursor: null });
+      await Promise.all([read, live]);
+      expect(page.calledOnce).to.be.true;
+      expect(pager.rows).to.have.length(1);
+    });
+
+    it('re-reads the rows without the count, and the count when asked', async () => {
+      const page = pages('one', 'two', 'three');
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      await waitUntil(() => pager.countConfirmed);
+      await Promise.all([pager.revalidate(), pager.revalidate()]);
+      expect(pager.rows[0].state).to.equal('two');
+      expect(count.calledOnce).to.be.true;
+      const again = pager.revalidate(true);
+      expect(pager.countConfirmed, 'the total stays up').to.be.true;
+      await again;
+      expect(pager.rows[0].state).to.equal('three');
+      expect(count.calledTwice).to.be.true;
+    });
+
+    it('drops a passive answer once the person asks for a read', async () => {
+      const slow = Promise.withResolvers<CursorPage<Row>>();
+      const page = sinon.stub();
+      page
+        .onCall(0)
+        .resolves({ items: [{ id: 'a', state: 'one' }], nextCursor: null });
+      page.onCall(1).returns(slow.promise);
+      page.resolves({ items: [{ id: 'a', state: 'asked' }], nextCursor: null });
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      const live = pager.revalidate();
+      await waitUntil(() => page.calledTwice);
+      cache.invalidate('agents');
+      await pager.refresh();
+      slow.resolve({ items: [{ id: 'a', state: 'late' }], nextCursor: null });
+      await live;
+      expect(pager.rows[0].state).to.equal('asked');
+    });
+
+    it('keeps the rows on screen when a passive read fails', async () => {
+      const page = pages('one');
+      page.onCall(1).rejects(new Error('offline'));
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      await pager.revalidate();
+      expect(pager.rows[0].state).to.equal('one');
+      expect(pager.pageFailed).to.be.true;
+    });
+
+    it('shows a change a message describes without a read', async () => {
+      const page = pages('one');
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const changed = sinon.spy();
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        changed
+      );
+      await pager.refresh();
+      const before = pager.rows;
+      changed.resetHistory();
+      expect(pager.patch('a', (row) => (row.state = 'live'))).to.be.true;
+      expect(pager.patch('other', () => {})).to.be.false;
+      expect(pager.rows).not.to.equal(before);
+      expect(pager.rows[0].state).to.equal('live');
+      expect(changed.calledOnce).to.be.true;
+      expect(page.calledOnce).to.be.true;
+    });
+  });
+
+  for (const whole of [true, false])
+    it(`asks for a count only when the page does not state it: ${whole}`, async () => {
+      const page = sinon
+        .stub()
+        .resolves({ items: [{ id: 'a' }], nextCursor: whole ? null : 'more' });
+      const count = sinon.stub().resolves({ matched: 9, total: 9 });
+      const pager = new ConsolePager<{ id: string }>(
+        cache,
+        { resource: 'agents' },
+        {
+          page,
+          count,
+          counted: (loaded) =>
+            loaded.at(-1)?.nextCursor === null
+              ? { matched: 1, total: 1 }
+              : undefined,
+        },
+        () => {}
+      );
+      await pager.refresh();
+      await waitUntil(() => pager.countConfirmed);
+      expect(pager.count?.total).to.equal(whole ? 1 : 9);
+      expect(count.called).to.equal(!whole);
+    });
 });
 
 describe('countLabel', () => {
