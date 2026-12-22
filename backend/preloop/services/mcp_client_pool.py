@@ -77,8 +77,10 @@ class MCPAuthenticationError(PermissionError):
         *,
         insufficient_scope: bool = False,
         required_scope: str | None = None,
+        dispatched: bool = False,
     ) -> None:
         self.status_code = status_code
+        self.dispatched = dispatched
         self.insufficient_scope = insufficient_scope
         from preloop.services.audit.service import _safe_error_detail
         from preloop.services.external_approval import ScopeRefusal
@@ -768,13 +770,22 @@ class MCPClient:
             # Unwrap to the meaningful leaf, mirroring call_tool().
             target_exc = _unwrap_exception_group(e)
 
-            logger.error(
-                "Error listing MCP tools: error_type=%s rpc_code=%s",
-                type(target_exc).__name__,
-                target_exc.code
-                if isinstance(target_exc, MCPError) and type(target_exc.code) is int
-                else None,
-            )
+            if isinstance(
+                target_exc,
+                (httpx.ConnectError, legacy_httpx.ConnectError, ConnectionRefusedError),
+            ):
+                logger.warning(
+                    "Upstream MCP tools/list could not connect: error_type=%s",
+                    type(target_exc).__name__,
+                )
+            else:
+                logger.error(
+                    "Error listing MCP tools: error_type=%s rpc_code=%s",
+                    type(target_exc).__name__,
+                    target_exc.code
+                    if isinstance(target_exc, MCPError) and type(target_exc.code) is int
+                    else None,
+                )
 
             if isinstance(target_exc, Exception):
                 if isinstance(
@@ -935,6 +946,7 @@ class MCPClient:
                     refusal = scope_refusal_detail(target_exc)
                     raise MCPAuthenticationError(
                         status,
+                        dispatched=dispatched,
                         insufficient_scope=refusal is not None,
                         required_scope=refusal.required_scope if refusal else None,
                     ) from None

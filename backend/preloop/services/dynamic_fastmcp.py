@@ -16,6 +16,7 @@ import json
 import keyword
 import logging
 import threading
+import unicodedata
 import uuid
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
@@ -27,6 +28,9 @@ from pydantic import ValidationError
 from sqlalchemy.orm import Session
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ValidationError as FastMCPValidationError
+from fastmcp.server.middleware.dereference import DereferenceRefsMiddleware
+from fastmcp.server.middleware.middleware import CallNext, MiddlewareContext
+from fastmcp.server.providers.local_provider import LocalProvider
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
 from mcp.types import (
@@ -40,6 +44,12 @@ from mcp.types import (
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
 from preloop.schemas.management_tools import MANAGEMENT_NAMES
+from preloop.services.mcp_catalogue import (
+    CatalogueTool,
+    ProxiedTool,
+    as_catalogue_tool,
+    catalogue_store,
+)
 from preloop.services.mcp_discovery import (
     CallTool,
     SearchTools,
@@ -67,7 +77,6 @@ from preloop.services.grant_introspection import GrantResult, grant_introspector
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_mcp_server, crud_tool_configuration
 from preloop.services.mcp_tool_collisions import (
-    exposed_tool_name,
     is_valid_mcp_tool_name,
     upstream_tool_name as _upstream_tool_name,
 )
@@ -87,7 +96,7 @@ from preloop.services.tool_schema_tokens import apply_justification_to_schema
 from preloop.services.subject_governance import (
     _tool_enabled_override_names,
     get_scoped_tool_rules,
-    is_tool_enabled_for_subject,
+    tool_enabled_check,
 )
 from preloop.services.sensitive_data import tool_policy as sensitive_tool_policy
 from preloop.services.sensitive_data.storage import (
@@ -162,29 +171,6 @@ def github_reviewer_tool(tool: Tool) -> Tool:
             "Preloop handles reactions. Never send a progress update or repeat a write.",
         }
     )
-
-
-def upstream_tool_annotations(mcp_tool: Any) -> Optional[ToolAnnotations]:
-    """Rebuild a proxied tool's upstream annotations, unchanged.
-
-    Args:
-        mcp_tool: The cached ``MCPTool`` row for the proxied tool.
-
-    Returns:
-        The stored upstream annotations, or None when the upstream sent none
-        or the stored value is not a valid annotations object.
-    """
-    stored = getattr(mcp_tool, "annotations", None)
-    if not isinstance(stored, dict) or not stored:
-        return None
-    try:
-        return ToolAnnotations.model_validate(stored)
-    except ValueError:
-        logger.warning(
-            "Ignoring invalid stored annotations for proxied tool %r",
-            getattr(mcp_tool, "name", None),
-        )
-        return None
 
 
 def _deprecated_alias_names() -> frozenset[str]:
@@ -1829,19 +1815,6 @@ _RESERVED_WRAPPER_LOCALS = (
 )
 
 
-def _schema_fingerprint(schema: Any) -> str:
-    """Return a stable digest of a stored upstream input schema.
-
-    Args:
-        schema: The tool's ``input_schema`` (JSON-compatible, possibly None).
-
-    Returns:
-        A hex SHA-256 of the canonical JSON form.
-    """
-    canonical = json.dumps(schema or {}, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
 def _schema_fields(schema: Any) -> tuple[frozenset[str], frozenset[str]]:
     """Return the declared and required argument names of an input schema.
 
@@ -1933,30 +1906,17 @@ def _is_safe_tool_identifier(name: str) -> bool:
     return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
 
 
-def _is_safe_generated_identifier(name: str) -> bool:
-    """Return whether *name* is safe to interpolate raw as a parameter name.
-
-    Upstream ``tools/list`` names are attacker-controlled. Generated wrappers
-    ``exec()`` a function whose signature interpolates those names, so anything
-    that is not a non-keyword identifier, that collides with locals in the
-    generated body, that shadows an exec-namespace global, or that shadows a
-    builtin the body calls, must not be interpolated raw.
-
-    Args:
-        name: Candidate parameter name from an upstream MCP server.
-
-    Returns:
-        True if *name* may be interpolated into generated Python source.
-    """
-    return _is_safe_tool_identifier(name) and name not in _RESERVED_WRAPPER_LOCALS
+def _folded(name: Any) -> Any:
+    """Return *name* as Python reads it when it compiles an identifier."""
+    return unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
 
 
 def _unused_wrapper_alias(base: str, taken: set[str]) -> str:
     """Return a unique identifier derived from *base* that is safe to interpolate.
 
     Args:
-        base: Original upstream parameter name (a reserved wrapper identifier).
-        taken: Names already used by the schema or earlier aliases.
+        base: Upstream parameter name, folded as Python reads it.
+        taken: Folded names already used by the schema or earlier aliases.
 
     Returns:
         A unique alias such as ``type_`` or ``type__``.
@@ -1972,6 +1932,133 @@ def _unused_wrapper_alias(base: str, taken: set[str]) -> str:
     return candidate
 
 
+def _wrapper_signature(
+    tool_name: str, input_schema: Any
+) -> tuple[str, list[tuple[str, str]]]:
+    """Derive a wrapper's parameter list from an upstream input schema.
+
+    Upstream ``tools/list`` names are attacker-controlled and end up in source
+    that is executed. Only non-keyword identifiers are interpolated, and a name
+    that collides with the generated body's locals, its namespace or a builtin
+    it calls is replaced by an alias. Python folds identifiers to NFKC when it
+    compiles them, so a fullwidth ``tool_name`` would become the real one:
+    names are compared folded, and a name that folding changes is aliased.
+
+    Args:
+        tool_name: Exposed tool name, for log messages.
+        input_schema: The stored upstream schema.
+
+    Returns:
+        The source of the parameter list, and ``(alias, original)`` per
+        accepted parameter: aliased names are interpolated as aliases while
+        ``arguments[original]`` still forwards the upstream key.
+    """
+    properties = input_schema.get("properties", {})
+    required_params = set(input_schema.get("required", []))
+
+    req_params = []
+    opt_params = []
+    param_names = []
+    taken_names = {_folded(name) for name in properties}
+
+    for param_name, param_def in properties.items():
+        if not _is_safe_tool_identifier(param_name):
+            logger.warning(
+                "Skipping unsafe parameter name %r on proxied tool %r",
+                param_name,
+                tool_name,
+            )
+            continue
+        folded = _folded(param_name)
+        if folded != param_name or folded in _RESERVED_WRAPPER_LOCALS:
+            alias = _unused_wrapper_alias(folded, taken_names)
+            taken_names.add(alias)
+            logger.debug(
+                "Aliasing wrapper-colliding parameter %r to %r on tool %r",
+                param_name,
+                alias,
+                tool_name,
+            )
+        else:
+            alias = param_name
+        param_names.append((alias, param_name))
+        if not isinstance(param_def, dict):
+            param_def = {}
+
+        # Mirror the advertised JSON Schema instead of flattening complex
+        # shapes (arrays, unions, objects) to `str`.
+        type_str = _python_type_for_schema(param_def)
+
+        # Add Optional if not required
+        if param_name not in required_params:
+            opt_params.append(f"{alias}: {_optional_annotation(type_str)} = None")
+        else:
+            req_params.append(f"{alias}: {type_str}")
+
+    # Add Context parameter at the end
+    opt_params.append("ctx: Optional[Context] = None")
+    return ", ".join(req_params + opt_params), param_names
+
+
+def _wrapper_can_be_built(tool: CatalogueTool) -> bool:
+    """Whether a call to this tool could be dispatched; checked once per schema.
+
+    Wrappers are generated on the first call, but a tool that can never be
+    called must not be listed.
+    """
+    if tool.wrapper_ok is None:
+        try:
+            params, _ = _wrapper_signature(tool.exposed_name, tool.input_schema)
+            compile(f"async def wrapper({params}): ...", "<mcp-tool>", "exec")
+            tool.advertised()
+            tool.wrapper_ok = True
+        except Exception as error:
+            logger.warning(
+                "Proxied tool %r has an unusable schema: %s",
+                tool.exposed_name,
+                type(error).__name__,
+            )
+            tool.wrapper_ok = False
+    return tool.wrapper_ok
+
+
+class _DereferenceBuiltins(DereferenceRefsMiddleware):
+    """Inline ``$ref`` in listed schemas, except where the catalogue did it.
+
+    The stock middleware walks every schema of every listing on the event
+    loop. External tools are inlined once, when their description is built.
+    """
+
+    async def on_list_tools(
+        self,
+        context: MiddlewareContext[Any],
+        call_next: CallNext[Any, Any],
+    ) -> list[Tool]:
+        """Inline the tools that did not come from the shared catalogue."""
+        tools = list(await call_next(context))
+        pending = [tool for tool in tools if not isinstance(tool, ProxiedTool)]
+
+        async def rest(_: MiddlewareContext[Any]) -> list[Tool]:
+            return pending
+
+        inlined = iter(await super().on_list_tools(context, rest))
+        return [
+            tool if isinstance(tool, ProxiedTool) else next(inlined) for tool in tools
+        ]
+
+
+class _ProxiedToolProvider(LocalProvider):
+    """Holds call wrappers of external tools; resolves them, never lists them.
+
+    The registry spans every account of the process. Listing goes through the
+    caller's own catalogue instead, so no request walks other accounts' tools.
+    """
+
+    async def _list_tools(self) -> list[Tool]:
+        """Offer nothing to a listing."""
+        return []
+
+
 class DynamicFastMCP(FastMCP):
     """FastMCP extension with per-user dynamic tool filtering.
 
@@ -1982,7 +2069,12 @@ class DynamicFastMCP(FastMCP):
     """
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+        dereference = kwargs.pop("dereference_schemas", True)
+        super().__init__(*args, dereference_schemas=False, **kwargs)
+        if dereference:
+            self.add_middleware(_DereferenceBuiltins())
+        self._proxied_provider = _ProxiedToolProvider(on_duplicate="replace")
+        self.add_provider(self._proxied_provider)
         self._user_context_provider: Optional[Callable[[], Optional[UserContext]]] = (
             None
         )
@@ -1991,7 +2083,8 @@ class DynamicFastMCP(FastMCP):
         # Track proxied tool -> server mapping for routing
         self._proxied_tool_servers: Dict[str, str] = {}
         self._proxied_tool_server_names: Dict[str, str] = {}
-        # Track registered proxied tools to avoid re-registration
+        # Names whose wrapper exists. One is built when a tool is first
+        # called: generating thousands to answer a listing blocked the loop.
         self._registered_proxied_tools: set = set()
         # original schema key -> generated wrapper parameter name
         self._proxied_param_aliases: Dict[str, Dict[str, str]] = {}
@@ -2013,8 +2106,8 @@ class DynamicFastMCP(FastMCP):
         Wrappers resolve their server at call time, so this is cleanup, not
         a routing fix: other pods keep a wrapper that answers "no active MCP
         server" until another server in the account exposes the same name
-        again. The next ``list_tools`` re-registers a name that is still
-        served. Returns the number of wrappers removed.
+        again. The next call of a name that is still served builds it again.
+        Returns the number of wrappers removed.
         """
         safe_account_id = str(account_id).replace("-", "_")
         removed = 0
@@ -2031,7 +2124,7 @@ class DynamicFastMCP(FastMCP):
                 self._proxied_schema_fingerprints.pop(internal_name, None)
                 self._proxied_schema_fields.pop(internal_name, None)
                 try:
-                    self.local_provider.remove_tool(internal_name)
+                    self._proxied_provider.remove_tool(internal_name)
                 except Exception:
                     logger.debug("Proxied wrapper already absent", exc_info=True)
                 removed += 1
@@ -2136,9 +2229,11 @@ class DynamicFastMCP(FastMCP):
             raise MCPError(code=-32004, message="Tool set unavailable")
         surface = getattr(user_context, "tool_surface", None)
         discovery = getattr(user_context, "discovery_mode", False) is True
-        if run_middleware and (self._restricted_protocol() or surface or discovery):
-            # FastMCP re-enters this override with run_middleware=False. Start
-            # the batch there so one request checks one authority snapshot.
+        if run_middleware:
+            # FastMCP re-enters this override with run_middleware=False. Do all
+            # the work there, so one listing builds one catalogue and checks
+            # one authority snapshot. Doing it on both passes built it again
+            # from its own output, which counted external tools as builtins.
             visible = list(await super().list_tools(run_middleware=True))
             # Only change the protocol list. Dispatch and approval replay use
             # the full caller-specific catalogue, including its route metadata.
@@ -2166,9 +2261,7 @@ class DynamicFastMCP(FastMCP):
         available_tools = []
 
         # Add built-in tools (filtered by tracker requirements metadata)
-        default_tools = [
-            t for t in await super().list_tools(run_middleware=run_middleware)
-        ]
+        default_tools = [t for t in await super().list_tools(run_middleware=False)]
         # Filter out internal proxied tool names (they start with "account_")
         builtin_tools = [
             with_builtin_annotations(t)
@@ -2242,7 +2335,8 @@ class DynamicFastMCP(FastMCP):
 
         # Add proxied tools from external MCP servers (Phase 1B)
         # Now with dynamic registration for streaming approval support
-        proxied_tools_data = []
+        proxied_tools_data: list[tuple[Any, CatalogueTool]] = []
+        advertised: dict[str, Tool] = {}
         justification_modes = {}
         builtin_enabled_map = {}
         account_meta = {}
@@ -2279,7 +2373,12 @@ class DynamicFastMCP(FastMCP):
                         allowed_resources = {
                             str(grant.server_id): set(grant.tools) for grant in grants
                         }
-                    proxied = _get_proxied_tools_sync(user_context.account_id, db)
+                    proxied = [
+                        (owner, as_catalogue_tool(owner, tool))
+                        for owner, tool in _get_proxied_tools_sync(
+                            user_context.account_id, db
+                        )
+                    ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
                         # duplicate exposed names. Filtering that owner cannot
@@ -2317,14 +2416,7 @@ class DynamicFastMCP(FastMCP):
                         visible,
                         (tool.name for tool in filtered_tools),
                         (
-                            (
-                                exposed_tool_name(
-                                    getattr(owner, "tool_prefix", None), tool.name
-                                ),
-                                owner.id,
-                                tool.name,
-                                owner.name,
-                            )
+                            (tool.exposed_name, owner.id, tool.name, owner.name)
                             for owner, tool in proxied
                         ),
                     )
@@ -2352,8 +2444,7 @@ class DynamicFastMCP(FastMCP):
                                 configs=visible,
                                 account_meta=meta,
                                 proxied_names={
-                                    exposed_tool_name(owner.tool_prefix, tool.name)
-                                    for owner, tool in proxied
+                                    tool.exposed_name for _, tool in proxied
                                 },
                             )
                         except (SQLAlchemyError, SensitiveDataPolicyError, ValueError):
@@ -2362,7 +2453,28 @@ class DynamicFastMCP(FastMCP):
                             logger.warning(
                                 "Approval discovery unavailable; retaining replay tool"
                             )
-                    return proxied, modes, enabled, meta, approval_status
+                    # Describe the tools here, not on the event loop. Every
+                    # form is kept, so an unchanged tool costs one lookup.
+                    usable, invalid, failures = [], 0, 0
+                    shown: dict[str, Tool] = {}
+                    for owner, tool in proxied:
+                        if not is_valid_mcp_tool_name(tool.exposed_name):
+                            invalid += 1
+                        elif not _wrapper_can_be_built(tool):
+                            failures += 1
+                        else:
+                            usable.append((owner, tool))
+                            shown[tool.exposed_name] = tool.advertised(
+                                modes.get((False, tool.exposed_name))
+                            )
+                    if invalid or failures:
+                        logger.warning(
+                            "Proxied tools left out: invalid_names=%d "
+                            "wrapper_failures=%d",
+                            invalid,
+                            failures,
+                        )
+                    return usable, shown, modes, enabled, meta, approval_status
                 finally:
                     db.close()
 
@@ -2370,6 +2482,7 @@ class DynamicFastMCP(FastMCP):
             loop = asyncio.get_event_loop()
             (
                 proxied_tools_data,
+                advertised,
                 justification_modes,
                 builtin_enabled_map,
                 account_meta,
@@ -2390,14 +2503,12 @@ class DynamicFastMCP(FastMCP):
             # Filter after owner and tool-set selection, never falling through
             # to a shadowed server. Internal routing must not contact unrelated
             # providers whenever the caller invokes a tool.
-            for owner, tool in proxied_tools_data:
+            for owner, entry in proxied_tools_data:
                 if (
                     getattr(owner, "connection_mode", None) == "per_member"
                     and owner.auth_type == "oauth"
                 ):
-                    member_routes.setdefault(
-                        str(owner.id), exposed_tool_name(owner.tool_prefix, tool.name)
-                    )
+                    member_routes.setdefault(str(owner.id), entry.exposed_name)
             if member_routes and not _invocation_catalogue.get():
                 inventories = await asyncio.gather(
                     *(
@@ -2418,103 +2529,18 @@ class DynamicFastMCP(FastMCP):
                     if str(owner.id) not in known or tool.name in known[str(owner.id)]
                 ]
 
-            # Dynamically register wrapper functions for proxied tools
-            proxied_tool_map = {}  # Track original_name -> internal_name mapping
-            safe_account_id = user_context.account_id.replace("-", "_")
-            invalid_names = wrapper_failures = 0
-
-            for mcp_server, mcp_tool in proxied_tools_data:
-                # The name agents see: ``<tool_prefix>_<tool>`` when the
-                # server has an explicit prefix (#1135), else the upstream
-                # name. Discovery already dropped shadowed duplicates.
-                exposed_name = exposed_tool_name(
-                    getattr(mcp_server, "tool_prefix", None), mcp_tool.name
-                )
-                if not is_valid_mcp_tool_name(exposed_name):
-                    invalid_names += 1
-                    continue
-
-                internal_name = f"account_{safe_account_id}_{exposed_name}"
-                proxied_tool_map[exposed_name] = (
-                    internal_name,
-                    mcp_tool,
-                    mcp_server,
-                )
-
-                # Register on first sight, and again when a rescan stored a
-                # different input schema: the wrapper's signature is what
-                # FastMCP validates calls against, so a stale one rejects the
-                # fields ``tools/list`` now advertises.
-                fingerprint = _schema_fingerprint(mcp_tool.input_schema)
-                stale = (
-                    internal_name in self._registered_proxied_tools
-                    and self._proxied_schema_fingerprints.get(internal_name)
-                    != fingerprint
-                )
-                if internal_name not in self._registered_proxied_tools or stale:
-                    # Create wrapper function with approval and streaming
-                    try:
-                        wrapper = self._create_proxied_tool_wrapper(
-                            tool_name=exposed_name,
-                            account_id=user_context.account_id,
-                            description=mcp_tool.description or "",
-                            input_schema=mcp_tool.input_schema,
-                        )
-                    except Exception:
-                        wrapper_failures += 1
-                        continue
-                    if wrapper is None:
-                        continue
-
-                    # Register with FastMCP using @mcp.tool() decorator. A
-                    # rebuild replaces the entry under the same key in place.
-                    self.tool()(wrapper)
-
-                    # Track as registered
-                    self._registered_proxied_tools.add(internal_name)
-                    self._proxied_schema_fingerprints[internal_name] = fingerprint
-                    self._proxied_schema_fields[internal_name] = _schema_fields(
-                        mcp_tool.input_schema
-                    )
-
-                # Always track the mapping for name translation
-                self._proxied_tool_servers[exposed_name] = str(mcp_server.id)
-                self._proxied_tool_server_names[exposed_name] = mcp_server.name
-
-            # Now get all registered tools and map back to original names
-            # Index the registry once instead of scanning it for each candidate.
-            registered_names = {
-                tool.name
-                for tool in await super().list_tools(run_middleware=run_middleware)
+            for owner, entry in proxied_tools_data:
+                available_tools.append(advertised[entry.exposed_name])
+                proxy_server_names[entry.exposed_name] = owner.name
+            # Dispatch builds the called tool's wrapper from this entry.
+            user_context.mcp_proxied_tools = {
+                tool.exposed_name: tool for _, tool in proxied_tools_data
             }
-            missing = 0
-
-            for original_name, (
-                internal_name,
-                mcp_tool,
-                mcp_server,
-            ) in proxied_tool_map.items():
-                # Check if this tool was registered
-                if internal_name in registered_names:
-                    # Add with original name for client visibility
-                    tool = Tool(
-                        name=original_name,  # Client sees original name
-                        description=mcp_tool.description or "",
-                        parameters=mcp_tool.input_schema,
-                        annotations=upstream_tool_annotations(mcp_tool),
-                    )
-                    available_tools.append(tool)
-                    proxy_server_names[original_name] = mcp_server.name
-                else:
-                    missing += 1
-
-            if invalid_names or wrapper_failures or missing:
-                logger.warning(
-                    "Proxied tool registration: invalid_names=%d wrapper_failures=%d missing=%d",
-                    invalid_names,
-                    wrapper_failures,
-                    missing,
-                )
+            # Always track the mapping for name translation
+            self._proxied_tool_servers.update(
+                (tool.exposed_name, str(owner.id)) for owner, tool in proxied_tools_data
+            )
+            self._proxied_tool_server_names.update(proxy_server_names)
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
@@ -2627,11 +2653,14 @@ class DynamicFastMCP(FastMCP):
         ]
 
         # ── Inject justification parameter based on ToolConfiguration ────
+        # External tools already carry theirs.
         try:
             modified_tools = []
             for tool in available_tools:
-                j_mode = justification_modes.get(
-                    (tool.name in builtin_names, tool.name)
+                j_mode = (
+                    justification_modes.get((True, tool.name))
+                    if tool.name in builtin_names
+                    else None
                 )
                 if j_mode:
                     tool = tool.model_copy(
@@ -2657,14 +2686,8 @@ class DynamicFastMCP(FastMCP):
                 "managed_agent_id": getattr(user_context, "managed_agent_id", None),
             }
 
-            final_tools = []
-            for tool in available_tools:
-                if is_tool_enabled_for_subject(
-                    account_meta, tool_name=tool.name, subject_context=subject_context
-                ):
-                    final_tools.append(tool)
-
-            available_tools = final_tools
+            enabled = tool_enabled_check(account_meta, subject_context=subject_context)
+            available_tools = [tool for tool in available_tools if enabled(tool.name)]
 
         except Exception as e:
             logger.error(
@@ -2781,6 +2804,81 @@ class DynamicFastMCP(FastMCP):
             logger.error(f"Error getting user context: {type(e).__name__}")
             return None
 
+    def _ensure_proxied_wrapper(
+        self, account_id: str, tool: Optional[CatalogueTool]
+    ) -> None:
+        """Generate the call wrapper of one tool, or renew an outdated one.
+
+        The wrapper's signature is what FastMCP validates calls against, so one
+        built before a rescan would reject the fields the list now advertises.
+
+        Args:
+            account_id: Account the tool was listed for.
+            tool: Its catalogue entry. None leaves the registry alone.
+        """
+        if tool is None:
+            return
+        internal_name = f"account_{account_id.replace('-', '_')}_{tool.exposed_name}"
+        if (
+            internal_name in self._registered_proxied_tools
+            and self._proxied_schema_fingerprints.get(internal_name) == tool.fingerprint
+        ):
+            return
+        wrapper = self._create_proxied_tool_wrapper(
+            tool_name=tool.exposed_name,
+            account_id=account_id,
+            description=tool.description or "",
+            input_schema=tool.input_schema,
+        )
+        if wrapper is None:
+            return
+        self._proxied_provider.tool()(wrapper)
+        self._registered_proxied_tools.add(internal_name)
+        self._proxied_schema_fingerprints[internal_name] = tool.fingerprint
+        self._proxied_schema_fields[internal_name] = _schema_fields(tool.input_schema)
+
+    async def _ensure_replay_wrapper(self, account_id: str, client_name: str) -> None:
+        """Prepare the wrapper of an approved call that may predate this process.
+
+        Args:
+            account_id: Account that owns the approval.
+            client_name: Exposed tool name stored with it.
+        """
+        caller = self._get_current_user_context()
+        listed = (
+            getattr(caller, "mcp_proxied_tools", None)
+            if getattr(caller, "account_id", None) == account_id
+            else None
+        )
+        tool = (listed or {}).get(client_name)
+        if tool is None:
+
+            def find() -> tuple[Any, CatalogueTool] | None:
+                db = next(get_db())
+                try:
+                    return next(
+                        (
+                            pair
+                            for pair in catalogue_store.get(db, account_id).enabled
+                            if pair[1].exposed_name == client_name
+                        ),
+                        None,
+                    )
+                finally:
+                    db.close()
+
+            try:
+                found = await asyncio.to_thread(find)
+            except Exception as error:
+                logger.warning("Approved tool lookup failed: %s", type(error).__name__)
+                return
+            if found is None or not _wrapper_can_be_built(found[1]):
+                return
+            owner, tool = found
+            self._proxied_tool_servers[client_name] = str(owner.id)
+            self._proxied_tool_server_names[client_name] = owner.name
+        self._ensure_proxied_wrapper(account_id, tool)
+
     def _create_proxied_tool_wrapper(
         self,
         tool_name: str,
@@ -2818,64 +2916,7 @@ class DynamicFastMCP(FastMCP):
         safe_account_id = account_id.replace("-", "_")
         internal_name = f"account_{safe_account_id}_{tool_name}"
 
-        # Extract parameters from input schema
-        properties = input_schema.get("properties", {})
-        required_params = set(input_schema.get("required", []))
-
-        # Build parameter list dynamically. ``param_names`` stores
-        # ``(alias, original)`` so reserved names can be interpolated as aliases
-        # while ``arguments[original]`` still forwards the upstream key.
-        req_params = []
-        opt_params = []
-        param_names = []
-        taken_names = set(properties) if isinstance(properties, dict) else set()
-
-        for param_name, param_def in properties.items():
-            if not _is_safe_tool_identifier(param_name):
-                logger.warning(
-                    "Skipping unsafe parameter name %r on proxied tool %r",
-                    param_name,
-                    tool_name,
-                )
-                continue
-            if param_name in _RESERVED_WRAPPER_LOCALS:
-                alias = _unused_wrapper_alias(param_name, taken_names)
-                taken_names.add(alias)
-                logger.debug(
-                    "Aliasing wrapper-colliding parameter %r to %r on tool %r",
-                    param_name,
-                    alias,
-                    tool_name,
-                )
-            elif not _is_safe_generated_identifier(param_name):
-                logger.warning(
-                    "Skipping unsafe parameter name %r on proxied tool %r",
-                    param_name,
-                    tool_name,
-                )
-                continue
-            else:
-                alias = param_name
-            param_names.append((alias, param_name))
-            if not isinstance(param_def, dict):
-                param_def = {}
-
-            # Mirror the advertised JSON Schema instead of flattening complex
-            # shapes (arrays, unions, objects) to `str`.
-            type_str = _python_type_for_schema(param_def)
-
-            # Add Optional if not required
-            if param_name not in required_params:
-                opt_params.append(f"{alias}: {_optional_annotation(type_str)} = None")
-            else:
-                req_params.append(f"{alias}: {type_str}")
-
-        # Add Context parameter at the end
-        opt_params.append("ctx: Optional[Context] = None")
-
-        # Create function signature string
-        params = req_params + opt_params
-        params_str = ", ".join(params)
+        params_str, param_names = _wrapper_signature(tool_name, input_schema)
 
         # Only the validated signature is interpolated into the source.
         # The exposed tool name is passed through the execution namespace.
@@ -3056,6 +3097,7 @@ async def proxied_tool_wrapper({params_str}):
         from preloop.services.mcp_client_pool import (
             _unwrap_exception_group,
             is_mcp_unavailable_error,
+            MCPAuthenticationError,
             MCPToolOutcomeUnknownError,
             MCPReadOnlyCallError,
             MCPReadValidationError,
@@ -3064,10 +3106,16 @@ async def proxied_tool_wrapper({params_str}):
 
         cause = _unwrap_exception_group(e)
         server_label = snapshot.server_name
-        logger.error(
-            "Error executing proxied tool %s: error_type=%s",
-            tool_name, type(cause).__name__,
-        )
+        if isinstance(cause, MCPAuthenticationError) and cause.status_code in (401, 403):
+            logger.warning(
+                "Upstream MCP authorization rejected: status=%s dispatched=%s correlation_id=%s",
+                cause.status_code, cause.dispatched, corr_id,
+            )
+        else:
+            logger.error(
+                "Error executing proxied tool %s: error_type=%s",
+                tool_name, type(cause).__name__,
+            )
         if isinstance(cause, MCPReadOnlyCallError):
             cause = MCPReadOnlyCallError(tool_name)
         if isinstance(cause, MCPToolNotAdvertisedError):
@@ -3078,7 +3126,10 @@ async def proxied_tool_wrapper({params_str}):
         outcome = _proxied_exception_outcome(
             cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
         )
-        if snapshot.identity.get("assignment_id") and getattr(cause, "status_code", None) == 401:
+        if getattr(cause, "status_code", None) == 401 and (
+            snapshot.identity.get("assignment_id") or
+            (snapshot.identity.get("mode") == "member" and snapshot.identity.get("connection_id"))
+        ):
             error = SignInRequiredError(snapshot.client_config["server_id"], server_label,
                 reason="reconnect_required", **machine_recovery(snapshot.identity, user_context))
             result = _wrapper_tool_error(str(error), status=outcome)
@@ -3271,7 +3322,8 @@ async def proxied_tool_wrapper({params_str}):
             # FastMCP applies list middleware and re-enters list_tools with
             # run_middleware=False, just like a direct catalogue request.
             visible = list(await super().list_tools(run_middleware=True))
-            return search_tools(
+            return await asyncio.to_thread(
+                search_tools,
                 search,
                 visible,
                 caller.mcp_proxy_server_names or {},
@@ -4122,6 +4174,16 @@ async def proxied_tool_wrapper({params_str}):
             safe_account_id = user_context.account_id.replace("-", "_")
             internal_name = f"account_{safe_account_id}_{name}"
             logger.info(f"Translating proxied tool name: {name} -> {internal_name}")
+            try:
+                self._ensure_proxied_wrapper(
+                    user_context.account_id,
+                    (user_context.mcp_proxied_tools or {}).get(name),
+                )
+            except Exception as e:
+                logger.error(
+                    "Could not prepare proxied tool %r: %s", name, type(e).__name__
+                )
+                return await _refuse(f"Access denied: Tool '{name}' is not available")
             # Modify target name for the FastMCP router
             name = internal_name
             dispatch_arguments = self._remap_wrapper_arguments(
@@ -5838,6 +5900,8 @@ async def proxied_tool_wrapper({params_str}):
             return _tool_error_result(denial)
         _approved_mcp_route.set(None)
         _approved_identity.set(None)
+        if not builtin:
+            await self._ensure_replay_wrapper(account_id, client_name)
         if not builtin and client_name in self._proxied_tool_servers:
             try:
                 replay_snapshot, replay_grant = await _prepare_grant_dispatch(

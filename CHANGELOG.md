@@ -43,6 +43,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tab left open across a release now offers a reload, and never reloads by
   itself.
 
+- Listing or searching tools no longer stalls the API process on accounts with
+  many external MCP tools. Tool definitions are reused until the inventory or a
+  tool setting changes, and call wrappers are built when a tool is called.
+- External MCP tools whose parameter names use compatibility characters, such as
+  fullwidth letters or ligatures, are called with every argument intact, and such
+  a name can no longer stand in for one the call wrapper uses itself.
+
+- Spend attribution, the subscription summary, the model directory and the
+  Flows list read far less data on accounts with many gateway requests or runs.
+
 - GitHub reviewers with custom review criteria keep Preloop-managed reactions
   and the limited PR update fields when the preset reaction steps are intact.
   Standalone review placeholders no longer count as reviews or repair requests.

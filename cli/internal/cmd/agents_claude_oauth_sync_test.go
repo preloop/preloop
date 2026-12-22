@@ -1102,10 +1102,33 @@ func markClaudeFileSynced(t *testing.T, f *claudeSyncFixture, state *localEnroll
 	state.ClaudeOAuthSyncedFileMtimeNS = info.ModTime().UnixNano()
 }
 
+func TestClaudePinSyncSetupTokenAgeAndExpiry(t *testing.T) {
+	now := time.Now()
+	state := &localEnrollmentState{ClaudeOAuthCredentialSource: claudeOAuthSourceSetupToken, AppliedAt: now.Add(-100 * 24 * time.Hour)}
+	notice := claudeSetupTokenExpiryNotice(state, now)
+	if notice == "" || !claudePinSyncAllowed(state, notice, now) {
+		t.Fatal("age reminder blocked release check")
+	}
+	state.ClaudeOAuthSyncedServerExpiresMS = now.Add(-time.Hour).UnixMilli()
+	if claudePinSyncAllowed(state, claudeSetupTokenExpiryNotice(state, now), now) {
+		t.Fatal("expired token allowed a release check")
+	}
+}
+
 func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	f := newClaudeSyncFixture(t)
 	state := f.state()
 	state.PinModelFamilies = true
+	state.ClaudeOAuthCredentialSource = claudeOAuthSourceSetupToken
+	state.ClaudeOAuthSyncedServerExpiresMS = time.Now().Add(24 * time.Hour).UnixMilli()
+	reminder := claudeSetupTokenExpiryNotice(state, time.Now())
+	if reminder == "" {
+		t.Fatal("expected an advisory expiry reminder")
+	}
+	previous := syncClaudeOAuthFromHook
+	defer func() { syncClaudeOAuthFromHook = previous }()
+	notice := reminder
+	syncClaudeOAuthFromHook = func(bool) string { return notice }
 	state.ManagedServerURL = f.server.URL + "/mcp/v1"
 	state.ManagedConfig = map[string]interface{}{
 		"model": "opus",
@@ -1136,17 +1159,23 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 	defer func() { anthropicModelsURL, claudeLiveAccessToken = oldURL, oldToken }()
 	// An unregistered release on a gateway with autoregistration disabled
 	// returns 404. Keep the known pin until the route becomes available.
-	for i, prompt := range []bool{true, false, false} {
+	for i, prompt := range []bool{true, false, false, false} {
 		f.mu.Lock()
 		f.rejectRelease = i == 1
 		f.mu.Unlock()
-		runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now(), prompt)
+		notice = reminder
+		if i == 2 {
+			notice = errClaudeOAuthKeychain.Error()
+		}
+		if got := runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now(), prompt); got != notice {
+			t.Fatal("session notice was lost")
+		}
 		doc, err := loadAgentConfigDocument(f.agent)
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := "anthropic/claude-opus-5-6"
-		if i < 2 {
+		if i < 3 {
 			want = "anthropic/claude-opus-5-5"
 		}
 		saved := f.state().ManagedConfig

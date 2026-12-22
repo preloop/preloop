@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from preloop.schemas.subject_governance import (
     NATIVE_TOOL_APPROVALS_ENFORCE,
@@ -295,6 +295,47 @@ def _tool_enabled_override_names(tool_name: str) -> tuple[str, ...]:
     return (tool_name,)
 
 
+def tool_enabled_check(
+    meta_data: Optional[dict[str, Any]],
+    *,
+    subject_context: dict[str, Optional[str]],
+) -> Callable[[str], bool]:
+    """Resolve a subject's overrides once, to decide many tools.
+
+    The returned check applies the rules of ``is_tool_enabled_for_subject``.
+
+    Args:
+        meta_data: Account governance metadata.
+        subject_context: Identifiers of the calling subject.
+
+    Returns:
+        A function from tool name to whether the subject may use it.
+    """
+    chain = []
+    for subject_type, subject_id in subject_scope_chain(subject_context):
+        overrides = get_subject_governance(
+            meta_data, subject_type=subject_type, subject_id=subject_id
+        ).get("tool_enabled_overrides")
+        if isinstance(overrides, dict) and overrides:
+            chain.append(overrides)
+
+    def enabled(tool_name: str) -> bool:
+        if not chain:
+            return True
+        names = _tool_enabled_override_names(tool_name)
+        for overrides in chain:
+            decisions = [
+                overrides[name]
+                for name in names
+                if isinstance(overrides.get(name), bool)
+            ]
+            if decisions:
+                return False not in decisions
+        return True
+
+    return enabled
+
+
 def is_tool_enabled_for_subject(
     meta_data: Optional[dict[str, Any]],
     *,
@@ -312,22 +353,4 @@ def is_tool_enabled_for_subject(
     disagree, disable wins, so ``{"search": false}`` still blocks
     ``search_issues``.
     """
-    names = _tool_enabled_override_names(tool_name)
-    for subject_type, subject_id in subject_scope_chain(subject_context):
-        config = get_subject_governance(
-            meta_data, subject_type=subject_type, subject_id=subject_id
-        )
-        overrides = config.get("tool_enabled_overrides")
-        if not isinstance(overrides, dict):
-            continue
-
-        decisions = [
-            overrides[name] for name in names if isinstance(overrides.get(name), bool)
-        ]
-        if not decisions:
-            continue
-        if False in decisions:
-            return False
-        return True
-
-    return True
+    return tool_enabled_check(meta_data, subject_context=subject_context)(tool_name)

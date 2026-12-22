@@ -15,9 +15,9 @@ from mcp.types import ToolAnnotations
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.services.dynamic_fastmcp import (
     DynamicFastMCP,
-    upstream_tool_annotations,
     with_builtin_annotations,
 )
+from preloop.services.mcp_catalogue import upstream_tool_annotations
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
 from preloop.services.mcp_tool_discovery import upstream_annotations
@@ -96,7 +96,7 @@ async def _list(mcp: DynamicFastMCP, patches: list[Any]) -> list[Tool]:
         The tools list_tools returned.
     """
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        return await mcp.list_tools()
+        return await mcp.list_tools(run_middleware=False)
 
 
 async def test_every_registered_builtin_tool_declares_annotations() -> None:
