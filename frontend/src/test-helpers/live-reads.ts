@@ -38,7 +38,7 @@ interface Page {
   /** The most reads of that list in one minute. Zero: it announces changes. */
   most: number;
   /** Totals or statistics, which live activity renews at most twice a minute. */
-  totals?: RegExp;
+  totals?: RegExp[];
 }
 
 const session = (enabled: boolean, cache: ConsoleReadCache) => ({
@@ -95,7 +95,7 @@ const pages: Page[] = [
     view: () => entered('flow-view', { flowId: 'flow' }),
     main: /\/flows\/executions\?.*part=page/,
     most: 10,
-    totals: /\/flows\/executions\?.*part=count/,
+    totals: [/\/flows\/executions\?.*part=count/],
   },
   {
     name: 'Runs',
@@ -158,7 +158,7 @@ const pages: Page[] = [
     view: () => html`<attention-view></attention-view>`,
     main: /\/approval-requests\?.*status=pending/,
     most: 10,
-    totals: /\/account\/gateway-usage\/summary/,
+    totals: [/\/account\/gateway-usage\/summary/],
   },
   {
     name: 'Agents',
@@ -167,7 +167,7 @@ const pages: Page[] = [
     view: () => html`<agents-view></agents-view>`,
     main: /\/agents\/directory(?!.*count=true)/,
     most: 10,
-    totals: /discovery-summary|directory.*count=true/,
+    totals: [/discovery-summary/, /directory.*count=true/],
   },
   {
     name: 'Agents',
@@ -362,10 +362,13 @@ export function checkLiveReads(modern: boolean): void {
         expect(later.length).to.be.at.most(
           page.most && page.most * (MINUTES - 1) + 1
         );
-        const totals = reads.filter(
-          (read) => read.at - from >= 60_000 && page.totals?.test(read.path)
-        );
-        expect(totals.length).to.be.at.most(2 * (MINUTES - 1) + 1);
+        for (const total of page.totals ?? []) {
+          const renewed = reads.filter(
+            (read) => read.at - from >= 60_000 && total.test(read.path)
+          );
+          expect(renewed.length).to.be.at.most(2 * (MINUTES - 1) + 1);
+          expect(renewed.length, `${total} is renewed`).to.be.at.least(1);
+        }
         if (page.most)
           expect(later.length, 'live activity still arrives').to.be.at.least(1);
         element.remove();

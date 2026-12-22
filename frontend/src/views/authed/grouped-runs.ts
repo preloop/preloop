@@ -859,7 +859,8 @@ export class ConsoleRunsPage extends LitElement {
       read = readCount(
         this.cache,
         'runs.count',
-        this.keyFilters(),
+        // A count added up from one page knows only this grouping.
+        this.keyFilters({ by: this.state.by }),
         (signal) =>
           known ? Promise.resolve(known) : runCount(filters, signal),
         request.signal

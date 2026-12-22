@@ -325,7 +325,7 @@ export function filterAddress(
 }
 
 export function rangeStartDate(range: FlowRange): string {
-  const date = new Date();
+  const date = new Date(Date.now());
   if (range === 'year') date.setFullYear(date.getFullYear() - 1);
   else
     date.setTime(
@@ -374,6 +374,11 @@ function listQuery({ filters, sort, range }: FlowQuery) {
   };
 }
 
+/** How long live activity reuses the total behind a filtered list. */
+const ACCOUNT_TOTAL_MS = 5 * 60_000;
+/** A page and its count that start this close together share one cutoff. */
+const CUTOFF_MS = 10_000;
+
 function source(
   { filters, sort, range }: FlowQuery,
   usage = false,
@@ -384,15 +389,23 @@ function source(
   if (filters.query.trim()) params.set('search', filters.query.trim());
   for (const value of filters.presets) params.append('type', value);
   for (const value of filters.statuses) params.append('status', value);
-  // One boundary for all pages and their count, renewed together on refresh.
+  // One boundary for all pages and their count. Whichever starts first renews
+  // it, and the other one of the same refresh finds it still current.
   let since = rangeStartDate(range);
+  let sinceAt = Date.now();
+  const renewSince = (): void => {
+    if (Date.now() - sinceAt < CUTOFF_MS) return;
+    since = rangeStartDate(range);
+    sinceAt = Date.now();
+  };
   // The page states how many flows match. Only a filtered list has to ask
   // for the account's total as well.
   let accountTotal: number | undefined;
+  let totalAt = 0;
   return {
     async page(cursor, limit, signal): Promise<FlowPage> {
       const skip = Number(cursor);
-      if (!skip) since = rangeStartDate(range);
+      if (!skip) renewSince();
       const query = new URLSearchParams(params);
       query.set('stats_since', since);
       for (const key of sort) query.append('sort', key);
@@ -427,16 +440,19 @@ function source(
             : null,
       };
     },
-    // A large account opens grouped, which only the count can decide.
-    countFirst: !params.size && !savedGrouping(),
+    // A large account opens grouped, which only the count can decide. With a
+    // filter, a load the person caused asks for the account's total again.
+    countFirst: !!params.size || !savedGrouping(),
     counted(pages) {
       const matched = (pages[0] as FlowPage | undefined)?.total;
-      const all = params.size ? accountTotal : matched;
+      const known = Date.now() - totalAt < ACCOUNT_TOTAL_MS;
+      const all = params.size ? (known ? accountTotal : undefined) : matched;
       return matched === undefined || all === undefined
         ? undefined
         : { matched, total: all };
     },
     async count(signal) {
+      renewSince();
       const [all, filtered] = await Promise.all([
         read('?limit=0', signal),
         params.size
@@ -456,6 +472,7 @@ function source(
       if (count === undefined || matched === undefined)
         throw new Error('Count unavailable');
       accountTotal = count;
+      totalAt = Date.now();
       return { matched, total: count };
     },
   };

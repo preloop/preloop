@@ -403,12 +403,13 @@ export class ModelDirectory extends LitElement {
   }
   /** Count a finished request on its row until the next read confirms it. */
   private noteRequest(message: unknown): void {
-    const { type, payload } = (message ?? {}) as {
+    const { type, timestamp, payload } = (message ?? {}) as {
       type?: string;
+      timestamp?: string;
       payload?: Record<string, unknown>;
     };
     if (type !== 'model_gateway_call' || !payload) return;
-    const { ai_model_id: id, timestamp, total_tokens: tokens } = payload;
+    const { ai_model_id: id, total_tokens: tokens } = payload;
     if (typeof id !== 'string' || this.providers) return;
     this.pager?.patch(id, (row) => {
       if (row.ownership === 'Shared') return;

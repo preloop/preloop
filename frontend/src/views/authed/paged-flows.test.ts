@@ -1,3 +1,4 @@
+import { skipTime } from '../../test-helpers/skip-time';
 import { applyRun, runEvent } from './paged-flows';
 import {
   setNewConsoleForTest,
@@ -530,6 +531,46 @@ describe('Flows shared list behind the personal switch', () => {
     expect(root.activeElement).to.equal(button);
     expect(root.querySelector('.data')!.textContent).to.include('Enabled');
     expect(view.shadowRoot!.textContent).to.include('This flow changed.');
+  });
+
+  it('renews the account total behind a filter, seldom for live activity', async () => {
+    history.replaceState(null, '', '/console/flows?status=paused');
+    const totals = () =>
+      fetchStub.args.filter(([url]) => /\/flows\?limit=0$/.test(String(url)))
+        .length;
+    const el = await mount(cache);
+    await waitUntil(() => list(el)?.rows.length && totals() === 1);
+    const { pager } = el['paged']!;
+    await waitUntil(() => pager.countConfirmed);
+    await pager.revalidate();
+    expect(totals()).to.equal(1);
+    skipTime(5 * 60_000);
+    await pager.revalidate();
+    await waitUntil(() => totals() === 2);
+    // A change made here, such as a delete, moves the total at once.
+    el['paged']!.invalidate();
+    await waitUntil(() => totals() === 3);
+  });
+
+  it('gives a page and its count one cutoff, renewed by a later refresh', async () => {
+    history.replaceState(null, '', '/console/flows?status=paused');
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    // No two reads of the clock agree.
+    sinon.stub(Date, 'now').callsFake(() => real() + ++ahead);
+    const cutoffs = () =>
+      fetchStub.args
+        .map(([url]) => new URL(String(url), location.origin))
+        .filter((url) => url.pathname === '/api/v1/flows/summary')
+        .map((url) => url.searchParams.get('stats_since'));
+    const el = await mount(cache);
+    await waitUntil(() => list(el)?.rows.length && cutoffs().length === 2);
+    expect(new Set(cutoffs())).to.have.length(1);
+    ahead += 60_000;
+    el['paged']!.invalidate();
+    await waitUntil(() => cutoffs().length === 4);
+    expect(new Set(cutoffs().slice(2))).to.have.length(1);
+    expect(cutoffs()[2]).not.to.equal(cutoffs()[0]);
   });
 
   it('uses the receipt, invalidates Home and revalidates the visible list', async () => {

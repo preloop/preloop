@@ -509,6 +509,21 @@ describe('Runs grouped behind the personal switch', () => {
     });
   }
 
+  it('keeps the count of one grouping apart from another', async () => {
+    const view = await mount(true);
+    const runs = () => page(view) as any;
+    await waitUntil(() => runs()?.count?.groups.flow === 2);
+    const read = sinon.spy(cache, 'read');
+    runs().state = { ...runs().state, by: 'outcome', asOf: undefined };
+    runs().start();
+    await waitUntil(() => runs().count?.groups.outcome === 2);
+    // The count held for the first grouping knows nothing of the second.
+    for (const [i, [query]] of read.args.entries())
+      if (query.resource === 'runs.count')
+        expect((read.returnValues[i].hit as any)?.value).to.equal(undefined);
+    read.restore();
+  });
+
   it('lists range options shortest first, with all dates last', async () => {
     const view = await mount(true);
     await waitUntil(

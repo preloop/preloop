@@ -822,6 +822,20 @@ describe('Scoped model directory and budgets', () => {
       expect(table(el).shadowRoot!.querySelector('option[value=cost]')).to.be
         .null;
     };
+    it('counts a finished request on its row, with the time of the message', async () => {
+      const el = await mount();
+      await waitUntil(() => (el as any).pager?.rows.length);
+      const shown = (el as any).pager.rows[0];
+      const before = shown.requests;
+      (el as any).noteRequest({
+        type: 'model_gateway_call',
+        timestamp: '2026-12-22T00:00:00Z',
+        payload: { ai_model_id: shown.id, total_tokens: 10 },
+      });
+      expect(shown.requests).to.equal(before + 1);
+      expect(shown.last_request).to.equal('2026-12-22T00:00:00Z');
+    });
+
     beforeEach(() => {
       pageFacts = { cost_withheld: false };
       totals = {

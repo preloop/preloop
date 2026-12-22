@@ -136,7 +136,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   }
   override async revalidate(totals = true): Promise<void> {
     await Promise.all([
-      super.revalidate(),
+      super.revalidate(totals),
       totals ? this.loadSummary() : undefined,
     ]);
   }

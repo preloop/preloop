@@ -555,11 +555,15 @@ export abstract class AgentCollection<
     invalidateDirectory(this.session);
     void this.directory?.pager.refresh();
   }
-  /** Live activity: re-read the rows shown, never the read under way. */
-  public async revalidate(_totals = true): Promise<void> {
+  /**
+   * Live activity: re-read the rows shown, never the read under way.
+   *
+   * @param totals Also renew the count.
+   */
+  public async revalidate(totals = true): Promise<void> {
     if (!this.live) return;
     expireDirectory(this.session);
-    await this.directory?.pager.revalidate();
+    await this.directory?.pager.revalidate(totals);
   }
   protected get unavailable(): unknown {
     return html`<p role="alert">

@@ -272,7 +272,9 @@ export class ConsolePager<Row extends { id: string }> {
       this.blocks = blocks;
       this.pageFailed = this.pageTimedOut = false;
       const known = this.source.counted?.(blocks);
-      if (known || totals) void this.loadCount(generation, known, true);
+      // A source that can state its count says when it needs a new one.
+      if (known || totals || this.source.counted)
+        void this.loadCount(generation, known, true);
       this.publish();
     } catch (error) {
       if (!current()) return;
