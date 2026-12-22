@@ -580,6 +580,40 @@ def test_review_names_the_people_who_can_approve(
     assert "Anyone who can approve" in compared["saved"]["reason"]
 
 
+def test_review_shows_the_condition_without_a_sample(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A rule on the amount is never previewed as an allowed call."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+
+    def proposed(target: str, sample: dict[str, Any]) -> dict[str, Any]:
+        response = editor.post(
+            ROOT + "/review",
+            json=dict(
+                ids=[target],
+                action="require_approval",
+                workflow_id=str(flow.id),
+                condition_expression="args.amount > 100",
+                samples=[sample],
+            ),
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["comparison"][0]["proposed"]
+
+    lookup = f"{server.id}/lookup"
+    open_call = proposed(lookup, {})
+    assert open_call["outcome"] == "approval_required"
+    assert open_call["reason"] == "Held when amount > 100, otherwise allowed"
+    assert open_call["workflow"]["name"] == flow.name
+    # A sample the person typed is still judged by its own values.
+    assert proposed(lookup, {"amount": 40})["outcome"] == "allowed"
+    assert proposed(lookup, {"amount": 400})["outcome"] == "approval_required"
+    # Native tools say the same, although only the device can enforce them.
+    assert "Held when amount > 100" in proposed("agent/Bash", {})["reason"]
+
+
 def test_preset_and_no_route(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:

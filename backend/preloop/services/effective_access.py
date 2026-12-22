@@ -594,7 +594,7 @@ def _condition_phrase(expression: str) -> str:
     return text if len(text) <= 120 else text[:119].rstrip() + "…"
 
 
-def _open_policy(
+def open_policy_stage(
     trace: list[dict[str, Any]], decision: Any, *, show_conditions: bool
 ) -> tuple[Stage, Any] | None:
     """Explain rules that need the arguments a sample call does not have.
@@ -1110,7 +1110,7 @@ def preview_access(
     open_policy = (
         None
         if arguments_known
-        else _open_policy(trace, decision, show_conditions=show_conditions)
+        else open_policy_stage(trace, decision, show_conditions=show_conditions)
     )
     if open_policy:
         stages.append(open_policy[0])

@@ -16,7 +16,7 @@ from preloop.services.approval_window import (
     can_approve_on_timeout,
     resolve_approval_window,
 )
-from preloop.services.effective_access import preview_access
+from preloop.services.effective_access import open_policy_stage, preview_access
 from preloop.services.member_scope import can_view_others_work
 from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_simulation import DraftToolRule
@@ -553,8 +553,13 @@ def compare(
     routing: Routing,
     *,
     saved_only: bool = False,
+    show_conditions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Test the exact principal and order without creating a call or approval."""
+    """Test the exact principal and order without creating a call or approval.
+
+    An empty sample means nobody supplied arguments. Rules that read them are
+    then shown with their condition, never as an allowed call.
+    """
     proposed, draft, _ = ordered(target, change, user)
     config = target["config"] or models.ToolConfiguration(
         id=uuid4(),
@@ -603,9 +608,15 @@ def compare(
                 if decision.approval_workflow_id
                 else None
             )
+            open_policy = (
+                None
+                if args
+                else open_policy_stage(trace, decision, show_conditions=show_conditions)
+            )
+            ruled = open_policy[0].detail if open_policy else decision.action
             return dict(
                 outcome="indeterminate",
-                reason=f"No device evidence. Rule result · {decision.action}. Default · {mode or 'enforce'}.",
+                reason=f"No device evidence. Rule result · {ruled}. Default · {mode or 'enforce'}.",
                 workflow=routing.describe(flow, tool=target["name"]) if flow else None,
             )
         preview = preview_access(
@@ -615,6 +626,8 @@ def compare(
             subject_id=subject,
             tool_id=target["id"],
             arguments=args,
+            arguments_known=bool(args),
+            show_conditions=show_conditions,
             preview_scoped=scoped if after else None,
             preview_rules=(config, live) if after and scoped is None else None,
         )
@@ -636,7 +649,9 @@ def compare(
             if flow:
                 route = routing.describe(flow, tool=target["name"])
             if outcome == "approval_required" and route and route["unnamed"]:
-                reason = "No reviewer is named. Anyone who can approve may decide."
+                unnamed = "No reviewer is named. Anyone who can approve may decide."
+                conditional = not args and " when " in reason
+                reason = f"{reason}. {unnamed}" if conditional else unnamed
             elif outcome == "approval_required" and (not route or not route["ready"]):
                 outcome = "indeterminate"
                 reason = "No eligible reviewer or destination for this caller."
