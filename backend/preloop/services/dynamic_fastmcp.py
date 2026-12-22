@@ -2434,7 +2434,7 @@ class DynamicFastMCP(FastMCP):
         """
         if _binding_app_tools.get():
             return []
-        if called := _header_check_name.get():
+        if (called := _header_check_name.get()) is not None:
             token = _header_check_name.set(None)
             try:
                 return await self._header_check_tools(called)

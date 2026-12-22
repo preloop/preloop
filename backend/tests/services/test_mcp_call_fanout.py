@@ -303,6 +303,14 @@ async def test_tools_the_member_lacks_are_refused_as_before(
 
 
 @pytest.mark.asyncio
+async def test_an_empty_name_is_still_one_lookup(gateway: Gateway) -> None:
+    """A call without a usable name lists no server either."""
+    response = await gateway.call("")
+    assert rpc(response)["result"]["isError"] is True
+    assert gateway.listed == []
+
+
+@pytest.mark.asyncio
 async def test_declared_headers_are_still_checked(gateway: Gateway) -> None:
     """A mismatch is refused before dispatch; only the called server is asked."""
     mail = str(gateway.servers["Mail"].id)
