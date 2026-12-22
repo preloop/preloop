@@ -191,6 +191,7 @@ import {
   getAgentStatusChip,
   getSystemAgentTags,
   getVisibleAgentTags,
+  ORGANIZATION_MANAGED,
   WAITING_FOR_LOCAL_CONFIG,
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
@@ -2473,6 +2474,8 @@ export class AgentDetailView extends LitElement {
 
   private getOnboardingLabel(): string {
     if (!this.agent) return 'Unknown';
+    if (this.agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.label;
     if (this.agent.onboarding_state === 'fully_onboarded')
       return 'Fully onboarded';
     if (this.agent.onboarding_state === 'mcp_proxy_only') return 'MCP only';
@@ -2485,6 +2488,8 @@ export class AgentDetailView extends LitElement {
 
   private getOnboardingDescription(): string {
     if (!this.agent) return 'This agent is not fully managed by Preloop yet.';
+    if (this.agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.tooltip;
     if (this.agent.onboarding_state === 'fully_onboarded') {
       return 'Tool calls and model traffic both flow through Preloop.';
     }

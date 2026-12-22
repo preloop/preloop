@@ -1070,6 +1070,15 @@ def test_plugin_claim_supplies_default_agent_name(
     }
     assert all(agent.name_is_default for agent in agents)
 
+    directory = client.get("/api/v1/agents")
+    assert directory.status_code == 200, directory.text
+    by_id = {item["id"]: item for item in directory.json()["items"]}
+    for agent in agents:
+        item = by_id[str(agent.id)]
+        assert item["onboarding_state"] == "organization_managed"
+        assert item["mcp_proxy_configured"] is False
+        assert item["model_gateway_configured"] is False
+
 
 def test_block_denies_undecided_skill_reported_by_the_enrolled_cli(
     client: TestClient, db_session: Session, test_user: models.User, device: dict

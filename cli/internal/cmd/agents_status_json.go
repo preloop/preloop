@@ -163,7 +163,7 @@ func safeStatusRemoteJSON(detail *managedAgentDetailResponse) *statusRemoteJSON 
 			),
 			OnboardingState: allowDiscoveryEnum(
 				detail.Agent.OnboardingState,
-				"fully_onboarded", "mcp_proxy_only", "gateway_only", "incomplete",
+				"fully_onboarded", "organization_managed", "mcp_proxy_only", "gateway_only", "incomplete",
 			),
 			LatestModelAlias:       allowStatusModelAlias(detail.Agent.LatestModelAlias),
 			MCPProxyConfigured:     detail.Agent.MCPProxyConfigured,

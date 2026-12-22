@@ -832,6 +832,7 @@ def _enrich_managed_agent_summaries(
             summary["onboarding_state"],
         ) = _managed_agent_onboarding_flags(
             latest_enrollment_summary,
+            session_source_type=summary.get("session_source_type"),
             gateway_traffic_verified=bool(
                 latest_enrollment_summary
                 and str(latest_enrollment_summary["id"]) in verified_enrollments

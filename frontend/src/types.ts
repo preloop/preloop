@@ -973,6 +973,7 @@ export interface ManagedAgentSummary {
   model_routing_disabled?: boolean;
   onboarding_state:
     | 'fully_onboarded'
+    | 'organization_managed'
     | 'mcp_proxy_only'
     | 'gateway_only'
     | 'incomplete'
