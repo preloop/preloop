@@ -147,10 +147,14 @@ class Routing:
         self,
         flow: models.ApprovalWorkflow,
         *,
-        actor: UUID | None = None,
         tool: str = "",
     ) -> dict[str, Any]:
-        """Resolve active direct/team reviewers and the effective unanswered outcome."""
+        """Resolve active direct/team reviewers and the effective unanswered outcome.
+
+        The caller is not left out: a person may decide their own call from a
+        signed-in session, because only the credential that made the call is
+        refused at decision time.
+        """
         human = flow
         mode = flow.approval_type
         ai = flow.approval_mode == "ai_driven" or mode == "ai_driven"
@@ -158,7 +162,7 @@ class Routing:
             human = self.flows.get(flow.escalation_workflow_id, flow)
         required = human.approvals_required or 1
         members = approval_readiness.recipients(self.db, human)
-        eligible = [u for u in self.deciders if u.id in members and u.id != actor]
+        eligible = [u for u in self.deciders if u.id in members]
         names = [
             u.full_name or u.username
             for u in eligible
@@ -222,6 +226,14 @@ class Routing:
                 or bool(flow.escalation_workflow_id and human is flow)
             )
         ready = not missing and (not human_required or len(eligible) >= required)
+        # A workflow that names nobody still reaches every decider.
+        unnamed = (
+            human_required
+            and not missing
+            and not human.approver_user_ids
+            and not human.approver_team_ids
+            and len(self.deciders) >= required
+        )
         seconds = resolve_approval_window(
             requested_seconds=flow.timeout_seconds, account=self.account
         ).seconds
@@ -241,6 +253,7 @@ class Routing:
             channel=channel,
             default=flow.is_default,
             ready=ready,
+            unnamed=unnamed,
             timeout=seconds,
             state="Ready" if ready else "Needs setup",
             required=required,
@@ -621,12 +634,10 @@ def compare(
             key = preview.approval_route.get("workflow_id")
             flow = routing.flows.get(UUID(key)) if key else None
             if flow:
-                route = routing.describe(
-                    flow,
-                    actor=actor if not change.agent_id else None,
-                    tool=target["name"],
-                )
-            if outcome == "approval_required" and (not route or not route["ready"]):
+                route = routing.describe(flow, tool=target["name"])
+            if outcome == "approval_required" and route and route["unnamed"]:
+                reason = "No reviewer is named. Anyone who can approve may decide."
+            elif outcome == "approval_required" and (not route or not route["ready"]):
                 outcome = "indeterminate"
                 reason = "No eligible reviewer or destination for this caller."
         return dict(

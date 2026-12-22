@@ -271,6 +271,39 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('Later reply');
   });
 
+  it('shows the arguments of a finished call that no rule held', async () => {
+    respond = (url) =>
+      url.pathname.endsWith('/activity')
+        ? json({
+            items: [
+              {
+                activity_id: 'a',
+                activity_type: 'tool_call',
+                tool_name: 'Edit',
+                summary: 'src/refunds.py',
+                metadata: {},
+              },
+            ],
+          })
+        : url.pathname.endsWith('/gateway-events')
+          ? json({ logs: [] })
+          : json(
+              page([
+                turn(1, {
+                  tools: [{ id: 'a', name: 'Edit', decision: 'unknown' }],
+                  tool_count: 1,
+                }),
+              ])
+            );
+    const el = await mount();
+    await waitUntil(() => text(el).includes('src/refunds.py'));
+    expect(text(el)).to.contain('No rule held this call');
+    expect(text(el)).not.to.contain('Not decided yet');
+    expect(
+      el.shadowRoot!.querySelector('.tool summary')!.textContent
+    ).to.contain('src/refunds.py');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
     respond = () =>
       json(
@@ -287,11 +320,15 @@ describe('session-live-transcript', () => {
         ])
       );
     const el = await mount();
-    expect(urls).to.have.length(2);
-    expect(urls[1].pathname).to.equal(
+    // Turns, their recordings and the arguments of their calls.
+    expect(urls).to.have.length(3);
+    const recordings = urls.find((u) =>
+      u.pathname.endsWith('/gateway-events')
+    )!;
+    expect(recordings.pathname).to.equal(
       `/api/v1/runtime-sessions/${ID}/gateway-events`
     );
-    expect(urls[1].searchParams.get('history')).to.equal('delta');
+    expect(recordings.searchParams.get('history')).to.equal('delta');
     expect(urls[0].pathname).to.equal(`/api/v1/runtime-sessions/${ID}/turns`);
     expect(urls[0].searchParams.get('limit')).to.equal('50');
     const body = text(el);

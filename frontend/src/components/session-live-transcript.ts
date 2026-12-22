@@ -20,7 +20,10 @@
  * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
  * move the reader or take focus; completed replies are announced politely.
  */
-import { getRuntimeSessionGatewayEvents } from '../api';
+import {
+  getAccountRuntimeSessionActivityTimeline,
+  getRuntimeSessionGatewayEvents,
+} from '../api';
 import { getGatewayEventPreviewMessages } from '../utils/session-observer';
 import { sessionTools, type SessionTool } from '../utils/session-live';
 import './session-tool-card';
@@ -47,12 +50,16 @@ export const LIVE_POLL_MS = 4000;
 /** Turns kept mounted; older ones are dropped and reload on request. */
 export const MAX_MOUNTED_TURNS = 200;
 
+/** Turns whose call arguments one read covers, as many as a window holds. */
+const ARGUMENT_TURNS = 50;
+
 const DECISION_LABEL: Record<ReaderTurn['tools'][number]['decision'], string> =
   {
     allowed: 'Allowed',
     held: 'Held',
     denied: 'Denied',
-    unknown: 'Not decided yet',
+    // Held and pending calls carry their own state: this one was never held.
+    unknown: 'No rule held this call',
   };
 
 /** Decision chip; literal variants keep the chip palette reviewable. */
@@ -250,6 +257,45 @@ export class SessionLiveTranscript extends LitElement {
         gap: 8px;
         margin-top: 6px;
       }
+      .tool details {
+        flex: 1;
+        min-width: 0;
+      }
+      .tool summary {
+        cursor: pointer;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .tool code,
+      .tool pre {
+        font-family: var(--sl-font-mono);
+        font-size: var(--console-text-meta);
+      }
+      .tool summary code {
+        margin-inline-start: var(--sl-spacing-x-small);
+        color: var(--console-meta-color);
+      }
+      .tool details[open] summary code {
+        display: none;
+      }
+      .tool pre {
+        margin: var(--sl-spacing-x-small) 0;
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        max-height: 22rem;
+        overflow: auto;
+        overflow-wrap: anywhere;
+        white-space: pre-wrap;
+        background: var(--console-page);
+      }
+      .tool details p {
+        margin: var(--sl-spacing-2x-small) 0;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .tool sl-badge {
+        flex: none;
+      }
       .tool session-tool-card {
         flex: 1;
         min-width: 0;
@@ -366,6 +412,8 @@ export class SessionLiveTranscript extends LitElement {
     const reads = new AbortController();
     this.reads = reads;
     const generation = ++this.generation;
+    // A read this load supersedes never lands: ask for its calls again.
+    this.argumentsRead.clear();
     this.windowWithheld = true;
     this.failed = false;
     if (this.turnId) this.missingTurn = false;
@@ -623,10 +671,49 @@ export class SessionLiveTranscript extends LitElement {
     }
   }
 
+  /** What each recorded call was asked to do, by its activity id. */
+  @state() private askedFor: ReadonlyMap<string, string> = new Map();
+  /** Calls whose arguments were read already, recorded or not. */
+  private argumentsRead = new Set<string>();
+
+  /**
+   * Turns carry decisions only. The arguments come from the session's
+   * activity, which the server filters for this reader, once per call.
+   */
+  private async loadArguments(around: string | null): Promise<void> {
+    const wanted = this.turns
+      .flatMap((turn) => turn.tools)
+      .filter((tool) => !this.argumentsRead.has(tool.id));
+    if (!wanted.length) return;
+    const generation = this.generation;
+    for (const tool of wanted) this.argumentsRead.add(tool.id);
+    try {
+      const { items } = await getAccountRuntimeSessionActivityTimeline(
+        this.sessionId,
+        { limit: ARGUMENT_TURNS, around }
+      );
+      if (generation !== this.generation) return;
+      const next = new Map(this.askedFor);
+      for (const item of items) {
+        if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
+        const summary = item.metadata?.arguments_summary;
+        const text = typeof summary === 'string' ? summary : item.summary;
+        if (text?.trim()) next.set(item.activity_id, text.trim());
+        this.argumentsRead.add(item.activity_id);
+      }
+      this.askedFor = next;
+    } catch {
+      // The transcript stays readable; the next read may try these again.
+      if (generation === this.generation)
+        for (const tool of wanted) this.argumentsRead.delete(tool.id);
+    }
+  }
+
   /** Read the same capture-policy-filtered delta page as Replay. */
   private async loadRecordings(around: string | null): Promise<void> {
     if (!this.sessionId || !this.turns.some((t) => !t.answer || t.tools.length))
       return;
+    void this.loadArguments(around);
     const generation = this.generation;
     const revision = ++this.recordingRevision;
     try {
@@ -767,13 +854,18 @@ export class SessionLiveTranscript extends LitElement {
           ? tools.findIndex((t) => t.name === tool.name)
           : -1;
         const capture = index < 0 ? null : tools.splice(index, 1)[0];
+        const asked = this.askedFor.get(tool.id);
         return html`<div class="tool">
           ${
             capture
               ? html`<session-tool-card .tool=${capture}></session-tool-card>`
               : html`<details>
-                  <summary>${tool.name ?? 'Tool call'}</summary>
-                  No recording is linked to this decision.
+                  <summary>
+                    ${tool.name ?? 'Tool call'}
+                    ${asked ? html`<code>${asked}</code>` : nothing}
+                  </summary>
+                  ${asked ? html`<pre>${asked}</pre>` : html`<p>Arguments were not recorded.</p>`}
+                  <p>No result is linked to this call.</p>
                   <button @click=${() => void this.loadRecordings(tool.id)}>
                     Check recording
                   </button>

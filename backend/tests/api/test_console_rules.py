@@ -526,6 +526,60 @@ def test_preview_as_member(
     )
 
 
+def test_review_names_the_people_who_can_approve(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A caller may approve their own call from a signed-in session.
+
+    The decision endpoint refuses the credential that made the call, not the
+    person, so the review must not call that person ineligible.
+    """
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    server = _server(db_session, test_user.account_id)
+    own = workflow(db_session, test_user, users=[test_user.id])
+    unnamed = workflow(db_session, test_user)
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=str(test_user.account_id),
+            tool_name="pay_lookup",
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+            upstream_name="lookup",
+        ),
+    )
+    db_session.add(
+        models.ToolAccessRule(
+            account_id=test_user.account_id,
+            tool_configuration_id=config.id,
+            action="require_approval",
+            condition_type="cel",
+            condition_expression="true",
+            approval_workflow_id=unnamed.id,
+            priority=5,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    compared = editor.post(
+        ROOT + "/review",
+        json=dict(
+            ids=[f"{server.id}/lookup"],
+            action="require_approval",
+            workflow_id=str(own.id),
+            samples=[{}],
+        ),
+    ).json()["comparison"][0]
+    assert compared["proposed"]["outcome"] == "approval_required"
+    # A workflow that names nobody still reaches everyone who can approve.
+    assert compared["saved"]["outcome"] == "approval_required"
+    assert "Anyone who can approve" in compared["saved"]["reason"]
+
+
 def test_preset_and_no_route(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
