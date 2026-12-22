@@ -241,6 +241,39 @@ describe('console-header in the new frame', () => {
     expect(el['_userNotifications']).to.be.empty;
   });
 
+  it('counts unread role, team and policy notices on the person menu in New', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    const root = el.shadowRoot!;
+    const trigger = () =>
+      root.querySelector<HTMLButtonElement>('.user-menu-trigger')!;
+    expect(trigger().getAttribute('aria-label')).to.equal('Person menu');
+    expect(root.querySelector('.notification-badge')).to.equal(null);
+    el['_userNotifications'] = ['role', 'team', 'policy'].map((id) => ({
+      id,
+      type: 'system' as const,
+      message: '',
+      title: `Your ${id} changed`,
+      read: id === 'policy',
+      created_at: new Date().toISOString(),
+    }));
+    await el.updateComplete;
+    expect(trigger().getAttribute('aria-label')).to.equal(
+      'Person menu, 2 new notices'
+    );
+    expect(
+      trigger().querySelector('.notification-badge')!.textContent!.trim()
+    ).to.equal('2');
+    expect(root.querySelector('.notice-words')!.textContent).to.equal(
+      '2 new notices'
+    );
+    el['markNotificationAsRead']('role');
+    el['markNotificationAsRead']('team');
+    await el.updateComplete;
+    expect(root.querySelector('.notification-badge')).to.equal(null);
+  });
+
   for (const shortcut of [false, true]) {
     it(`returns to the ${shortcut ? 'focused control after Alt+I' : 'person trigger after Review Inbox'}`, async () => {
       const el = await fixture<ConsoleHeader>(

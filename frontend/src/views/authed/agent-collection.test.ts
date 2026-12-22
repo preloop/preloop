@@ -42,6 +42,7 @@ const page = (
       ? {
           total: matched,
           matched,
+          managed: Math.max(matched - 2, 0),
           kinds: ['custom'],
           sources: ['cli'],
           groups: { custom: matched },

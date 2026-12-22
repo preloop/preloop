@@ -13,6 +13,7 @@ import '../../components/pinned-views';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
 import '../../components/relative-time-label';
+import '../../components/working-now';
 import {
   fetchOutcomes,
   PLAN_CHANGED_EVENT,
@@ -166,6 +167,7 @@ export class BriefingView extends LitElement {
   @state() private stepsReady = false;
   @state() private needsYouShown = true;
   @state() private deferredInbox = false;
+  @state() private deferredLabel = '';
   /**
    * Whether Needs you above the plan has its first real geometry (rows, zero,
    * an error). Until then a plan that arrives first is held inert: the queue
@@ -808,6 +810,7 @@ export class BriefingView extends LitElement {
     void strip.updateComplete.then(() => {
       if (!this.isConnected || strip !== this.strip) return;
       this.deferredInbox = strip.deferred;
+      this.deferredLabel = strip.waitingLabel;
       this.needsYouShown = !strip.hidden;
       this.releasePlan();
     });
@@ -928,11 +931,12 @@ export class BriefingView extends LitElement {
                 class="show-inbox"
                 @click=${() => this.strip?.reveal()}
               >
-                Show waiting items
+                ${this.deferredLabel}
               </button>`
             : nothing
         }
       </div>
+      <working-now></working-now>
       ${
         mapTab
           ? html`<nav class="tabs" aria-label="Home">

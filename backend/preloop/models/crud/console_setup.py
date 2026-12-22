@@ -897,19 +897,9 @@ def _reports(db: Session, account_id: UUID) -> Step:
     """
     from preloop.models.crud import delivery_schedule
 
-    flow, run = models.Flow, models.FlowExecution
+    run = models.FlowExecution
     schedule = models.DeliverySchedule
-    own: Any = db.execute(
-        select(flow.schedule_config)
-        .where(
-            flow.id.in_(_report_flows(account_id)),
-            flow.is_preset.is_(False),
-            flow.is_enabled.is_(True),
-            flow.trigger_event_source == "schedule",
-            flow.schedule_config.is_not(None),
-        )
-        .limit(1)
-    ).first()
+    own: Any = delivery_schedule.flow_schedule(db, account_id)
     shared = db.scalar(
         select(schedule.settings).where(schedule.account_id == account_id).limit(1)
     )
@@ -956,8 +946,23 @@ def _reports(db: Session, account_id: UUID) -> Step:
             facts,
         )
     href = f"/console/reports/delivery/{latest.id}"
-    if not isinstance(latest.result, dict):
+    # A failed run may still store a result that says what went wrong.
+    if (
+        not isinstance(latest.result, dict)
+        or latest.status in delivery_schedule.FAILED
+        or latest.result.get("status") == "error"
+    ):
         return Step("reports", NEEDS_YOU, "The last report failed.", href, facts)
+    failing = delivery_schedule.failing_schedule(db, account_id)
+    if failing is not None:
+        # A report made by hand does not repair the schedule.
+        return Step(
+            "reports",
+            NEEDS_YOU,
+            "The scheduled reports are failing.",
+            f"/console/reports/delivery/{failing}",
+            facts,
+        )
     return Step("reports", DONE, "Weekly report posted.", href, facts)
 
 

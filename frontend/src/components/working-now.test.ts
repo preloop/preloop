@@ -1,0 +1,100 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
+import './working-now';
+import type { WorkingNow } from './working-now';
+
+const row = (n: number) => ({
+  id: `session-${n}`,
+  agent_name: `Example agent ${n}`,
+  agent_kind: 'codex',
+  display_title: `Task ${n}`,
+});
+
+describe('working-now', () => {
+  let bodies: Record<string, unknown>[];
+  let reply: () => Response;
+  const session = (permissions: string[] | null) =>
+    setConsoleSession({
+      enabled: true,
+      permissions,
+      cache: new ConsoleReadCache({
+        scope: 'one',
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        accessRevision: '1',
+      }),
+    });
+  const page = (total: number) =>
+    new Response(
+      JSON.stringify({
+        items: [1, 2, 3].slice(0, total).map(row),
+        total,
+        next_cursor: null,
+      })
+    );
+  const mount = () => fixture<WorkingNow>(html`<working-now></working-now>`);
+  const text = (el: WorkingNow) =>
+    el.shadowRoot!.textContent!.replace(/\s+/g, ' ').trim();
+
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-only');
+    bodies = [];
+    session(['view_runtime_sessions']);
+    sinon.stub(window, 'fetch').callsFake(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return reply();
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    setConsoleSession(null);
+    localStorage.clear();
+  });
+
+  it('names what agents are doing and links to Live, without moving the page', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    (window.fetch as sinon.SinonStub).callsFake(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      await gate;
+      return page(12);
+    });
+    const el = await mount();
+    const before = el.getBoundingClientRect().height;
+    release();
+    await waitUntil(() => text(el).includes('12 working now'));
+    expect(text(el)).to.contain('Example agent 1: Task 1');
+    expect(text(el)).to.contain('9 more');
+    expect(el.getBoundingClientRect().height).to.equal(before);
+    expect(bodies).to.have.length(1);
+    expect(bodies[0]).to.deep.include({ limit: 3 });
+    expect(
+      [...el.shadowRoot!.querySelectorAll('a')].at(-1)!.getAttribute('href')
+    ).to.equal('/console/sessions?status=live');
+  });
+
+  it('says so when nothing is live', async () => {
+    reply = () => page(0);
+    const el = await mount();
+    await waitUntil(() => text(el).includes('No live sessions.'));
+  });
+
+  it('offers a retry after a failure and nothing after a refusal', async () => {
+    reply = () => new Response('{}', { status: 500 });
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Could not check'));
+    reply = () => new Response('{}', { status: 403 });
+    el.shadowRoot!.querySelector('button')!.click();
+    await waitUntil(() => text(el) === '');
+  });
+
+  it('reads nothing without permission to see sessions', async () => {
+    session(['view_agents']);
+    const el = await mount();
+    expect(text(el)).to.equal('');
+    expect(bodies).to.have.length(0);
+  });
+});

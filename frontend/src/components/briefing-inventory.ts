@@ -29,8 +29,14 @@ const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
   agents: 'Managed agents',
   flows: 'Non-retired account flows',
   models: 'Models and aliases',
-  tools: 'Account tool routes',
+  tools: 'Enabled tools',
   devices: 'Discovery devices',
+};
+
+/** What a count includes, where another page counts a wider set. */
+const INVENTORY_INCLUDES: Partial<Record<InventoryTab, string>> = {
+  agents: 'Discovered agents are on the Agents page only.',
+  tools: 'Enabled MCP, built-in and native tools.',
 };
 
 export const TAB_PATH: Record<InventoryTab, string> = {
@@ -721,6 +727,7 @@ export class BriefingInventory extends LitElement {
                 <span class="meta" role="status"
                   >${RANGE_LABEL[this.range]}${page && counts[tab] != null ? ' · ' + page.items.length + ' of ' + counts[tab]!.toLocaleString() : ''}</span
                 >
+                ${INVENTORY_INCLUDES[tab] ? html`<span class="meta" data-includes>${INVENTORY_INCLUDES[tab]}</span>` : nothing}
                 ${
                   counts[tab] == null
                     ? html`<span class="meta">Count unavailable</span>`

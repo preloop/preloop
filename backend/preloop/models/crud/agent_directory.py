@@ -814,21 +814,29 @@ def agents(
         # Keep the filter choices unfiltered, and the per-kind counts filtered.
         # All three come from a single scan of the same visible rows.
         totals = db.execute(
-            select(c.agent_kind, c.source, func.count().filter(*filters), func.count())
+            select(
+                c.agent_kind,
+                c.source,
+                func.count().filter(*filters).label("matches"),
+                func.count().label("size"),
+                func.count(c.agent_id).label("managed"),
+            )
             .select_from(rows)
             .group_by(c.agent_kind, c.source)
             .order_by(c.agent_kind, c.source)
         ).all()
         page: dict[str, Any] = {
-            "matched": sum(matches for _, _, matches, _ in totals),
-            "total": sum(size for _, _, _, size in totals),
+            "matched": sum(row.matches for row in totals),
+            "total": sum(row.size for row in totals),
+            # The rest of the total is discovered and not onboarded.
+            "managed": sum(row.managed for row in totals),
             "kinds": list(dict.fromkeys(row.agent_kind for row in totals)),
             "sources": sorted({row.source for row in totals}),
             "usage_sort": _usage_sorts(db, cost_access),
         }
         if group:
             groups: dict[str, int] = {}
-            for agent_kind, _, matches, _ in totals:
+            for agent_kind, _, matches, _, _ in totals:
                 if matches:
                     groups[agent_kind] = groups.get(agent_kind, 0) + matches
             page["groups"] = groups

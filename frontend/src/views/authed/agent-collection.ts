@@ -542,12 +542,16 @@ export abstract class AgentCollection<
       )}
     </sl-select>`;
   }
+  /** What the total is made of, where a page counts more than one set. */
+  protected includes(): string {
+    return '';
+  }
   /** Matched of total, the noun agreeing with the total ("1 of 1 agent"). */
   protected count(label: string, one: string): unknown {
     const counts = this.directory?.totals;
     return html`${this.filtered ? html`<sl-button size="small" variant="text" @click=${this.clear}>Clear filters</sl-button>` : nothing}
       <span class="count" data-skeleton-count aria-live="polite"
-        >${counts ? (counts.total ? `${formatCount(counts.matched)} of ${formatCount(counts.total)} ${counts.total === 1 ? one : label}` : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+        >${counts ? (counts.total ? `${formatCount(counts.matched)} of ${formatCount(counts.total)} ${counts.total === 1 ? one : label}${this.includes()}` : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
       >`;
   }
   protected sort = (v: string): void => this.change('sort', v);

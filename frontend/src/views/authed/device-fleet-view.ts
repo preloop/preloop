@@ -1456,8 +1456,8 @@ export class DeviceFleetView extends LitElement {
       </a>`;
     return html`<div class="strip" role="region" aria-label="Fleet summary">
       ${stat(counts.devices, counts.devices === 1 ? 'Device' : 'Devices', 'stat-devices')}
-      ${stat(counts.governed, 'Reported onboarded', 'stat-governed', '&agents=governed')}
-      ${stat(counts.ungoverned, 'Ungoverned agents', 'stat-ungoverned', '&agents=ungoverned')}
+      ${stat(counts.governed, isNewConsole() ? 'Managed agents on devices' : 'Reported onboarded', 'stat-governed', '&agents=governed')}
+      ${stat(counts.ungoverned, isNewConsole() ? 'Discovered agents on devices' : 'Ungoverned agents', 'stat-ungoverned', '&agents=ungoverned')}
       ${stat(counts.runnersOffline, 'Runners offline', 'stat-runners-offline', '&attention=offline')}
       ${stat(counts.openFindings, 'Open findings', 'stat-findings', '&attention=open')}
       ${
@@ -1642,6 +1642,15 @@ export class DeviceFleetView extends LitElement {
       (this.extensionCounts && this.extensionFilter)
     );
     return html`${this.renderStrip(page)}
+      ${
+        isNewConsole()
+          ? html`<p class="meta" data-counts-note>
+              Agents are counted once per reporting device.
+              <a href="/console/agents">Agents</a> counts each one once, with or
+              without a device.
+            </p>`
+          : nothing
+      }
       <div class="filters">
         <label
           >Search

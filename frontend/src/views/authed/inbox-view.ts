@@ -62,6 +62,7 @@ import {
 } from '../../components/extension-evidence';
 import { skeletonStroke } from '../../components/console-route-skeleton';
 import {
+  DECISION_KINDS,
   decisionSentence,
   hasDecisionFacts,
   INBOX_CHANGED_EVENT,
@@ -165,9 +166,7 @@ function rowSource(
   };
 }
 
-/** The second line: for a request, who asked and why it was held. */
 const DECISION_GROUP = 'Needs your decision';
-const DECISION_KINDS = new Set<InboxKind>(['approvals', 'questions', 'access']);
 /** The server ranks a limit that already stops work above other notices. */
 const STOPPING_PRIORITY = 2;
 
@@ -191,6 +190,7 @@ function canDecideByKey(row: InboxRow): boolean {
   );
 }
 
+/** The second line: for a request, who asked and why it was held. */
 function rowDetail(row: InboxRow): string {
   if (row.kind !== 'approvals' && row.kind !== 'questions') return row.detail;
   const evidence = row.evidence as unknown as ApprovalEvidence;

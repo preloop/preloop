@@ -100,6 +100,8 @@ interface Options {
   kinds: string[];
   sources: string[];
   groups?: Record<string, number>;
+  /** Agents in the total that Preloop manages. The rest are discovered. */
+  managed?: number;
   copilot_seat_activity?: boolean;
   /** Usage columns the server can order by for this reader. */
   usage_sort?: string[];
@@ -293,6 +295,15 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         this.summary = undefined;
       } else this.summaryFailed = true;
     }
+  }
+  /** Managed agents are the set Home counts; discovered ones only show here. */
+  protected includes(): string {
+    const counts = this.directory?.totals as unknown as Options | undefined;
+    if (!counts || counts.managed === undefined) return '';
+    const found = (this.directory?.totals?.total ?? 0) - counts.managed;
+    return found
+      ? ` · ${counts.managed.toLocaleString()} managed, ${found.toLocaleString()} discovered`
+      : ' · all managed';
   }
   private review(): unknown {
     const s = this.summary,

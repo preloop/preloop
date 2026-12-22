@@ -635,6 +635,12 @@ export class ConsoleHeader extends LitElement {
     .notification-button {
       position: relative;
     }
+    .user-menu-trigger {
+      position: relative;
+    }
+    .notice-words {
+      font-weight: 600;
+    }
     .notification-badge {
       position: absolute;
       top: -4px;
@@ -2348,8 +2354,17 @@ export class ConsoleHeader extends LitElement {
               slot="trigger"
               class="user-menu-trigger"
               type="button"
-              aria-label=${this.newFrame ? 'Person menu' : 'User Menu'}
+              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}` : ''}` : 'User Menu'}
             >
+              ${
+                // Role, team and policy notices have no page of their own:
+                // Review Inbox in this menu lists them.
+                this.newFrame && bellCount
+                  ? html`<span aria-hidden="true" class="notification-badge"
+                      >${bellCount > 99 ? '99+' : bellCount}</span
+                    >`
+                  : nothing
+              }
               <user-avatar
                 .image=${this._user?.avatar_url || ''}
                 .label=${this._user?.full_name || this._user?.username || ''}
@@ -2404,6 +2419,7 @@ export class ConsoleHeader extends LitElement {
                     >
                       <sl-icon name="inbox" slot="prefix"></sl-icon>
                       Review Inbox
+                      ${bellCount ? html`<span class="notice-words">${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}</span>` : nothing}
                       <span slot="suffix">Alt+I</span>
                     </sl-menu-item>`
                   : nothing
