@@ -2,6 +2,8 @@ import asyncio
 import json
 import logging
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
@@ -16,6 +18,7 @@ from preloop.services.execution_realtime import (
 )
 from preloop.services.execution_visibility import without_live_usage
 from sqlalchemy.orm import Session
+from starlette.websockets import WebSocketState
 from nats.aio.msg import Msg
 
 from preloop.api.auth.jwt import get_user_from_token_if_valid_sync
@@ -796,6 +799,31 @@ async def flow_lifecycle_websocket(websocket: WebSocket, flow_id: uuid.UUID) -> 
             pass
 
 
+@contextmanager
+def _unified_socket_io(websocket: WebSocket) -> Iterator[None]:
+    """Normalize close races only at the socket boundary."""
+    if websocket.application_state is WebSocketState.DISCONNECTED:
+        raise WebSocketDisconnect(code=1006)
+    try:
+        yield
+    except RuntimeError as exc:
+        # uvloop and ASGI can lose the transport before Starlette sees a close.
+        if str(exc).startswith(
+            (
+                "unable to perform operation on <TCPTransport closed=True",
+                "Unexpected ASGI message 'websocket.send', after sending 'websocket.close'",
+                'Cannot call "send" once a close message has been sent.',
+                'Cannot call "receive" once a disconnect message has been received.',
+            )
+        ):
+            raise WebSocketDisconnect(code=1006) from exc
+        raise
+    # A revocation watcher can close while receive_text awaits a queued
+    # message. Do not dispatch that message under the old identity.
+    if websocket.application_state is WebSocketState.DISCONNECTED:
+        raise WebSocketDisconnect(code=1006)
+
+
 @router.websocket("/ws/unified")
 async def unified_websocket(websocket: WebSocket) -> None:
     """Unified WebSocket endpoint for all real-time updates.
@@ -842,6 +870,15 @@ async def unified_websocket(websocket: WebSocket) -> None:
         f"{session.display_name} from {client_ip}"
     )
 
+    async def send_json(message: dict[str, Any]) -> None:
+        with _unified_socket_io(websocket):
+            await websocket.send_json(message)
+
+    async def receive_text(timeout: float) -> str:
+        async with asyncio.timeout(timeout):
+            with _unified_socket_io(websocket):
+                return await websocket.receive_text()
+
     # Start heartbeat monitoring
     heartbeat_task = None
     manager_connection_id = None
@@ -860,32 +897,21 @@ async def unified_websocket(websocket: WebSocket) -> None:
             manager_connection_id = str(session.connection_id)
             manager.active_connections[manager_connection_id] = websocket
 
-        # Send initial handshake confirmation. The client may already have
-        # disconnected between accept() and this send — uvloop then raises a
-        # bare RuntimeError ("unable to perform operation on <TCPTransport
-        # closed=True ...>"). Treat that as a normal early disconnect rather
-        # than an unexpected server error.
-        try:
-            await websocket.send_json(
-                {
-                    "type": "handshake",
-                    "session_id": session.id,
-                    "authenticated": session.is_authenticated,
-                    "message": "Connected to unified WebSocket",
-                }
-            )
-        except RuntimeError as e:
-            logger.info(
-                f"Session {session.id} disconnected before handshake completed: {type(e).__name__}"
-            )
-            return
+        await send_json(
+            {
+                "type": "handshake",
+                "session_id": session.id,
+                "authenticated": session.is_authenticated,
+                "message": "Connected to unified WebSocket",
+            }
+        )
 
         # Message loop
         while True:
             try:
                 # Wait for message with timeout for heartbeat
                 # Use receive_text() instead of receive_json() to handle non-JSON messages
-                text = await asyncio.wait_for(websocket.receive_text(), timeout=60.0)
+                text = await receive_text(timeout=60.0)
 
                 # Try to parse as JSON
                 try:
@@ -910,7 +936,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                     # Message-based authentication for browsers
                     token = data.get("token")
                     if not token:
-                        await websocket.send_json(
+                        await send_json(
                             {
                                 "type": "auth_error",
                                 "error": "Token required for authentication",
@@ -921,7 +947,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                     # Validate token
                     auth_user = await _resolve_token_user(token)
                     if not auth_user:
-                        await websocket.send_json(
+                        await send_json(
                             {"type": "auth_error", "error": "Invalid or expired token"}
                         )
                         continue
@@ -956,7 +982,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                     for topic in subscribed_topics:
                         manager.subscribe(manager_connection_id, topic)
 
-                    await websocket.send_json(
+                    await send_json(
                         {
                             "type": "authenticated",
                             "user": {
@@ -993,7 +1019,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                         )
                         error = "failed"
                     if result is None:
-                        await websocket.send_json(
+                        await send_json(
                             {
                                 "type": "command_error",
                                 "execution_id": execution_id,
@@ -1001,7 +1027,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                             }
                         )
                     else:
-                        await websocket.send_json(
+                        await send_json(
                             {
                                 "type": "command_ack",
                                 "execution_id": execution_id,
@@ -1018,7 +1044,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                         or not isinstance(topic, str)
                         or not manager.subscribe(manager_connection_id, topic)
                     ):
-                        await websocket.send_json(
+                        await send_json(
                             {
                                 "type": "subscription_error",
                                 "topic": topic,
@@ -1027,7 +1053,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                         )
                         continue
                     logger.info(f"Session {session.id} subscribed to topic: {topic}")
-                    await websocket.send_json(
+                    await send_json(
                         {
                             "type": "subscription_ack",
                             "topic": topic,
@@ -1046,7 +1072,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                         or not isinstance(topic, str)
                         or not manager.unsubscribe(manager_connection_id, topic)
                     ):
-                        await websocket.send_json(
+                        await send_json(
                             {
                                 "type": "subscription_error",
                                 "topic": topic,
@@ -1057,7 +1083,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
                     logger.info(
                         f"Session {session.id} unsubscribed from topic: {topic}"
                     )
-                    await websocket.send_json(
+                    await send_json(
                         {
                             "type": "subscription_ack",
                             "topic": topic,
@@ -1074,7 +1100,7 @@ async def unified_websocket(websocket: WebSocket) -> None:
 
                 elif message_type == "ping":
                     # Heartbeat request from client - respond with pong
-                    await websocket.send_json({"type": "pong"})
+                    await send_json({"type": "pong"})
 
                 else:
                     logger.warning(
@@ -1084,11 +1110,9 @@ async def unified_websocket(websocket: WebSocket) -> None:
             except asyncio.TimeoutError:
                 # Send ping for heartbeat
                 try:
-                    await websocket.send_json({"type": "ping"})
+                    await send_json({"type": "ping"})
                     # Wait for pong response
-                    pong_text = await asyncio.wait_for(
-                        websocket.receive_text(), timeout=10.0
-                    )
+                    pong_text = await receive_text(timeout=10.0)
                     try:
                         pong = json.loads(pong_text)
                         if pong.get("type") != "pong":
@@ -1140,8 +1164,20 @@ async def unified_websocket(websocket: WebSocket) -> None:
                 client_ip,
             )
         else:
+            # Report a stable source location without connection identifiers,
+            # exception text, or message payloads.
+            origin = e.__traceback__
+            while origin and origin.tb_next:
+                origin = origin.tb_next
+            location = (
+                f"{origin.tb_frame.f_code.co_name}:{origin.tb_lineno}"
+                if origin
+                else "unknown"
+            )
             logger.error(
-                f"Error in unified WebSocket session {session.id}: {type(e).__name__}, User: {username}, IP: {client_ip}"
+                "Error in unified WebSocket session handler: %s, location=%s",
+                type(e).__name__,
+                location,
             )
     finally:
         # Cleanup
