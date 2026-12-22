@@ -6574,11 +6574,55 @@ export class PreloopFlowForm extends LitElement {
   /** A pull request reviewer flow: the reviewer preset, or a gated review. */
   private isReviewerFlow(): boolean {
     if (this.resolvedPresetSlug() === REVIEWER_PRESET_SLUG) return true;
-    const block = (
-      this.flow.git_clone_config as
-        { review_publication?: { required?: unknown } } | undefined
-    )?.review_publication;
-    return block?.required === true;
+    return this.flow.git_clone_config?.review_publication?.required === true;
+  }
+
+  private renderDeliveryUpgrade() {
+    const config = this.flow.git_clone_config ?? { enabled: false };
+    if (
+      !this.isReviewerFlow() ||
+      config.platform_review ||
+      config.publication_mode === 'read_only'
+    )
+      return nothing;
+    if (config.review_publication?.required) {
+      return html`<sl-checkbox
+          data-preserve-review-status
+          .checked=${config.review_publication.preserve_success_on_retry === true}
+          @sl-change=${(event: Event) => {
+            this.flow.git_clone_config = {
+              ...config,
+              review_publication: {
+                ...config.review_publication,
+                required: true,
+                preserve_success_on_retry: (event.target as HTMLInputElement)
+                  .checked,
+              },
+            };
+            this.requestUpdate();
+          }}
+          >Keep a successful GitHub check while retrying the same PR commit
+        </sl-checkbox>
+        <p class="notifications-help">
+          If only the review receipt is missing, the retry still fails in
+          Preloop. Other failures update GitHub.
+        </p>`;
+    }
+    return html`<sl-alert open variant="warning" data-delivery-upgrade>
+      This flow can succeed even when the code host receives no review.
+      <sl-button
+        size="small"
+        type="button"
+        @click=${() => {
+          this.flow.git_clone_config = {
+            ...config,
+            review_publication: { required: true },
+          };
+          this.requestUpdate();
+        }}
+        >Require review delivery on save</sl-button
+      >
+    </sl-alert>`;
   }
 
   /**
@@ -7488,6 +7532,7 @@ export class PreloopFlowForm extends LitElement {
               this.handleInputChange('prompt_template', e)}
           ></sl-textarea>
           ${this.renderReviewInstructionsField()}
+          ${this.renderDeliveryUpgrade()}
         </sl-card>
 
         <sl-details

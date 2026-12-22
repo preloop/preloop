@@ -9,6 +9,10 @@ export interface GitCloneRepository {
 }
 
 export interface GitCloneConfig {
+  review_publication?: {
+    required: boolean;
+    preserve_success_on_retry?: boolean;
+  } | null;
   enabled: boolean;
   repositories?: GitCloneRepository[];
   git_user_name?: string;
