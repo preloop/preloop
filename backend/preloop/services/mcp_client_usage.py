@@ -62,5 +62,6 @@ def record_agent_connection(account_id: str, key_id: str) -> None:
             crud_api_key.mark_connected(
                 db, account_id=UUID(account_id), key_id=UUID(key_id)
             )
+            db.commit()
     except (SQLAlchemyError, ValueError, OSError) as exc:
         logger.warning("Could not record agent connection: %s", type(exc).__name__)

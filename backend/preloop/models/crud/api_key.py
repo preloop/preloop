@@ -6,8 +6,9 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.orm import Query, Session
+from sqlalchemy import Connection, Engine, and_, event, func, or_, select, update
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Query, Session, SessionTransaction, attributes
 
 from preloop.models import models
 
@@ -28,6 +29,8 @@ RUN_KEY_EXECUTION_FLUSH_GRACE = timedelta(minutes=5)
 RUN_KEY_SESSION_FLUSH_GRACE = timedelta(hours=1)
 
 
+_USAGE_INTERVAL = timedelta(minutes=1)
+_USAGE_QUEUE = "preloop.api_key_usage"
 _ALL_ATTEMPTS = object()
 
 
@@ -326,54 +329,87 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             query = query.filter(User.account_id == account_id)
         return query.offset(skip).limit(limit).all()
 
-    def mark_connected(self, db: Session, *, account_id: Any, key_id: Any) -> bool:
-        """Record that an active key authenticated, at most once a minute.
-
-        One conditional update, so concurrent requests across workers write
-        once and a busy client does not write on every request.
-
-        Args:
-            db: Database session; committed when the row changed.
-            account_id: Account the key belongs to.
-            key_id: ID of the key that authenticated.
-
-        Returns:
-            Whether the row changed.
-        """
+    def mark_connected(
+        self, db: Session, *, account_id: Any, key_id: Any
+    ) -> datetime | None:
+        """Touch an active account key at most once per minute. Caller owns commit."""
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        changed = (
-            db.query(ApiKey)
-            .filter(
+        # Lock only a stale row. A concurrent touch or lifecycle change wins
+        # immediately over telemetry, even across processes.
+        eligible = (
+            select(ApiKey.id)
+            .where(
                 ApiKey.id == key_id,
                 ApiKey.account_id == account_id,
                 ApiKey.is_active.is_(True),
                 or_(
                     ApiKey.last_used_at.is_(None),
-                    ApiKey.last_used_at < now - timedelta(minutes=1),
+                    ApiKey.last_used_at < now - _USAGE_INTERVAL,
                 ),
             )
-            .update({ApiKey.last_used_at: now}, synchronize_session=False)
+            .with_for_update(key_share=True, skip_locked=True)
+            .correlate(None)
+            .scalar_subquery()
         )
-        if changed:
-            db.commit()
-        return bool(changed)
+        return db.scalar(
+            update(ApiKey)
+            .where(ApiKey.id == eligible)
+            .values(last_used_at=now)
+            .returning(ApiKey.last_used_at)
+            .execution_options(synchronize_session=False)
+        )
+
+    def record_usage(self, db: Session, key: ApiKey) -> None:
+        """Best-effort usage without committing, flushing or locking caller work."""
+        last = key.last_used_at
+        if isinstance(last, datetime):
+            if last.tzinfo is not None:
+                last = last.astimezone(timezone.utc).replace(tzinfo=None)
+            if (
+                last
+                >= datetime.now(timezone.utc).replace(tzinfo=None) - _USAGE_INTERVAL
+            ):
+                return
+
+        bind = db.get_bind()
+        if isinstance(bind, Connection):
+            # External transactions retain their connection. Join them with
+            # a savepoint so a failed observation cannot abort caller work.
+            stamp = self._persist_usage(bind, key.account_id, key.id)
+            if stamp is not None:
+                attributes.set_committed_value(key, "last_used_at", stamp)
+        elif isinstance(bind, Engine):
+            # Never check out a second pooled connection while holding one.
+            # Read-only requests often close without committing.
+            if not event.contains(db, "after_transaction_end", self._flush_usage):
+                event.listen(db, "after_transaction_end", self._flush_usage)
+            db.info.setdefault(_USAGE_QUEUE, set()).add((bind, key.account_id, key.id))
+
+    def _flush_usage(self, db: Session, transaction: SessionTransaction) -> None:
+        """Drain once after the outer transaction releases its connection."""
+        if transaction.parent is None:
+            for bind, account_id, key_id in db.info.pop(_USAGE_QUEUE, ()):
+                self._persist_usage(bind, account_id, key_id)
+
+    def _persist_usage(
+        self, bind: Engine | Connection, account_id: Any, key_id: Any
+    ) -> datetime | None:
+        """Isolate telemetry failures from successful authentication."""
+        try:
+            with (
+                Session(bind=bind, join_transaction_mode="create_savepoint") as usage,
+                usage.begin(),
+            ):
+                return self.mark_connected(usage, account_id=account_id, key_id=key_id)
+        except (SQLAlchemyError, OSError) as exc:
+            logger.warning("Could not record API key usage: %s", type(exc).__name__)
+            return None
 
     def update_last_used(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
-        """Update the last_used_at field to current timestamp.
-
-        Args:
-            db: Database session
-            key_id: ID of the key to update
-
-        Returns:
-            Updated API key if found
-        """
-        key_obj = db.query(ApiKey).filter(ApiKey.id == key_id).first()
+        """Record use of an already authenticated key identified by ID."""
+        key_obj = db.get(ApiKey, key_id)
         if key_obj:
-            key_obj.last_used_at = datetime.now(timezone.utc)
-            db.add(key_obj)
-            db.commit()
-            db.refresh(key_obj)
+            self.record_usage(db, key_obj)
         return key_obj
 
     def deactivate(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
@@ -911,7 +947,7 @@ class CRUDApiKey(CRUDBase[ApiKey]):
                 return None
 
         # Update last used timestamp
-        self.update_last_used(db, key_id=key_obj.id)
+        self.record_usage(db, key_obj)
 
         return key_obj
 

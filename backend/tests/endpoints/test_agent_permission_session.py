@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import Engine, delete
+from sqlalchemy import Connection, Engine, delete, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from preloop.api.endpoints import agent_permission as endpoint
@@ -216,3 +216,67 @@ def test_identity_snapshot_is_immutable(permission_credential: dict) -> None:
     identity = endpoint._resolve_permission_identity(permission_credential["token"])
     with pytest.raises(FrozenInstanceError):
         identity.account_id = "different-account"
+
+
+def test_permission_auth_skips_locked_usage(
+    db_engine: Engine, permission_credential: dict, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A concurrent key writer cannot block a permission check."""
+
+    key_id = permission_credential["key_id"]
+    with Session(db_engine) as locker:
+        locker.scalar(
+            select(models.ApiKey).where(models.ApiKey.id == key_id).with_for_update()
+        )
+
+        def limit_wait(connection: Connection) -> None:
+            connection.exec_driver_sql("SET LOCAL lock_timeout = '200ms'")
+
+        event.listen(db_engine, "begin", limit_wait)
+        try:
+            identity = endpoint._resolve_permission_identity(
+                permission_credential["token"]
+            )
+            assert identity.api_key_id == key_id
+            assert "Could not record API key usage" not in caplog.text
+            assert locker.get(models.ApiKey, key_id).last_used_at is None
+        finally:
+            event.remove(db_engine, "begin", limit_wait)
+
+
+def test_permission_auth_preserves_caller_work_and_throttles_usage(
+    db_engine: Engine, permission_credential: dict
+) -> None:
+    """A flushed change remains rollbackable and a fresh key needs no write."""
+    key_id = permission_credential["key_id"]
+    token = permission_credential["token"]
+    with Session(db_engine) as db:
+        user = db.get(models.User, permission_credential["user_id"])
+        original = user.username
+        user.username = uuid4().hex
+        db.flush()
+        endpoint.resolve_permission_identity_in_session(db, token)
+        db.rollback()
+        assert user.username == original
+        first = db.get(models.ApiKey, key_id).last_used_at
+        assert first is not None
+    endpoint._resolve_permission_identity(token)
+    with Session(db_engine) as db:
+        assert db.get(models.ApiKey, key_id).last_used_at == first
+
+
+def test_stale_auth_snapshots_touch_once_after_release(
+    db_engine: Engine, permission_credential: dict
+) -> None:
+    """Two workers can both observe a stale key before either records use."""
+    token = permission_credential["token"]
+    key_id = permission_credential["key_id"]
+    with Session(db_engine) as first, Session(db_engine) as second:
+        endpoint.resolve_permission_identity_in_session(first, token)
+        endpoint.resolve_permission_identity_in_session(second, token)
+        first.commit()
+        stamp = first.get(models.ApiKey, key_id).last_used_at
+        assert stamp is not None
+        second.close()
+        first.expire_all()
+        assert first.get(models.ApiKey, key_id).last_used_at == stamp
