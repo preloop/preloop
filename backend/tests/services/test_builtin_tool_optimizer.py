@@ -557,7 +557,7 @@ async def test_gateway_hides_disabled_builtin_after_apply(
         patch.object(FastMCP, "list_tools", new=AsyncMock(return_value=default_tools)),
     ):
         mock_get_db.side_effect = lambda: iter([MagicMock()])
-        listed = await mcp.list_tools()
+        listed = await mcp.list_tools(run_middleware=False)
     names = {t.name for t in listed}
     assert "get_issue" not in names
     assert "create_issue" in names

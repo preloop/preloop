@@ -16,6 +16,7 @@ from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.services.dynamic_fastmcp import (
     DynamicFastMCP,
     UserContext,
@@ -57,7 +58,10 @@ class UserContextMiddleware:
         logger.info(f"UserContextMiddleware: Processing request to {scope.get('path')}")
 
         # Extract user context from authenticated scope
-        user_context = create_user_context_from_scope(scope)
+        # Several queries on every request: never on the event loop.
+        user_context = await run_db_off_loop(
+            lambda: create_user_context_from_scope(scope)
+        )
 
         if user_context:
             logger.info(

@@ -47,7 +47,7 @@ from sqlalchemy.orm import (
     with_expression,
 )
 from sqlalchemy.orm.attributes import flag_modified
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, UUID
 from sqlalchemy.future import select
 
 from preloop.models import models
@@ -4576,7 +4576,23 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         receipt = models.ApiUsage
 
-        # Fetch execution stats
+        # One scan answers the lifetime and the window counts: the lifetime
+        # ones already read every execution of these flows.
+        window_columns = []
+        if start_date is not None:
+            # A pre-check skip is not a run (#2541); it is counted on its own
+            # below.
+            in_window = and_(
+                self.model.start_time >= start_date,
+                self.model.status != self.STATUS_SKIPPED,
+            )
+            window_columns = [
+                func.count(self.model.id).filter(in_window).label("runs"),
+                func.count(self.model.id)
+                .filter(in_window, self.model.status.in_(FAILURE_STATUSES))
+                .label("failed"),
+                func.max(self.model.start_time).filter(in_window).label("last_run_at"),
+            ]
         exec_stats = (
             db.query(
                 self.model.flow_id,
@@ -4599,6 +4615,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     )
                 ).label("running_execs"),
                 func.max(self.model.updated_at).label("last_seen_at"),
+                *window_columns,
             )
             .filter(self.model.flow_id.in_(flow_ids))
             .group_by(self.model.flow_id)
@@ -4640,28 +4657,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
 
         window_map: Dict[str, Dict[str, Any]] = {}
         if start_date is not None:
-            window_stats = (
-                db.query(
-                    self.model.flow_id,
-                    func.count(self.model.id).label("runs"),
-                    func.sum(
-                        case(
-                            (self.model.status.in_(FAILURE_STATUSES), 1),
-                            else_=0,
-                        )
-                    ).label("failed"),
-                    func.max(self.model.start_time).label("last_run_at"),
-                )
-                .filter(
-                    self.model.flow_id.in_(flow_ids),
-                    self.model.start_time >= start_date,
-                    # A pre-check skip is not a run (#2541); it is counted
-                    # on its own below.
-                    self.model.status != self.STATUS_SKIPPED,
-                )
-                .group_by(self.model.flow_id)
-                .all()
-            )
             # Skipped ticks in the window. Consecutive skips fold into one
             # row carrying skip_count, so the count is the sum of those, for
             # the rows whose last skip falls in the window. A row is counted
@@ -4740,7 +4735,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .group_by(self.model.flow_id)
             ).all()
             window_usage = {str(row.flow_id): row for row in window_cost}
-            for row in window_stats:
+            for row in exec_stats:
                 window_map[str(row.flow_id)] = {
                     "runs": int(row.runs or 0),
                     "failed": int(row.failed or 0),
@@ -4825,8 +4820,12 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         """
         if not flow_ids:
             return {}
+        # One index probe per flow (ix_flow_execution_flow_start_id). DISTINCT
+        # ON read the trigger payload of every execution the flows ever had,
+        # then sorted them all to keep one row per flow.
+        flow = select(func.unnest(cast(flow_ids, ARRAY(UUID))).label("id")).subquery()
         subject = FlowExecution.trigger_event_details[TRIGGER_SUBJECT_KEY]
-        rows = db.execute(
+        last_run = (
             select(
                 FlowExecution.flow_id,
                 FlowExecution.id,
@@ -4838,13 +4837,13 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 subject["ci"].astext.label("trigger_subject_ci"),
                 subject["ci_url"].astext.label("trigger_subject_ci_url"),
             )
-            .where(FlowExecution.flow_id.in_(flow_ids))
-            .distinct(FlowExecution.flow_id)
-            .order_by(
-                FlowExecution.flow_id,
-                FlowExecution.start_time.desc(),
-                FlowExecution.id.desc(),
-            )
+            .where(FlowExecution.flow_id == flow.c.id)
+            .order_by(FlowExecution.start_time.desc(), FlowExecution.id.desc())
+            .limit(1)
+            .lateral()
+        )
+        rows = db.execute(
+            select(last_run).select_from(flow).join(last_run, true())
         ).all()
         return {
             str(row.flow_id): {

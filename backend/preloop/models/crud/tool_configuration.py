@@ -1,8 +1,10 @@
 """CRUD operations for ToolConfiguration model."""
 
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Sequence
 from uuid import UUID
 
+from sqlalchemy import Row, Text, cast, func, literal_column
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.future import select
@@ -335,6 +337,61 @@ class CRUDToolConfiguration(CRUDBase[models.ToolConfiguration]):
             )
             .all()
         )
+
+    def get_version(self, db: Session, *, account_id: str) -> Optional[str]:
+        """Return an opaque version of the account's configuration rows.
+
+        It changes on every write to any row, by any process or statement; see
+        ``CRUDMCPTool.get_inventory_versions``.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            The version, or None when the account has no rows.
+        """
+        table = self.model.__tablename__
+        row = func.concat_ws(
+            ":",
+            cast(self.model.id, Text),
+            literal_column(f"{table}.xmin::text"),
+            literal_column(f"{table}.ctid::text"),
+        )
+        return db.execute(
+            select(
+                func.md5(
+                    func.string_agg(
+                        row, aggregate_order_by(literal_column("','"), self.model.id)
+                    )
+                )
+            ).where(self.model.account_id == account_id)
+        ).scalar_one()
+
+    def get_listing_rows(self, db: Session, *, account_id: str) -> Sequence[Row[Any]]:
+        """Read the columns that decide what a tool list shows.
+
+        Args:
+            db: The database session.
+            account_id: The ID of the account.
+
+        Returns:
+            One row per configuration, named like the fields of
+            ``preloop.services.mcp_catalogue.CatalogueConfig``.
+        """
+        return db.execute(
+            select(
+                self.model.id,
+                self.model.tool_name,
+                self.model.upstream_name,
+                self.model.tool_source,
+                self.model.mcp_server_id,
+                self.model.managed_agent_id,
+                self.model.is_enabled,
+                self.model.approval_workflow_id,
+                self.model.justification_mode,
+            ).where(self.model.account_id == account_id)
+        ).all()
 
     def count_by_workflow(self, db: Session, workflow_id: str) -> int:
         """Count tool configurations using a specific approval workflow.

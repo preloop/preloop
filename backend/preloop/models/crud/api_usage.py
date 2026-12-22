@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import uuid
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 from sqlalchemy import (
+    BigInteger,
     ColumnElement,
     Float,
     Integer,
@@ -30,6 +31,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, TimeoutError as SQLAlchemyTimeoutError
 from sqlalchemy.orm import Session, aliased, joinedload
 from sqlalchemy.orm.attributes import set_committed_value
@@ -74,15 +76,19 @@ class ModelSessionScope:
         account_id: str,
         *,
         session_ids: Select[tuple[uuid.UUID | None]] | set[uuid.UUID] | None = None,
+        usage: Any = ApiUsage,
     ) -> ColumnElement[bool]:
-        """Check each session or legacy execution link before ranking receipts."""
-        session = ApiUsage.runtime_session_id
+        """Check each session or legacy execution link before ranking receipts.
+
+        ``usage`` may alias a grouped selection that exposes the link columns.
+        """
+        session = usage.runtime_session_id
         return and_(
             or_(
                 session.is_(None),
                 self._session_condition(account_id, session, session_ids),
             ),
-            self._execution_condition(account_id),
+            self._execution_condition(account_id, usage),
         )
 
     def _session_condition(
@@ -101,12 +107,14 @@ class ModelSessionScope:
             owned = owned.where(RuntimeSession.id.in_(session_ids))
         return session.in_(owned)
 
-    def _execution_condition(self, account_id: str) -> ColumnElement[bool]:
+    def _execution_condition(
+        self, account_id: str, usage: Any = ApiUsage
+    ) -> ColumnElement[bool]:
         """Check execution ownership independently of a receipt's session link."""
-        execution = ApiUsage.flow_execution_id
-        principal = ApiUsage.runtime_principal_id
+        execution = usage.flow_execution_id
+        principal = usage.runtime_principal_id
         no_run_principal = or_(
-            ApiUsage.runtime_principal_type.is_distinct_from("flow_execution"),
+            usage.runtime_principal_type.is_distinct_from("flow_execution"),
             principal.is_(None),
         )
         if not self.allowed:
@@ -281,7 +289,7 @@ _RATE_LIMIT_SNAPSHOT_ROWS = (
 )
 
 
-def exclude_replay_usage_condition():
+def exclude_replay_usage_condition(purpose: Any = None) -> Any:
     """Return a NULL-safe filter excluding replay-validation usage rows.
 
     Rows are INCLUDED when ``meta_data`` is NULL or its ``purpose`` key is
@@ -294,27 +302,41 @@ def exclude_replay_usage_condition():
     parameters a generic prepared plan (psycopg prepares a statement after a
     few executions) cannot use those indexes and reads the heap instead.
 
+    Args:
+        purpose: The purpose of a row a subquery already projected. By default
+            it is read from ``ApiUsage.meta_data``.
+
     Returns:
         A SQLAlchemy boolean expression suitable for a WHERE clause.
     """
-    purpose_expr = ApiUsage.meta_data.op("->>")(literal_column("'purpose'"))
+    purpose_expr = purpose
+    if purpose_expr is None:
+        purpose_expr = ApiUsage.meta_data.op("->>")(literal_column("'purpose'"))
     return or_(
         purpose_expr.is_(None),
         purpose_expr != literal_column(f"'{REPLAY_VALIDATION_PURPOSE}'"),
     )
 
 
-def exclude_customer_overhead_condition() -> Any:
+def exclude_customer_overhead_condition(purpose: Any = None) -> Any:
     """Exclude replay and all governance purposes from customer reporting.
 
     Keep the replay predicate literal for existing partial indexes. Purpose-
     targeted budget reads bypass this filter, so analysis still consumes its
     own allowance and its cost remains visible in the policy review section.
     NULL metadata and unrelated purposes retain their existing semantics.
+
+    Args:
+        purpose: The purpose of a row a subquery already projected. By default
+            it is read from ``ApiUsage.meta_data``.
+
+    Returns:
+        A SQLAlchemy boolean expression suitable for a WHERE clause.
     """
-    purpose = ApiUsage.meta_data.op("->>")(literal_column("'purpose'"))
+    if purpose is None:
+        purpose = ApiUsage.meta_data.op("->>")(literal_column("'purpose'"))
     return and_(
-        exclude_replay_usage_condition(),
+        exclude_replay_usage_condition(purpose),
         or_(
             purpose.is_(None),
             func.left(purpose, literal_column("11")) != literal_column("'governance_'"),
@@ -2836,29 +2858,100 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # Group hidden links separately, even when they share a flow or
         # principal with visible work. Their charges still belong in Other.
         window = self._cost_filters(account_id=account_id, **filters)
-        identifiable = _cost_visibility(account_id, window, session_scope)
+        # Read the amounts and the names from the two indexes that cover them
+        # (ix_api_usage_customer_flow_totals, ix_api_usage_spend_groups) and
+        # join on the receipt id. One scan of the table reads a heap page per
+        # receipt, and a large account has hundreds of thousands of them.
+        amounts = (
+            select(
+                ApiUsage.id,
+                ApiUsage.flow_id,
+                ApiUsage.flow_execution_id,
+                ApiUsage.runtime_session_id,
+                ApiUsage.runtime_principal_type,
+                ApiUsage.runtime_principal_id,
+                ApiUsage.prompt_tokens,
+                ApiUsage.completion_tokens,
+                ApiUsage.total_tokens,
+                ApiUsage.estimated_cost,
+                ApiUsage.cache_read_tokens,
+                ApiUsage.cache_creation_tokens,
+            )
+            .where(*window)
+            .subquery()
+        )
+        names = (
+            select(ApiUsage.id, ApiUsage.api_key_id, ApiUsage.runtime_principal_name)
+            .where(*window)
+            .subquery()
+        )
+        sums = ("prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost")
+        # Every input of the visibility check is a slice key, so each receipt
+        # of a slice has its verdict and the check runs once per slice.
+        links = (
+            amounts.c.flow_id,
+            amounts.c.flow_execution_id,
+            amounts.c.runtime_session_id,
+            amounts.c.runtime_principal_type,
+            amounts.c.runtime_principal_id,
+            names.c.api_key_id,
+        )
+        slices = (
+            select(
+                *links,
+                func.max(names.c.runtime_principal_name).label("principal_name"),
+                func.count().label("request_count"),
+                *(func.sum(amounts.c[key]).label(key) for key in sums),
+                *cache_split_columns(amounts.c),
+            )
+            .join_from(amounts, names, names.c.id == amounts.c.id)
+            .group_by(*links)
+            .subquery()
+        )
+        identifiable = spend_visibility.slice_visibility(
+            account_id, and_(*window), slices
+        )
+        if session_scope is not None:
+            identifiable = and_(
+                identifiable,
+                session_scope.condition(
+                    account_id,
+                    session_ids=_usage_session_ids(*window),
+                    usage=slices.c,
+                ),
+            )
+        checked = select(slices, identifiable.label("identifiable")).subquery()
         identity = [
-            ApiUsage.flow_id,
-            identifiable.label("identifiable"),
+            checked.c.flow_id,
+            checked.c.identifiable,
             *[
-                case((ApiUsage.flow_id.is_(None), col)).label(col.key)
+                case((checked.c.flow_id.is_(None), col)).label(col.key)
                 for col in (
-                    ApiUsage.runtime_session_id,
-                    ApiUsage.runtime_principal_type,
-                    ApiUsage.runtime_principal_id,
+                    checked.c.runtime_session_id,
+                    checked.c.runtime_principal_type,
+                    checked.c.runtime_principal_id,
                 )
             ],
         ]
-        sums = ("prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost")
         usage = (
-            db.query(
+            select(
                 *identity,
-                func.max(ApiUsage.runtime_principal_name).label("principal_name"),
-                func.count().label("request_count"),
-                *(func.sum(getattr(ApiUsage, key)).label(key) for key in sums),
-                *cache_split_columns(),
+                func.max(checked.c.principal_name).label("principal_name"),
+                func.sum(checked.c.estimated_cost).label("estimated_cost"),
+                # A sum of bigints is numeric; the counts stay integers.
+                *(
+                    cast(func.sum(checked.c[key]), BigInteger).label(key)
+                    for key in (
+                        "request_count",
+                        "prompt_tokens",
+                        "completion_tokens",
+                        "total_tokens",
+                        "cache_read_tokens",
+                        "cache_write_tokens",
+                        "covered_prompt_tokens",
+                    )
+                ),
             )
-            .filter(*window)
             .group_by(*identity)
             .subquery()
         )
@@ -5416,46 +5509,58 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             ``completion_tokens``, ``total_tokens``, ``coverage_rows`` and
             ``api_equivalent_cost`` (sum over covered rows).
         """
-        equivalent = ApiUsage.meta_data["api_equivalent_cost"]
-        # jsonb_typeof guards the float cast against legacy non-numeric
-        # values and treats JSON null as missing.
-        is_covered = func.jsonb_typeof(equivalent) == "number"
-        query = db.query(
-            func.count(ApiUsage.id).label("request_count"),
-            func.coalesce(func.sum(ApiUsage.prompt_tokens), 0).label("prompt_tokens"),
-            func.coalesce(func.sum(ApiUsage.completion_tokens), 0).label(
-                "completion_tokens"
-            ),
-            func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.coalesce(func.sum(case((is_covered, 1), else_=0)), 0).label(
-                "coverage_rows"
-            ),
-            func.coalesce(
-                func.sum(
-                    case((is_covered, cast(equivalent.astext, Float)), else_=None)
-                ),
-                0.0,
-            ).label("api_equivalent_cost"),
-        ).filter(
+        # Requests store large documents in meta_data, and PostgreSQL reads and
+        # decompresses the whole document again for each expression on it.
+        # Appending an empty object returns the document already read; OFFSET 0
+        # keeps the planner from copying that expression into each use below.
+        # A scalar becomes an array, on which both key lookups give NULL, as
+        # they did on the scalar.
+        query = select(
+            ApiUsage.prompt_tokens,
+            ApiUsage.completion_tokens,
+            ApiUsage.total_tokens,
+            ApiUsage.meta_data.op("||", return_type=JSONB)(
+                literal_column("'{}'::jsonb", JSONB)
+            ).label("document"),
+        ).where(
             gateway_action_condition(),
             ApiUsage.account_id == account_id,
             # Keep the sparse subscription index eligible in prepared plans.
             ApiUsage.cost_source == literal_column("'subscription'"),
-            exclude_customer_overhead_condition(),
         )
         if start is not None:
-            query = query.filter(ApiUsage.timestamp >= start)
+            query = query.where(ApiUsage.timestamp >= start)
         if end is not None:
-            query = query.filter(ApiUsage.timestamp < end)
+            query = query.where(ApiUsage.timestamp < end)
         if runtime_session_id is not None:
-            query = query.filter(ApiUsage.runtime_session_id == runtime_session_id)
+            query = query.where(ApiUsage.runtime_session_id == runtime_session_id)
         if runtime_principal_id:
-            query = query.filter(ApiUsage.runtime_principal_id == runtime_principal_id)
+            query = query.where(ApiUsage.runtime_principal_id == runtime_principal_id)
         if exclude_retries:
-            query = query.filter(
+            query = query.where(
                 or_(ApiUsage.is_retry.is_(None), ApiUsage.is_retry.is_(False))
             )
-        row = query.one()
+        rows = query.offset(literal_column("0")).subquery()
+        equivalent = rows.c.document["api_equivalent_cost"]
+        # jsonb_typeof guards the float cast against legacy non-numeric
+        # values and treats JSON null as missing.
+        is_covered = func.jsonb_typeof(equivalent) == "number"
+        row = db.execute(
+            select(
+                func.count().label("request_count"),
+                func.sum(rows.c.prompt_tokens).label("prompt_tokens"),
+                func.sum(rows.c.completion_tokens).label("completion_tokens"),
+                func.sum(rows.c.total_tokens).label("total_tokens"),
+                func.count().filter(is_covered).label("coverage_rows"),
+                func.sum(case((is_covered, cast(equivalent.astext, Float)))).label(
+                    "api_equivalent_cost"
+                ),
+            ).where(
+                exclude_customer_overhead_condition(
+                    rows.c.document.op("->>")(literal_column("'purpose'"))
+                )
+            )
+        ).one()
         return {
             "request_count": int(row.request_count or 0),
             "prompt_tokens": int(row.prompt_tokens or 0),
