@@ -129,6 +129,17 @@ describe('getAgentStatusChip', () => {
     ).to.deep.equal({ label: 'Not connected', variant: 'warning' });
   });
 
+  it('identifies organization inventory without claiming full onboarding', () => {
+    const agent = { ...baseAgent, onboarding_state: 'organization_managed' };
+    const chip = getAgentStatusChip(agent);
+    expect(chip.label).to.equal('Organization managed');
+    expect(chip.variant).to.equal('neutral');
+    expect(chip.tooltip).to.contain('Claude organization settings');
+    expect(
+      getAgentStatusChip({ ...agent, live_validation_status: 'failed' }).label
+    ).to.equal('Live check failed');
+  });
+
   it('reads partial onboarding as a configuration, not a fault', () => {
     expect(
       getAgentStatusChip({

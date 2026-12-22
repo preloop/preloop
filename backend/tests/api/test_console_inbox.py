@@ -553,6 +553,41 @@ def test_decided_effective_status_and_scope(
     assert client.get(COUNT, params=params).json()["tools"] == []
 
 
+def test_organization_inventory_only_surfaces_real_failures(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inventory needs no setup notice. A failed local enrollment still does."""
+    from preloop.models.crud import crud_managed_agent, crud_managed_agent_enrollment
+
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        api, "get_user_permissions", lambda *_: ["manage_agents", "view_agents"]
+    )
+    agent = crud_managed_agent.upsert_external_agent(
+        db_session,
+        account_id=test_user.account_id,
+        session_source_type="claude_org_device",
+        session_source_id=str(uuid4()),
+        agent_kind="claude_code",
+        display_name="Claude Code",
+    )
+    item_id = f"agent:{agent.id}"
+    assert item_id not in {row["id"] for row in client.get(INBOX).json()["items"]}
+    crud_managed_agent_enrollment.create_for_agent(
+        db_session,
+        account_id=test_user.account_id,
+        agent_id=agent.id,
+        created_by_user_id=test_user.id,
+        enrollment_type="cli_managed_config",
+        status="validation_failed",
+        validation_result={"live_validation_status": "failed"},
+    )
+    assert item_id in {row["id"] for row in client.get(INBOX).json()["items"]}
+
+
 def test_agent_setup_scoped_across_inbox_home_and_badge(
     client: TestClient,
     db_session: Session,

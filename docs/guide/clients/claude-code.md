@@ -429,6 +429,12 @@ metering. **Discovery and enforcement** adds a Claude Code plugin that reports
 the seat's Claude extensions when a session starts. The Preloop CLI adds
 background reporting between sessions and inventory across supported agents.
 
+After the first inventory report, the Agents page shows **Organization managed**
+for a device without a separate local enrollment. This confirms that the
+Claude organization plugin reported inventory. MCP sign-in, model routing
+and Agent Control each have their own setup. Running the CLI just to clear
+this status is unnecessary.
+
 To govern Claude Code's built-in tools, install the CLI and provision a
 Preloop hook credential on each device. If you use the **Optional: approval
 hooks** download, merge it into the managed settings after provisioning those

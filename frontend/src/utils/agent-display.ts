@@ -89,10 +89,17 @@ export interface AgentStatusChip {
  * `incomplete` (nothing was ever configured) is amber, because that agent is
  * not connected to anything.
  */
+export const ORGANIZATION_MANAGED = {
+  label: 'Organization managed',
+  tooltip:
+    'This device reported inventory through Claude organization settings. MCP sign-in, model routing and Agent Control are separate.',
+};
+
 const PARTIAL_ONBOARDING_CHIPS: Record<
   string,
   { label: string; tooltip: string }
 > = {
+  organization_managed: ORGANIZATION_MANAGED,
   mcp_proxy_only: {
     label: 'MCP only',
     tooltip: 'Tool firewall configured, model gateway not used',
