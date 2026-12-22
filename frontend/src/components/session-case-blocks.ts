@@ -14,6 +14,7 @@ import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
+import './session-model-spend';
 
 const STATE_WORDS: Record<SessionCase['result']['state'], string> = {
   live: 'Running now.',
@@ -111,6 +112,10 @@ export class SessionCaseBlocks extends LitElement {
       @media (min-width: 1100px) {
         section {
           min-block-size: calc(3lh + 12px);
+        }
+        /* The split by model is one more line, a pointer target high. */
+        section[data-block='cost'] {
+          min-block-size: calc(3lh + 44px);
         }
         section[data-block='rules'] {
           min-block-size: calc(2lh + 4px);
@@ -265,9 +270,12 @@ export class SessionCaseBlocks extends LitElement {
           ${
             result.run_href
               ? html`<p class="meta">
-                  <a href=${result.run_href}
-                    >Run · ${result.run_status?.toLowerCase()}</a
-                  >
+                  <a href=${result.run_href}>Started by a run</a>${
+                    result.run_status
+                      ? html` ·
+                        ${result.run_status.toLowerCase().replace(/_/g, ' ')}`
+                      : nothing
+                  }
                 </p>`
               : nothing
           }`
@@ -288,6 +296,13 @@ export class SessionCaseBlocks extends LitElement {
                       : 'no price, so the estimate is a lower bound.'
                   }
                 </p>`
+              : nothing
+          }
+          ${
+            cost.visible && cost.metered
+              ? html`<session-model-spend
+                  .session=${data.id}
+                ></session-model-spend>`
               : nothing
           }
           ${

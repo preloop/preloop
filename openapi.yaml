@@ -24000,6 +24000,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24063,6 +24065,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24115,6 +24119,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24167,6 +24173,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24279,6 +24287,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24388,6 +24398,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24440,6 +24452,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24555,6 +24569,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24685,6 +24701,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24770,6 +24788,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -65246,6 +65266,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
         since:
           type: string
@@ -73200,6 +73222,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
           default: 30d
         scope:
@@ -73937,6 +73961,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
           default: 30d
         scope:
@@ -74532,6 +74558,11 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        known_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Known Cost
         prior_cost:
           anyOf:
           - type: number
@@ -74679,6 +74710,11 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        known_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Known Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld

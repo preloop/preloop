@@ -219,6 +219,8 @@ function label(key: string, value: string): string {
   if (key === 'days') return value === 'all' ? 'All time' : value + 'd';
   if (key === 'range' && value === 'period') return 'Budget period';
   if (key === 'range' && value === 'all') return 'All time';
+  if (key === 'range' && value === 'this-month') return 'This month';
+  if (key === 'range' && value === 'today') return 'Today';
   if (key === 'window' || key === 'range')
     return value.replace(/^last-(\d+)$/, '$1d').replace(/^last-/, '');
   if (key === 'idle') return value === '1' ? 'Include idle' : 'Hide idle';

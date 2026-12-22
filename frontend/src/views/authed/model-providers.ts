@@ -14,6 +14,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
   DISMISSALS_UNSUPPORTED,
+  dismissAttentionItem,
   getAttentionDismissals,
   type AttentionDismissal,
   getAIModel,
@@ -56,10 +57,13 @@ import { formatCount } from '../../utils/count-format';
 import {
   markerSinceLabel,
   modelAttentionState,
+  unpricedAttentionState,
   type ModelAttentionState,
+  type UnpricedAttentionState,
 } from '../../utils/model-attention';
 import { formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
+import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { modelStyles } from '../../styles/model-console';
@@ -98,6 +102,8 @@ const controls = ['last-24h', 'last-7', 'last-30', 'last-90', 'last-365'];
 const names = ['24 hours', '7 days', '30 days', '90 days', '1 year'];
 const number = (n: number | null): string =>
   n == null ? 'Unknown' : formatCount(n);
+/** Account totals change slowly: renew them this often on a busy account. */
+const TOTALS_MS = 300_000;
 type CostAccess = 'pending' | 'allowed' | 'withheld';
 type MarkerBatch = {
   period: ModelPeriod;
@@ -151,7 +157,12 @@ export class ModelDirectory extends LitElement {
   @property() period = '';
   @property({ attribute: false }) parentCost: CostAccess = 'allowed';
   @property({ attribute: false }) parentRefresh = 0;
+  /** The provider list re-read itself for live activity. */
+  @property({ attribute: false }) parentActivity = 0;
   private refreshRevision = 0;
+  private activityRevision = 0;
+  private totalsAt = 0;
+  private readonly activity = new ActivityRefresh(() => void this.revalidate());
   @state() private providers = false;
   private readonly narrow = matchMedia('(max-width: 767px)');
   @state() private filters: Record<string, string> = {};
@@ -183,7 +194,6 @@ export class ModelDirectory extends LitElement {
   @state() private connectionWithheld = false;
   private cleanup: Array<() => void> = [];
   private debounce?: number;
-  private live?: number;
   private launch?: AbortSignal;
   private origin?: HTMLElement;
   private get embedded(): boolean {
@@ -232,6 +242,11 @@ export class ModelDirectory extends LitElement {
       changes.get('parentRefresh') !== undefined
     )
       void this.loadRows();
+    if (
+      changes.has('parentActivity') &&
+      changes.get('parentActivity') !== undefined
+    )
+      void this.revalidate();
     if (this.parentCost === 'allowed' && this.costAccess === 'withheld')
       this.dispatchEvent(new CustomEvent('cost-withheld'));
   }
@@ -244,12 +259,27 @@ export class ModelDirectory extends LitElement {
       typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
         ? formatUsd(amount.cost)
         : null;
-    if (!summary) return cost ?? 'Unknown';
+    // One request without a price hides the total. What is priced is still
+    // known, and is a lower bound.
+    const known =
+      cost === null &&
+      typeof amount?.known === 'number' &&
+      Number.isFinite(amount.known) &&
+      amount.known > 0
+        ? formatUsd(amount.known)
+        : null;
+    if (!summary) return cost ?? (known === null ? 'Unknown' : known + '+');
     const prior =
       typeof amount?.prior === 'number' && Number.isFinite(amount.prior)
         ? ' · ' + formatUsd(amount.prior) + ' prior period'
         : '';
-    return (cost === null ? 'Unknown cost' : cost + ' est.') + prior;
+    return (
+      (cost !== null
+        ? cost + ' est.'
+        : known !== null
+          ? known + ' est. or more'
+          : 'Unknown cost') + prior
+    );
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -277,12 +307,9 @@ export class ModelDirectory extends LitElement {
         'managed_agents',
       ]) {
         this.cleanup.push(
-          unifiedWebSocketManager.subscribe(topic, () => {
-            if (this.live) return;
-            this.live = window.setTimeout(() => {
-              this.live = undefined;
-              this.refresh();
-            }, 1000);
+          unifiedWebSocketManager.subscribe(topic, (message) => {
+            this.noteRequest(message);
+            this.activity.request();
           })
         );
       }
@@ -303,7 +330,7 @@ export class ModelDirectory extends LitElement {
       anchors.set(this.session.cache, anchor);
     this.cleanup.splice(0).forEach((f) => f());
     clearTimeout(this.debounce);
-    clearTimeout(this.live);
+    this.activity.reset();
     this.pager?.disconnect();
     this.resetMarkers();
     this.replacement = '';
@@ -375,6 +402,41 @@ export class ModelDirectory extends LitElement {
     invalidateModels(this.session.cache);
     void this.loadRows();
   }
+  /** Live activity re-reads the rows, never the read already under way. */
+  private async revalidate(): Promise<void> {
+    const pager = this.pager;
+    const cache = this.session?.cache;
+    if (!pager || !cache || cache.disposed || !this.can('view_ai_models'))
+      return;
+    await this.activity.run(async () => {
+      const totals = Date.now() - this.totalsAt >= TOTALS_MS;
+      if (totals) this.totalsAt = Date.now();
+      cache.expire('model.usage', 'model.activity', 'model.activity.count');
+      await pager.revalidate(totals);
+      if (pager !== this.pager || !this.markerRead) return;
+      this.activityRevision++;
+      this.requestUpdate();
+      await this.loadMarkers(pager, 0, 'activity', this.markerRead.signal);
+    });
+  }
+  /** Count a finished request on its row until the next read confirms it. */
+  private noteRequest(message: unknown): void {
+    const { type, timestamp, payload } = (message ?? {}) as {
+      type?: string;
+      timestamp?: string;
+      payload?: Record<string, unknown>;
+    };
+    if (type !== 'model_gateway_call' || !payload) return;
+    const { ai_model_id: id, total_tokens: tokens } = payload;
+    if (typeof id !== 'string' || this.providers) return;
+    this.pager?.patch(id, (row) => {
+      if (row.ownership === 'Shared') return;
+      if (row.requests !== null) row.requests++;
+      if (row.tokens !== null && typeof tokens === 'number')
+        row.tokens += tokens;
+      if (typeof timestamp === 'string') row.last_request = timestamp;
+    });
+  }
   private resetMarkers(): void {
     this.markerRead?.abort();
     this.dismissalRead = undefined;
@@ -386,8 +448,13 @@ export class ModelDirectory extends LitElement {
     pair: string;
     state: ModelAttentionState;
   } | null {
+    const state = this.failureState(row);
+    const marker = state && failureMarker(row.id, this.range, state);
+    return marker && { ...marker, state: state! };
+  }
+  private failureState(row: ModelRow): ModelAttentionState | null {
     if (!row.alias_failures?.length || row.ownership === 'Shared') return null;
-    const state = modelAttentionState(
+    return modelAttentionState(
       {
         failedRequests: row.failures,
         aliasFailures: row.alias_failures.map((group) => ({
@@ -399,11 +466,93 @@ export class ModelDirectory extends LitElement {
       },
       this.dismissals
     );
-    const marker = failureMarker(row.id, this.range, state);
-    return marker && { ...marker, state };
+  }
+  private unpricedState(row: ModelRow): UnpricedAttentionState | null {
+    if (!row.unpriced || row.ownership === 'Shared') return null;
+    return unpricedAttentionState(
+      {
+        modelAlias: row.alias,
+        providerName: row.provider_id,
+        unpricedRequests: row.unpriced,
+      },
+      this.dismissals
+    );
+  }
+  /** Same statement, same record as the model's own page and the Inbox. */
+  private async dismiss(
+    state: { itemId: string; fingerprint: string },
+    reason: 'expected' | 'snoozed' | 'fixed'
+  ): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    this.message = '';
+    try {
+      await dismissAttentionItem(state.itemId, {
+        fingerprint: state.fingerprint,
+        reason,
+        snooze_days: reason === 'snoozed' ? 7 : undefined,
+      });
+      this.message = 'Alert dismissed. It returns if this changes.';
+    } catch {
+      this.message = 'Could not dismiss that alert. Try again.';
+    } finally {
+      this.busy = false;
+    }
+    this.refresh();
+  }
+  private dismissChoices(row: ModelRow): unknown {
+    if (!this.can('manage_agents')) return nothing;
+    const failure = this.failureState(row);
+    const unpriced = this.unpricedState(row);
+    const choice = (
+      state: { itemId: string; fingerprint: string },
+      reason: 'expected' | 'snoozed' | 'fixed',
+      label: string
+    ) =>
+      html`<sl-button
+        size="small"
+        ?disabled=${this.busy}
+        @click=${() => this.dismiss(state, reason)}
+        >${label}</sl-button
+      >`;
+    const line = (label: string, choices: unknown) =>
+      html`<div
+        role="group"
+        aria-label=${label}
+        style="display:flex;flex-wrap:wrap;gap:var(--sl-spacing-small);align-items:center;margin-top:var(--sl-spacing-small)"
+      >
+        <span>${label}</span>${choices}
+      </div>`;
+    return html`${
+      failure?.dismissable
+        ? line(
+            'Dismiss the failure alert:',
+            html`${choice(failure, 'expected', 'Expected')}
+            ${choice(failure, 'snoozed', 'Snooze 7 days')}
+            ${choice(failure, 'fixed', 'Fixed')}`
+          )
+        : failure?.marked && failure.markerLabel
+          ? html`<div>${failure.markerLabel}. New failures bring it back.</div>`
+          : nothing
+    }${
+      unpriced?.dismissable
+        ? line(
+            'Dismiss the missing price alert:',
+            html`${choice(unpriced, 'expected', 'Expected for this model')}
+            ${choice(unpriced, 'snoozed', 'Snooze 7 days')}`
+          )
+        : unpriced?.markerLabel
+          ? html`<div>${unpriced.markerLabel}.</div>`
+          : nothing
+    }`;
   }
   /** Reuse one dismissal read on continuation pages. Never re-count earlier rows. */
-  private async loadRows(more = false): Promise<void> {
+  private loadRows(more = false): Promise<void> {
+    if (more) return this.readRows(true);
+    this.totalsAt = Date.now();
+    return this.activity.run(() => this.readRows(false));
+  }
+  private async readRows(more: boolean): Promise<void> {
     const pager = this.pager;
     if (!pager || (more && (pager.loading || !pager.hasMore))) return;
     const first = more ? pager.pages.length : 0;
@@ -417,6 +566,15 @@ export class ModelDirectory extends LitElement {
     if (!this.markerRead) return;
     const { signal } = this.markerRead;
     await (more ? pager.loadMore() : pager.refresh());
+    await this.loadMarkers(pager, first, more ? 'more' : 'load', signal);
+  }
+  /** Activity reuses the dismissals and splits this visit has already read. */
+  private async loadMarkers(
+    pager: ConsolePager<ModelRow>,
+    first: number,
+    reason: 'load' | 'more' | 'activity',
+    signal: AbortSignal
+  ): Promise<void> {
     if (signal.aborted || this.providers || !this.can('view_ai_models')) return;
     const pages = pager.pages.slice(first) as (CursorPage<ModelRow> &
       ModelPeriod)[];
@@ -424,11 +582,12 @@ export class ModelDirectory extends LitElement {
       pager.pageFailed ||
       !pages.some((p) =>
         p.items.some(
-          (r) => r.ownership !== 'Shared' && r.alias_failures?.length
+          (r) =>
+            r.ownership !== 'Shared' && (r.alias_failures?.length || r.unpriced)
         )
       )
     ) {
-      if (!more) {
+      if (reason === 'load') {
         this.dismissals = [];
         this.markerCounts.clear();
       }
@@ -439,14 +598,14 @@ export class ModelDirectory extends LitElement {
       .then((items) =>
         items === DISMISSALS_UNSUPPORTED
           ? []
-          : items.filter((d) => d.item_id.startsWith('model:'))
+          : items.filter((d) => /^model(-unpriced)?:/.test(d.item_id))
       )
       .catch(() => []);
     const dismissals = await this.dismissalRead;
     if (signal.aborted) return;
     this.dismissals = dismissals;
     const previous = this.markerCounts;
-    if (!more) this.markerCounts = new Map();
+    if (reason === 'load') this.markerCounts = new Map();
     // Pages can have different history cutoffs. Combine only equal windows,
     // and bound repeated query parameters to one page of model IDs.
     const pending = new Map<string, MarkerBatch>();
@@ -460,7 +619,10 @@ export class ModelDirectory extends LitElement {
         const { key, pair, state } = marker;
         const count = state.failuresSinceMarker ?? previous.get(key);
         if (count !== undefined) this.markerCounts.set(key, count);
-        if (state.failuresSinceMarker === null)
+        if (
+          state.failuresSinceMarker === null &&
+          (reason !== 'activity' || !this.markerCounts.has(key))
+        )
           batch.markers.push({ id: row.id, key, pair });
       }
     }
@@ -945,6 +1107,7 @@ export class ModelDirectory extends LitElement {
         }
         ${!repair && rotate ? button('Rotate credential') : nothing}
       </div>
+      ${this.dismissChoices(row)}
       ${
         remove || canDelete
           ? html`<details
@@ -979,6 +1142,7 @@ export class ModelDirectory extends LitElement {
     >`;
   }
   private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
+    const failure = this.failureState(row);
     const status =
       row.health === 'Failing'
         ? 'Failing'
@@ -1036,6 +1200,7 @@ export class ModelDirectory extends LitElement {
             @cost-withheld=${() => (this.connectionWithheld = true)}
             .parentCost=${this.costAccess}
             .parentRefresh=${this.refreshRevision}
+            .parentActivity=${this.activityRevision}
             .connection=${row.connection}
             .period=${this.range}
             .initialFilters=${this.filters}
@@ -1072,7 +1237,11 @@ export class ModelDirectory extends LitElement {
             ${number(count)} failed
             ${markerSinceLabel(marker.state.dismissal?.reason)}
           </span>`
-        : nothing;
+        : failure?.marked
+          ? html`<span data-testid="dismissed" style="display:block"
+              >${failure.markerLabel}</span
+            >`
+          : nothing;
     return {
       id: row.id,
       name,
@@ -1082,7 +1251,11 @@ export class ModelDirectory extends LitElement {
       facts: [
         chip,
         this.wrappingFact(price),
-        ...this.columns.map((key) => this.wrappingFact(facts[key])),
+        ...this.columns.map((key) =>
+          this.wrappingFact(
+            key === 'cost' && facts.cost === 'Unknown' ? '–' : facts[key]
+          )
+        ),
       ],
       detailFacts: false,
       actions: html`<div style="display:var(--model-details,block)">
@@ -1199,18 +1372,6 @@ export class ModelDirectory extends LitElement {
                       >`
                   )}
                 </fieldset>
-                ${
-                  this.can('delete_ai_models')
-                    ? html`<button
-                        @click=${() => {
-                          this.choosing = !this.choosing;
-                          this.selected = new Set();
-                        }}
-                      >
-                        ${this.choosing ? 'Finish selection' : 'Select models'}
-                      </button>`
-                    : nothing
-                }
               `
             : html`<a href="/console/settings/account/subscriptions"
                 >Subscriptions</a
@@ -1219,6 +1380,50 @@ export class ModelDirectory extends LitElement {
         <button @click=${() => this.refresh()}>Refresh</button>
       </div>
     </details>`;
+  }
+  /** The account's models at a glance. The two that need work filter to it. */
+  private figures(count: ModelCount): unknown {
+    const filter = (key: string, value: string, n: number, words: string) =>
+      n || this.filters[key]
+        ? html`<button
+            aria-pressed=${String(this.filters[key] === value)}
+            @click=${() => this.change(key, this.filters[key] === value ? '' : value)}
+          >
+            <b>${n.toLocaleString()}</b> ${words}
+          </button>`
+        : html`<span><b>0</b> ${words}</span>`;
+    return html`<div class="figures" role="group" aria-label="Model figures">
+      <span><b>${count.total.toLocaleString()}</b> configured</span>
+      ${filter('health', 'Failing', count.health.Failing || 0, 'failing')}
+      ${filter('unpriced', 'true', count.unpriced, 'without a price')}
+      <span><b>${number(count.requests)}</b> requests</span>
+      <span><b>${this.costLabel(count, true)}</b></span>
+    </div>`;
+  }
+  /** Why some amounts are missing, once, rather than on every row. */
+  private costNote(): unknown {
+    if (
+      this.providers ||
+      this.costAccess !== 'allowed' ||
+      !this.columns.includes('cost')
+    )
+      return nothing;
+    const labels = new Set(
+      this.pager?.rows.map((row) =>
+        this.costLabel(row).replace(/^\$.*\+$/, '+')
+      )
+    );
+    const lines = [
+      labels.has('+')
+        ? '+ means some requests had no price, so the cost is at least this much.'
+        : '',
+      labels.has('Unknown')
+        ? '– means no cost is known: no request had a price, or the usage is not yours to see.'
+        : '',
+    ].filter(Boolean);
+    return lines.length
+      ? html`<p class="cost-note">${lines.join(' ')}</p>`
+      : nothing;
   }
   private toolbar(count?: ModelCount): unknown {
     return html`<div class="bar filters">
@@ -1240,8 +1445,32 @@ export class ModelDirectory extends LitElement {
       </div>
       <div class="bar secondary">
         ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
-        ${count ? html`<span class="count">${count.health.Failing || 0} failing · ${number(count.requests)} requests · ${this.costLabel(count, true)}</span>` : nothing}
+        ${
+          !count
+            ? nothing
+            : this.providers
+              ? html`<span class="count"
+                  >${count.health.Failing || 0} failing ·
+                  ${number(count.requests)} requests ·
+                  ${this.costLabel(count, true)}</span
+                >`
+              : this.figures(count)
+        }
+        ${
+          !this.providers && this.can('delete_ai_models')
+            ? html`<button
+                class="select"
+                @click=${() => {
+                  this.choosing = !this.choosing;
+                  this.selected = new Set();
+                }}
+              >
+                ${this.choosing ? 'Finish selection' : 'Select models'}
+              </button>`
+            : nothing
+        }
       </div>
+      ${this.costNote()}
       ${
         this.choosing && !this.providers
           ? html`<div class="bar">
@@ -1471,6 +1700,25 @@ export class ModelDirectory extends LitElement {
       .bar.secondary {
         min-height: 1rem;
         margin-block: var(--sl-spacing-small);
+      }
+      .figures {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-large);
+        color: var(--console-meta-color);
+      }
+      .figures b {
+        color: var(--console-body-color, var(--sl-color-neutral-900));
+        font-variant-numeric: tabular-nums;
+      }
+      .secondary .select {
+        margin-inline-start: auto;
+      }
+      .cost-note {
+        margin: 0 0 var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
       }
       .tools input[type='checkbox'] {
         width: auto;

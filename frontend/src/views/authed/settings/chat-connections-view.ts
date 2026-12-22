@@ -96,6 +96,29 @@ function deliveryDescription(delivery: ChatDelivery): string {
   return details.filter(Boolean).join(' · ');
 }
 
+/** The newest approval message did not arrive, or nobody can say it did. */
+function lastDeliveryFailed(connection: ChatConnection): boolean {
+  const health = connection.approval_delivery;
+  return (
+    !!health?.last_failed_at &&
+    (!health.last_delivered_at ||
+      Date.parse(health.last_failed_at) >= Date.parse(health.last_delivered_at))
+  );
+}
+
+function failureWords(connection: ChatConnection): string {
+  return connection.approval_delivery?.last_failure_status === 'uncertain'
+    ? 'Delivery unconfirmed'
+    : 'Delivery failed';
+}
+
+function workerWords(connection: ChatConnection): string {
+  if (connection.worker_ready) return 'Worker ready';
+  return connection.worker_status === 'reconnecting'
+    ? 'Worker reconnecting'
+    : 'Waiting for worker';
+}
+
 @customElement('chat-connections-view')
 export class ChatConnectionsView extends LitElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -852,18 +875,14 @@ export class ChatConnectionsView extends LitElement {
     const channel = this.channels[connection.id] || '';
     const test = this.tests[connection.id];
     const health = connection.approval_delivery;
-    const failure =
-      health?.last_failed_at &&
-      (!health.last_delivered_at ||
-        Date.parse(health.last_failed_at) >=
-          Date.parse(health.last_delivered_at));
+    const failure = lastDeliveryFailed(connection);
     return html`<article aria-label=${connection.name}>
       <div class="heading">
         <h2>${connection.name}</h2>
         <sl-badge variant=${connection.enabled ? 'success' : 'neutral'}
           >${connection.enabled ? 'Enabled' : 'Disabled'}</sl-badge
         >
-        ${failure ? html`<sl-badge variant="danger">${health?.last_failure_status === 'uncertain' ? 'Delivery unconfirmed' : 'Delivery failed'}</sl-badge>` : nothing}
+        ${failure ? html`<sl-badge variant="danger">${failureWords(connection)}</sl-badge>` : nothing}
       </div>
       ${failure ? html`<p class="delivery-error">${health!.last_failure_destination ? `${health!.last_failure_destination} · ` : nothing}${parseUTCDate(health!.last_failed_at!).toLocaleString()} · ${deliveryFailureText(health!.last_failure || 'Check delivery history for details.')}</p>` : nothing}
       <p>
@@ -871,9 +890,7 @@ export class ChatConnectionsView extends LitElement {
         ${connection.workspace_id}${showSlackAppId ? html` · App ID ${connection.slack_app_id}` : nothing}
       </p>
       <p role="status">
-        Configured ·
-        ${connection.worker_ready ? 'Worker ready' : connection.worker_status === 'reconnecting' ? 'Worker reconnecting' : 'Waiting for worker'}
-        ·
+        Configured · ${workerWords(connection)} ·
         ${connection.callback_seen ? 'Provider event received' : connection.transport === 'direct_message' ? 'Direct messages' : 'Awaiting provider callback'}
       </p>
       <p>
@@ -1109,7 +1126,7 @@ export class ChatConnectionsView extends LitElement {
           >
             <summary class="entry">
               <strong>${row.name}</strong>
-              ${settingsBadge(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : 'neutral')}
+              ${row.enabled && lastDeliveryFailed(row) ? settingsBadge(failureWords(row), 'danger') : row.enabled && !row.worker_ready ? settingsBadge(workerWords(row), 'warning') : settingsBadge(row.enabled ? 'Enabled' : 'Disabled', row.enabled ? 'success' : 'neutral')}
               <small
                 >${row.provider} ·
                 ${row.linked ? row.external_user_id || 'Linked' : 'Not linked'}</small

@@ -204,7 +204,8 @@ export class SessionsCollection extends LitElement {
   private changed = (): void => {
     if (!this.allowed) return;
     this.newer = true;
-    this.session.cache.invalidate(
+    // Only what was saved is out of date. A read under way still finishes.
+    this.session.cache.expire(
       'session.summary',
       'session.turns',
       'sessions.count',

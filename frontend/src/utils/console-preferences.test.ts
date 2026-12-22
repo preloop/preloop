@@ -1,4 +1,4 @@
-import { expect, waitUntil } from '@open-wc/testing';
+import { aTimeout, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import {
   getAccountDetails,
@@ -8,6 +8,7 @@ import {
 } from '../api';
 import { LOCATION_CHANGED, router, type RouterCommands } from '../router';
 import {
+  CONSOLE_FRAME_HINT_KEY,
   consoleSwitchState,
   getConsolePreferences,
   getNavigation,
@@ -15,6 +16,7 @@ import {
   isNewConsole,
   loadConsolePreferences,
   loadNavigation,
+  openNewForVisit,
   prepareConsoleFrame,
   revealEntry,
   setConsoleFramesAvailable,
@@ -123,8 +125,7 @@ describe('console preferences', () => {
       ['denied', () => json({}, 403)],
       ['older server', () => json({}, 404)],
       ['unsupported', () => json({}, 405)],
-      ['unavailable', () => json({}, 503)],
-      ['offline', () => Promise.reject(new TypeError('Offline'))],
+      ['a page instead of data', () => new Response('<!doctype html>')],
     ] as const) {
       it(`boots Classic with no new frame reads on ${reason}`, async () => {
         fetch.withArgs(me).callsFake(reply);
@@ -151,7 +152,7 @@ describe('console preferences', () => {
       expect(fetch.calledWith(account)).to.be.false;
     });
 
-    it('falls back to Classic and ignores an opt-in after the boot deadline', async () => {
+    it('waits for a slow choice, then lets the person pick a console', async () => {
       const held = Promise.withResolvers<Response>();
       const started = Promise.withResolvers<void>();
       const request = fetch.withArgs(me).callsFake(() => {
@@ -165,12 +166,14 @@ describe('console preferences', () => {
         const ready = sinon.spy();
         void prepareConsoleFrame().then(ready);
         await started.promise;
-        await clock.tickAsync(999);
+        await clock.tickAsync(9999);
         expect(ready.called).to.be.false;
+        expect(consoleSwitchState()).to.equal('loading');
         await clock.tickAsync(1);
         expect(request.calledOnce).to.be.true;
         expect(ready.calledOnce).to.be.true;
-        expect(ready.firstCall.args[0].profile.id).to.equal('member');
+        expect(ready.firstCall.args[0].choiceUnavailable).to.be.true;
+        expect(ready.firstCall.args[0].profile).to.equal(null);
         expect(request.firstCall.args[1].signal.aborted).to.be.true;
         held.resolve(json({ ...initial(), new_console: true }));
         await clock.tickAsync(0);
@@ -183,101 +186,253 @@ describe('console preferences', () => {
       }
     });
 
-    describe('direct load for someone last on New (#3358)', () => {
-      const hint = (owner: string, on: boolean) =>
-        localStorage.setItem(
-          'preloop.console.frame',
-          JSON.stringify({ owner, new: on })
-        );
-
-      it('waits past the boot deadline for a slow read instead of Classic', async () => {
-        hint('member', true);
-        const held = Promise.withResolvers<Response>();
-        const started = Promise.withResolvers<void>();
-        fetch.withArgs(me).callsFake(() => {
-          started.resolve();
-          return held.promise;
-        });
-        const clock = sinon.useFakeTimers({
-          toFake: ['setTimeout', 'clearTimeout'],
-        });
-        try {
-          const ready = sinon.spy();
-          const frame = prepareConsoleFrame().then(ready);
-          await started.promise;
-          await clock.tickAsync(3000);
-          expect(ready.called).to.be.false;
-          held.resolve(json({ ...initial(), new_console: true }));
-          clock.restore();
-          await frame;
-          expect(isNewConsole()).to.be.true;
-          expect(ready.firstCall.args[0].profile.id).to.equal('member');
-        } finally {
-          clock.restore();
-        }
+    it('opens New once a slow first answer names it', async () => {
+      const held = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      fetch.withArgs(me).callsFake(() => {
+        started.resolve();
+        return held.promise;
       });
-
-      it('retries a failed read once and opens New', async () => {
-        hint('member', true);
-        let calls = 0;
-        fetch.withArgs(me).callsFake(async () => {
-          calls++;
-          return calls === 1
-            ? json({}, 503)
-            : json({ ...initial(), new_console: true });
-        });
-        await prepareConsoleFrame();
-        expect(calls).to.equal(2);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const frame = prepareConsoleFrame();
+        await started.promise;
+        await clock.tickAsync(3000);
+        held.resolve(json({ ...initial(), new_console: true }));
+        clock.restore();
+        expect((await frame)?.profile?.id).to.equal('member');
         expect(isNewConsole()).to.be.true;
-      });
+      } finally {
+        clock.restore();
+      }
+    });
 
-      it('offers retry after two failures without routing to Classic', async () => {
-        hint('member', true);
-        fetch.withArgs(me).callsFake(async () => json({}, 503));
+    for (const [reason, reply] of [
+      ['an error', () => json({}, 503)],
+      ['no connection', () => Promise.reject(new TypeError('Offline'))],
+    ] as const) {
+      it('retries once and offers both consoles after ' + reason, async () => {
+        fetch.withArgs(me).callsFake(async () => reply());
         const failed = await prepareConsoleFrame();
         expect(failed?.choiceUnavailable).to.equal(true);
         expect(failed?.profile).to.equal(null);
         expect(fetch.withArgs(me).callCount).to.equal(2);
         expect(isNewConsole()).to.be.false;
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
+      });
+    }
+
+    it('opens New for this visit when the person picks it, and saves nothing', async () => {
+      fetch.withArgs(me).callsFake(async () => json({}, 503));
+      await prepareConsoleFrame();
+      expect(await openNewForVisit()).to.be.true;
+      invalidateConsoleFrame();
+      // The service is back, and the saved choice turns out to be Classic.
+      server.new_console = false;
+      fetch.withArgs(me).callsFake(async () => json(server));
+      const frame = await prepareConsoleFrame();
+      expect(frame?.profile?.id).to.equal('member');
+      await waitUntil(() => consoleSwitchState() === 'ready');
+      expect(isNewConsole()).to.be.true;
+      expect(patches).to.deep.equal([]);
+      window.dispatchEvent(new Event(LOCATION_CHANGED));
+      await aTimeout(20);
+      expect(isNewConsole()).to.be.true;
+      expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
+    });
+
+    it('stays on the choice when New cannot load either', async () => {
+      fetch.withArgs(me).callsFake(async () => json({}, 503));
+      fetch.withArgs(mask).callsFake(async () => json({}, 503));
+      await prepareConsoleFrame();
+      expect(await openNewForVisit()).to.be.false;
+      expect(isNewConsole()).to.be.false;
+    });
+
+    describe('someone who chose New', () => {
+      const remember = (hint: object = {}) =>
+        localStorage.setItem(
+          CONSOLE_FRAME_HINT_KEY,
+          JSON.stringify({
+            owner: 'member',
+            account: 'current',
+            new: true,
+            scope: 'one',
+            revealed: ['flows', 'not-an-entry'],
+            show_everything: false,
+            ...hint,
+          })
+        );
+      const token = (claims: object) =>
+        localStorage.setItem(
+          'accessToken',
+          'h.' + btoa(JSON.stringify(claims)) + '.s'
+        );
+
+      it('gets New at once while the server is still answering', async () => {
+        remember();
+        const held = Promise.withResolvers<Response>();
+        fetch.withArgs(me).returns(held.promise);
+        const frame = await prepareConsoleFrame();
+        expect(frame?.profile?.id).to.equal('member');
+        expect(frame?.choiceUnavailable).not.to.equal(true);
+        expect(isNewConsole()).to.be.true;
+        expect(consoleSwitchState()).to.equal('loading');
+        expect((await loadNavigation())?.scope).to.equal('one');
+        expect(getConsolePreferences().revealed).to.deep.equal(['flows']);
+        server = { ...server, new_console: true, revealed: ['models'] };
+        held.resolve(json(server));
+        await waitUntil(() => consoleSwitchState() === 'ready');
+        expect(isNewConsole()).to.be.true;
+        expect(getConsolePreferences().revealed).to.deep.equal(['models']);
+        expect(fetch.withArgs(me).calledOnce).to.be.true;
+        expect(fetch.withArgs(mask).calledOnce).to.be.true;
+      });
+
+      it('keeps New through failures and confirms later with growing gaps', async () => {
+        remember();
+        let calls = 0;
+        fetch.withArgs(me).callsFake(async () => {
+          calls++;
+          return json({}, 503);
+        });
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout'],
+        });
+        try {
+          await prepareConsoleFrame();
+          await clock.tickAsync(60_000);
+          expect(isNewConsole()).to.be.true;
+          // At once, then after 2, 5 and 15 seconds, then once a minute.
+          expect(calls).to.equal(4);
+          server.new_console = true;
+          fetch.withArgs(me).callsFake(async () => json(server));
+          await clock.tickAsync(23_000);
+          clock.restore();
+          await waitUntil(() => consoleSwitchState() === 'ready');
+          expect(isNewConsole()).to.be.true;
+        } finally {
+          clock.restore();
+        }
+      });
+
+      it('never swaps the frame on screen for a Classic saved elsewhere', async () => {
+        remember();
+        const held = Promise.withResolvers<Response>();
+        fetch.withArgs(me).onFirstCall().returns(held.promise);
+        await prepareConsoleFrame();
+        server.new_console = false;
+        held.resolve(json(server));
+        await waitUntil(() => consoleSwitchState() === 'ready');
+        expect(isNewConsole()).to.be.true;
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
+        window.dispatchEvent(new Event(LOCATION_CHANGED));
+        await waitUntil(() => !isNewConsole());
       });
 
       for (const status of [404, 405]) {
         it(
-          'keeps Classic for an unsupported preference endpoint ' + status,
+          'stops remembering where New is unavailable: ' + status,
           async () => {
-            hint('member', true);
+            remember();
             fetch.withArgs(me).callsFake(async () => json({}, status));
-            const frame = await prepareConsoleFrame();
-            expect(frame?.profile?.id).to.equal('member');
-            expect(frame?.choiceUnavailable).not.to.equal(true);
-            expect(fetch.withArgs(me).calledOnce).to.be.true;
-            expect(isNewConsole()).to.be.false;
+            await prepareConsoleFrame();
+            await waitUntil(
+              () => localStorage.getItem(CONSOLE_FRAME_HINT_KEY) === null
+            );
+            window.dispatchEvent(new Event(LOCATION_CHANGED));
+            await waitUntil(() => !isNewConsole());
           }
         );
       }
-      it('never retries a denial', async () => {
-        hint('member', true);
+
+      it('drops New and what was remembered on a denial', async () => {
+        remember();
         fetch.withArgs(me).callsFake(async () => json({}, 403));
-        const denied = await prepareConsoleFrame();
-        expect(denied?.choiceUnavailable).not.to.equal(true);
+        await prepareConsoleFrame();
+        await waitUntil(() => !isNewConsole());
         expect(fetch.withArgs(me).calledOnce).to.be.true;
-        expect(isNewConsole()).to.be.false;
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
       });
 
-      it('ignores another person’s hint and keeps the short deadline', async () => {
-        hint('someone-else', true);
-        fetch.withArgs(me).callsFake(async () => json({}, 503));
+      for (const [who, hint] of [
+        ['another person', { owner: 'someone-else' }],
+        ['another account', { account: 'elsewhere' }],
+        ['an earlier release', { scope: undefined }],
+      ] as const) {
+        it('inherits nothing from ' + who, async () => {
+          remember(hint);
+          fetch.withArgs(me).callsFake(async () => json({}, 503));
+          const frame = await prepareConsoleFrame();
+          expect(frame?.choiceUnavailable).to.be.true;
+          expect(isNewConsole()).to.be.false;
+        });
+      }
+
+      it('inherits nothing while acting as someone else, and leaves theirs alone', async () => {
+        remember();
+        const before = localStorage.getItem(CONSOLE_FRAME_HINT_KEY);
+        token({ sub: 'member', impersonated_by: 'admin' });
+        server = { ...server, impersonating: true, new_console: false };
         await prepareConsoleFrame();
-        expect(fetch.withArgs(me).calledOnce).to.be.true;
         expect(isNewConsole()).to.be.false;
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(before);
       });
 
-      it('records the verified choice for the next load', async () => {
-        server.new_console = true;
+      it('takes the server’s word when only it knows about the impersonation', async () => {
+        remember();
+        server = { ...server, impersonating: true, new_console: false };
         await prepareConsoleFrame();
-        expect(
-          JSON.parse(localStorage.getItem('preloop.console.frame')!)
-        ).to.deep.equal({ owner: 'member', new: true });
+        await waitUntil(() => !isNewConsole());
+      });
+
+      it('forgets on sign-out and keeps it through a token refresh', async () => {
+        remember();
+        window.dispatchEvent(
+          new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
+        );
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.be.a('string');
+        localStorage.removeItem('accessToken');
+        window.dispatchEvent(new Event('auth-change'));
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
+      });
+
+      it('remembers a confirmed New without the names of pinned views', async () => {
+        server = {
+          ...server,
+          new_console: true,
+          revealed: ['flows'],
+          pins: [{ label: 'Private' }] as unknown as ConsolePreferences['pins'],
+        };
+        await prepareConsoleFrame();
+        const saved = localStorage.getItem(CONSOLE_FRAME_HINT_KEY)!;
+        expect(JSON.parse(saved)).to.deep.equal({
+          owner: 'member',
+          account: 'current',
+          new: true,
+          scope: 'one',
+          revealed: ['flows'],
+          show_everything: false,
+        });
+        await setNewConsole(false);
+        expect(localStorage.getItem(CONSOLE_FRAME_HINT_KEY)).to.equal(null);
+      });
+
+      it('holds a change until the choice is confirmed', async () => {
+        remember({ revealed: [] });
+        const held = Promise.withResolvers<Response>();
+        fetch.withArgs(me).onFirstCall().returns(held.promise);
+        await prepareConsoleFrame();
+        await loadNavigation();
+        const saved = revealEntry('flows');
+        await aTimeout(20);
+        expect(patches).to.deep.equal([]);
+        server = { ...server, new_console: true, revision: '4' };
+        held.resolve(json(server));
+        expect(await saved).to.be.true;
+        expect(patches).to.deep.equal([{ revision: '4', revealed: ['flows'] }]);
       });
     });
 
@@ -285,11 +440,13 @@ describe('console preferences', () => {
       const held = Promise.withResolvers<Response>();
       fetch.withArgs(account).returns(held.promise);
       server.new_console = true;
-      const frame = prepareConsoleFrame();
-      await waitUntil(() => fetch.calledWith(account));
+      // The page does not wait for the label.
+      const frame = await prepareConsoleFrame();
+      expect(frame?.accountName).to.equal('');
       expect(fetch.withArgs(mask).calledOnce).to.be.true;
+      expect(fetch.withArgs(account).calledOnce).to.be.true;
       held.resolve(json({ id: 'other', organization_name: 'Other' }));
-      expect((await frame)?.accountName).to.equal('Account');
+      expect((await frame?.label)?.accountName).to.equal('Account');
       const [first, second] = await Promise.all([
         loadNavigation(),
         loadNavigation(),
@@ -299,17 +456,16 @@ describe('console preferences', () => {
       expect(fetch.withArgs(mask).calledOnce).to.be.true;
     });
 
-    it('never uses a previous opt-in when a fresh boot cannot verify it', async () => {
+    it('keeps a confirmed New when a retry cannot confirm it again', async () => {
       server.new_console = true;
       await prepareConsoleFrame();
       await loadNavigation();
       invalidateConsoleFrame();
       fetch.withArgs(me).resolves(json({}, 503));
-      await prepareConsoleFrame();
-      expect(isNewConsole()).to.be.false;
-      expect(getNavigation()).to.equal(null);
-      expect(fetch.withArgs(mask).calledOnce).to.be.true;
-      expect(fetch.withArgs(account).calledOnce).to.be.true;
+      const frame = await prepareConsoleFrame();
+      expect(frame?.choiceUnavailable).not.to.equal(true);
+      expect(isNewConsole()).to.be.true;
+      expect(consoleSwitchState()).to.equal('loading');
     });
 
     for (const status of [403, 404]) {
@@ -346,6 +502,11 @@ describe('console preferences', () => {
       server.new_console = true;
       await prepareConsoleFrame();
       const old = loadNavigation();
+      fetch
+        .withArgs(profile)
+        .callsFake(async () =>
+          json({ id: 'member', account_id: 'next', permissions: [] })
+        );
       window.dispatchEvent(new Event('auth-change'));
       server.scope = 'other';
       await prepareConsoleFrame();
@@ -434,7 +595,7 @@ describe('console preferences', () => {
       .withArgs(sinon.match(/account\/details$/))
       .returns(new Promise<Response>((resolve) => (release = resolve)));
     const frame = await prepareConsoleFrame();
-    expect(frame?.accountName).to.equal('Selected membership');
+    expect((await frame?.label)?.accountName).to.equal('Selected membership');
     const page = getAccountDetails();
     release(json({ id: 'account', organization_name: 'Organization' }));
     expect((await page).organization_name).to.equal('Organization');

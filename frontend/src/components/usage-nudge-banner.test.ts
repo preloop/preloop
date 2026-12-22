@@ -6,6 +6,7 @@
  * it never opens a modal by itself, and on OSS - where the endpoint does not
  * exist and answers 404 - it renders nothing at all.
  */
+import { quiet } from '../utils/when-quiet';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import './usage-nudge-banner.ts';
 import type { UsageNudgeBanner } from './usage-nudge-banner.ts';
@@ -70,11 +71,13 @@ describe('usage-nudge-banner', () => {
   let nudgeRequests = 0;
 
   beforeEach(() => {
+    quiet.ms = 0;
     localStorage.setItem('accessToken', 'test-token');
     nudgeRequests = 0;
   });
 
   afterEach(() => {
+    quiet.ms = 2_500;
     restoreFetch?.();
     restoreFetch = undefined;
     clearNudgeDismissals(USER.id);

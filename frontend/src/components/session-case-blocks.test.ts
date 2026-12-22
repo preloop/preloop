@@ -1,0 +1,143 @@
+import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import sinon from 'sinon';
+import type { SessionCase } from '../session-reader-api';
+import './session-case-blocks';
+import type { SessionCaseBlocks } from './session-case-blocks';
+
+const ID = '11111111-1111-4111-8111-111111111111';
+
+function evidence(cost: Partial<SessionCase['cost']> = {}): SessionCase {
+  return {
+    kind: 'session',
+    id: ID,
+    asked_by: {
+      person: 'Jane Doe',
+      person_hidden: false,
+      connection: null,
+      sign_in: null,
+      missing: false,
+    },
+    rules: {
+      total: 0,
+      pending: 0,
+      approved: 0,
+      declined: 0,
+      other: 0,
+      rows: [],
+      can_open: true,
+      href: null,
+    },
+    result: {
+      state: 'ended',
+      ended_at: null,
+      stop_reason: null,
+      summary: null,
+      run_status: 'FAILED',
+      run_href: '/console/runs/run-1',
+    },
+    cost: {
+      visible: true,
+      estimated_cost: 1.5,
+      currency: 'USD',
+      requests: 3,
+      unpriced_requests: 0,
+      metered: true,
+      spend_href: null,
+      ...cost,
+    },
+    record: {
+      retention_days: 90,
+      retention_class: 'evidence',
+      can_open: false,
+      events: [],
+      more: false,
+      missing: true,
+      href: null,
+    },
+  };
+}
+
+const detail = (extra: Record<string, unknown> = {}) => ({
+  session: { id: ID, ...extra },
+  usage_by_model: [
+    {
+      model_alias: 'example-large',
+      estimated_cost: 1.25,
+      request_count: 2,
+      unpriced_request_count: 0,
+    },
+    {
+      model_alias: 'example-small',
+      estimated_cost: null,
+      request_count: 1,
+      unpriced_request_count: 1,
+    },
+  ],
+});
+
+describe('session case blocks', () => {
+  let read: sinon.SinonStub;
+  beforeEach(() => {
+    localStorage.setItem('accessToken', 'test-token');
+    read = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () => new Response(JSON.stringify(detail())));
+  });
+  afterEach(() => {
+    sinon.restore();
+    localStorage.removeItem('accessToken');
+  });
+
+  const mount = (data: SessionCase) =>
+    fixture<SessionCaseBlocks>(
+      html`<session-case-blocks .data=${data}></session-case-blocks>`
+    );
+  const models = (el: SessionCaseBlocks) =>
+    el.shadowRoot!.querySelector('session-model-spend');
+  const open = (el: SessionCaseBlocks) => {
+    models(el)!.shadowRoot!.querySelector('details')!.open = true;
+  };
+  const text = (el: SessionCaseBlocks) =>
+    models(el)!.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+  it('links back to the run that started the session', async () => {
+    const el = await mount(evidence());
+    const link = el.shadowRoot!.querySelector('a[href="/console/runs/run-1"]')!;
+    expect(link.textContent!.trim()).to.equal('Started by a run');
+    expect(link.parentElement!.textContent).to.contain('failed');
+  });
+
+  it('reads spend by model only when it is opened', async () => {
+    const el = await mount(evidence());
+    expect(read.callCount).to.equal(0);
+    open(el);
+    await waitUntil(() => text(el).includes('example-large'));
+    expect(text(el)).to.match(/example-large Est\. \$1\.25\d* · 2 requests/);
+    expect(text(el)).to.contain('example-small No known price · 1 request');
+    expect(read.callCount).to.equal(1);
+  });
+
+  it('offers no split to a person who may not see cost', async () => {
+    const el = await mount(evidence({ visible: false }));
+    expect(models(el)).to.equal(null);
+  });
+
+  it('shows no figures when the detail read withholds cost', async () => {
+    read.callsFake(
+      async () => new Response(JSON.stringify(detail({ cost_withheld: true })))
+    );
+    const el = await mount(evidence());
+    open(el);
+    await waitUntil(() => text(el).includes('needs permission'));
+    expect(text(el)).not.to.contain('example-large');
+  });
+
+  it('says a failed read failed and tries again', async () => {
+    read.onFirstCall().resolves(new Response('{}', { status: 500 }));
+    const el = await mount(evidence());
+    open(el);
+    await waitUntil(() => text(el).includes('could not load'));
+    models(el)!.shadowRoot!.querySelector('button')!.click();
+    await waitUntil(() => text(el).includes('example-large'));
+  });
+});
