@@ -63,6 +63,7 @@ import {
 } from '../../utils/model-attention';
 import { formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
+import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { modelStyles } from '../../styles/model-console';
@@ -101,6 +102,8 @@ const controls = ['last-24h', 'last-7', 'last-30', 'last-90', 'last-365'];
 const names = ['24 hours', '7 days', '30 days', '90 days', '1 year'];
 const number = (n: number | null): string =>
   n == null ? 'Unknown' : formatCount(n);
+/** Account totals change slowly: renew them this often on a busy account. */
+const TOTALS_MS = 300_000;
 type CostAccess = 'pending' | 'allowed' | 'withheld';
 type MarkerBatch = {
   period: ModelPeriod;
@@ -154,7 +157,12 @@ export class ModelDirectory extends LitElement {
   @property() period = '';
   @property({ attribute: false }) parentCost: CostAccess = 'allowed';
   @property({ attribute: false }) parentRefresh = 0;
+  /** The provider list re-read itself for live activity. */
+  @property({ attribute: false }) parentActivity = 0;
   private refreshRevision = 0;
+  private activityRevision = 0;
+  private totalsAt = 0;
+  private readonly activity = new ActivityRefresh(() => void this.revalidate());
   @state() private providers = false;
   private readonly narrow = matchMedia('(max-width: 767px)');
   @state() private filters: Record<string, string> = {};
@@ -186,7 +194,6 @@ export class ModelDirectory extends LitElement {
   @state() private connectionWithheld = false;
   private cleanup: Array<() => void> = [];
   private debounce?: number;
-  private live?: number;
   private launch?: AbortSignal;
   private origin?: HTMLElement;
   private get embedded(): boolean {
@@ -235,6 +242,11 @@ export class ModelDirectory extends LitElement {
       changes.get('parentRefresh') !== undefined
     )
       void this.loadRows();
+    if (
+      changes.has('parentActivity') &&
+      changes.get('parentActivity') !== undefined
+    )
+      void this.revalidate();
     if (this.parentCost === 'allowed' && this.costAccess === 'withheld')
       this.dispatchEvent(new CustomEvent('cost-withheld'));
   }
@@ -295,12 +307,9 @@ export class ModelDirectory extends LitElement {
         'managed_agents',
       ]) {
         this.cleanup.push(
-          unifiedWebSocketManager.subscribe(topic, () => {
-            if (this.live) return;
-            this.live = window.setTimeout(() => {
-              this.live = undefined;
-              this.refresh();
-            }, 1000);
+          unifiedWebSocketManager.subscribe(topic, (message) => {
+            this.noteRequest(message);
+            this.activity.request();
           })
         );
       }
@@ -321,7 +330,7 @@ export class ModelDirectory extends LitElement {
       anchors.set(this.session.cache, anchor);
     this.cleanup.splice(0).forEach((f) => f());
     clearTimeout(this.debounce);
-    clearTimeout(this.live);
+    this.activity.reset();
     this.pager?.disconnect();
     this.resetMarkers();
     this.replacement = '';
@@ -392,6 +401,41 @@ export class ModelDirectory extends LitElement {
     if (!this.session || this.session.cache.disposed) return;
     invalidateModels(this.session.cache);
     void this.loadRows();
+  }
+  /** Live activity re-reads the rows, never the read already under way. */
+  private async revalidate(): Promise<void> {
+    const pager = this.pager;
+    const cache = this.session?.cache;
+    if (!pager || !cache || cache.disposed || !this.can('view_ai_models'))
+      return;
+    await this.activity.run(async () => {
+      const totals = Date.now() - this.totalsAt >= TOTALS_MS;
+      if (totals) this.totalsAt = Date.now();
+      cache.expire('model.usage', 'model.activity', 'model.activity.count');
+      await pager.revalidate(totals);
+      if (pager !== this.pager || !this.markerRead) return;
+      this.activityRevision++;
+      this.requestUpdate();
+      await this.loadMarkers(pager, 0, 'activity', this.markerRead.signal);
+    });
+  }
+  /** Count a finished request on its row until the next read confirms it. */
+  private noteRequest(message: unknown): void {
+    const { type, timestamp, payload } = (message ?? {}) as {
+      type?: string;
+      timestamp?: string;
+      payload?: Record<string, unknown>;
+    };
+    if (type !== 'model_gateway_call' || !payload) return;
+    const { ai_model_id: id, total_tokens: tokens } = payload;
+    if (typeof id !== 'string' || this.providers) return;
+    this.pager?.patch(id, (row) => {
+      if (row.ownership === 'Shared') return;
+      if (row.requests !== null) row.requests++;
+      if (row.tokens !== null && typeof tokens === 'number')
+        row.tokens += tokens;
+      if (typeof timestamp === 'string') row.last_request = timestamp;
+    });
   }
   private resetMarkers(): void {
     this.markerRead?.abort();
@@ -503,7 +547,12 @@ export class ModelDirectory extends LitElement {
     }`;
   }
   /** Reuse one dismissal read on continuation pages. Never re-count earlier rows. */
-  private async loadRows(more = false): Promise<void> {
+  private loadRows(more = false): Promise<void> {
+    if (more) return this.readRows(true);
+    this.totalsAt = Date.now();
+    return this.activity.run(() => this.readRows(false));
+  }
+  private async readRows(more: boolean): Promise<void> {
     const pager = this.pager;
     if (!pager || (more && (pager.loading || !pager.hasMore))) return;
     const first = more ? pager.pages.length : 0;
@@ -517,6 +566,15 @@ export class ModelDirectory extends LitElement {
     if (!this.markerRead) return;
     const { signal } = this.markerRead;
     await (more ? pager.loadMore() : pager.refresh());
+    await this.loadMarkers(pager, first, more ? 'more' : 'load', signal);
+  }
+  /** Activity reuses the dismissals and splits this visit has already read. */
+  private async loadMarkers(
+    pager: ConsolePager<ModelRow>,
+    first: number,
+    reason: 'load' | 'more' | 'activity',
+    signal: AbortSignal
+  ): Promise<void> {
     if (signal.aborted || this.providers || !this.can('view_ai_models')) return;
     const pages = pager.pages.slice(first) as (CursorPage<ModelRow> &
       ModelPeriod)[];
@@ -529,7 +587,7 @@ export class ModelDirectory extends LitElement {
         )
       )
     ) {
-      if (!more) {
+      if (reason === 'load') {
         this.dismissals = [];
         this.markerCounts.clear();
       }
@@ -547,7 +605,7 @@ export class ModelDirectory extends LitElement {
     if (signal.aborted) return;
     this.dismissals = dismissals;
     const previous = this.markerCounts;
-    if (!more) this.markerCounts = new Map();
+    if (reason === 'load') this.markerCounts = new Map();
     // Pages can have different history cutoffs. Combine only equal windows,
     // and bound repeated query parameters to one page of model IDs.
     const pending = new Map<string, MarkerBatch>();
@@ -561,7 +619,10 @@ export class ModelDirectory extends LitElement {
         const { key, pair, state } = marker;
         const count = state.failuresSinceMarker ?? previous.get(key);
         if (count !== undefined) this.markerCounts.set(key, count);
-        if (state.failuresSinceMarker === null)
+        if (
+          state.failuresSinceMarker === null &&
+          (reason !== 'activity' || !this.markerCounts.has(key))
+        )
           batch.markers.push({ id: row.id, key, pair });
       }
     }
@@ -1139,6 +1200,7 @@ export class ModelDirectory extends LitElement {
             @cost-withheld=${() => (this.connectionWithheld = true)}
             .parentCost=${this.costAccess}
             .parentRefresh=${this.refreshRevision}
+            .parentActivity=${this.activityRevision}
             .connection=${row.connection}
             .period=${this.range}
             .initialFilters=${this.filters}

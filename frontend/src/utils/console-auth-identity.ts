@@ -10,6 +10,18 @@ export function getConsoleReaderIdentity(): string | null {
   return identity(localStorage.getItem('accessToken'), true);
 }
 
+/** Whether this login acts as somebody else. */
+export function isDelegatedLogin(): boolean {
+  try {
+    const part = localStorage.getItem('accessToken')!.split('.')[1];
+    return !!JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')))
+      .impersonated_by;
+  } catch {
+    // An opaque credential cannot say. The server's answer still will.
+    return false;
+  }
+}
+
 function identity(token: string | null, reader: boolean): string | null {
   if (!token) return null;
   try {

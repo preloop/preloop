@@ -6,6 +6,7 @@
  * accessible name that opens the dropdown on activation. These tests pin that
  * contract so a future restyle cannot silently drop keyboard access.
  */
+import { skipTime } from '../test-helpers/skip-time';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
@@ -464,6 +465,7 @@ describe('console-header in the new frame', () => {
         html`<console-header
           new-frame
           .inboxScope=${'current'}
+          .inboxRevision=${'first'}
         ></console-header>`
       );
       const root = header.shadowRoot!;
@@ -579,6 +581,7 @@ describe('console-header in the new frame', () => {
     for (const resolve of reads.slice(0, first))
       resolve(Response.json({ scope: 'first', count: 51 }));
     const second = reads.length;
+    skipTime();
     window.dispatchEvent(new Event('focus'));
     await waitUntil(() => reads.length > second);
     reads[reads.length - 1](Response.json({ scope: 'first', count: 12 }));

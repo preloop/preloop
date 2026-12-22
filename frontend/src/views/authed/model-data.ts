@@ -209,17 +209,28 @@ export async function readPrice(
   return price;
 }
 
+/** Reads this close together belong to one refresh. */
+const WINDOW_REUSE_MS = 15_000;
+
 export function modelSource(
   filters: Record<string, string>,
   range: string,
   sort: string,
   spend?: ModelSpend
 ): CursorSource<ModelRow> {
-  const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
-  const params = new URLSearchParams({ ...filters, sort });
-  if (startDate) params.set('start_date', startDate);
-  if (endDate) params.set('end_date', endDate);
-  const path = '/directory?' + params;
+  // The pages and their count share one window. A new first page or count
+  // moves it, so a list that stays open keeps up with new traffic.
+  let path = '';
+  let resolved = 0;
+  function renew(): void {
+    if (path && Date.now() - resolved < WINDOW_REUSE_MS) return;
+    resolved = Date.now();
+    const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
+    const params = new URLSearchParams({ ...filters, sort });
+    if (startDate) params.set('start_date', startDate);
+    if (endDate) params.set('end_date', endDate);
+    path = '/directory?' + params;
+  }
   const byCost = sort === 'cost' || sort === '-cost';
   function checkSort(withheld?: boolean): void {
     if (byCost && withheld !== false && spend) {
@@ -242,6 +253,7 @@ export function modelSource(
   }
   return {
     async page(cursor, limit, signal) {
+      if (cursor === null) renew();
       const response = await read<
         ModelPeriod & {
           items: ModelRow[];
@@ -272,6 +284,7 @@ export function modelSource(
       };
     },
     async count(signal) {
+      renew();
       const count = await read<ModelCount>('&count_only=true', signal);
       checkSort(count.cost_withheld);
       if (count.cost_withheld === false)

@@ -184,7 +184,9 @@ export type DeviceRow = ProgressRow & { id: string };
 /** Page and count bound to the same filters; totals never follow loaded rows. */
 export function progressSource(
   q: ProgressQuery,
-  onCounts: (counts: ProgressCounts) => void
+  onCounts: (counts: ProgressCounts) => void,
+  /** The account's own count, when no filter narrows this list. */
+  account?: (signal: AbortSignal) => Promise<ProgressCounts>
 ): CursorSource<DeviceRow> {
   return {
     async page(cursor, limit, signal) {
@@ -200,10 +202,12 @@ export function progressSource(
       };
     },
     async count(signal): Promise<ConsoleCount> {
-      const filtered = await request<ProgressCounts>(
-        `${PROGRESS_PATH}?${progressParams(q, { count: 'true' })}`,
-        { signal }
-      );
+      const filtered = await (account
+        ? account(signal)
+        : request<ProgressCounts>(
+            `${PROGRESS_PATH}?${progressParams(q, { count: 'true' })}`,
+            { signal }
+          ));
       onCounts(filtered);
       return { matched: filtered.total, total: filtered.total };
     },

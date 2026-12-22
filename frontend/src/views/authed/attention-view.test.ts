@@ -729,29 +729,32 @@ describe('AttentionView', () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout'],
     });
-    const count = () =>
+    const reads = (part: string) =>
       fetchStub
         .getCalls()
-        .filter((call) =>
-          call.args[0].toString().includes('/gateway-usage/summary')
-        ).length;
+        .filter((call) => call.args[0].toString().includes(part)).length;
+    const count = () => reads('status=pending');
     try {
       for (let i = 0; i < 20; i++) {
-        (el as any).scheduleRefresh();
+        (el as any).activity.prompt();
         await clock.tickAsync(2000);
       }
       expect(count()).to.equal(1);
       const active = (el as any).refreshInFlight;
       release();
       await active;
+      // Real time has barely moved, so the gap since the first read is left.
       expect(count()).to.equal(1);
-      await clock.tickAsync(1499);
+      await clock.tickAsync(3000);
       expect(count()).to.equal(1);
-      await clock.tickAsync(1);
+      await clock.tickAsync(2000);
       if ((el as any).refreshInFlight) await (el as any).refreshInFlight;
       expect(count()).to.equal(2);
       await clock.tickAsync(10_000);
       expect(count()).to.equal(2);
+      // The spend summary is the slowest read and is not renewed each time.
+      expect(reads('/gateway-usage/summary')).to.equal(1);
+      expect((el as any).usageSummary).to.exist;
     } finally {
       release();
       clock.restore();
@@ -768,12 +771,12 @@ describe('AttentionView', () => {
       html`<attention-view></attention-view>`
     );
     const active = (el as any).refreshInFlight;
-    (el as any).scheduleRefresh();
+    (el as any).activity.prompt();
     el.remove();
     release();
     await active;
     expect((el as any).lastUpdatedAt).to.equal(null);
-    expect((el as any).refreshTimer).to.equal(null);
+    expect((el as any).activity.timer).to.equal(undefined);
     expect((el as any).refreshQueued).to.equal(false);
   });
 

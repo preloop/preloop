@@ -14,8 +14,10 @@ import {
 import {
   fetchConsoleNavigation,
   fetchConsolePreferences,
+  InvalidConsoleAnswer,
   patchConsolePreferences,
 } from '../console-preferences-api';
+import { isDelegatedLogin } from './console-auth-identity';
 import type { Membership } from '../hierarchy-api';
 import { beginOverviewShell } from './overview-bootstrap';
 import { approvalStatusParam } from './list-filter-url';
@@ -101,15 +103,25 @@ const listeners = new Set<PreferenceListener>();
 export const CONSOLE_INVALIDATION_KEY = 'preloop.console.changed';
 const FRAME_CHOICE_TIMEOUT_MS = 1000;
 /**
- * How long a direct load waits for the choice of someone whose last verified
- * frame on this browser was New. The read is one row; ten seconds covers a
- * slow server without leaving a hung one on a blank page.
+ * How long a direct load waits for the choice when this browser remembers
+ * none. The read is one row; ten seconds covers a slow server without leaving
+ * a hung one on a loading page. After that the person picks a console.
  */
 const FRAME_CHOICE_PATIENCE_MS = 10_000;
 const FRAME_CHOICE_RETRY_MS = 300;
-/** The last verified frame per person on this browser. Never an authority. */
+/** Waits between checks of a frame opened before its choice was confirmed. */
+const CONFIRM_BACKOFF_MS = [2_000, 5_000, 15_000, 60_000];
+const CONFIRM_TIMEOUT_MS = 30_000;
+/**
+ * The last confirmed choice for one person in one account on this browser.
+ * It only picks the frame to draw first. The server authorizes every read.
+ */
 export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
-let frameOwner: string | undefined;
+let frameOwner: { id: string; account: string } | undefined;
+/** New is on screen before its choice was confirmed, so nothing is saved. */
+let provisional: 'remembered' | 'visit' | undefined;
+let confirming: number | undefined;
+let confirmations = 0;
 let choiceUnavailable = false;
 let framesReady = false;
 let preferences = defaults;
@@ -185,6 +197,7 @@ export function getNavigation(): ConsoleNavigation | null {
 export function consoleSwitchState():
   'hidden' | 'loading' | 'ready' | 'saving' {
   if (comparison || !framesReady) return 'hidden';
+  if (provisional) return 'loading';
   if (!preferences.scope) return reading ? 'loading' : 'hidden';
   return pending ? 'saving' : 'ready';
 }
@@ -209,6 +222,9 @@ function clearNavigation(): void {
 
 function reset(change: PreferenceChange = 'reset'): void {
   choiceUnavailable = false;
+  provisional = undefined;
+  window.clearTimeout(confirming);
+  confirmations = 0;
   prepared = undefined;
   identity.abort();
   identity = new AbortController();
@@ -231,6 +247,8 @@ interface ConsoleFrame {
   features: FeaturesResponse | null;
   accountName: string;
   memberships?: Membership[] | null;
+  /** The new frame's account label, still loading. No page waits for it. */
+  label?: Promise<Pick<ConsoleFrame, 'accountName' | 'memberships'>>;
 }
 
 /** Share one membership check between the router and shell. */
@@ -251,7 +269,7 @@ async function readFrame(): Promise<ConsoleFrame> {
   // The Overview manifest includes private rows. Classic still needs it,
   // but only after verifying membership, alongside the passive choice read.
   beginOverviewShell();
-  frameOwner = profile.id || undefined;
+  frameOwner = { id: profile.id, account: profile.account_id };
   await setConsoleFramesAvailable(true);
   if (choiceUnavailable)
     return {
@@ -270,12 +288,12 @@ async function readFrame(): Promise<ConsoleFrame> {
     initialMask = fetchConsoleNavigation(signal);
     void initialMask.catch(() => undefined);
   }
-  const account = await readFrameAccount(
+  const label = readFrameAccount(
     profile.account_id,
     features?.features?.multi_account === true,
     profile
   );
-  return { profile, profileDenied, features, ...account };
+  return { profile, profileDenied, features, accountName: '', label };
 }
 
 /** Resolve the new frame's label on direct entry or an in-place opt-in. */
@@ -350,27 +368,118 @@ export function setConsoleFramesAvailable(ready: boolean): Promise<void> {
   return ready ? loadConsolePreferences() : Promise.resolve();
 }
 
-/** Whether this person's last verified frame on this browser was New. */
-function lastFrameWasNew(): boolean {
-  if (!frameOwner) return false;
+type FrameHint = Pick<
+  ConsolePreferences,
+  'scope' | 'revealed' | 'hidden' | 'show_everything'
+>;
+
+/** New, when this same person last had it confirmed in this account. */
+function rememberedFrame(): FrameHint | undefined {
+  if (!frameOwner || isDelegatedLogin()) return;
   try {
     const hint = JSON.parse(localStorage.getItem(CONSOLE_FRAME_HINT_KEY) ?? '');
-    return hint?.owner === frameOwner && hint.new === true;
+    if (
+      hint?.owner !== frameOwner.id ||
+      hint.account !== frameOwner.account ||
+      hint.new !== true ||
+      typeof hint.scope !== 'string' ||
+      !hint.scope.trim()
+    )
+      return;
+    const entries = (value: unknown): RevealableEntry[] =>
+      revealableEntries.filter(
+        (id) => Array.isArray(value) && value.includes(id)
+      );
+    return {
+      scope: hint.scope,
+      revealed: entries(hint.revealed),
+      hidden: entries(hint.hidden),
+      show_everything: hint.show_everything === true,
+    };
   } catch {
-    return false;
+    return;
   }
 }
 
-/** Record a verified choice so the next direct load knows how long to wait. */
-function rememberFrame(on: boolean | null): void {
-  if (!frameOwner) return;
+function forgetFrame(): void {
   try {
-    const hint = JSON.stringify({ owner: frameOwner, new: on === true });
+    localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** Keep a confirmed New. Anything else leaves nothing to inherit. */
+function rememberFrame(saved: ConsolePreferences | null): void {
+  if (!frameOwner || saved?.impersonating || isDelegatedLogin()) return;
+  if (saved?.new_console !== true) return forgetFrame();
+  try {
+    // Which sidebar entries show, never the names of a person's pinned views.
+    const hint = JSON.stringify({
+      owner: frameOwner.id,
+      account: frameOwner.account,
+      new: true,
+      scope: saved.scope,
+      revealed: saved.revealed,
+      hidden: saved.hidden,
+      show_everything: saved.show_everything,
+    });
     if (localStorage.getItem(CONSOLE_FRAME_HINT_KEY) === hint) return;
     localStorage.setItem(CONSOLE_FRAME_HINT_KEY, hint);
   } catch {
     /* The hint is optional. */
   }
+}
+
+/**
+ * The answer about a frame that is already on screen. It never swaps the
+ * frame under the person: a saved Classic applies at the next navigation.
+ */
+function confirmFrame(data: ConsolePreferences | null): void {
+  const visit = provisional === 'visit';
+  provisional = undefined;
+  confirmations = 0;
+  rememberFrame(data);
+  if (data?.new_console === true) {
+    preferences = data;
+    stale = false;
+  } else {
+    // Opened by hand after a failed read: that choice lasts for this visit.
+    stale = !visit || !data;
+    if (data) preferences = { ...data, new_console: true, pins: undefined };
+  }
+  version++;
+}
+
+/** Ask again later. The person keeps working in the frame they have. */
+function confirmLater(): void {
+  window.clearTimeout(confirming);
+  const wait =
+    CONFIRM_BACKOFF_MS[
+      Math.min(confirmations++, CONFIRM_BACKOFF_MS.length - 1)
+    ];
+  confirming = window.setTimeout(() => void loadConsolePreferences(), wait);
+}
+
+/**
+ * Open New although its saved choice could not be read. Nothing is saved or
+ * remembered, and access is still checked: the sidebar read names the scope.
+ */
+export async function openNewForVisit(): Promise<boolean> {
+  if (!framesReady || comparison || provisional || isNewConsole()) return false;
+  const { signal } = identity;
+  const mask = await fetchConsoleNavigation(signal).catch(() => null);
+  if (signal.aborted || !mask) return false;
+  startNew({ ...defaults, scope: mask.scope }, 'visit');
+  return true;
+}
+
+function startNew(from: ConsolePreferences, kind: typeof provisional): void {
+  preferences = { ...from, new_console: true };
+  provisional = kind;
+  choiceUnavailable = false;
+  initialViews = location.pathname + location.search;
+  version++;
 }
 
 /** Read the choice, retrying once after a transient failure. */
@@ -382,6 +491,7 @@ async function readChoiceWithRetry(
   } catch (error) {
     if (
       signal.aborted ||
+      error instanceof InvalidConsoleAnswer ||
       (error instanceof ApiError && [401, 403].includes(error.status))
     )
       throw error;
@@ -394,10 +504,12 @@ async function readChoiceWithRetry(
 }
 
 /**
- * A missing or unreachable preference service starts in the classic frame.
- * Someone whose last verified frame was New gets a longer wait and one retry
- * first, so a slow or failed read on a direct load does not silently pick
- * Classic. The hint only buys time: New still needs this read to verify it.
+ * Learn which console this person chose.
+ *
+ * A remembered New opens at once and is confirmed in the background. With
+ * nothing remembered the load waits, retries once, and then lets the person
+ * pick, so a slow read never turns New into Classic by itself. An account
+ * without the preference service, or without access to it, gets Classic.
  */
 export function loadConsolePreferences(
   change: 'preferences' | 'navigation' = 'preferences'
@@ -408,29 +520,43 @@ export function loadConsolePreferences(
     if (preferences.scope) reset();
     return Promise.resolve();
   }
+  if (!prepared && !comparison && !provisional) {
+    // A reload of the frame alone starts from the choice already confirmed.
+    const known = preferences.scope
+      ? isNewConsole() && !stale && preferences
+      : rememberedFrame();
+    if (known) startNew({ ...defaults, ...known }, 'remembered');
+  }
   const { signal } = identity;
   const start = version;
+  const unconfirmed = !!provisional;
   // Bound boot and Classic invalidations. Only a mounted new frame can
-  // retain its verified choice through a transient refresh failure.
-  const needsChoice = !prepared || !isNewConsole();
-  const patient = needsChoice && !comparison && lastFrameWasNew();
+  // retain its choice through a transient refresh failure.
+  const needsChoice = !unconfirmed && (!prepared || !isNewConsole());
+  const patient = needsChoice && !prepared && !comparison;
   choiceUnavailable = false;
   let timer: number | undefined;
   const choice = patient
     ? readChoiceWithRetry(signal)
     : fetchConsolePreferences(signal);
-  const result = needsChoice
-    ? Promise.race([
-        choice,
-        new Promise<never>((_, reject) => {
-          timer = window.setTimeout(
-            () => reject(new Error('Console preference read timed out.')),
-            patient ? FRAME_CHOICE_PATIENCE_MS : FRAME_CHOICE_TIMEOUT_MS
-          );
-        }),
-      ])
-    : choice;
-  reading = result
+  const limit = patient
+    ? FRAME_CHOICE_PATIENCE_MS
+    : unconfirmed
+      ? CONFIRM_TIMEOUT_MS
+      : FRAME_CHOICE_TIMEOUT_MS;
+  const result =
+    needsChoice || unconfirmed
+      ? Promise.race([
+          choice,
+          new Promise<never>((_, reject) => {
+            timer = window.setTimeout(
+              () => reject(new Error('Console preference read timed out.')),
+              limit
+            );
+          }),
+        ])
+      : choice;
+  const settled = result
     .then((data) => {
       if (signal.aborted || start !== version) return;
       if (
@@ -440,8 +566,12 @@ export function loadConsolePreferences(
         !data.revision.trim() ||
         (data.new_console !== null && typeof data.new_console !== 'boolean')
       ) {
-        reset('preferences');
-        choiceUnavailable = patient && data !== null;
+        if (data !== null && (needsChoice || unconfirmed))
+          throw new InvalidConsoleAnswer('Invalid console preferences.');
+        // This server or account has no New console to come back to.
+        rememberFrame(null);
+        if (unconfirmed) confirmFrame(null);
+        else reset('preferences');
         return;
       }
       // Remember the first scope even across an unavailable preference read.
@@ -449,34 +579,41 @@ export function loadConsolePreferences(
         comparison.scope ??= data.scope;
         if (comparison.scope !== data.scope) comparison = undefined;
       }
-      if (preferences.scope && preferences.scope !== data.scope) {
+      if (
+        (preferences.scope && preferences.scope !== data.scope) ||
+        (unconfirmed && data.impersonating)
+      ) {
+        forgetFrame();
         reset();
         preferences = data;
         notify();
+        return;
+      }
+      if (unconfirmed) {
+        confirmFrame(data);
         return;
       }
       if (!preferences.scope)
         initialViews = location.pathname + location.search;
       if (!data.impersonating || preferences.scope !== data.scope)
         preferences = data;
-      if (!data.impersonating) rememberFrame(data.new_console);
+      rememberFrame(data);
       if (!isNewConsole()) clearNavigation();
       stale = false;
       version++;
     })
     .catch((error: unknown) => {
       if (signal.aborted || start !== version) return;
-      if (error instanceof ApiError && error.status === 401) {
+      const status = error instanceof ApiError ? error.status : undefined;
+      if (status === 401) {
         comparison = undefined;
         reset();
-      } else if (
-        needsChoice ||
-        (error instanceof ApiError && error.status === 403)
-      ) {
+      } else if (needsChoice || status === 403) {
+        if (status === 403) rememberFrame(null);
         reset('preferences');
         choiceUnavailable =
-          patient && !(error instanceof ApiError && error.status === 403);
-      }
+          patient && status !== 403 && !(error instanceof InvalidConsoleAnswer);
+      } else if (unconfirmed) confirmLater();
     })
     .finally(() => {
       window.clearTimeout(timer);
@@ -485,8 +622,15 @@ export function loadConsolePreferences(
         notify(change);
       }
     });
+  reading = settled;
   notify();
-  return reading;
+  // The frame is known. Nothing waits for the confirmation.
+  return unconfirmed ? Promise.resolve() : settled;
+}
+
+/** A write needs the confirmed revision. Wait for the read under way. */
+async function confirmed(): Promise<void> {
+  while (provisional && reading) await reading;
 }
 
 /** Refresh the authorized mask without replacing a valid hit on a transient error. */
@@ -501,6 +645,7 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       if (signal.aborted || projecting !== attempt || !isNewConsole())
         return null;
       if (!data || data.scope !== preferences.scope) {
+        forgetFrame();
         reset();
         // A mask from another scope means this person moved (for example in
         // another tab). The reset aborted any read in flight, so read the
@@ -563,8 +708,21 @@ export async function refreshPersonalViews(
   signal: AbortSignal
 ): Promise<boolean> {
   const { scope } = preferences;
-  const start = version;
   const lifetime = identity.signal;
+  // A page opened from a remembered choice shares the read that confirms it.
+  if (provisional) {
+    await confirmed();
+    return (
+      !provisional &&
+      !lifetime.aborted &&
+      !signal.aborted &&
+      !stale &&
+      preferences.scope === scope &&
+      !preferences.impersonating &&
+      Array.isArray(preferences.pins)
+    );
+  }
+  const start = version;
   if (!scope || !isNewConsole() || preferences.impersonating || pending)
     return false;
   const attempt = ++checkingViews;
@@ -615,8 +773,11 @@ export function updateConsolePreferences(
   const preview =
     patch.revealed || patch.hidden || patch.show_everything !== undefined;
   if (preview) optimistic.add(patch);
+  const early = !!provisional;
   const save = async (): Promise<void> => {
+    if (early) await confirmed();
     signal.throwIfAborted();
+    if (provisional) throw new Error('Console preferences unavailable.');
     const { scope, impersonating } = preferences;
     if (!scope) throw new Error('Console preferences unavailable.');
     // A queued reveal can outlive the sidebar or a sibling's opt-out.
@@ -693,7 +854,7 @@ export function updateConsolePreferences(
       };
     }
     preferences = saved;
-    if (frame && !impersonating) rememberFrame(saved.new_console);
+    if (!impersonating) rememberFrame(saved);
     if (!isNewConsole()) clearNavigation();
     if (!impersonating) {
       try {
@@ -932,6 +1093,8 @@ window.addEventListener('auth-change', (event) => {
   comparison = undefined;
   boot = undefined;
   frameOwner = undefined;
+  // Signing out leaves nothing on this browser for the next person.
+  if (!localStorage.getItem('accessToken')) forgetFrame();
   reset();
   // The shell will read the next person's choice after verifying membership.
 });
