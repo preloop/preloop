@@ -165,9 +165,13 @@ def test_flush_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
 
 def test_restore_overflow(caplog: pytest.LogCaptureFixture) -> None:
     """A pending batch may no longer fit after new records arrive during a write."""
-    writer = Mock()
+    writer = Mock(side_effect=RuntimeError("first failure"))
     recorder = _recorder(writer, max_rollup_keys=1, max_pending_events=1)
     recorder.record(_sample(500))
+    # Start the throttle window with a failure that fits back in memory.
+    assert not recorder.flush()
+    assert "dropped=0" in caplog.text
+    caplog.clear()
 
     def fail_with_new_traffic(*args: Any) -> None:
         recorder.record(_sample(404))
@@ -176,6 +180,7 @@ def test_restore_overflow(caplog: pytest.LogCaptureFixture) -> None:
     writer.side_effect = fail_with_new_traffic
     assert not recorder.flush()
     assert recorder.stats()["dropped"] == 2
+    assert "attempt=2" in caplog.text
     assert "dropped=2" in caplog.text
     assert "private detail" not in caplog.text
 
