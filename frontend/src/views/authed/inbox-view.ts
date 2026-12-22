@@ -734,6 +734,9 @@ export class InboxView extends LitElement {
       .list > div[aria-hidden='true'] {
         transition-property: none;
       }
+      .answer {
+        margin-inline-end: var(--sl-spacing-x-small);
+      }
       .decided-line {
         display: flex;
         flex-wrap: wrap;

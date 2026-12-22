@@ -197,6 +197,8 @@ const DECISION_KINDS = ['approvals', 'questions', 'access', 'discoveries'];
 
 /** Rows read for Home, so hidden items can be backfilled in place. */
 const PAGE = 10;
+/** The server's largest page, for the notices behind the requests. */
+const BEHIND_PAGE = 50;
 /** Failing flows, and budgets, named on Home before "and N more". */
 const TROUBLE_NAMES = 3;
 
@@ -1203,21 +1205,21 @@ export class InboxNeedsYou extends LitElement {
       cursor = page.next_cursor;
       if (!cursor || this.visible(rows).length >= NEEDS_YOU_LIMIT) break;
     }
-    // Requests come first. When they fill what was read, the failing flows
-    // and budgets behind them are read apart, so Home can still name them.
+    // Requests come first, then budgets. Whatever the bounded read left out is
+    // read apart, so Home names every failing flow and not just the first.
     const unread: ('limits' | 'failures')[] = !cursor
       ? []
-      : rows.every((row) => REQUEST_KINDS.has(row.kind))
+      : rows.every(
+            (row) => REQUEST_KINDS.has(row.kind) || row.kind === 'limits'
+          )
         ? ['limits', 'failures']
-        : rows[rows.length - 1]?.kind === 'limits'
-          ? ['failures']
-          : [];
+        : ['failures'];
     let behind: InboxRow[] | undefined;
     if (unread.length)
       behind = (
         await Promise.all(
           unread.map((kind) =>
-            readInboxPage({ state: 'waiting', kind }, null, PAGE, signal)
+            readInboxPage({ state: 'waiting', kind }, null, BEHIND_PAGE, signal)
               .then((page) => page.items.filter((row) => row.eligible))
               .catch((error: unknown) => {
                 const status = (error as { status?: number }).status;
@@ -1798,20 +1800,29 @@ export class InboxNeedsYou extends LitElement {
       seen.add(row.id);
       return true;
     });
-    const flows = new Map<string, { name: string; causes: string[] }>();
+    const flows = new Map<
+      string,
+      { name: string; causes: string[]; runs: number }
+    >();
     const budgets: InboxRow[] = [];
     for (const row of rows) {
       const { flow_id, flow, policy_id, test } = row.evidence;
       if (row.kind === 'failures' && flow_id && flow) {
         const id = String(flow_id);
-        const entry = flows.get(id) ?? { name: String(flow), causes: [] };
+        const entry = flows.get(id) ?? {
+          name: String(flow),
+          causes: [],
+          runs: 0,
+        };
         entry.causes.push(row.detail.toLowerCase());
+        entry.runs += Number(row.evidence.count) || 0;
         flows.set(id, entry);
       } else if (row.kind === 'limits' && policy_id && !test) budgets.push(row);
     }
     const others = (n: number, href: string) =>
       n > 0 ? html` and <a href=${href}>${formatCount(n)} more</a>` : nothing;
-    const failing = [...flows];
+    // The flow that fails most comes first.
+    const failing = [...flows].sort(([, a], [, b]) => b.runs - a.runs);
     const causes = '/console/runs?group=cause&status=failed&range=7d';
     return html`${
       failing.length

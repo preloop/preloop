@@ -196,7 +196,7 @@ def has_setup(db: Session, account_id: UUID) -> bool:
         exists().where(rule.account_id == account_id, ~seeded_rule()),
         exists().where(
             rule.account_id == account_id,
-            models.Account.id == account_id,
+            models.Account.id == rule.account_id,
             created < SEEDED_RULES_IGNORED_SINCE.replace(tzinfo=None),
         ),
     ]

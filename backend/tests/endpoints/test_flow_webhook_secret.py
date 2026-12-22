@@ -155,7 +155,12 @@ def test_read_and_list_never_contain_secret(
         assert stats["unpriced_requests"] == (1 if cost_visible else None)
         assert stats["token_usage"] == (usage if cost_visible else None)
     assert hook.stats.call_args_list == [
-        mocker.call(mocker.ANY, [hook.row.id], include_lifetime_usage=cost_visible),
+        mocker.call(
+            mocker.ANY,
+            [hook.row.id],
+            include_lifetime_usage=cost_visible,
+            recent_since=mocker.ANY,
+        ),
         mocker.call(
             mocker.ANY,
             [hook.row.id],

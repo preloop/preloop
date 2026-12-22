@@ -98,14 +98,18 @@ def test_failures_group_by_cause_with_count(
     for _ in range(4):
         fail(db_session, target, "model_quota")
     fail(db_session, target, "tool_error")
+    fail(db_session, target, "model_auth")
     fail(db_session, target, None, status="TIMEOUT")
     fail(db_session, target, "model_quota", ago=timedelta(days=9))
     rows = items(db_session, test_user, kind="failures")
     by_cause = {r["evidence"]["cause"]: r for r in rows}
-    assert set(by_cause) == {"model_quota", "tool_error", "timeout"}
+    assert set(by_cause) == {"model_quota", "model_auth", "tool_error", "timeout"}
     assert by_cause["model_quota"]["evidence"]["count"] == 4
     assert "failed 4 times" in by_cause["model_quota"]["title"]
-    assert crud.read_counts(db_session, test_user, ADVISORY)["by_kind"]["failures"] == 3
+    # The cause reads as it does in the grouped runs.
+    assert by_cause["model_quota"]["detail"] == "Model quota"
+    assert by_cause["model_auth"]["detail"] == "Model credentials rejected"
+    assert crud.read_counts(db_session, test_user, ADVISORY)["by_kind"]["failures"] == 4
 
 
 def test_failures_need_flow_access(db_session: Session, test_user: models.User) -> None:

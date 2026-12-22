@@ -318,7 +318,7 @@ describe('Rollout plan', () => {
     const setup = await mount();
     expect(action(setup, 'review')).to.deep.equal([
       'Set up review',
-      '/console/flows',
+      '/console/flows/new?setup=reviews',
     ]);
     expect(action(setup, 'reports')).to.deep.equal([
       'Schedule',

@@ -88,8 +88,11 @@ export interface StepWords {
   href: string;
   /** The row button once evidence proves the step. */
   doneAction?: string;
-  /** Where that button goes when the work itself starts somewhere else. */
-  doneHref?: string;
+  /**
+   * The list the server names for a step nobody started. The work itself
+   * starts at `href`; the list is where the step leads once it is done.
+   */
+  listHref?: string;
 }
 
 /** Rail steps for the four single outcomes, in order per rail. */
@@ -132,6 +135,7 @@ export const RAIL_STEPS: Record<string, StepWords> = {
     need: 'Repositories, a reviewer model and a trigger, with the cost per review.',
     action: 'Set up review',
     href: '/console/flows/new?setup=reviews',
+    listHref: '/console/flows',
     doneAction: 'Open flow',
   },
   posted: {
@@ -148,7 +152,7 @@ export const RAIL_STEPS: Record<string, StepWords> = {
       'locked machines.',
     action: 'Discover agents',
     href: '/console/agents?dialog=onboard',
-    doneHref: '/console/agents',
+    listHref: '/console/devices',
     doneAction: 'Open devices',
   },
   loaded: {
@@ -200,7 +204,7 @@ export const TEAM_STEPS: Record<string, StepWords> = {
     need: 'A Claude organization or the CLI on each machine.',
     action: 'Onboard',
     href: '/console/agents?dialog=onboard',
-    doneHref: '/console/agents',
+    listHref: '/console/agents',
     doneAction: 'Devices',
   },
   review: {
@@ -208,6 +212,7 @@ export const TEAM_STEPS: Record<string, StepWords> = {
     need: 'A tracker and a reviewer. Connect chat only if needed.',
     action: 'Set up review',
     href: '/console/flows/new?setup=reviews',
+    listHref: '/console/flows',
     doneAction: 'Open review',
   },
   presets: {
@@ -215,7 +220,7 @@ export const TEAM_STEPS: Record<string, StepWords> = {
     need: 'CI triage, QA review and Metafactory.',
     action: 'Choose presets',
     href: '/console/flows/new',
-    doneHref: '/console/flows',
+    listHref: '/console/flows',
     doneAction: 'Flows',
   },
   controls: {
@@ -258,9 +263,11 @@ export function stepWords(step: PlanStep): StepWords {
 /** The one row button: label and destination, from evidence when present. */
 export function stepAction(step: PlanStep): { label: string; href: string } {
   const words = stepWords(step);
-  const href =
-    step.href ??
-    (step.state === 'done' ? (words.doneHref ?? words.href) : words.href);
+  const start = step.state === 'todo' && step.href === words.listHref;
+  const href = start
+    ? words.href
+    : (step.href ??
+      (step.state === 'done' ? (words.listHref ?? words.href) : words.href));
   const path = href.split(/[?#]/, 1)[0];
   if (
     step.key === 'review' &&

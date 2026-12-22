@@ -865,7 +865,10 @@ def _failure_entries(
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
-    from preloop.services.flow_failure_category import FAILURE_STATUSES
+    from preloop.services.flow_failure_category import (
+        FAILURE_STATUSES,
+        failure_category_label,
+    )
     from preloop.services.member_scope import own_work_user_id
 
     run, flow = models.FlowExecution, models.Flow
@@ -909,7 +912,7 @@ def _failure_entries(
     for flow_id, name, category, count, newest, oldest in bounded(
         rows, GROUP_LIMIT, coverage
     ):
-        label = str(category).replace("_", " ")
+        label = failure_category_label(category)
         entries.append(
             InboxEntry(
                 id=f"failure:{flow_id}:{category}",
@@ -920,7 +923,7 @@ def _failure_entries(
                 revision=f"{count}:{_epoch(newest)}",
                 eligible=True,
                 title=f"{name} failed {count} time{'s' if count != 1 else ''}",
-                detail=label.capitalize(),
+                detail=label,
                 evidence={
                     "flow_id": str(flow_id),
                     "flow": name,

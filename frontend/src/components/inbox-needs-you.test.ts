@@ -176,6 +176,42 @@ describe('Needs you and the Inbox badge', () => {
     ).to.equal('/console/spend/budgets?policy=p1');
   });
 
+  it('names the flow that fails most, wherever the page ended', async () => {
+    const failing = (i: number, count: number) => ({
+      ...row(i),
+      evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count },
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({ waiting: 12, decisions: 0, by_kind: { failures: 12 } });
+      if (url.searchParams.get('kind') === 'failures')
+        return json({
+          items: [failing(1, 1), failing(2, 7)],
+          next_cursor: null,
+        });
+      return json({
+        items: [
+          ...Array.from({ length: 9 }, (_, i) => row(i + 20)),
+          failing(1, 1),
+        ],
+        next_cursor: 'more',
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.trouble'));
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-trouble="flows"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim()
+    ).to.equal(
+      'Failing: Nightly sync 2 (tool error), Nightly sync 1 (tool error). Runs by cause'
+    );
+  });
+
   it('names notices separately from Home decisions', async () => {
     const request: InboxRow = {
       ...row(1),
@@ -1519,7 +1555,8 @@ describe('Needs you: many hidden items beyond the rows read', () => {
           mine: 0,
           by_kind: {},
         });
-      reads.push(url.search);
+      // The pool's own pages; the notices behind it are read apart.
+      if (!url.searchParams.get('kind')) reads.push(url.search);
       const at = Number(url.searchParams.get('cursor') ?? 0);
       const next = at + 10 < all.length ? String(at + 10) : null;
       return json({
