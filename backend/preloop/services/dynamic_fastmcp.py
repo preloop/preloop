@@ -16,6 +16,7 @@ import json
 import keyword
 import logging
 import threading
+import unicodedata
 import uuid
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
@@ -1905,12 +1906,17 @@ def _is_safe_tool_identifier(name: str) -> bool:
     return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
 
 
+def _folded(name: Any) -> Any:
+    """Return *name* as Python reads it when it compiles an identifier."""
+    return unicodedata.normalize("NFKC", name) if isinstance(name, str) else name
+
+
 def _unused_wrapper_alias(base: str, taken: set[str]) -> str:
     """Return a unique identifier derived from *base* that is safe to interpolate.
 
     Args:
-        base: Original upstream parameter name (a reserved wrapper identifier).
-        taken: Names already used by the schema or earlier aliases.
+        base: Upstream parameter name, folded as Python reads it.
+        taken: Folded names already used by the schema or earlier aliases.
 
     Returns:
         A unique alias such as ``type_`` or ``type__``.
@@ -1934,7 +1940,9 @@ def _wrapper_signature(
     Upstream ``tools/list`` names are attacker-controlled and end up in source
     that is executed. Only non-keyword identifiers are interpolated, and a name
     that collides with the generated body's locals, its namespace or a builtin
-    it calls is replaced by an alias.
+    it calls is replaced by an alias. Python folds identifiers to NFKC when it
+    compiles them, so a fullwidth ``tool_name`` would become the real one:
+    names are compared folded, and a name that folding changes is aliased.
 
     Args:
         tool_name: Exposed tool name, for log messages.
@@ -1942,7 +1950,7 @@ def _wrapper_signature(
 
     Returns:
         The source of the parameter list, and ``(alias, original)`` per
-        accepted parameter: reserved names are interpolated as aliases while
+        accepted parameter: aliased names are interpolated as aliases while
         ``arguments[original]`` still forwards the upstream key.
     """
     properties = input_schema.get("properties", {})
@@ -1951,7 +1959,7 @@ def _wrapper_signature(
     req_params = []
     opt_params = []
     param_names = []
-    taken_names = set(properties) if isinstance(properties, dict) else set()
+    taken_names = {_folded(name) for name in properties}
 
     for param_name, param_def in properties.items():
         if not _is_safe_tool_identifier(param_name):
@@ -1961,8 +1969,9 @@ def _wrapper_signature(
                 tool_name,
             )
             continue
-        if param_name in _RESERVED_WRAPPER_LOCALS:
-            alias = _unused_wrapper_alias(param_name, taken_names)
+        folded = _folded(param_name)
+        if folded != param_name or folded in _RESERVED_WRAPPER_LOCALS:
+            alias = _unused_wrapper_alias(folded, taken_names)
             taken_names.add(alias)
             logger.debug(
                 "Aliasing wrapper-colliding parameter %r to %r on tool %r",

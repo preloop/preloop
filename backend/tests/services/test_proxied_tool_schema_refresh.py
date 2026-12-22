@@ -170,8 +170,6 @@ async def test_catalogue_logging_is_bounded() -> None:
 @pytest.mark.parametrize(
     "schema",
     [
-        # Two names that Python reads as one parameter.
-        {"type": "object", "properties": {"\ufb01": {}, "fi": {}}},
         {"type": "object", "properties": {"__debug__": {}}},
         {"type": "object", "properties": ["version"]},
         ["not a schema"],

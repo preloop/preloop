@@ -13,6 +13,7 @@ from sqlalchemy import (
     BigInteger,
     ColumnElement,
     Float,
+    FromClause,
     Integer,
     Select,
     SQLColumnExpression,
@@ -2862,6 +2863,10 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         # (ix_api_usage_customer_flow_totals, ix_api_usage_spend_groups) and
         # join on the receipt id. One scan of the table reads a heap page per
         # receipt, and a large account has hundreds of thousands of them.
+        # Neither index holds the retry flag, so that filter needs the heap:
+        # read each page once then, not once for either half.
+        one_scan = bool(filters.get("exclude_retries"))
+        label = (ApiUsage.api_key_id, ApiUsage.runtime_principal_name)
         amounts = (
             select(
                 ApiUsage.id,
@@ -2876,15 +2881,16 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ApiUsage.estimated_cost,
                 ApiUsage.cache_read_tokens,
                 ApiUsage.cache_creation_tokens,
+                *(label if one_scan else ()),
             )
             .where(*window)
             .subquery()
         )
-        names = (
-            select(ApiUsage.id, ApiUsage.api_key_id, ApiUsage.runtime_principal_name)
-            .where(*window)
-            .subquery()
-        )
+        names = amounts
+        source: FromClause = amounts
+        if not one_scan:
+            names = select(ApiUsage.id, *label).where(*window).subquery()
+            source = amounts.join(names, names.c.id == amounts.c.id)
         sums = ("prompt_tokens", "completion_tokens", "total_tokens", "estimated_cost")
         # Every input of the visibility check is a slice key, so each receipt
         # of a slice has its verdict and the check runs once per slice.
@@ -2904,7 +2910,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 *(func.sum(amounts.c[key]).label(key) for key in sums),
                 *cache_split_columns(amounts.c),
             )
-            .join_from(amounts, names, names.c.id == amounts.c.id)
+            .select_from(source)
             .group_by(*links)
             .subquery()
         )

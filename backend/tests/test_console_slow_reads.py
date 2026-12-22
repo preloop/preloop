@@ -319,6 +319,44 @@ def test_attribution_reads_receipts_from_covering_indexes(
     assert (covering, "Index Only Scan") in scans, scans
 
 
+def test_attribution_without_retries_reads_each_receipt_once(
+    db_session: Session, attributed: dict[str, Any]
+) -> None:
+    """No covering index holds the retry flag, so two scans would be waste."""
+    db_session.execute(text("SET LOCAL enable_indexonlyscan = off"))
+
+    def scans(exclude_retries: bool) -> int:
+        """Count the plan nodes that read the receipts of the window."""
+        found: list[str] = []
+        connection = db_session.connection()
+
+        def capture(c: Any, _: Any, sql: str, params: Any, *rest: Any) -> None:
+            if "principal_name" in sql and not sql.startswith("EXPLAIN"):
+                rows = c.exec_driver_sql("EXPLAIN (VERBOSE) " + sql, params)
+                found.extend(rows.scalars().all())
+
+        event.listen(connection, "before_cursor_execute", capture)
+        try:
+            crud_api_usage.get_cost_attribution(
+                db_session,
+                account_id=str(attributed["account"]),
+                **WINDOW,
+                runtime_principal_id=None,
+                exclude_retries=exclude_retries,
+            )
+        finally:
+            event.remove(connection, "before_cursor_execute", capture)
+        # Each read of the window filters on its start, whatever the plan is.
+        nodes = "\n".join(found).split("->")
+        return sum(
+            " on public.api_usage" in node and 'timestamp" >= ' in node
+            for node in nodes
+        )
+
+    # The visibility check reads the sessions of the window in both cases.
+    assert (scans(False), scans(True)) == (3, 2)
+
+
 @pytest.fixture
 def flows_with_runs(
     db_session: Session,

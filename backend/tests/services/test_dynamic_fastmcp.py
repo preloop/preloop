@@ -2444,6 +2444,68 @@ class TestCreateProxiedToolWrapper:
         assert "tool_name" not in captured["arguments"]
         assert "param_names" not in captured["arguments"]
 
+    @pytest.mark.parametrize(
+        "names",
+        [
+            # Fullwidth and ligature letters: Python reads each as its plain
+            # form, here two trusted globals, a builtin and a body local.
+            ("\uff54ool_name",),
+            ("param_name\uff53",),
+            ("\uff54ype",),
+            ("argument\uff53",),
+            # A keyword, an ordinary name, and names that fold together.
+            ("\uff43lass",),
+            ("\ufb01eld",),
+            ("\ufb01eld", "field", "field_"),
+            ("tool_name", "\uff54ool_name"),
+        ],
+    )
+    async def test_wrapper_reads_param_names_as_python_does(
+        self, dynamic_mcp, user_context, monkeypatch, names
+    ):
+        """Folded names never replace a trusted value, and none is dropped."""
+        dynamic_mcp.set_user_context_provider(lambda: user_context)
+        monkeypatch.setattr(
+            "preloop.services.dynamic_fastmcp._resolve_proxied_tool_server",
+            lambda *args: MagicMock(
+                id="server-123",
+                name="Test server",
+                tool_prefix=None,
+                url="https://example.test/mcp",
+                transport="streamable-http",
+                auth_type="none",
+                auth_config={},
+            ),
+        )
+        monkeypatch.setattr(
+            "preloop.services.dynamic_fastmcp.get_db",
+            lambda: iter([MagicMock()]),
+        )
+        captured = {}
+
+        async def fake_require_approval(**kwargs):
+            captured.update(kwargs)
+            return False, "Denied by test"
+
+        monkeypatch.setattr(
+            "preloop.services.approval_helper.require_approval",
+            fake_require_approval,
+        )
+        wrapper = dynamic_mcp._create_proxied_tool_wrapper(
+            tool_name="safe_tool",
+            account_id=user_context.account_id,
+            description="Safe tool",
+            input_schema={"properties": {name: {"type": "string"} for name in names}},
+        )
+        parameters = set(inspect.signature(wrapper).parameters)
+        assert not parameters & {"tool_name", "param_names", "type", "arguments"}
+        sent = {name: f"value of {name}" for name in names}
+        await Tool.from_function(wrapper).run(
+            dynamic_mcp._remap_wrapper_arguments(wrapper.__name__, sent)
+        )
+        assert captured["tool_name"] == "safe_tool"
+        assert captured["arguments"] == sent
+
     async def test_wrapper_aliases_builtin_colliding_param_names(
         self, dynamic_mcp, user_context, monkeypatch
     ):
