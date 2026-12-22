@@ -3436,6 +3436,8 @@ export class FlowExecutionView extends LitElement {
   }
 
   /** Host sessions for the execution on screen, never a previous one. */
+  @state() private runSessions?: { id: string; count: number; more: boolean };
+
   private currentHostSessions(): HostExecSessionsResponse | null {
     const sessions = this.hostSessions;
     return sessions && sessions.execution_id === this.executionId
@@ -6780,7 +6782,7 @@ ${execution.resolved_input_prompt}</pre>
       {
         id: 'result',
         label: 'Result',
-        body: result,
+        body: html`${result}${this.renderRunOutcome(execution, errorLine)}`,
         tone: errorLine ? 'bad' : published.length ? 'ok' : undefined,
       },
       ...(this.showCost && (!data || cost)
@@ -6852,6 +6854,103 @@ ${execution.resolved_input_prompt}</pre>
       }}
       @repair-applied=${() => invalidateCase('run')}
     ></run-repair>`;
+  }
+
+  private countRunSessions = (
+    event: CustomEvent<{ id: string; count: number; more: boolean }>
+  ): void => {
+    this.runSessions = event.detail;
+  };
+
+  /** What the closed part holds, so nobody opens it to find out. */
+  private runDetailsLabel(execution: FlowExecution): string {
+    const sessions =
+      this.runSessions?.id === execution.id ? this.runSessions : null;
+    const hosts = this.currentHostSessions()?.sessions.length ?? 0;
+    return (
+      'Run details: ' +
+      [
+        'usage',
+        sessions?.count
+          ? `${sessions.count}${sessions.more ? '+' : ''} session${sessions.count === 1 && !sessions.more ? '' : 's'}`
+          : '',
+        hosts ? `${hosts} host session${hosts === 1 ? '' : 's'}` : '',
+        'records',
+      ]
+        .filter(Boolean)
+        .join(', ')
+    );
+  }
+
+  /** The run's own words for what it produced, whatever its result shape. */
+  private runAnswer(execution: FlowExecution): string {
+    const result = execution.result;
+    return (
+      [
+        result?.summary,
+        result?.review,
+        result?.overview,
+        execution.model_output_summary,
+      ].find(
+        (value): value is string =>
+          typeof value === 'string' && value.trim().length > 0
+      ) ?? ''
+    ).trim();
+  }
+
+  /**
+   * The rest of the Result step: the error beyond its first line, what was
+   * published and what the run reported. It says nothing twice when the
+   * error is that one line. Styled inline: the step is drawn by the case.
+   */
+  private renderRunOutcome(execution: FlowExecution, errorLine: string) {
+    const message =
+      automaticStopReason(execution) || isWaitingForRunnerOwner(execution)
+        ? ''
+        : (execution.error_message ?? '').trim();
+    // The step already opens with the error's first line.
+    const [first, ...rest] = message.split('\n');
+    const error =
+      first.trim() === errorLine.trim() ? rest.join('\n').trimEnd() : message;
+    const termination = containerTerminationNotice(execution.result);
+    const answer = this.runAnswer(execution);
+    const box = (id: string, text: string) =>
+      html`<pre
+        data-testid=${id}
+        tabindex="0"
+        style="margin:var(--sl-spacing-x-small) 0 0;padding:var(--sl-spacing-small);max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--sl-font-mono);font-size:var(--console-text-meta);line-height:1.5;border-radius:var(--sl-border-radius-medium);background:var(--sl-color-neutral-100)"
+      >
+${text}</pre>`;
+    return html`${
+        termination
+          ? html`<div>
+              ${termination.reason}${
+                termination.exitCode !== null
+                  ? ` (exit code ${termination.exitCode})`
+                  : ''
+              }${termination.hint ? html`<br />${termination.hint}` : nothing}
+            </div>`
+          : nothing
+      }
+      ${error ? box('run-error', error) : nothing}
+      <div style="margin-top:var(--sl-spacing-small)">
+        ${this.renderPublishedPrs(execution)}
+      </div>
+      ${
+        answer
+          ? html`<div style="margin-top:var(--sl-spacing-small)">
+                What it reported
+                <sl-button
+                  variant="text"
+                  size="small"
+                  class="inspect"
+                  @click=${() => this.selectCaseTab('output')}
+                  >Open output</sl-button
+                >
+              </div>
+              ${box('run-answer', answer)}`
+          : nothing
+      }`;
   }
 
   private renderRunCase(
@@ -6995,11 +7094,23 @@ ${execution.resolved_input_prompt}</pre>
         case 'input':
           return this.renderInputPanel(execution);
         default:
-          return html`${this.renderTimelinePanel(running)}
-            <details class="case-run-details">
-              <summary>Run details</summary>
+          return html`${this.renderWaitingLine(execution)}
+            <preloop-execution-tree
+              .flowId=${execution.flow_id}
+              .usageRevision=${this.usageRevision}
+              .measuredZeroTokens=${this.measuredZero ? this.totalTokens : undefined}
+              .hideCost=${!this.showCost}
+              @execution-cost-withheld=${this.onTreeRestriction}
+              execution-id=${execution.id}
+            ></preloop-execution-tree>
+            ${this.renderOperatorNotes(execution)}
+            ${this.renderTimelinePanel(running)}
+            <details
+              class="case-run-details"
+              @run-sessions=${this.countRunSessions}
+            >
+              <summary>${this.runDetailsLabel(execution)}</summary>
               ${this.renderSummaryStrip(execution)}
-              ${this.renderWaitingLine(execution)}
               ${this.renderContinuationNavigation(execution)}
               <preloop-execution-continuation
                 .execution=${execution}
@@ -7008,16 +7119,7 @@ ${execution.resolved_input_prompt}</pre>
                 .executionId=${execution.id}
               ></execution-routing-receipt>
               ${this.renderInvestigation(execution.id)}
-              ${this.renderPublishedPrs(execution)} ${this.renderHostSessions()}
-              <preloop-execution-tree
-                .flowId=${execution.flow_id}
-                .usageRevision=${this.usageRevision}
-                .measuredZeroTokens=${this.measuredZero ? this.totalTokens : undefined}
-                .hideCost=${!this.showCost}
-                @execution-cost-withheld=${this.onTreeRestriction}
-                execution-id=${execution.id}
-              ></preloop-execution-tree>
-              ${this.renderOperatorNotes(execution)}
+              ${this.renderHostSessions()}
               ${
                 ['FAILED', 'SUCCEEDED'].includes(execution.status) ||
                 execution.refinalization

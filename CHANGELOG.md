@@ -43,6 +43,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tab left open across a release now offers a reload, and never reloads by
   itself.
 
+- The new console shows what the classic one did, without opening anything: a
+  run's full error and published pull requests, spend by model and the starting
+  run on a session, model counts and spend with one note about unpriced
+  requests, how full each subscription seat is, and chat workspaces that do not
+  deliver. Compliance names agent types, decision history and its CSV. Help
+  states the server version, and works on phones.
+
+- In the new console you can resume work from the emergency banner, review all
+  waiting extensions together, and read Home for **Today** or **This month**.
+  The audit log announces new events instead of moving the list. The browser
+  asks about alerts only after you press **Turn on**.
+
+- A session that worked on several pull requests no longer shows a fraction of a
+  request ("1.5 requests had no price"). Only its cost is divided between them.
+
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a
   tool setting changes, and call wrappers are built when a tool is called.

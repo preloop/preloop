@@ -331,6 +331,10 @@ describe('Home Inventory body', () => {
     expect(viewAllHref('models', 'spend', 'desc', '7d')).to.equal(
       '/console/models?sort=spend&direction=desc&range=7d'
     );
+    // The lists have no calendar periods; open the nearest one they do have.
+    expect(viewAllHref('models', undefined, undefined, 'this-month')).to.equal(
+      '/console/models?range=30d'
+    );
     expect(rowHref('tools', { id: 't', name: 'x' })).to.equal(
       '/console/tools#tool=x'
     );

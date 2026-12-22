@@ -194,6 +194,9 @@ export class RuleDirectory extends LitElement {
         border-block-start: 1px solid var(--console-hairline);
         padding-block: var(--sl-spacing-medium);
       }
+      .advanced {
+        margin: 0;
+      }
       .actions sl-button {
         max-width: 100%;
       }
@@ -1174,6 +1177,22 @@ export class RuleDirectory extends LitElement {
       </sl-menu></sl-dropdown
     >`;
   }
+  /** The editors that hold bulk actions and usage, named where they are used. */
+  private advancedLink(): unknown {
+    if (!this.native && (this.workflows || !this.can('view_policies')))
+      return nothing;
+    return html`<p class="advanced">
+      ${
+        this.native
+          ? html`<a href=${this.advancedNativeUrl()}
+              >Usage and tool settings</a
+            >`
+          : html`<a href="/console/rules?editor=advanced"
+              >Model rules and server coverage</a
+            >`
+      }
+    </p>`;
+  }
   private advancedNativeUrl(): string {
     const url = new URL(location.href);
     url.searchParams.set('editor', 'advanced');
@@ -1545,7 +1564,7 @@ export class RuleDirectory extends LitElement {
         </div>
         ${this.ruleActions()}
       </header>
-      ${this.policyDialog()} ${this.navigation()}
+      ${this.policyDialog()} ${this.navigation()} ${this.advancedLink()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
       ${reviews}
       ${

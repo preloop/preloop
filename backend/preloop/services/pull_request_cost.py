@@ -27,9 +27,9 @@ class Part:
 
     amount: float | None = None
     count: int = 0
-    requests: float = 0
-    missing: float = 0
-    subscriptions: float = 0
+    requests: int = 0
+    missing: int = 0
+    subscriptions: int = 0
     equivalent: float = 0
     incomplete: bool = False
     unmetered: bool = False
@@ -132,6 +132,8 @@ class Unit:
     )
     contributors: list[dict[str, Any]] = field(default_factory=list)
     first: datetime | None = None
+    #: Subscription requests by session, which other units may name as well.
+    shared: Counter[str] = field(default_factory=Counter)
 
     def add(self, kind: str, part: Part) -> None:
         """Include a contribution once."""
@@ -293,6 +295,7 @@ def _read(
             share["partial"],
         )
         unit.add("sessions", part)
+        unit.shared[share["id"]] += part.subscriptions
         if detail:
             unit.contributors.append(dict(kind="session", **share))
     pending = any(getattr(r, "pending", r.request_count is None) for r in rows)
@@ -322,6 +325,16 @@ def _read(
     )
 
 
+def _covered(units: list[Unit]) -> int:
+    """Count subscription requests once, however many units a session names."""
+    sessions: dict[str, int] = {}
+    own = 0
+    for unit in units:
+        own += unit.total.subscriptions - sum(unit.shared.values())
+        sessions.update(unit.shared)
+    return own + sum(sessions.values())
+
+
 def _summary(units: list[Unit]) -> dict[str, Any]:
     totals = {k: Part() for k in ("review", "runs", "sessions")}
     for unit in units:
@@ -332,7 +345,7 @@ def _summary(units: list[Unit]) -> dict[str, Any]:
         per_pull_request=average([u.total for u in units]),
         parts={k: v.amount for k, v in totals.items()},
         covered=dict(
-            requests=sum(u.total.subscriptions for u in units),
+            requests=_covered(units),
             api_equivalent=sum(u.total.equivalent for u in units),
         ),
     )
