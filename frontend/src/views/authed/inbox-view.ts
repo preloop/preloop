@@ -224,8 +224,19 @@ function rowRuleLink(row: InboxRow, picking: boolean): unknown {
 /** The right-hand fact of a closed row: deadline, age or decision. */
 function rowMeta(row: InboxRow): unknown {
   if (row.state === 'decided') {
-    const status = String((row.evidence as { status?: string }).status ?? '');
-    return decisionChip(status);
+    const { status = '', comment } = row.evidence as {
+      status?: string;
+      comment?: string | null;
+    };
+    const question = row.kind === 'questions';
+    const answer = question && status === 'approved' ? comment?.trim() : '';
+    return html`${
+      answer
+        ? html`<span class="answer" title=${answer}
+            >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
+          >`
+        : nothing
+    }${decisionChip(String(status), question)}`;
   }
   if ((row.evidence as { own?: boolean }).own)
     return html`<sl-badge class="chip" variant="neutral" pill

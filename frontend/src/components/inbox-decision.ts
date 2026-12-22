@@ -108,7 +108,16 @@ export function decidedText(
 }
 
 /** One literal chip per decision state; the chip check reads each variant. */
-export function decisionChip(status: string): unknown {
+export function decisionChip(status: string, question = false): unknown {
+  // A question is answered or dismissed; nobody approved anything.
+  if (question && status === 'approved')
+    return html`<sl-badge class="chip" variant="success" pill
+      >Answered</sl-badge
+    >`;
+  if (question && status === 'declined')
+    return html`<sl-badge class="chip" variant="neutral" pill
+      >Dismissed</sl-badge
+    >`;
   switch (status) {
     case 'approved':
       return html`<sl-badge class="chip" variant="success" pill
@@ -840,7 +849,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status)}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions')}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when

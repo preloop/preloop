@@ -431,7 +431,12 @@ async def simulate_policy(
         matched_rule=matched,
         description=decision.rule_description,
         checked_rules=[
-            {key: row[key] for key in ("id", "expression", "matched", "error")}
+            RuleCheck(
+                id=row["id"],
+                expression=row["expression"],
+                matched=row["matched"],
+                error=row["error"],
+            )
             for row in trace
         ],
         also_matched_rule_ids=getattr(decision, "also_matched_rule_ids", also),

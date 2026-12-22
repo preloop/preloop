@@ -162,7 +162,8 @@ and credentials are disabled. Token/registration POST redirects are refused.
 HTTPS public addresses are the default. Explicit local development can allow
 private or loopback CIDRs through `MCP_OAUTH_ALLOWED_CIDRS`; HTTP requires this
 operator opt-in. Link-local, unspecified, multicast, and reserved addresses stay
-blocked. This setting is independent of model-gateway network exceptions.
+blocked. When a private address is refused, connecting a server says so and
+names this setting; the refusal itself is the same for every blocked address. This setting is independent of model-gateway network exceptions.
 
 Metadata and registration never receive the MCP bearer. Errors omit provider
 bodies. Application access logs redact OAuth callback/authorize queries and error

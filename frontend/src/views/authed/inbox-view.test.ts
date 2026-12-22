@@ -1319,6 +1319,32 @@ describe('Inbox, the routed queue', () => {
     expect(matches('?classic=1')).to.equal(false);
   });
 
+  it('shows the answer of a decided question, not an approval', async () => {
+    pages = () =>
+      json({
+        items: [
+          approval(1, {
+            kind: 'questions',
+            state: 'decided',
+            eligible: false,
+            decided_at: new Date().toISOString(),
+            evidence: {
+              ...approval(1).evidence,
+              status: 'approved',
+              question: 'Which day?',
+              comment: 'Friday',
+            },
+          }),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const meta = root(view).querySelector('.meta .chip')!.parentElement!;
+    expect(meta.textContent!.replace(/\s+/g, ' ')).to.match(/Friday ?Answered/);
+    expect(meta.textContent).not.to.contain('Approved');
+  });
+
   it('shows Decided newest first with Open latest and the record links', async () => {
     pages = (url) => {
       expect(url.searchParams.get('state')).to.equal('decided');
