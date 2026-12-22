@@ -163,7 +163,7 @@ class GitLabTracker(BaseTracker):
             raise TrackerResponseError("Project ID not found in connection details")
         return project_id
 
-    @async_retry()
+    @async_retry(non_retryable=(TrackerAuthenticationError, TrackerPermissionError))
     async def _make_request(self, method, *args, **kwargs):
         """
         Execute a GitLab API request with error handling in a separate thread.
@@ -2159,6 +2159,8 @@ class GitLabTracker(BaseTracker):
             Dict with approval details.
 
         Raises:
+            TrackerAuthenticationError: If GitLab rejects authentication.
+            TrackerPermissionError: If the caller lacks access.
             TrackerResponseError: If project ID not found or API call fails.
         """
         project_id = self.connection_details.get("project_id")
@@ -2176,7 +2178,7 @@ class GitLabTracker(BaseTracker):
             mr_identity_iid = getattr(mr, "iid", mr_iid)
 
             # Approve the merge request
-            approval = await self._make_request(mr.approve)
+            approval = await self._make_request_no_retry(mr.approve)
 
             return {
                 "id": mr_id,
@@ -2185,6 +2187,8 @@ class GitLabTracker(BaseTracker):
                 "approval_details": approval if approval else {},
             }
 
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             logger.error(f"Error approving merge request {mr_iid}: {type(e).__name__}")
             raise TrackerResponseError(f"Failed to approve merge request: {e}")
@@ -2200,6 +2204,8 @@ class GitLabTracker(BaseTracker):
             Dict with unapproval confirmation.
 
         Raises:
+            TrackerAuthenticationError: If GitLab rejects authentication.
+            TrackerPermissionError: If the caller lacks access.
             TrackerResponseError: If project ID not found or API call fails.
         """
         project_id = self.connection_details.get("project_id")
@@ -2209,6 +2215,8 @@ class GitLabTracker(BaseTracker):
         try:
             project = await self._make_request(self.gl.projects.get, project_id)
             mr = await self._make_request(project.mergerequests.get, mr_iid)
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             logger.error(
                 f"Error unapproving merge request {mr_iid}: {type(e).__name__}"
@@ -2223,7 +2231,9 @@ class GitLabTracker(BaseTracker):
             mr_identity_iid = getattr(mr, "iid", mr_iid)
 
             # Unapprove the merge request
-            await self._make_request(mr.unapprove)
+            await self._make_request_no_retry(mr.unapprove)
+        except (TrackerAuthenticationError, TrackerPermissionError):
+            raise
         except Exception as e:
             # GitLab returns 404 when there is no approval from the current
             # user to revoke (or the approvals feature is unavailable on this

@@ -578,3 +578,36 @@ async def test_flow_echo_or_body_without_action_is_unchanged(provider: str) -> N
                 await _call(MagicMock(), MagicMock(), tracker, "run", state="closed")
             assert error.value.status_code == 400
         record.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["approve", "request_changes"])
+async def test_gitlab_approval_rejection_has_no_receipt(
+    db_session: Session, test_user: object, action: str
+) -> None:
+    """A refused approval must stop the rest of the review and keep details private."""
+    from preloop.sync.exceptions import TrackerAuthenticationError
+
+    _project(db_session, test_user, tracker_type="gitlab")
+    execution_id = _execution(db_session, test_user)
+    tracker = MagicMock(tracker_type="gitlab")
+    denied = AsyncMock(
+        side_effect=TrackerAuthenticationError("private-provider-detail")
+    )
+    tracker.approve_merge_request = tracker.unapprove_merge_request = denied
+    tracker.create_mr_discussion = AsyncMock()
+    with pytest.raises(HTTPException) as caught:
+        await _call(
+            db_session,
+            test_user,
+            tracker,
+            execution_id,
+            review_action=action,
+            review_body="Review",
+        )
+    assert caught.value.status_code == 403
+    assert "GitLab" in caught.value.detail
+    assert "private-provider-detail" not in caught.value.detail
+    denied.assert_awaited_once()
+    tracker.create_mr_discussion.assert_not_awaited()
+    assert _receipts(db_session, test_user, execution_id) == []

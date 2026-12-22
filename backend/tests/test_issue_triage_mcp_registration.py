@@ -691,3 +691,30 @@ async def test_github_reviewer_ignores_placeholder_writes(
         is router.await_args.kwargs["add_reaction"]
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_gitlab_approval_rejection_tool_error(
+    mcp_server: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An expected upstream rejection is a tool error with actionable guidance."""
+    import logging
+    from fastmcp.exceptions import ToolError
+
+    tool = await mcp_server.get_tool("update_pull_request")
+    monkeypatch.setattr(
+        mcp_router,
+        "update_pull_request",
+        AsyncMock(side_effect=mcp_router.GitLabApprovalDenied()),
+    )
+    monkeypatch.setattr(
+        "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+        lambda: SimpleNamespace(account_id="authorized-account"),
+    )
+    monkeypatch.setattr(
+        "preloop.services.initialize_mcp.require_approval",
+        AsyncMock(return_value=(True, None)),
+    )
+    with pytest.raises(ToolError, match="GitLab denied") as caught:
+        await tool.fn(pull_request="7", review_action="approve")
+    assert caught.value.log_level == logging.WARNING

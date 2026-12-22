@@ -3050,6 +3050,37 @@ async def get_pull_request(
         )
 
 
+class GitLabApprovalDenied(HTTPException):
+    """The upstream integration cannot apply this approval change."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            status_code=403,
+            detail=(
+                "GitLab denied the approval change. Check the connected account's "
+                "API permissions, approval eligibility and any reauthentication "
+                "requirement before retrying."
+            ),
+        )
+
+
+async def _change_gitlab_approval(
+    tracker: Any, pr_number: str, *, approve: bool
+) -> dict[str, Any]:
+    """Stop the review before publishing comments or a receipt on denial."""
+    from preloop.sync.exceptions import (
+        TrackerAuthenticationError,
+        TrackerPermissionError,
+    )
+
+    try:
+        if approve:
+            return await tracker.approve_merge_request(pr_number)
+        return await tracker.unapprove_merge_request(pr_number)
+    except (TrackerAuthenticationError, TrackerPermissionError):
+        raise GitLabApprovalDenied() from None
+
+
 @_with_tool_db
 async def update_pull_request(
     pull_request: Union[str, int],
@@ -3384,8 +3415,8 @@ async def update_pull_request(
             else:  # GitLab
                 if review_action_lower == "approve":
                     logger.info(f"Approving GitLab MR {pr_number}")
-                    approval_result = await tracker_client.approve_merge_request(
-                        pr_number
+                    approval_result = await _change_gitlab_approval(
+                        tracker_client, pr_number, approve=True
                     )
                     result_id = approval_result.get("id")
                     if review_body:
@@ -3397,7 +3428,9 @@ async def update_pull_request(
                 elif review_action_lower == "request_changes":
                     # GitLab doesn't have request_changes, so unapprove and add note
                     logger.info(f"Unapproving GitLab MR {pr_number} (request changes)")
-                    await tracker_client.unapprove_merge_request(pr_number)
+                    await _change_gitlab_approval(
+                        tracker_client, pr_number, approve=False
+                    )
 
                     # Add a comment explaining the change request
                     if review_body:
