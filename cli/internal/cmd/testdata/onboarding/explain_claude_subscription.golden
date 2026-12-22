@@ -18,5 +18,5 @@ Apply managed MCP onboarding for Claude Code
   Note: Claude Code uses subscription billing. If the gateway rejects the subscription login, run `preloop agents reconnect "Claude Code" --from-local` from a working local login.
   Note: Claude Code will display "API billing" for the gateway token after onboarding; model calls still use your Anthropic subscription and appear at $0 spend in the Preloop Console.
   Note: Resolved Claude Code OAuth credentials from /home/jane/.claude/.credentials.json.
-  Note: Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). Automatic registration of new Anthropic ids requires subscription OAuth and enabled family autoregistration. API-key accounts should use --pin-model-families or run preloop models sync before selecting new ids.
+  Note: Preloop will let Claude Code pick its own stock family defaults (opus/sonnet/haiku). With gateway autoregistration enabled, newer releases of allowed Claude families work on first use.
   Note: Model traffic will route through Preloop using anthropic/claude-sonnet-4-5.

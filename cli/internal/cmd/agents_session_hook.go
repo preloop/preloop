@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -558,16 +559,23 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) s
 	if budget < time.Second {
 		return ""
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
 	done := make(chan string, 1)
 	go func() {
-		done <- maybeSyncSubscriptionOAuthFromHook(source, prompt)
+		notice := maybeSyncSubscriptionOAuthFromHook(source, prompt)
+		if source == permissionSourceClaudeCode && !prompt && notice == "" && ctx.Err() == nil &&
+			os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" && os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") == "" {
+			if agent, state, ok := claudeEnrollmentForHook(); ok {
+				syncClaudeReleasePins(ctx, agent, state)
+			}
+		}
+		done <- notice
 	}()
-	timer := time.NewTimer(budget)
-	defer timer.Stop()
 	select {
 	case notice := <-done:
 		return notice
-	case <-timer.C:
+	case <-ctx.Done():
 		return ""
 	}
 }

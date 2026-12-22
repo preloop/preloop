@@ -21,6 +21,9 @@ Matching contract (source of truth; CLI and console copies must stay aligned):
    - any gateway alias candidate exactly (including the bare identifier tail),
    - the AIModel id case-insensitively, or
    - the AIModel display name case-insensitively.
+   Managed-agent versioned Claude aliases also permit strictly newer releases
+   of the same family on Anthropic. IDs, display names and other scopes stay
+   exact. Compare the resolved identifier, never an arbitrary alias substring.
 3. CLI copy: ``cli/internal/cmd/agents_allowed_models.go``
    (``governanceAllowedModels``, ``allowedModelsCoverSelection``).
 4. Console copy: ``frontend/src/utils/model-allowlist.ts``
@@ -38,7 +41,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Optional
 
-from preloop.models.models.ai_model import AIModel
+from preloop.models import models
 from preloop.services.model_runtime_resolver import (
     effective_gateway_alias,
     gateway_model_alias_candidates,
@@ -55,13 +58,8 @@ MODEL_NOT_ALLOWED_ERROR_CODE = "model_not_allowed"
 # ``claude-opus-5-5-20260915``, ``claude-sonnet-5-5[1m]``. Group 1 is the family,
 # group 2 the dash-separated version (with an optional snapshot date).
 _CLAUDE_FAMILY_ID_RE = re.compile(
-    r"claude-(opus|sonnet|haiku|fable)((?:-\d+)*)", re.IGNORECASE
-)
-
-# Remediation printed with every allowlist denial.
-_ALLOWLIST_REMEDIATION = (
-    "Edit the agent's governance in the Preloop console or pick an allowed "
-    "model, then run `preloop agents refresh` to update the local model pins."
+    r"(?:anthropic/)?claude-(opus|sonnet|haiku|fable)"
+    r"((?:-[0-9]{1,6})+)(?:-[0-9]{8})?(?:\[1m\])?"
 )
 
 
@@ -91,7 +89,9 @@ def normalize_allowed_models(entries: Optional[Iterable[object]]) -> list[str]:
     return normalized
 
 
-def allowlist_entry_matches_model(entry: str, ai_model: AIModel) -> bool:
+def allowlist_entry_matches_model(
+    entry: str, ai_model: models.AIModel, *, follow_claude: bool = False
+) -> bool:
     """True when one stored allowlist entry names ``ai_model``.
 
     Aliases compare exactly (they are gateway wire strings); ids and display
@@ -100,6 +100,7 @@ def allowlist_entry_matches_model(entry: str, ai_model: AIModel) -> bool:
     Args:
         entry: One stored ``allowed_models`` value.
         ai_model: The account model to test against.
+        follow_claude: Apply managed-agent release tracking.
 
     Returns:
         Whether the entry addresses this model by alias, id, or display name.
@@ -113,17 +114,30 @@ def allowlist_entry_matches_model(entry: str, ai_model: AIModel) -> bool:
     name = (ai_model.name or "").strip()
     if name and folded == name.casefold():
         return True
-    return text in gateway_model_alias_candidates(ai_model)
+    if text in gateway_model_alias_candidates(ai_model):
+        return True
+    return (
+        follow_claude
+        and (ai_model.provider_name or "").strip().lower() == "anthropic"
+        and older_claude_family_sibling(
+            (ai_model.model_identifier or "").strip(), [text]
+        )
+        is not None
+    )
 
 
 def resolve_allowed_model_ids(
-    entries: Optional[Iterable[object]], account_models: Iterable[AIModel]
+    entries: Optional[Iterable[object]],
+    account_models: Iterable[models.AIModel],
+    *,
+    follow_claude: bool = False,
 ) -> set[str]:
     """Map allowlist entries onto the account inventory.
 
     Args:
         entries: The raw ``allowed_models`` value from a governance config.
         account_models: The models visible to the account (owned plus system).
+        follow_claude: Apply managed-agent release tracking.
 
     Returns:
         The id strings of every inventory model named by at least one entry.
@@ -135,15 +149,19 @@ def resolve_allowed_model_ids(
         return set()
     resolved: set[str] = set()
     for model in account_models:
-        if any(allowlist_entry_matches_model(entry, model) for entry in normalized):
+        if any(
+            allowlist_entry_matches_model(entry, model, follow_claude=follow_claude)
+            for entry in normalized
+        ):
             resolved.add(str(model.id))
     return resolved
 
 
 def allowlist_permits_model(
     entries: Optional[Iterable[object]],
-    ai_model: AIModel,
+    ai_model: models.AIModel,
     *,
+    follow_claude: bool = False,
     requested_spellings: Optional[Iterable[str]] = None,
 ) -> bool:
     """Decide whether one subject allowlist permits a request for ``ai_model``.
@@ -161,6 +179,7 @@ def allowlist_permits_model(
     Args:
         entries: The raw ``allowed_models`` value from a governance config.
         ai_model: The model the gateway resolved the request to.
+        follow_claude: Apply managed-agent release tracking.
         requested_spellings: Extra spellings that should count as naming the
             model, such as the raw request string.
 
@@ -173,10 +192,13 @@ def allowlist_permits_model(
     entry_set = set(normalized)
     if any(str(s).strip() in entry_set for s in requested_spellings or [] if s):
         return True
-    return any(allowlist_entry_matches_model(entry, ai_model) for entry in normalized)
+    return any(
+        allowlist_entry_matches_model(entry, ai_model, follow_claude=follow_claude)
+        for entry in normalized
+    )
 
 
-def requested_model_label(ai_model: AIModel, requested: object) -> str:
+def requested_model_label(ai_model: models.AIModel, requested: object) -> str:
     """Return the spelling to quote back to a client in a denial message.
 
     Prefers what the client actually sent; falls back to the model's gateway
@@ -210,12 +232,12 @@ def _claude_family_version(value: str) -> Optional[tuple[str, tuple[int, ...]]]:
         The lower-case family and its numeric version, or ``None`` when the
         value names no Claude family model.
     """
-    match = _CLAUDE_FAMILY_ID_RE.search(value or "")
+    match = _CLAUDE_FAMILY_ID_RE.fullmatch(value or "")
     if match is None:
         return None
     parts = [int(part) for part in match.group(2).split("-") if part]
-    if parts and len(str(parts[-1])) == 8 and 20000101 <= parts[-1] <= 21001231:
-        parts = parts[:-1]
+    while parts and parts[-1] == 0:
+        parts.pop()
     return match.group(1).lower(), tuple(parts)
 
 
@@ -223,12 +245,6 @@ def older_claude_family_sibling(
     requested_model: str, allowed_models: Optional[Iterable[object]]
 ) -> Optional[str]:
     """Find an allowlist entry that is an older release of the requested family.
-
-    A new Claude release (``claude-fable-5-2``) requested by an agent whose
-    allowlist still names the previous one (``anthropic/claude-fable-5-1``)
-    is denied like any other model, but the remediation differs: the agent
-    already uses this family, so the operator only needs to admit the new
-    release.
 
     Args:
         requested_model: The requested model spelling.
@@ -257,11 +273,6 @@ def format_model_not_allowed_detail(
 ) -> str:
     """Render the client-facing detail for a ``subject_model_not_allowed`` denial.
 
-    When the denied model is a newer release of a Claude family the allowlist
-    already names, the detail says so and points at ``preloop agents
-    refresh``, which admits newer releases of families an allowlist already
-    names. The gateway itself never widens an allowlist.
-
     Args:
         requested_model: The spelling to quote (see ``requested_model_label``).
         allowed_models: The allowlist that denied the request.
@@ -275,18 +286,10 @@ def format_model_not_allowed_detail(
     listed = ", ".join(normalized[:MAX_LISTED_ALLOWED_MODELS])
     if len(normalized) > MAX_LISTED_ALLOWED_MODELS:
         listed += ", ..."
-    sibling = older_claude_family_sibling(requested_model, normalized)
-    if sibling is not None:
-        return (
-            f"Model '{requested_model}' is not in this agent's allowed models "
-            f"({listed}). It is a newer release of '{sibling}', which this "
-            "agent allows: run `preloop agents refresh <agent>` on the "
-            "onboarded machine to add it, or edit the agent's governance in "
-            "the Preloop console."
-        )
     return (
         f"Model '{requested_model}' is not in this agent's allowed models "
-        f"({listed}). {_ALLOWLIST_REMEDIATION}"
+        f"({listed}). Pick an allowed model or edit the applicable governance "
+        "policy in the Preloop console."
     )
 
 

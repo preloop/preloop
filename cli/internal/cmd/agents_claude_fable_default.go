@@ -23,13 +23,11 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
-	"io"
+
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"github.com/preloop/preloop/cli/internal/api"
 )
 
 // claudeCodeFirstBuiltinFableVersion is the first Claude Code build whose
@@ -149,85 +147,6 @@ func claudeAllowlistNamesFamily(allowed []string, family claudeModelFamily) bool
 	return false
 }
 
-// claudeAllowlistFamilyAdditions returns the family aliases that should be
-// appended to a governance allowlist: each candidate whose family the
-// allowlist already names with an older sibling and which the allowlist does
-// not yet cover. An empty allowlist (unrestricted) or one that does not name
-// the family at all is never widened.
-func claudeAllowlistFamilyAdditions(allowed []string, candidates []string) []string {
-	if len(allowed) == 0 {
-		return nil
-	}
-	additions := make([]string, 0)
-	seen := map[string]bool{}
-	for _, raw := range candidates {
-		candidate := normalizeGatewayModelAlias(raw)
-		family, ok := claudeFamilyForAlias(candidate)
-		if !ok || candidate == "" || seen[strings.ToLower(candidate)] {
-			continue
-		}
-		if allowedModelsCoverSelection(allowed, candidate, nil) {
-			continue
-		}
-		candidateVersion, _ := claudeModelVersionKey(candidate)
-		namesOlder := false
-		for _, entry := range allowed {
-			entryFamily, isFamily := claudeFamilyForAlias(entry)
-			if !isFamily || entryFamily.selector != family.selector {
-				continue
-			}
-			entryVersion, _ := claudeModelVersionKey(entry)
-			if compareVersionSortKeys(candidateVersion, entryVersion) > 0 {
-				namesOlder = true
-				break
-			}
-		}
-		if !namesOlder {
-			continue
-		}
-		seen[strings.ToLower(candidate)] = true
-		additions = append(additions, candidate)
-	}
-	return additions
-}
-
-// extendAllowlistWithFamilySiblings appends newer Claude family siblings to
-// the managed agent's governance allowed_models through the existing
-// GET/PUT governance round trip. It returns the aliases it added and the
-// allowlist in force afterwards (nil when the policy could not be read; an
-// empty slice means unrestricted).
-func extendAllowlistWithFamilySiblings(
-	client *api.Client,
-	managedAgentID string,
-	candidates []string,
-) (added []string, allowed []string, err error) {
-	if client == nil || strings.TrimSpace(managedAgentID) == "" {
-		return nil, nil, nil
-	}
-	governance, err := fetchManagedAgentGovernance(client, managedAgentID)
-	if err != nil {
-		return nil, nil, err
-	}
-	allowed = governanceAllowedModels(governance.Config)
-	additions := claudeAllowlistFamilyAdditions(allowed, candidates)
-	if len(additions) == 0 {
-		return nil, allowed, nil
-	}
-	updated := make([]interface{}, 0, len(allowed))
-	for _, entry := range allowed {
-		updated = append(updated, entry)
-	}
-	for _, alias := range additions {
-		updated = append(updated, alias)
-	}
-	governance.Config["allowed_models"] = updated
-	var saved managedAgentGovernanceResponse
-	if err := client.Put(managedAgentGovernancePath(managedAgentID), governance.Config, &saved); err != nil {
-		return nil, allowed, fmt.Errorf("failed to update the agent's allowed models: %w", err)
-	}
-	return additions, append(append([]string{}, allowed...), additions...), nil
-}
-
 // newestFamilyAliasInLiveList returns the newest live Anthropic id for one
 // Claude family in gateway alias form (anthropic/<id>), or "".
 func newestFamilyAliasInLiveList(family claudeModelFamily, live claudeLiveModelList) string {
@@ -287,19 +206,6 @@ func filterAliasesByAllowlist(
 	return kept
 }
 
-// printAllowlistAdditions renders the refresh/onboard line for aliases added
-// to the governance allowlist.
-func printAllowlistAdditions(output io.Writer, added []string) {
-	if output == nil || len(added) == 0 {
-		return
-	}
-	fmt.Fprintf( //nolint:errcheck
-		output,
-		"  Added %s to this agent's allowed models (newer release of an allowed Claude family).\n",
-		strings.Join(added, ", "),
-	)
-}
-
 // claudeNewerFamilyNotAdmittedWarning explains why a family pin did not move
 // to a newer release: either the agent's allowlist denies the newer catalog
 // alias, or the live Anthropic list carries a newer id the catalog or this
@@ -316,14 +222,14 @@ func claudeNewerFamilyNotAdmittedWarning(
 	if claudeFamilyAliasIsNewer(newestCatalog, pin) && claudeAllowlistNamesFamily(allowed, family) &&
 		!allowedModelsCoverSelection(allowed, newestCatalog, nil) {
 		return fmt.Sprintf(
-			"%s: newer release %s is not in this agent's allowed models; keeping %s. Add it in the agent's governance in the Preloop console, then run preloop agents refresh.",
+			"%s: newer release %s is not in this agent's allowed models; keeping %s.",
 			family.selector, newestCatalog, firstNonEmpty(pin, "no pin"),
 		)
 	}
 	newestLive := newestFamilyAliasInLiveList(family, live)
 	if claudeFamilyAliasIsNewer(newestLive, pin) && claudeFamilyAliasIsNewer(newestLive, newestCatalog) {
 		return fmt.Sprintf(
-			"%s: newer release %s is available upstream but not authorized for this agent; keeping %s. Run preloop models sync (or re-run preloop agents refresh once the account catalog has it).",
+			"%s: newer release %s is available upstream but missing from the authorized catalog. Keeping %s until the gateway confirms the route.",
 			family.selector, newestLive, firstNonEmpty(pin, "no pin"),
 		)
 	}
@@ -348,32 +254,4 @@ func claudeOnboardFableFollowsBuiltinDefault(
 		return false
 	}
 	return claudeFableFollowsBuiltinDefault(claudeCodeInstalledVersion(), subscriptionOAuth, pinModelFamilies)
-}
-
-// claudeOnboardAllowlistNotes extends the agent's allowlist with sibling
-// family models onboarding just bound when the allowlist already names an
-// older release of the same family, and returns plan notes describing it.
-//
-// The selected (primary) model is deliberately not a candidate: it goes
-// through ensureSelectedModelAllowed, which asks the operator before adding
-// it, so a deliberate pin is never widened without consent.
-func claudeOnboardAllowlistNotes(
-	client *api.Client,
-	managedAgentID string,
-	familyAliases []string,
-) []string {
-	added, _, err := extendAllowlistWithFamilySiblings(client, managedAgentID, familyAliases)
-	if err != nil {
-		return []string{fmt.Sprintf(
-			"Could not update this agent's allowed models for the imported Claude families: %s",
-			firstErrorLine(err),
-		)}
-	}
-	if len(added) == 0 {
-		return nil
-	}
-	return []string{fmt.Sprintf(
-		"Added %s to this agent's allowed models (newer release of an allowed Claude family).",
-		strings.Join(added, ", "),
-	)}
 }

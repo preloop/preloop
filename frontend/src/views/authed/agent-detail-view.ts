@@ -178,6 +178,8 @@ import { isCliOnboardableAgentKind } from '../../utils/agent-kinds';
 import { renderAgentIcon } from '../../utils/agent-icons';
 import {
   findModelForAllowedEntry,
+  isClaudeRelease,
+  newerClaudeRelease,
   gatewayAliasForModel,
 } from '../../utils/model-allowlist';
 import { hasInAppHistory } from '../../utils/in-app-history';
@@ -4086,9 +4088,7 @@ export class AgentDetailView extends LitElement {
     // While unrestricted (empty allowlist) every checkbox renders unchecked,
     // so checking a model switches the agent into restricted mode with just
     // that model. Unchecking simply removes it from the restriction. The
-    // list is normalised to gateway aliases on the way out, so a legacy
-    // allowlist of display names or ids is rewritten to aliases the first
-    // time it is edited.
+    // list retains exact Claude pins and inherited releases stay implicit.
     const current = this.getAllowedModelAliases();
     let next: string[];
     if (checked) {
@@ -4097,10 +4097,12 @@ export class AgentDetailView extends LitElement {
       }
       next = [...current, modelAlias].sort();
     } else {
-      if (!current.includes(modelAlias)) {
+      if (
+        !current.some((entry) => this.explicitModelAlias(entry) === modelAlias)
+      ) {
         return;
       }
-      next = current.filter((m) => m !== modelAlias);
+      next = current.filter((m) => this.explicitModelAlias(m) !== modelAlias);
     }
     void this.saveAllowedModels(next);
   }
@@ -4144,10 +4146,19 @@ export class AgentDetailView extends LitElement {
     );
   }
 
-  /** Persisted key for an allowlist entry: its model's alias, else as typed. */
+  private explicitModelAlias(entry: string): string {
+    const model = this.findModelForAllowedEntry(entry);
+    return model ? this.gatewayAliasForModel(model) : entry;
+  }
+
   private resolveAllowedModelEntry(entry: string): string {
     const model = this.findModelForAllowedEntry(entry);
-    return model ? this.gatewayAliasForModel(model) : entry.trim();
+    if (!model) return entry.trim();
+    const alias = this.gatewayAliasForModel(model);
+    // Keep an exact ID/name exact, and never replace a release floor with
+    // a configured alias that loses its family semantics.
+    if (isClaudeRelease(entry) || isClaudeRelease(alias)) return entry.trim();
+    return alias;
   }
 
   /**
@@ -6843,6 +6854,9 @@ export class AgentDetailView extends LitElement {
   private renderTabBodies(): TemplateResult {
     if (!this.agent) return html``;
     const allowedModelAliases = this.getAllowedModelAliases();
+    const explicitAliases = new Set(
+      allowedModelAliases.map((entry) => this.explicitModelAlias(entry))
+    );
     return html`
       ${this.activeTab === 'sessions' ? this.renderSessionsTab() : nothing}
       ${
@@ -7293,7 +7307,9 @@ export class AgentDetailView extends LitElement {
                             : html`Every model is currently allowed: this agent
                               has no configured models yet. Check a model to
                               restrict this agent to selected models only.`
-                          : html`This agent may only use the checked models.`
+                          : html`This agent may only use the checked models.
+                            Claude release aliases include newer versions of the
+                            same family. Use a model ID to pin one version.`
                       }
                     </div>
                     <div
@@ -7305,11 +7321,18 @@ export class AgentDetailView extends LitElement {
                         // renders unchecked; checking one switches to
                         // restricted mode instead of faking "checked
                         // because everything is allowed".
-                        const isChecked = allowedModelAliases.includes(alias);
+                        const explicit = explicitAliases.has(alias);
+                        const inherited =
+                          !explicit &&
+                          allowedModelAliases.some((entry) =>
+                            newerClaudeRelease(entry, model)
+                          );
+                        const isChecked = explicit || inherited;
                         return html`
                           <sl-checkbox
                             data-model-allow-toggle=${alias}
                             ?checked=${isChecked}
+                            ?disabled=${inherited}
                             @sl-change=${(e: Event) =>
                               this.handleAllowedModelToggle(
                                 alias,
@@ -7352,10 +7375,8 @@ export class AgentDetailView extends LitElement {
                       id="allowed-models-help"
                       style="font-size: 0.8rem; color: var(--console-meta-color);"
                     >
-                      The authoritative comma separated list of gateway aliases
-                      behind the checkboxes above, including aliases not offered
-                      as checkboxes. Model names and ids typed here are
-                      converted to aliases on save.
+                      Enter comma-separated gateway aliases or model IDs. A
+                      Claude model ID keeps the selection exact.
                       ${
                         /* Must agree with the status line above: with
                                  bindings, an empty list keeps the agent on

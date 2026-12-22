@@ -163,3 +163,28 @@ describe('findModelForAllowedEntry', () => {
     expect(findModelForAllowedEntry('nobody/nothing', models)).to.equal(null);
   });
 });
+
+it('follows only newer native Claude releases for managed agents', () => {
+  const entry = 'anthropic/claude-opus-5-5';
+  const next = { ...OPUS, model_identifier: 'claude-opus-5-10[1m]' };
+  expect(allowlistEntryMatchesModel(entry, next, true)).to.equal(true);
+  expect(allowlistEntryMatchesModel(entry, next)).to.equal(false);
+  for (const id of [
+    'claude-opus-5-4',
+    'claude-opus-5-5-20261101',
+    'claude-haiku-5-6',
+    'gpt-6',
+    'claude-opus-5-6-extra',
+  ]) {
+    expect(
+      allowlistEntryMatchesModel(entry, { ...OPUS, model_identifier: id }, true)
+    ).to.equal(false);
+  }
+  expect(
+    allowlistEntryMatchesModel(
+      entry,
+      { ...next, provider_name: 'vendor' },
+      true
+    )
+  ).to.equal(false);
+});

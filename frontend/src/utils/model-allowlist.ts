@@ -105,7 +105,8 @@ export function gatewayAliasCandidates(model: AllowlistModel): Set<string> {
  */
 export function allowlistEntryMatchesModel(
   entry: unknown,
-  model: AllowlistModel
+  model: AllowlistModel,
+  followClaude = false
 ): boolean {
   if (typeof entry !== 'string') return false;
   const text = entry.trim();
@@ -114,7 +115,10 @@ export function allowlistEntryMatchesModel(
   if (String(model.id).toLowerCase() === folded) return true;
   const name = (model.name || '').trim();
   if (name && name.toLowerCase() === folded) return true;
-  return gatewayAliasCandidates(model).has(text);
+  return (
+    gatewayAliasCandidates(model).has(text) ||
+    (followClaude && newerClaudeRelease(text, model))
+  );
 }
 
 /**
@@ -165,4 +169,31 @@ export function findModelForAllowedEntry<T extends AllowlistModel>(
     gatewayAliasCandidates(model).has(needle)
   );
   return others.length === 1 ? others[0] : null;
+}
+
+// Keep version comparisons in step with model_allowlist.py and the CLI.
+// A snapshot date and a context-window marker do not change the release.
+const claudeRelease =
+  /^(?:anthropic\/)?claude-(opus|sonnet|haiku|fable)((?:-[0-9]{1,6})+)(?:-[0-9]{8})?(?:\[1m\])?$/;
+
+export function isClaudeRelease(alias: string): boolean {
+  return claudeRelease.test(alias.trim());
+}
+
+/** Managed agent aliases follow releases. API key scopes stay exact. */
+export function newerClaudeRelease(
+  entry: string,
+  model: AllowlistModel
+): boolean {
+  if (model.provider_name?.trim().toLowerCase() !== 'anthropic') return false;
+  const old = claudeRelease.exec(entry.trim());
+  const next = claudeRelease.exec(model.model_identifier?.trim() || '');
+  if (!old || !next || old[1] !== next[1]) return false;
+  const left = old[2].split('-').map(Number);
+  const right = next[2].split('-').map(Number);
+  for (let i = 1; i < Math.max(left.length, right.length); i++) {
+    const diff = (right[i] ?? 0) - (left[i] ?? 0);
+    if (diff !== 0) return diff > 0;
+  }
+  return false;
 }

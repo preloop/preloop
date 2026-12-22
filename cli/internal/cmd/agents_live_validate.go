@@ -989,7 +989,11 @@ func resolveClaudeLiveAccessToken() string {
 var anthropicModelsURL = "https://api.anthropic.com/v1/models"
 
 func fetchAnthropicModelIDs(token string) ([]string, error) {
-	req, err := http.NewRequest(http.MethodGet, anthropicModelsURL, nil)
+	return fetchAnthropicModelIDsWithContext(context.Background(), token)
+}
+
+func fetchAnthropicModelIDsWithContext(ctx context.Context, token string) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, anthropicModelsURL, nil)
 	if err != nil {
 		return nil, err
 	}
