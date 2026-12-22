@@ -1114,11 +1114,18 @@ func waitForManagedValidationUsage(
 	modelAlias string,
 	validationToken string,
 ) (*gatewayUsageSearchItem, error) {
+	// The probe just finished. Allow for clock skew and request latency,
+	// and keep the lower bound fixed while the search index catches up.
+	start := time.Now().UTC().Add(-15 * time.Minute).Format(time.RFC3339)
 	deadline := time.Now().Add(15 * time.Second)
 	for {
 		values := url.Values{}
 		values.Set("query", validationToken)
 		values.Set("runtime_principal_id", runtimePrincipalID)
+		values.Set("start_date", start)
+		// Only the matching receipt matters. Counting all matches can time
+		// out on a busy account even when the probe succeeded.
+		values.Set("include_total", "false")
 		values.Set("limit", "5")
 		if apiKeyID != "" {
 			values.Set("api_key_id", apiKeyID)
