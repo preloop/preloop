@@ -1,3 +1,4 @@
+import { tabPoll } from '../services/tab-poll';
 import { currentConsoleSession } from '../console-session';
 import { randomUuid } from '../utils/random-uuid';
 import { getBrandConfig, hasBrandConfig } from '../brand-config';
@@ -254,7 +255,7 @@ export class ConsoleHeader extends LitElement {
   private runnerNoticesForbidden = false;
   @state() private notificationPage = 0;
   private static readonly NOTICE_PAGE_SIZE = 10;
-  private async refreshRunnerNotices(): Promise<void> {
+  private async refreshRunnerNotices(poll = false): Promise<void> {
     if (document.visibilityState === 'hidden') return;
     if (!this.runnerNoticesEnabled || !this.isConnected) return;
     if (this.pollingRunnerNotices || this.runnerNoticesForbidden) return;
@@ -263,7 +264,9 @@ export class ConsoleHeader extends LitElement {
     // Keep an answered menu steady during the 15-second background poll.
     if (this.noticesCheck !== 'ready') this.noticesCheck = 'checking';
     try {
-      const notices = await api.getRunnerOwnerNotices();
+      const notices = await (poll
+        ? tabPoll('runner-notices', api.getRunnerOwnerNotices)
+        : api.getRunnerOwnerNotices());
       if (!this.isConnected || generation !== this.runnerNoticeGeneration)
         return;
       const known = new Set(this._userNotifications.map((n) => n.id));
@@ -866,7 +869,7 @@ export class ConsoleHeader extends LitElement {
         void this.refreshRunnerNotices();
         clearInterval(this.runnerNoticeTimer);
         this.runnerNoticeTimer = setInterval(
-          () => void this.refreshRunnerNotices(),
+          () => void this.refreshRunnerNotices(true),
           15000
         );
       })

@@ -1,3 +1,4 @@
+import { HomeVisibility } from '../../controllers/home-visibility';
 import { readPins, type PinnedView } from '../../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -447,8 +448,13 @@ export class BriefingView extends LitElement {
     `,
   ];
 
-  connectedCallback(): void {
-    super.connectedCallback();
+  private homeVisibility = new HomeVisibility(this, () => this.startHome());
+
+  protected shouldUpdate(): boolean {
+    return !this.homeVisibility.waiting;
+  }
+
+  private startHome(): void {
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
     if (cache)
