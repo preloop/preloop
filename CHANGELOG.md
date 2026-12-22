@@ -31,11 +31,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- The API no longer freezes when its database connections run out. Permission
+- The API keeps answering when its database connections run out. Permission
   checks read access rules off the event loop on their reserved connections,
   and signed-in dashboard reads beyond what the pool can finish get a quick
   `503` with `Retry-After` instead of blocking every request.
   `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
+
+- Listing or searching tools no longer stalls the API process on accounts with
+  many external MCP tools. Tool definitions are reused until the inventory or a
+  tool setting changes, and call wrappers are built when a tool is called.
+- External MCP tools whose parameter names use compatibility characters, such as
+  fullwidth letters or ligatures, are called with every argument intact, and such
+  a name can no longer stand in for one the call wrapper uses itself.
+
+- Spend attribution, the subscription summary, the model directory and the
+  Flows list read far less data on accounts with many gateway requests or runs.
 
 - GitHub reviewers with custom review criteria keep Preloop-managed reactions
   and the limited PR update fields when the preset reaction steps are intact.

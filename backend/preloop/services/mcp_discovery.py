@@ -2,6 +2,8 @@
 
 import json
 import re
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from fastmcp.tools import Tool, ToolResult
@@ -47,6 +49,7 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[^\W_]+", split.casefold()))
 
 
+@lru_cache(maxsize=16_384)
 def _stem(word: str) -> str:
     """Fold common English plurals and verb forms in tool identifiers."""
     if len(word) > 4 and word.endswith("ies"):
@@ -64,18 +67,47 @@ def _stem(word: str) -> str:
     return word.removesuffix("e") if len(word) > 4 else word
 
 
-def _trigrams(word: str) -> set[str]:
+@lru_cache(maxsize=16_384)
+def _trigrams(word: str) -> frozenset[str]:
     """Include word boundaries so short identifiers also have a fingerprint."""
     padded = f" {word} "
-    return {padded[i : i + 3] for i in range(len(word))}
+    return frozenset(padded[i : i + 3] for i in range(len(word)))
 
 
-def _similarity(query: set[str], words: set[str]) -> float:
-    """Score the closest single word by shared character trigrams."""
-    return max(
-        (len(query & grams) / len(query | grams) for grams in map(_trigrams, words)),
-        default=0.0,
+def _similarity(query: frozenset[str], word: str) -> float:
+    """Score one word by shared character trigrams."""
+    grams = _trigrams(word)
+    return len(query & grams) / len(query | grams)
+
+
+@dataclass(frozen=True, slots=True)
+class SearchTerms:
+    """What a tool contributes to a search, independent of query and caller."""
+
+    words: frozenset[str]
+    stems: frozenset[str]
+    name_stems: frozenset[str]
+    param_stems: frozenset[str]
+
+
+def index_tool(tool: Tool) -> SearchTerms:
+    """Split one tool's name, parameters and description into search terms."""
+    names = _words(tool.name)
+    properties = tool.parameters.get("properties")
+    params = _words(" ".join(properties)) if isinstance(properties, dict) else set()
+    words = names | params | _words(tool.description or "")
+    return SearchTerms(
+        words=frozenset(words),
+        stems=frozenset(map(_stem, words)),
+        name_stems=frozenset(map(_stem, names)),
+        param_stems=frozenset(map(_stem, params)),
     )
+
+
+def _terms_of(tool: Tool) -> SearchTerms:
+    """Reuse the terms a shared tool already carries."""
+    known = getattr(tool, "search_terms", None)
+    return known() if callable(known) else index_tool(tool)
 
 
 def search_tools(
@@ -99,22 +131,24 @@ def search_tools(
     terms = {_stem(word) for word in _words(search.query)}
     matches = []
     suggestions = []
+    server_words: dict[str, tuple[set[str], set[str]]] = {}
     for tool in tools:
         server = servers.get(tool.name, builtin_server)
         if search.server is not None and server.casefold() != search.server.casefold():
             continue
         name = tool.name.casefold()
-        names = _words(tool.name)
-        properties = tool.parameters.get("properties")
-        params = _words(" ".join(properties)) if isinstance(properties, dict) else set()
-        words = names | params | _words(f"{tool.description or ''} {server}")
-        coverage = len(terms.intersection(map(_stem, words)))
+        found = _terms_of(tool)
+        if server not in server_words:
+            words = _words(server)
+            server_words[server] = (words, {_stem(word) for word in words})
+        words, stems = server_words[server]
+        coverage = sum(term in found.stems or term in stems for term in terms)
         if terms and not coverage and name != query:
-            suggestions.append((words, tool, server))
+            suggestions.append((found.words | words, tool, server))
             continue
         # A domain tool outranks a DNS tool with a domain parameter.
-        name_hits = len(terms.intersection(map(_stem, names)))
-        param_hits = len(terms.intersection(map(_stem, params)))
+        name_hits = len(terms & found.name_stems)
+        param_hits = len(terms & found.param_stems)
         rank = (name != query, -coverage, -name_hits, -param_hits, name)
         matches.append((rank, tool, server))
 
@@ -123,7 +157,16 @@ def search_tools(
     if not results and suggestions:
         # Only the already filtered candidates can contribute suggestions.
         grams = _trigrams(query)
-        suggestions.sort(key=lambda row: (-_similarity(grams, row[0]), row[1].name))
+        scores = {
+            word: _similarity(grams, word)
+            for word in frozenset().union(*(row[0] for row in suggestions))
+        }
+        suggestions.sort(
+            key=lambda row: (
+                -max((scores[word] for word in row[0]), default=0.0),
+                row[1].name,
+            )
+        )
         results = [(tool, server) for _, tool, server in suggestions[:PAGE_SIZE]]
     end = search.offset + PAGE_SIZE
     page = {

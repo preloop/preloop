@@ -173,6 +173,16 @@ it in a ContextVar for access during tool listing and execution
   `/mcp` is internally rewritten to that mount before routing, without a redirect.
   The URL suffix is independent of the negotiated protocol and SDK major version.
 
+**Listing cost:**
+The stored definitions of an account's external tools are kept in memory per
+process (`preloop/services/mcp_catalogue.py`). They describe tools and carry no
+credentials and no permission. Each listing first asks PostgreSQL for the row
+versions of the account's inventories and tool settings, so a rescan or a
+changed setting shows on the next request of every replica. Tool sets, rules,
+grants, member OAuth inventories, restricted runtimes and flow allow-lists are
+evaluated per request and never cached there. The Python wrapper that calls an
+external tool is built when the tool is called, not when it is listed.
+
 **Tool Registration:**
 All built-in tools are registered in `preloop/services/initialize_mcp.py` using
 FastMCP's `@mcp.tool()` decorator, then filtered at runtime based on user context.
