@@ -54,6 +54,7 @@ from .api_usage import (
 )
 from .base import CRUDBase
 from .name_search import NameSearch
+from .untrusted_prices import untrusted_costs
 
 ApiUsage = models.ApiUsage
 ManagedAgent = models.ManagedAgent
@@ -674,10 +675,8 @@ def _set_untrusted_prices_apart(
     """Move untrusted costs out of the spend and into the unpriced count.
 
     The stored counters and the covering index sum every stored cost and know
-    neither its source nor its currency. This finds the few rows whose cost
-    does not count (:func:`untrusted_price_condition`) with an index-only pass
-    over ``ix_api_usage_briefing_traffic`` and reads only those rows from the
-    table. Preloop's own review and replay calls are not in that index.
+    neither its source nor its currency. See
+    :mod:`preloop.models.crud.untrusted_prices` for what this reads.
 
     Args:
         db: Active database session.
@@ -687,38 +686,9 @@ def _set_untrusted_prices_apart(
         start_date: Optional inclusive lower bound for usage.
         end_date: Optional inclusive upper bound for usage.
     """
-    conditions = [
-        ApiUsage.account_id == account_id,
-        gateway_action_condition(),
-        exclude_customer_overhead_condition(),
-        untrusted_price_condition(),
-    ]
-    if start_date:
-        conditions.append(ApiUsage.timestamp >= start_date)
-    if end_date:
-        conditions.append(ApiUsage.timestamp <= end_date)
-    moments = (
-        select(ApiUsage.timestamp)
-        .where(*conditions)
-        .distinct()
-        .cte("untrusted_price_moments")
-        .prefix_with("MATERIALIZED", dialect="postgresql")
+    rows = list(
+        untrusted_costs(db, account_id, start_date=start_date, end_date=end_date)
     )
-    source = (
-        ApiUsage.runtime_principal_type,
-        ApiUsage.runtime_principal_id,
-        ApiUsage.runtime_session_id,
-    )
-    rows = db.execute(
-        select(
-            *source,
-            func.sum(ApiUsage.estimated_cost).label("cost"),
-            func.count().filter(missing_price_condition()).label("unpriced"),
-        )
-        .join(moments, moments.c.timestamp == ApiUsage.timestamp)
-        .where(*conditions)
-        .group_by(*source)
-    ).all()
     if not rows:
         return
     known = set(ownership.known_principals)

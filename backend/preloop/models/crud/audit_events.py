@@ -113,6 +113,44 @@ def _names_agent(agent: str) -> Any:
     )
 
 
+def _in_id(q: str) -> bool:
+    """Whether text can be part of a UUID, so that comparing ids can match."""
+    return set(q.lower()) <= set("0123456789abcdef-")
+
+
+def _mentions(account_id: UUID, q: str) -> Any:
+    """Match free text in an unlinked row, by what the page shows of it.
+
+    The same columns as the search in :func:`_events`, less those of an
+    approval, which an unlinked row never has. People are looked up once by
+    name instead of being joined to every row.
+    """
+    actor = models.User
+    people = (
+        select(actor.id)
+        .where(
+            actor.account_id == account_id,
+            _contains(func.coalesce(actor.full_name, actor.username), q),
+        )
+        .scalar_subquery()
+    )
+    columns = [
+        Log.action,
+        Log.resource_id,
+        Log.resource_type,
+        _text("tool_name"),
+        _agent_name(),
+    ]
+    if _in_id(q):
+        columns.append(cast(Log.id, String))
+    # One comparison per row, not one per column. The separator is a control
+    # character, so a match cannot run from one column into the next.
+    return or_(
+        _contains(func.concat_ws(literal_column("chr(31)"), *columns), q),
+        Log.user_id == any_(func.array(people)),
+    )
+
+
 def _group() -> Any:
     """A completed mutation is always its own line, even in a shared plan."""
     return case(
@@ -330,7 +368,7 @@ def _events(
                         Log.action,
                         Log.resource_id,
                         Log.resource_type,
-                        cast(Log.id, String),
+                        *([cast(Log.id, String)] if _in_id(q) else []),
                         agent,
                         person,
                         vote.c.decider,
@@ -351,7 +389,7 @@ def _events(
                         Approval.managed_agent_name,
                         Approval.status,
                         vote.c.decider,
-                        cast(Approval.id, String),
+                        *([cast(Approval.id, String)] if _in_id(q) else []),
                     )
                 ]
             )
@@ -551,6 +589,8 @@ def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
         query = query.where(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
     if agent := filters.get("agent"):
         query = query.where(_names_agent(agent))
+    if q := filters.get("q"):
+        query = query.where(_mentions(account_id, q))
     return query.subquery()
 
 
@@ -558,7 +598,7 @@ def _splits(filters: dict[str, Any]) -> bool:
     """Whether unlinked rows can be read on their own, in index order."""
     return (
         all(
-            key in {"start", "end", "order", "agent", "outcome_match"} or not value
+            key in {"start", "end", "order", "agent", "q", "outcome_match"} or not value
             for key, value in filters.items()
         )
         and filters.get("min_cost") is None
@@ -590,6 +630,18 @@ def count_groups(
         the count is ``cap`` and the selection holds more.
     """
     split = _splits(filters)
+    rest = None
+    if split and (filters.get("agent") or filters.get("q")):
+        # These match text in each row, partly in its JSON: read at most a cap.
+        # They come first, because the linked rows need joins, and a selection
+        # already past the cap does not have to read them.
+        singles = _singletons(account_id, filters)
+        unlinked = select(singles.c.id)
+        if cap is not None:
+            unlinked = unlinked.limit(cap + 1)
+        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
+        if cap is not None and rest > cap:
+            return cap, True
     events = _events(account_id, filters, linked_only=split)
     groups = select(events.c.group_id).distinct()
     if cap is not None:
@@ -599,15 +651,7 @@ def count_groups(
         return cap, True
     if not split:
         return lines, False
-    if filters.get("agent"):
-        # The agent names are in the JSON of each row: read at most a cap.
-        singles = _singletons(account_id, filters)
-        unlinked = select(singles.c.id)
-        if cap is not None:
-            unlinked = unlinked.limit(cap + 1)
-        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
-        if cap is not None and rest > cap:
-            return cap, True
+    if rest is not None:
         return lines + rest, False
     # Every row of the window less the linked ones, from the time index and
     # the linked index, without reading the JSON of any row.

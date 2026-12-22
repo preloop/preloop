@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: failed runs count as errors on Home. A flow's failure rate
   covers the last 30 days, says so, and shows its last runs beside it.
 
+- Audit log: a free-text search over a long range answers about twice as fast,
+  and its count stops at "more than 10,000" without reading further.
+
 - Home and the Agents page: a request whose stored cost is not in US dollars,
   or is marked as unpriced, counts as missing a price. It is no longer dropped
   from Home without a word or added to an agent's spend.
