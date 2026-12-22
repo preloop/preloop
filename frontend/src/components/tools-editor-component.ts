@@ -23,7 +23,7 @@ import { incompleteSignIn, serverProblem } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
-import type { GatewayUsageByTool, McpDefault } from '../types';
+import type { AgentToolLimit, GatewayUsageByTool, McpDefault } from '../types';
 import './tool-list-item';
 import '../table/table-pagination';
 import { confirmDialog } from './confirm-dialog';
@@ -149,6 +149,9 @@ export class ToolsEditorComponent extends LitElement {
     string,
     AccessRuleSummary[]
   > = {};
+  /** The agent's tool sets; tools outside them are counted as refused. */
+  @property({ attribute: false }) toolLimit: AgentToolLimit | null = null;
+  private limitKeys?: Set<string>;
   @property({ type: Object }) toolEnabledOverrides: Record<string, boolean> =
     {};
   @property({ type: Array }) approvalPolicies: ApprovalWorkflow[] = [];
@@ -257,6 +260,7 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   willUpdate(changedProperties: Map<string | number | symbol, unknown>) {
+    if (changedProperties.has('toolLimit')) this.limitKeys = undefined;
     if (changedProperties.has('query') || changedProperties.has('filtered')) {
       this.searchClosed = new Set();
     }
@@ -1462,6 +1466,20 @@ export class ToolsEditorComponent extends LitElement {
     }`;
   }
 
+  /** Whether the agent's tool sets leave this tool callable. */
+  private _withinLimit(tool: ToolWithRules): boolean {
+    if (!this.toolLimit || tool.source === 'agent') return true;
+    this.limitKeys ??= new Set(
+      this.toolLimit.tools.map((t) => `${t.server_id ?? ''}/${t.name}`)
+    );
+    const server = tool.source === 'mcp' ? (tool.source_id ?? '') : '';
+    return this.limitKeys.has(`${server}/${tool.name}`);
+  }
+
+  private _limitName(): string {
+    return this.toolLimit?.sets.join(' and ') || 'its tool set';
+  }
+
   private _renderToolList(group: ToolGroup, readOnly: boolean) {
     const server = group.server;
     const { rows: visibleTools, listed, folded } = this._rowsFor(group);
@@ -1486,7 +1504,11 @@ export class ToolsEditorComponent extends LitElement {
           .detailView=${this.detailView}
           .highlight=${this.query.trim()}
           .matchNote=${
-            rank === DESCRIPTION_ONLY_RANK ? 'mentioned in description' : ''
+            !this._withinLimit(tool)
+              ? `refused: outside ${this._limitName()}`
+              : rank === DESCRIPTION_ONLY_RANK
+                ? 'mentioned in description'
+                : ''
           }
           .mode=${this.mode}
           .sharedServer=${readOnly}
@@ -1810,8 +1832,12 @@ export class ToolsEditorComponent extends LitElement {
         : t.is_enabled;
 
     const counts = countTools(
-      group.tools.map((t) => ({ ...t, is_enabled: isEnabled(t) }))
+      group.tools.map((t) => ({
+        ...t,
+        is_enabled: isEnabled(t) && this._withinLimit(t),
+      }))
     );
+    const limited = !!this.toolLimit && group.type !== 'agent';
     const ruleSums = this._ruleSums(group);
 
     if (this.serverDirectory) {
@@ -1909,7 +1935,11 @@ export class ToolsEditorComponent extends LitElement {
                 group.type === 'imported' && counts.total === 0
                   ? 'no tools'
                   : `${counts.enabled} of ${counts.total} ${
-                      group.type === 'agent' ? 'allowed' : 'enabled'
+                      limited
+                        ? `allowed by ${this._limitName()}`
+                        : group.type === 'agent'
+                          ? 'allowed'
+                          : 'enabled'
                     }`
               }${
                 counts.unavailable > 0

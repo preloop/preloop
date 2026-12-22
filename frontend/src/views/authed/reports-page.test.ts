@@ -109,6 +109,41 @@ describe('Reports in the new frame', () => {
         expect(root.querySelector('console-windowed-list')).to.equal(null);
       }
     );
+  for (const [name, extra, words] of [
+    [
+      'a flow',
+      { flow: { id: 'flow-1', name: 'Weekly delivery' } },
+      'Scheduled by the flow Weekly delivery.',
+    ],
+    [
+      'other people',
+      { others: true },
+      'A weekly report is scheduled for other people.',
+    ],
+  ] as const)
+    it(`does not deny a schedule kept by ${name}`, async () => {
+      setup([
+        { path: path + '/page', method: 'POST', body: { items: [] } },
+        {
+          path: path + '/count',
+          method: 'POST',
+          body: { matched: 0, total: 0 },
+        },
+        { path: path + '/schedules', body: { ...schedules, ...extra } },
+      ]);
+      const el = await fixture(
+        html`<delivery-reports-view></delivery-reports-view>`
+      );
+      const root = el.shadowRoot!;
+      await waitUntil(
+        () =>
+          root.querySelector('view-header')?.getAttribute('description') ===
+          words
+      );
+      expect(
+        root.querySelector('[data-report-flow]')?.getAttribute('href') ?? null
+      ).to.equal('flow' in extra ? '/console/flows/flow-1' : null);
+    });
   it('says the pitch once when no week and no schedule exist', async () => {
     setup([
       { path: path + '/page', method: 'POST', body: { items: [] } },

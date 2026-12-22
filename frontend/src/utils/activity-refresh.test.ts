@@ -32,6 +32,53 @@ describe('activity refreshes', () => {
     expect(refresh.calledTwice).to.equal(true);
   });
 
+  it('starts a new scope without the wait or the totals of the old one', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now() });
+    const refresh = sinon.spy();
+    const activity = new ActivityRefresh(refresh);
+    const finish = activity.begin();
+    expect(activity.totals(false)).to.equal(true);
+    await clock.tickAsync(90_000);
+    expect(activity.totals(false)).to.equal(true);
+    finish();
+    activity.reset();
+    // The new list loads itself, then hears its first message.
+    activity.markRead();
+    expect(activity.totals(true)).to.equal(true);
+    activity.request();
+    await clock.tickAsync(29_999);
+    expect(refresh.called).to.equal(false);
+    await clock.tickAsync(1);
+    expect(refresh.calledOnce).to.equal(true);
+    // A read that the old scope still has open changes nothing here either.
+    const late = activity.begin();
+    await clock.tickAsync(60_000);
+    activity.reset();
+    late();
+    activity.request();
+    await clock.tickAsync(250);
+    expect(refresh.calledTwice).to.equal(true);
+  });
+
+  it('keeps the rest after a slow read when the same list is read again', async () => {
+    const clock = sinon.useFakeTimers({ now: Date.now() });
+    const refresh = sinon.spy();
+    const activity = new ActivityRefresh(refresh);
+    const finish = activity.begin();
+    await clock.tickAsync(90_000);
+    finish();
+    // Both ways a page reads again: marked by hand, and a quick explicit read.
+    activity.markRead();
+    await activity.run(async () => {
+      activity.markRead();
+    });
+    activity.request();
+    await clock.tickAsync(89_999);
+    expect(refresh.called).to.equal(false);
+    await clock.tickAsync(1);
+    expect(refresh.calledOnce).to.equal(true);
+  });
+
   it('defers a scheduled refresh while hidden and unregisters a disposed scope', async () => {
     const clock = sinon.useFakeTimers({ now: Date.now() });
     let hidden = false;

@@ -25584,6 +25584,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -25712,6 +25713,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -32670,6 +32672,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32781,6 +32805,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32860,6 +32906,28 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Search
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32958,6 +33026,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -33016,6 +33106,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -60426,6 +60538,24 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentToolLimitView:
+      properties:
+        sets:
+          items:
+            type: string
+          type: array
+          title: Sets
+        tools:
+          items:
+            $ref: '#/components/schemas/LimitedTool'
+          type: array
+          title: Tools
+      type: object
+      required:
+      - sets
+      - tools
+      title: AgentToolLimitView
+      description: The sets that limit an agent and every tool they still allow.
     AgentTypeUse:
       properties:
         agent_kind:
@@ -65110,7 +65240,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -65128,7 +65257,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -65164,7 +65292,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -65176,7 +65303,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -65259,7 +65385,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -65291,7 +65416,6 @@ components:
       properties:
         audio:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -65308,7 +65432,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -65319,7 +65442,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -65330,7 +65452,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -65365,7 +65486,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -81669,6 +81789,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
         has_override:
           type: boolean
           title: Has Override
@@ -88999,6 +89127,29 @@ components:
       - reason
       title: LegalHoldRelease
       description: Lift a hold. The release reason is recorded too.
+    LimitedTool:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Id
+        name:
+          type: string
+          title: Name
+        decision:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          title: Decision
+      type: object
+      required:
+      - server_id
+      - name
+      - decision
+      title: LimitedTool
+      description: One tool an agent's sets leave it, by the name it is called with.
     LoginRequest:
       properties:
         username:
@@ -110595,13 +110746,16 @@ components:
     SpendWindow:
       properties:
         range:
-          type: string
-          enum:
-          - period
-          - 24h
-          - 7d
-          - 30d
-          - 1y
+          anyOf:
+          - type: string
+            enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+          - type: string
+            const: custom
           title: Range
         start:
           type: string
@@ -111300,6 +111454,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
       type: object
       required:
       - subject_type

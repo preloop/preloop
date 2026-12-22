@@ -5,13 +5,14 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import String, cast, func, or_, select, true, tuple_
-from sqlalchemy.dialects.postgresql import JSONPATH
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.orm import Query, Session, joinedload
 
 from preloop.models import models
 
 Schedule = models.DeliverySchedule
 Receipt = models.DeliveryReceipt
+FAILED = ("FAILED", "TIMEOUT", "TIMED_OUT")
 
 
 def members(
@@ -53,6 +54,76 @@ def schedules(
                 populate_existing=True
             )
         )
+    )
+
+
+def _scheduled_report_flows(account_id: UUID) -> list[Any]:
+    """Conditions for an enabled report flow that runs on its own schedule."""
+    flow = models.Flow
+    return [
+        flow.account_id == account_id,
+        flow.agent_config["report_kind"].as_string() == "delivery_report",
+        flow.is_preset.is_(False),
+        flow.is_enabled.is_(True),
+        flow.trigger_event_source == "schedule",
+        # A cleared schedule is stored as a JSON null, not as an SQL one.
+        func.jsonb_typeof(cast(flow.schedule_config, JSONB)) == "object",
+    ]
+
+
+def flow_schedule(db: Session, account_id: UUID) -> Any | None:
+    """One report flow that runs on its own schedule, beside ``schedules``.
+
+    Start and the Reports page both ask here, so they agree on whether a
+    weekly report is scheduled.
+    """
+    flow = models.Flow
+    return db.execute(
+        select(flow.id, flow.name, flow.schedule_config)
+        .where(*_scheduled_report_flows(account_id))
+        .order_by(flow.name, flow.id)
+        .limit(1)
+    ).first()
+
+
+def failing_schedule(db: Session, account_id: UUID) -> UUID | None:
+    """Latest run of a scheduled report flow whose last two scheduled runs failed.
+
+    The same rule as the Reports page's warning: only finished runs that a
+    schedule started count, so a report made by hand neither starts nor ends it.
+    """
+    flow, run = models.Flow, models.FlowExecution
+    recent = (
+        select(
+            run.id,
+            run.flow_id,
+            run.status,
+            func.row_number()
+            .over(
+                partition_by=run.flow_id,
+                order_by=[run.start_time.desc(), run.id.desc()],
+            )
+            .label("place"),
+        )
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            *_scheduled_report_flows(account_id),
+            run.trigger_event_details["payload"]["scheduled_at"].astext.is_not(None),
+            run.status.in_(("SUCCEEDED", *FAILED)),
+        )
+        .subquery()
+    )
+    failed = (
+        select(recent.c.flow_id)
+        .where(recent.c.place <= 2, recent.c.status.in_(FAILED))
+        .group_by(recent.c.flow_id)
+        .having(func.count() == 2)
+    )
+    return db.scalar(
+        select(recent.c.id)
+        .where(recent.c.place == 1, recent.c.flow_id.in_(failed))
+        .order_by(recent.c.id)
+        .limit(1)
     )
 
 
@@ -204,7 +275,7 @@ def report_query(
             flow.agent_config["report_kind"].as_string() == "delivery_report",
             or_(
                 func.jsonb_typeof(run.result) == "object",
-                run.status.in_(["FAILED", "TIMEOUT", "TIMED_OUT"]),
+                run.status.in_(FAILED),
             ),
         )
     )

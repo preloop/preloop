@@ -1280,7 +1280,7 @@ def remove_model_io_rule(
     ),
 )
 @require_permission("view_policies")
-async def export_policy(
+def export_policy(
     format: Literal["yaml", "json"] = "yaml",
     policy_name: str = "Exported Policy",
     include_mcp_servers: bool = True,

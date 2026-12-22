@@ -24,6 +24,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/divider/divider.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
@@ -38,6 +39,11 @@ import {
   caseOptimizationStyles,
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
+import {
+  confirmEndSession,
+  confirmStopRunner,
+} from '../../components/session-end';
+import { showToast } from '../../components/confirm-dialog';
 import '../../components/session-new-dialog';
 import { formatEstimate, type CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
@@ -531,6 +537,9 @@ export class SessionCaseView extends LitElement {
         align-items: center;
         justify-content: flex-end;
       }
+      .danger-item::part(base) {
+        color: var(--sl-color-danger-700);
+      }
       .control-error {
         color: var(--sl-color-danger-600);
         font-size: var(--console-text-meta);
@@ -955,6 +964,64 @@ export class SessionCaseView extends LitElement {
     }
   }
 
+  /** The session whose runner was asked to stop; a second press kills. */
+  @state() private stoppingRunner = '';
+
+  /** End and runner stop for a recorded session that is still running. */
+  private get endable(): { end: boolean; runner: boolean } {
+    const row = this.row;
+    // Requests and Replay draw the reader's own toolbar, which has both.
+    const reader =
+      this.query.mode === 'replay' ||
+      (this.query.mode === 'live' && this.query.requests);
+    if (
+      !row?.runtime_session_id ||
+      this.hosted ||
+      row.state === 'ended' ||
+      reader
+    )
+      return { end: false, runner: false };
+    const permissions = currentConsoleSession()?.permissions ?? null;
+    return {
+      end: hasPermission(permissions, 'manage_runtime_sessions'),
+      runner:
+        row.source === 'runner_session' &&
+        hasPermission(permissions, 'execute_flows'),
+    };
+  }
+
+  private async endSession(action: 'end' | 'runner'): Promise<void> {
+    const row = this.row;
+    const id = row?.runtime_session_id;
+    if (!row || !id || this.ending || !this.endable[action]) return;
+    const generation = this.generation;
+    const session = { id, title: sessionTitle(row), source: row.source };
+    this.ending = true;
+    this.controlError = '';
+    try {
+      const done =
+        action === 'end'
+          ? await confirmEndSession(session, 'Ended from the session page')
+          : await confirmStopRunner(session, this.stoppingRunner === id);
+      if (!done || generation !== this.generation) return;
+      if (action === 'runner') {
+        this.stoppingRunner = id;
+        showToast('The runner was asked to stop this session.', 'success');
+      } else {
+        this.claimed = this.sentHere = false;
+        showToast('Session ended.', 'success');
+      }
+      this.post('release');
+      this.refresh();
+    } catch (error) {
+      if (generation !== this.generation) return;
+      this.controlError =
+        error instanceof Error ? error.message : 'Could not end the session.';
+    } finally {
+      this.ending = false;
+    }
+  }
+
   private get transcript(): (HTMLElement & { delta(): Promise<void> }) | null {
     return this.renderRoot.querySelector('session-live-transcript') as
       (HTMLElement & { delta(): Promise<void> }) | null;
@@ -1154,6 +1221,7 @@ export class SessionCaseView extends LitElement {
       row?.control.turn_state ?? ''
     );
     const writable = !!row && !this.reason;
+    const endable = this.endable;
     return html`<div class="actions" slot="actions">
       ${
         writable && turnRunning && this.query.mode === 'live'
@@ -1247,6 +1315,37 @@ export class SessionCaseView extends LitElement {
                   ?disabled=${this.ending}
                   @click=${() => void this.endThread()}
                   >End conversation</sl-menu-item
+                >`
+              : nothing
+          }
+          ${
+            endable.end || endable.runner
+              ? html`<sl-divider></sl-divider>`
+              : nothing
+          }
+          ${
+            endable.runner
+              ? html`<sl-menu-item
+                  class="danger-item"
+                  data-testid="case-stop-runner"
+                  ?disabled=${this.ending}
+                  @click=${() => void this.endSession('runner')}
+                  >${
+                    this.stoppingRunner === row?.runtime_session_id
+                      ? 'Kill runner session'
+                      : 'Stop runner session'
+                  }</sl-menu-item
+                >`
+              : nothing
+          }
+          ${
+            endable.end
+              ? html`<sl-menu-item
+                  class="danger-item"
+                  data-testid="case-end-session"
+                  ?disabled=${this.ending}
+                  @click=${() => void this.endSession('end')}
+                  >End session</sl-menu-item
                 >`
               : nothing
           }

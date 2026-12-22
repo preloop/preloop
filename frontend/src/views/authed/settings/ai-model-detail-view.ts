@@ -1062,6 +1062,8 @@ export class AIModelDetailView extends LitElement {
     this.controller = undefined;
     this.release?.();
     this.activity?.disconnect();
+    // The next model does not wait out the rest of this one's slow read.
+    this.liveReads.reset();
     this.requests?.disconnect();
     this.activity = this.requests = undefined;
     this.detailSpend = undefined;
@@ -1559,7 +1561,7 @@ export class AIModelDetailView extends LitElement {
         <a href="/console/models/providers">Providers</a>
         ${this.allowed('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
         ${this.allowed('view_flows') ? html`<a href="/console/flows">Flows</a>` : nothing}
-        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?range=' + this.selectedRange}>Spend</a>` : nothing}
+        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?' + new URLSearchParams({ range: this.selectedRange, ...(this.gatewayModelAlias ? { model: this.gatewayModelAlias } : {}) })}>Spend</a>` : nothing}
         ${this.allowed('manage_budgets') ? html`<a href=${budget + '&dialog=set'}>Set a budget</a>` : nothing}
       </nav>
       ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></p>` : nothing}

@@ -6,7 +6,12 @@ import pytest
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.services.upstream_mcp_oauth import OAuthError, OAuthHTTP, discover
+from preloop.services.upstream_mcp_oauth import (
+    OAuthError,
+    OAuthHTTP,
+    OAuthPrivateAddressError,
+    discover,
+)
 
 ORIGIN = "https://resource.example.com"
 RESOURCE = ORIGIN + "/mcp"
@@ -262,6 +267,31 @@ async def test_http_loopback_requires_operator_opt_in(monkeypatch):
         await http.validate("http://localhost:8080/mcp")
     monkeypatch.setenv("MCP_OAUTH_ALLOWED_CIDRS", "127.0.0.1/32")
     assert (await http.validate("http://localhost:8080/mcp"))[1] == "127.0.0.1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("url", "answers", "private"),
+    [
+        ("https://tools.example.com/mcp", ["10.0.0.5"], True),
+        ("http://localhost:8080/mcp", ["127.0.0.1"], True),
+        # No setting opens these, so none is suggested.
+        ("https://tools.example.com/mcp", ["169.254.169.254"], False),
+        ("https://tools.example.com/mcp", ["10.0.0.5", "169.254.169.254"], False),
+        ("http://tools.example.com/mcp", ["93.184.215.14"], False),
+    ],
+)
+async def test_a_private_address_is_refused_with_its_reason(
+    url: str, answers: list[str], private: bool
+) -> None:
+    """Only the wording differs. Every one of these stays refused."""
+
+    async def resolver(host: str, port: int) -> list[str]:
+        return answers
+
+    with pytest.raises(OAuthError) as refused:
+        await OAuthHTTP(resolver=resolver).validate(url)
+    assert isinstance(refused.value, OAuthPrivateAddressError) is private
 
 
 @pytest.mark.asyncio

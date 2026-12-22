@@ -854,3 +854,28 @@ def test_send_email_timeout_is_delivery_failure(monkeypatch):
     monkeypatch.setattr(email.smtplib, "SMTP", smtp)
     with pytest.raises(email.EmailError, match="SMTP timed out"):
         email.send_email("owner@example.com", "allowance", "notice", timeout=10)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sender", "outcome"),
+    [
+        ({"return_value": True}, "sent"),
+        ({"return_value": False}, "not_configured"),
+        ({"side_effect": EmailError("refused")}, "failed"),
+    ],
+)
+async def test_approval_email_reports_what_the_sender_returned(
+    sender: dict, outcome: str
+) -> None:
+    """The caller records this, so a swallowed failure must not read as sent."""
+    with patch("preloop.utils.email.send_email", **sender):
+        assert (
+            await send_approval_request_email(
+                user_email="approver@example.com",
+                tool_name="refund",
+                tool_args={},
+                approval_url="https://preloop.example.com/console/approval/example",
+            )
+            == outcome
+        )

@@ -162,9 +162,13 @@ def _managed_agent_onboarding_flags(
     latest_enrollment: Optional[dict],
     *,
     gateway_traffic_verified: bool = False,
+    session_source_type: Optional[str] = None,
 ) -> tuple[bool, bool, str]:
-    """Derive proxy, gateway and connection state from the latest enrollment."""
+    """Prefer explicit enrollment evidence over organization inventory."""
     if not latest_enrollment:
+        # A plugin report establishes inventory, but proves neither route.
+        if session_source_type == "claude_org_device":
+            return False, False, "organization_managed"
         return False, False, "incomplete"
     enrollment_status = latest_enrollment.get("status")
     if enrollment_status == ENROLLMENT_STATUS_PENDING_LOCAL_CONFIG:

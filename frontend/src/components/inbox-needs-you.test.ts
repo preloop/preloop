@@ -100,6 +100,118 @@ describe('Needs you and the Inbox badge', () => {
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
 
+  it('names failing flows and budgets that wait behind requests', async () => {
+    const request = (i: number) =>
+      ({
+        ...row(i),
+        kind: 'approvals',
+        id: `approval:${i}`,
+        title: `Review call ${i}`,
+        evidence: {
+          request_id: String(i),
+          tool: 'example_tool',
+          can_approve: true,
+          arguments_complete: true,
+          arguments: {},
+          status: 'pending',
+          votes: [],
+        },
+      }) as InboxRow;
+    const failing = (i: number) => ({
+      ...row(i),
+      evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count: 5 },
+    });
+    const budget = {
+      ...row(9),
+      id: 'limit:p1',
+      kind: 'limits',
+      evidence: {
+        policy_id: 'p1',
+        scope: 'Orders bot',
+        period: 'weekly',
+        spent_usd: 9,
+        soft_limit_usd: 8,
+      },
+    };
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({
+          waiting: 15,
+          decisions: 10,
+          by_kind: { approvals: 10, failures: 4, limits: 1 },
+        });
+      const kind = url.searchParams.get('kind');
+      if (kind === 'limits')
+        return json({ items: [budget], next_cursor: null });
+      if (kind === 'failures')
+        return json({
+          items: [1, 2, 3, 4].map(failing),
+          next_cursor: null,
+        });
+      return json({
+        items: Array.from({ length: 10 }, (_, i) => request(i)),
+        next_cursor: 'more',
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.trouble'));
+    const text = (name: string) =>
+      el
+        .shadowRoot!.querySelector(`[data-trouble="${name}"]`)!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(text('flows')).to.equal(
+      'Failing: Nightly sync 1 (tool error), Nightly sync 2 (tool error), Nightly sync 3 (tool error) and 1 more. Runs by cause'
+    );
+    expect(text('budgets')).to.equal(
+      'Budgets: Orders bot, weekly (past its warning).'
+    );
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-trouble="budgets"] a')!
+        .getAttribute('href')
+    ).to.equal('/console/spend/budgets?policy=p1');
+  });
+
+  it('names the flow that fails most, wherever the page ended', async () => {
+    const failing = (i: number, count: number) => ({
+      ...row(i),
+      evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count },
+    });
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      const url = new URL(String(input), location.origin);
+      if (url.pathname.endsWith('/console/inbox/count'))
+        return json({ waiting: 12, decisions: 0, by_kind: { failures: 12 } });
+      if (url.searchParams.get('kind') === 'failures')
+        return json({
+          items: [failing(1, 1), failing(2, 7)],
+          next_cursor: null,
+        });
+      return json({
+        items: [
+          ...Array.from({ length: 9 }, (_, i) => row(i + 20)),
+          failing(1, 1),
+        ],
+        next_cursor: 'more',
+      });
+    });
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.trouble'));
+    expect(
+      el
+        .shadowRoot!.querySelector('[data-trouble="flows"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim()
+    ).to.equal(
+      'Failing: Nightly sync 2 (tool error), Nightly sync 1 (tool error). Runs by cause'
+    );
+  });
+
   it('names notices separately from Home decisions', async () => {
     const request: InboxRow = {
       ...row(1),
@@ -1443,7 +1555,8 @@ describe('Needs you: many hidden items beyond the rows read', () => {
           mine: 0,
           by_kind: {},
         });
-      reads.push(url.search);
+      // The pool's own pages; the notices behind it are read apart.
+      if (!url.searchParams.get('kind')) reads.push(url.search);
       const at = Number(url.searchParams.get('cursor') ?? 0);
       const next = at + 10 < all.length ? String(at + 10) : null;
       return json({
@@ -1629,9 +1742,13 @@ describe('Needs you: a saved read that the refresh changes', () => {
       await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
       await el.updateComplete;
       const root = el.shadowRoot!;
-      expect(ids(el)).to.deep.equal(['failure:flow-1:tool_error']);
+      // The same notice with newer facts updates in place.
+      expect(ids(el)).to.deep.equal([
+        'failure:flow-1:tool_error',
+        'failure:flow-3:tool_error',
+      ]);
       const stale = [...root.querySelectorAll<HTMLElement>('article.stale')];
-      expect(stale).to.have.length(2);
+      expect(stale).to.have.length(1);
       for (const a of stale) {
         expect(a.inert).to.equal(true);
         expect(a.textContent).not.to.include('Example flow');
@@ -1658,6 +1775,138 @@ describe('Needs you: a saved read that the refresh changes', () => {
       );
       expect(writes).to.deep.equal([]);
     });
+
+  it('updates a moved deadline and another vote in place', async () => {
+    items = [approval, row(2)];
+    const el = await revisit();
+    items = [
+      {
+        ...approval,
+        deadline: new Date(Date.now() + 45 * 60_000 - 1000).toISOString(),
+        revision: '2',
+        evidence: {
+          ...approval.evidence,
+          votes: [{ username: 'Jane Doe', approved: true }],
+        },
+      },
+      row(2),
+    ];
+    open();
+    const root = el.shadowRoot!;
+    await waitUntil(() => root.textContent!.includes('45 min left'));
+    expect(root.querySelector('article.stale, button.latest')).to.equal(null);
+    expect(
+      root.querySelector('inbox-decision')!.shadowRoot!.textContent
+    ).to.contain('Jane Doe approved');
+  });
+
+  describe('after a decision made here', () => {
+    const other = (n: number): InboxRow => ({
+      ...approval,
+      id: `approval:r${n}`,
+      title: `Request ${n}`,
+      evidence: { ...approval.evidence, request_id: `r${n}` },
+    });
+
+    /** Mount with `items`, and let writes succeed as the server would. */
+    const start = async (): Promise<InboxNeedsYou> => {
+      (window.fetch as sinon.SinonStub).callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        if (((init as RequestInit)?.method ?? 'GET') !== 'GET') {
+          const id = url.pathname.split('/').at(-2);
+          writes.push(url.pathname);
+          items = items.filter((item) => item.id !== `approval:${id}`);
+          waiting = items.length;
+          return json({ id, status: 'approved' });
+        }
+        if (url.pathname.endsWith('/console/inbox/count'))
+          return json({ waiting, decided: 0, mine: 0, by_kind: {} });
+        return json({ items, next_cursor: null });
+      });
+      waiting = items.length;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length > 0);
+      return el;
+    };
+    const approve = async (el: InboxNeedsYou, id: string): Promise<void> => {
+      const decision = el.shadowRoot!.querySelector(
+        `article[data-id="${id}"] inbox-decision`
+      )!;
+      await waitUntil(() => decision.shadowRoot!.querySelector('sl-button'));
+      [...decision.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')]
+        .find((button) => button.textContent!.trim() === 'Approve')!
+        .click();
+    };
+    const lines = (el: InboxNeedsYou) =>
+      [...el.shadowRoot!.querySelectorAll('article.settled')].map((a) =>
+        a.textContent!.replace(/\s+/g, ' ').trim()
+      );
+
+    for (const width of [390, 1440])
+      it(`leaves one line, no empty box, and shows what waits next at ${width}`, async () => {
+        await setViewport({ width, height: 900 });
+        items = [approval, other(2), other(3), other(4)];
+        const el = await start();
+        const root = el.shadowRoot!;
+        const card = root
+          .querySelector('article[data-id="approval:r1"]')!
+          .getBoundingClientRect().height;
+        await approve(el, 'approval:r1');
+        await waitUntil(() => ids(el).includes('approval:r4'));
+        expect(lines(el)).to.deep.equal(['Approved publish_change. Open case']);
+        expect(
+          root.querySelector('article.settled a')!.getAttribute('href')
+        ).to.equal('/console/approvals/r1');
+        expect(
+          root.querySelector('article.settled')!.getBoundingClientRect().height
+        ).to.be.lessThan(Math.min(56, card));
+        // The others stay where they were and the next one follows them.
+        expect(ids(el)).to.deep.equal([
+          'approval:r2',
+          'approval:r3',
+          'approval:r4',
+        ]);
+        expect(root.querySelector('article.stale, button.latest')).to.equal(
+          null
+        );
+      });
+
+    it('keeps the confirmation when nothing else waits', async () => {
+      items = [approval];
+      const el = await start();
+      await approve(el, 'approval:r1');
+      await waitUntil(() => lines(el).length === 1);
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Nothing else is waiting')
+      );
+      expect(el.hidden).to.equal(false);
+      expect(writes).to.have.length(1);
+      expect(
+        el.shadowRoot!.querySelector('article.stale, inbox-decision')
+      ).to.equal(null);
+    });
+
+    it('keeps the row and its reason when the last decision is refused', async () => {
+      items = [approval];
+      const el = await start();
+      (window.fetch as sinon.SinonStub).callsFake(async (input, init) =>
+        ((init as RequestInit)?.method ?? 'GET') !== 'GET'
+          ? new Response('{}', { status: 409 })
+          : String(input).includes('/count')
+            ? json({ waiting: 1, decided: 0, mine: 0, by_kind: {} })
+            : json({ items, next_cursor: null })
+      );
+      await approve(el, 'approval:r1');
+      const decision = el.shadowRoot!.querySelector('inbox-decision')!;
+      await waitUntil(() =>
+        decision.shadowRoot!.textContent!.includes('This request changed')
+      );
+      expect(decision.isConnected).to.equal(true);
+      expect(lines(el)).to.deep.equal([]);
+    });
+  });
 
   for (const change of ['removed', 'revised', 'restricted', 'ineligible']) {
     it(`drops decisions before count refresh when ${change}`, async () => {

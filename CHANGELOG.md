@@ -9,11 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console: **All runs** lists every run in order with sortable columns.
+  Home shows what agents are working on now. The Agents list has a column
+  chooser with usage, cost and last activity.
+- New console: end a session, or stop its runner, from the **Live** page.
+- Inbox: `A` approves and `D` denies the selected request. Decided requests
+  can be listed for all time.
+
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
 
 ### Changed
+
+- New console: an approval page shows the whole held call next to the decision,
+  and an agent's question opens as its form. **Deny** asks for confirmation.
+- New console: after an emergency stop, areas can be resumed while the example
+  comparison is slow or down. The page says what was not checked, and
+  **Resume all** covers every stopped area.
+- New console: Inbox puts requests before grouped notices. Spend links keep
+  their dates and scope. The Audit log says when its range leaves events out.
 
 - Slack approvals now show the requester in eligible direct messages and
   offer full review of long arguments. For existing users with Quiet duplicate
@@ -30,6 +45,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Hooks using `--credential-file` always fail closed.
 
 ### Fixed
+
+- New console, Audit log: a call made with an agent's own credential names that
+  agent instead of "System". Searching for an agent finds its allowed, held,
+  denied, failed and refused calls, and the export holds the same events.
+
+- New console, Home and Inbox: a decision stays as one line that says what was
+  recorded, and answering a question needs one press. Home also names failing
+  flows, their cause and the budgets past a warning, with links to each. The
+  Inbox shows new discoveries as one row.
+
+- New console: failed runs count as errors on Home. A flow's failure rate
+  covers the last 30 days, says so, and shows its last runs beside it.
+
+- Audit log: a free-text search over a long range answers about twice as fast,
+  and its count stops at "more than 10,000" without reading further.
+
+- Home and the Agents page: a request whose stored cost is not in US dollars,
+  or is marked as unpriced, counts as missing a price. It is no longer dropped
+  from Home without a word or added to an agent's spend.
+
+- Previews of what a person or an agent may do show a rule that depends on the
+  call's arguments with its condition ("Held when amount > 100"), never as
+  allowed. A rule review names the people who can approve.
+
+- New console: an agent limited by a tool set shows the tools that set leaves
+  it, and its refused calls are counted. A refused call names the tool set.
+
+- New console: a session names the arguments of its tool calls and says that
+  their values are not kept. A new
+  account lands on its first steps even though it already has built-in rules.
+  In the rollout plan, **Onboard** and **Choose presets** open the right dialog
+  and page. An invitation on a server without email points to creating the user
+  directly. A failed run shows its cause under the title on a phone, and an
+  answered question shows its answer.
+
+- The audit log records an approval email as sent, failed or not configured,
+  as the mail sender reported. Earlier records are not changed.
+
+- Connecting a server at a private address says that private addresses are not
+  allowed and names the setting. The check itself is unchanged.
+
+- The API keeps answering when its database connections run out. Permission
+  checks read access rules off the event loop on their reserved connections,
+  and signed-in dashboard reads beyond what the pool can finish get a quick
+  `503` with `Retry-After` instead of blocking every request. The console asks
+  again for such a read a few times before it shows a failure. Runner
+  connections, MCP sign-in, and issue lookup and search no longer block other
+  requests while they query the database.
+  `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
 
 - The new console shows what the classic one did, without opening anything: a
   run's full error and published pull requests, spend by model and the starting
@@ -58,9 +122,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tab left open across a release now offers a reload, and never reloads by
   itself.
 
+- A failing weekly report shows as needing attention in Start, and a flow whose
+  schedule was cleared no longer counts as scheduled.
+- Home shows the same state and priced cost for an agent as the Agents page.
+
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a
   tool setting changes, and call wrappers are built when a tool is called.
+- Calling a tool contacts only the server that provides it. Before, clients on
+  the current MCP protocol made Preloop list every server with member sign-ins
+  first. Listings and searches wait at most 5 seconds for such a server.
+
+- Full garbage collections no longer pause the API for over 100 ms. They skip
+  what startup loaded, and a tool call resolves settings for that tool only.
+- An upstream OAuth refresh is stored even if the request that started it is
+  cancelled, so a rotated refresh token is no longer lost.
 - External MCP tools whose parameter names use compatibility characters, such as
   fullwidth letters or ligatures, are called with every argument intact, and such
   a name can no longer stand in for one the call wrapper uses itself.

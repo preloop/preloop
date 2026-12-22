@@ -353,6 +353,8 @@ export class FlowView extends LitElement {
         (this.checkingRun || this.showTestRunModal))
     )
       this.dismissAction();
+    // The next flow does not wait out the rest of this one's slow read.
+    if (this.flowId !== nextFlowId) this.runActivity.reset();
     this.flowId = nextFlowId;
     this._routeSearch = nextSearch;
     this.isEditing = nextIsEditing;
@@ -3351,11 +3353,22 @@ export class FlowView extends LitElement {
     const runs = stats?.runs;
     const failed = stats?.failed;
     // A saved definition can withhold history while its case page refreshes.
-    const { average, lastSuccess } =
-      stats === null
-        ? { average: null, lastSuccess: undefined }
-        : this.recentFacts();
-    const hasRate = runs != null && runs > 0 && failed != null;
+    const {
+      finished,
+      average,
+      lastSuccess,
+      failed: lastFailed,
+    } = stats === null
+      ? { finished: [], average: null, lastSuccess: undefined, failed: 0 }
+      : this.recentFacts();
+    // The cost beside it covers the last 30 days; an older server sends only
+    // the whole history, which is then named as such.
+    const recent = stats?.recent_runs != null && stats?.recent_failed != null;
+    const rateRuns = (recent ? stats?.recent_runs : runs) ?? 0;
+    const rateFailed = recent ? stats?.recent_failed : failed;
+    const period = recent
+      ? `last ${stats?.recent_days ?? 30} days`
+      : 'all runs';
     return html`<section
       class="flow-facts"
       data-testid="flow-facts"
@@ -3388,12 +3401,23 @@ export class FlowView extends LitElement {
         >
       </div>
       <div>
-        <span class="fact-label">Failure rate</span>
-        <strong
-          title=${hasRate ? `${failed} failed out of ${runs} runs` : nothing}
+        <span class="fact-label"
+          >Failure
+          rate${loading || (!recent && runs == null) ? nothing : `, ${period}`}</span
         >
-          ${loading ? stroke : hasRate ? (failed / runs).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : '—'}
+        <strong
+          title=${rateRuns > 0 ? `${rateFailed} failed out of ${rateRuns} runs` : nothing}
+        >
+          ${loading ? stroke : rateRuns > 0 && rateFailed != null ? (rateFailed / rateRuns).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : recent ? 'No runs' : '—'}
         </strong>
+        ${
+          !loading && finished.length
+            ? html`<span class="fact-label" data-testid="flow-last-runs"
+                >${lastFailed} of the last ${finished.length} finished
+                ${finished.length === 1 ? 'run' : 'runs'} failed</span
+              >`
+            : nothing
+        }
       </div>
       <div title="Finished cases among the ten most recent runs">
         <span class="fact-label">Avg duration</span>
@@ -3743,7 +3767,7 @@ export class FlowView extends LitElement {
             saved estimate when metering is unavailable.
             <a
               href=${consoleHref(
-                `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
+                `/console/spend?flow=${encodeURIComponent(this.flowId || '')}`
               )}
               >Open Spend</a
             >

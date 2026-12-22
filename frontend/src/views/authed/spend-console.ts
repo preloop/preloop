@@ -29,10 +29,18 @@ import { consoleHref } from '../../console-route-aliases';
 import '../../components/price-gap-fix';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
+  ceilToMinute,
+  normalizeTimeRangeKey,
+  resolveTimeRange,
+  type TimeRangeKey,
+} from '../../utils/time-range';
+import { type RequestScope, requestScope } from './cost-investigation';
+import {
   type GroupQuery,
   type GroupState,
   type RepricePreview,
   type SpendAttention,
+  type SpendDates,
   type SpendDimension,
   type SpendGroup,
   type SpendGroups,
@@ -82,32 +90,115 @@ type Region<T> =
   | { status: 'ready'; value: T; refreshing?: boolean }
   | { status: 'error'; value?: T };
 
-/** Read the page selection from the URL, keeping unknown params untouched. */
-export function readSelection(search: string): {
+/** The same windows as other pages name them, so their links keep the range. */
+const RANGE_NAMES: Partial<Record<TimeRangeKey, SpendRange>> = {
+  'last-24h': '24h',
+  'last-7': '7d',
+  'last-30': '30d',
+  'last-365': '1y',
+};
+const MAX_DAYS = 366;
+const DATE_KEYS = ['start_date', 'end_date', 'start', 'end'] as const;
+const SCOPE_DIMENSIONS = ['flow', 'agent', 'model'] as const;
+
+export interface Selection {
   range?: SpendRange;
   month?: string;
+  /** Exact dates from a link; they win over `range` and `month`. */
+  dates?: SpendDates;
+  /** One flow, agent or model named by a link. */
+  only?: { dimension: SpendDimension; key: string };
+  /** What the link asked for that this page could not do. */
+  notice?: string;
   dimension: SpendDimension | 'pull_request';
   search: string;
   sort: 'amount' | 'name';
   offset: number;
-} {
+}
+
+/** A date or a timestamp as an exact UTC instant; a bare date is midnight. */
+function instant(value: string | null): string | null {
+  if (!value) return null;
+  if (validFilterDate(value)) return value + 'T00:00:00Z';
+  const zoned = /(Z|[+-]\d{2}:\d{2})$/.test(value) ? value : value + 'Z';
+  return /^\d{4}-\d{2}-\d{2}T/.test(value) && !Number.isNaN(Date.parse(zoned))
+    ? zoned
+    : null;
+}
+
+function readDates(
+  params: URLSearchParams
+): Pick<Selection, 'dates' | 'notice' | 'range'> {
+  if (DATE_KEYS.some((key) => params.get(key))) {
+    const start = instant(params.get('start_date') ?? params.get('start'));
+    const end = instant(params.get('end_date') ?? params.get('end'));
+    const length = start && end ? Date.parse(end) - Date.parse(start) : 0;
+    if (start && end && length > 0 && length <= MAX_DAYS * 86_400_000)
+      return { dates: { start, end } };
+    return {
+      notice:
+        length > 0
+          ? 'This link covers more than a year, so its dates were not used.'
+          : 'The dates in this link are not valid, so they were not used.',
+    };
+  }
+  const value = params.get('range');
+  if (RANGES.some((r) => r.value === value))
+    return { range: value as SpendRange };
+  const key = normalizeTimeRangeKey(value);
+  if (!key) return {};
+  if (key === 'all')
+    return { range: '1y', notice: 'Spend shows at most one year.' };
+  if (RANGE_NAMES[key]) return { range: RANGE_NAMES[key] };
+  const window = resolveTimeRange(key, ceilToMinute());
+  return { dates: { start: window.startDate!, end: window.endDate! } };
+}
+
+function readOnly(
+  scope: RequestScope,
+  group: string | null
+): Selection['only'] {
+  for (const dimension of SCOPE_DIMENSIONS) {
+    const key = scope[dimension];
+    if (key && (!group || group === dimension)) return { dimension, key };
+  }
+  return undefined;
+}
+
+/** Read the page selection from the URL, keeping unknown params untouched. */
+export function readSelection(search: string): Selection {
   const params = new URLSearchParams(search);
-  const range = params.get('range');
   const month = params.get('month');
   const group = params.get('group');
   const page = Number(params.get('page') ?? '1');
+  const only = readOnly(requestScope(search), group);
   return {
-    range: RANGES.some((r) => r.value === range)
-      ? (range as SpendRange)
-      : undefined,
-    month: month && /^\d{4}-\d{2}$/.test(month) ? month : undefined,
-    dimension: DIMENSIONS.some((d) => d.value === group)
-      ? (group as SpendDimension | 'pull_request')
-      : 'person',
+    ...readDates(params),
+    ...(month && /^\d{4}-\d{2}$/.test(month) ? { month } : {}),
+    ...(only ? { only } : {}),
+    dimension:
+      only?.dimension ??
+      (DIMENSIONS.some((d) => d.value === group)
+        ? (group as SpendDimension | 'pull_request')
+        : 'person'),
     search: params.get('q') ?? '',
     sort: params.get('sort') === 'name' ? 'name' : 'amount',
     offset: Number.isSafeInteger(page) && page > 1 ? (page - 1) * PAGE_SIZE : 0,
   };
+}
+
+/** `2 Mar to 8 Mar 2026`; the end is exclusive, so midnight names the day before. */
+export function datesLabel(dates: SpendDates): string {
+  const last = new Date(Date.parse(dates.end) - 1);
+  const format = (date: Date): string =>
+    date.toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  const names = [format(new Date(dates.start)), format(last)];
+  return names[0] === names[1] ? names[0] : names.join(' to ');
 }
 
 /** `1–50 of 348 people`; the count arrives on its own and may lag. */
@@ -724,17 +815,19 @@ export class SpendConsole extends LitElement {
   }
 
   private get period(): SpendSelection {
-    return { range: this.selection.range, month: this.selection.month };
+    const { range, month, dates } = this.selection;
+    return dates ? { dates } : { range, month };
   }
 
   private get groupQuery(): GroupQuery {
     return {
       ...this.period,
       dimension: this.selection.dimension as SpendDimension,
-      search: this.selection.search || undefined,
+      search: this.selection.only?.key ?? (this.selection.search || undefined),
       sort: this.selection.sort,
-      limit: PAGE_SIZE,
-      offset: this.selection.offset,
+      // The search also matches longer names, so read enough to find the one.
+      limit: this.selection.only ? 200 : PAGE_SIZE,
+      offset: this.selection.only ? 0 : this.selection.offset,
     };
   }
 
@@ -765,9 +858,11 @@ export class SpendConsole extends LitElement {
   }
 
   private periodFilters(): Record<string, string> {
+    const { range, month, dates } = this.period;
     return {
-      range: this.selection.range ?? '',
-      month: this.selection.month ?? '',
+      range: range ?? '',
+      month: month ?? '',
+      ...(dates ?? {}),
     };
   }
 
@@ -811,17 +906,33 @@ export class SpendConsole extends LitElement {
       search: query.search ?? '',
       sort: query.sort ?? 'amount',
       offset: query.offset ?? 0,
+      ...(this.selection.only ? { only: 1 } : {}),
     };
+    const only = this.selection.only;
+    let opened = false;
     this.openKey = undefined;
     this.cached(
       'spend.groups',
       filters,
-      (signal) => getSpendGroups(query, signal),
+      (signal) =>
+        getSpendGroups(query, signal).then((page) =>
+          only
+            ? { ...page, groups: page.groups.filter((g) => g.key === only.key) }
+            : page
+        ),
       (region) => {
-        if (generation === this.groupGeneration) this.groups = region;
+        if (generation !== this.groupGeneration) return;
+        this.groups = region;
+        // A link to one group is about its work, so show that at once.
+        const group = only && region.value?.groups[0];
+        if (group && !opened) {
+          opened = true;
+          this.openKey = group.key ?? '';
+          this.loadWork(group.key, 0);
+        }
       }
     );
-    this.loadCount(generation);
+    if (!only) this.loadCount(generation);
   }
 
   private loadCount(generation: number): void {
@@ -847,13 +958,31 @@ export class SpendConsole extends LitElement {
     );
   }
 
-  private update_(patch: Partial<ReturnType<typeof readSelection>>): void {
+  private showAll(): void {
+    this.clearScopeFilter();
+    this.update_({ search: '' });
+    this.loadGroups();
+  }
+
+  /** Drop the one flow, agent or model a link named. */
+  private clearScopeFilter(): void {
+    if (!this.selection.only) return;
+    this.selection = { ...this.selection, only: undefined };
+    replaceListFilters({ flow: null, flow_id: null, agent: null, model: null });
+  }
+
+  private update_(patch: Partial<Selection>): void {
     const next = { ...this.selection, ...patch };
     if (!('offset' in patch)) next.offset = 0;
     this.selection = next;
     replaceListFilters({
-      range: next.month ? null : (next.range ?? null),
-      month: next.month ?? null,
+      // Exact dates stay in the URL the way the link wrote them.
+      ...(next.dates
+        ? {}
+        : {
+            range: next.month ? null : (next.range ?? null),
+            month: next.month ?? null,
+          }),
       group: next.dimension === 'person' ? null : next.dimension,
       q: next.search || null,
       sort: next.sort === 'amount' ? null : next.sort,
@@ -862,25 +991,30 @@ export class SpendConsole extends LitElement {
   }
 
   private onPeriod(event: Event): void {
-    replaceListFilters({ start: null, end: null, project_id: null });
     const value = (event.target as HTMLSelectElement).value;
-    if (value.startsWith('month:'))
-      this.update_({ month: value.slice(6), range: undefined });
-    else this.update_({ range: value as SpendRange, month: undefined });
+    if (value === 'dates') return;
+    replaceListFilters({
+      start: null,
+      end: null,
+      start_date: null,
+      end_date: null,
+      as_of: null,
+      project_id: null,
+    });
+    const chosen = value.startsWith('month:')
+      ? { month: value.slice(6), range: undefined }
+      : { range: value as SpendRange, month: undefined };
+    this.update_({ ...chosen, dates: undefined, notice: undefined });
     this.loadAll();
   }
 
   private onDimension(event: Event): void {
     const dimension = (event.target as HTMLSelectElement).value as
       SpendDimension | 'pull_request';
+    this.clearScopeFilter();
     this.update_({ dimension, search: '' });
     if (dimension !== 'pull_request')
-      replaceListFilters({
-        pr: null,
-        start: null,
-        end: null,
-        project_id: null,
-      });
+      replaceListFilters({ pr: null, project_id: null });
     this.loadGroups();
   }
 
@@ -1128,9 +1262,12 @@ export class SpendConsole extends LitElement {
         }),
       });
     }
-    const current = this.selection.month
-      ? 'month:' + this.selection.month
-      : (this.selection.range ?? 'period');
+    const { dates } = this.selection;
+    const current = dates
+      ? 'dates'
+      : this.selection.month
+        ? 'month:' + this.selection.month
+        : (this.selection.range ?? 'period');
     const periodLabel =
       window && window.range === 'period' && !this.selection.month
         ? window.label
@@ -1146,6 +1283,7 @@ export class SpendConsole extends LitElement {
       .value=${current}
       @change=${this.onPeriod}
     >
+      ${dates ? html`<option value="dates" selected>${datesLabel(dates)}</option>` : nothing}
       ${RANGES.map(
         (r) =>
           html`<option value=${r.value} ?selected=${current === r.value}>
@@ -1165,7 +1303,10 @@ export class SpendConsole extends LitElement {
     const region = this.series;
     const value = region.value;
     const head = html`<div class="chart-head">
-      <h2>Spend over time</h2>
+      <h2>
+        Spend over
+        time${this.selection.only ? html`<small class="meta"> · Whole account</small>` : nothing}
+      </h2>
       ${this.periodOptions(value?.window)}
     </div>`;
     if (region.status === 'error' && !value)
@@ -1426,15 +1567,25 @@ export class SpendConsole extends LitElement {
           )}
         </select></label
       >
-      <input
-        type="search"
-        aria-label="Search ${info.plural}"
-        placeholder="Search ${info.plural}"
-        .value=${this.selection.search}
-        @input=${this.onSearch}
-      />
       ${
-        info.value === 'pull_request'
+        this.selection.only
+          ? html`<span data-testid="only"
+                >Only
+                ${this.groups.value?.groups[0]?.label ?? 'one ' + info.label.toLowerCase()}</span
+              >
+              <button class="sort-toggle" @click=${() => this.showAll()}>
+                Show all ${info.plural}
+              </button>`
+          : html`<input
+              type="search"
+              aria-label="Search ${info.plural}"
+              placeholder="Search ${info.plural}"
+              .value=${this.selection.search}
+              @input=${this.onSearch}
+            />`
+      }
+      ${
+        info.value === 'pull_request' || this.selection.only
           ? nothing
           : html`<button
                 class="sort-toggle"
@@ -1443,7 +1594,7 @@ export class SpendConsole extends LitElement {
               >
                 ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
               </button>
-              ${pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
+              ${this.selection.dates ? nothing : pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
               <div class="pager" aria-live="polite">
                 <span
                   >${rangeLabel(offset, shown, this.count, info.plural)}
@@ -1472,16 +1623,14 @@ export class SpendConsole extends LitElement {
 
   private renderGroups() {
     if (this.selection.dimension === 'pull_request') {
-      const { month, range } = this.selection;
+      const { month, range, dates } = this.selection;
       const link = new URLSearchParams(location.search);
       const gap = this.attention.value?.price_gaps[0];
-      const period = new URLSearchParams();
-      for (const field of ['start', 'end', 'project_id'])
-        for (const v of link.getAll(field)) period.append(field, v);
-      const week = period.has('start') && period.has('end');
-      return html`${week ? html`<p>Pull requests from ${period.get('start')?.slice(0, 10)} until ${period.get('end')?.slice(0, 10)}.</p>` : nothing}<pull-request-spend
+      const period = new URLSearchParams({ ...(dates ?? {}) });
+      for (const v of link.getAll('project_id')) period.append('project_id', v);
+      return html`${dates ? html`<p>Pull requests, ${datesLabel(dates)}.</p>` : nothing}<pull-request-spend
           .fixHref=${gap?.fix_href ? fixPriceHref(gap, location.pathname + location.search) : ''}
-          .period=${week ? period.toString() : month ? 'month=' + month : 'range=' + (range ?? 'period')}
+          .period=${dates ? period.toString() : month ? 'month=' + month : 'range=' + (range ?? 'period')}
           .query=${this.selection.search}
         ></pull-request-spend>`;
     }
@@ -1493,6 +1642,10 @@ export class SpendConsole extends LitElement {
         ${this.renderError(region, () => this.loadGroups())}
       </section>`;
     if (region.status === 'ready' && !value!.groups.length) {
+      if (this.selection.only)
+        return html`<section class="card empty">
+          <p>This ${info.label.toLowerCase()} has no spend in this period.</p>
+        </section>`;
       if (this.selection.search)
         return html`<section class="card empty">
           <p>No ${info.plural} match “${this.selection.search}”.</p>
@@ -1792,7 +1945,7 @@ export class SpendConsole extends LitElement {
       <p class="meta">
         ${model ? html`Rate under review · ${model} · ${new URLSearchParams(location.search).get('reprice')} UTC<br />` : nothing}
         Spend selection · ${this.selection.dimension}
-        ${this.selection.month ?? this.selection.range ?? 'budget period'}
+        ${this.selection.dates ? datesLabel(this.selection.dates) : (this.selection.month ?? this.selection.range ?? 'budget period')}
         ${this.selection.search}
       </p>
       <div class="fields">
@@ -1895,7 +2048,7 @@ export class SpendConsole extends LitElement {
         <span>An admin can grant the required access.</span>
         <sl-button size="small" href="/console">Go back</sl-button>
       </div>`;
-    return html`${this.renderStrip()}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
+    return html`${this.renderStrip()}${this.selection.notice ? html`<p role="status" data-testid="link-notice">${this.selection.notice}</p>` : nothing}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
   }
 }
 

@@ -172,9 +172,16 @@ def test_list_statement_does_not_group_the_account_usage(
         for sql in statements
     ), statements
     if ready:
-        # The only usage read is a primary-key lookup of each listed agent's
+        # Beside the index-only search for costs that no total may add, the
+        # only usage read is a primary-key lookup of each listed agent's
         # newest row (is it one of Preloop's own calls?), bounded by the page.
-        usage_reads = [sql for sql in statements if "FROM api_usage" in sql]
+        untrusted = [sql for sql in statements if "untrusted_price_moments" in sql]
+        assert len(untrusted) == 1, statements
+        usage_reads = [
+            sql
+            for sql in statements
+            if "FROM api_usage" in sql and sql not in untrusted
+        ]
         assert all(
             sql.startswith("SELECT api_usage.id AS api_usage_id FROM api_usage")
             and "WHERE api_usage.id IN" in sql
@@ -252,7 +259,11 @@ def test_principal_usage_is_read_per_principal(
     assert idle["total_requests"] == 0
     assert idle["latest_model_alias"] is None
 
-    usage_reads = [sql for sql in statements if "FROM api_usage" in sql]
+    usage_reads = [
+        sql
+        for sql in statements
+        if "FROM api_usage" in sql and "untrusted_price_moments" not in sql
+    ]
     assert len(usage_reads) == 1
     assert "LATERAL" in usage_reads[0]
     assert "row_number" not in usage_reads[0]

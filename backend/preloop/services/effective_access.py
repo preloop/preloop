@@ -18,6 +18,7 @@ same ownership and inventory checks as saving the set, and nothing is written.
 The result never contains argument values, credentials or connection ids.
 """
 
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -393,6 +394,71 @@ def _surface(
     return replace(first, inherited=tuple(others))
 
 
+@dataclass(frozen=True)
+class AgentToolLimit:
+    """The tools an agent's assigned sets leave it, by exposed name."""
+
+    sets: list[str]
+    tools: list[dict[str, str | None]]
+
+
+def agent_tool_limit(
+    db: Session, account_id: UUID, agent_id: UUID, visible: Callable[[UUID], bool]
+) -> AgentToolLimit | None:
+    """List what the gateway lets an agent's tool sets call.
+
+    The sets are intersected exactly as for a live call. A set bound to one
+    key can limit that key further and is not part of this list.
+
+    Args:
+        db: Database session, read only.
+        account_id: The agent's account.
+        agent_id: The managed agent.
+        visible: Whether the reader may see a server.
+
+    Returns:
+        The names of the sets and the tools they allow or hold, or None when
+        no set limits the agent.
+
+    Raises:
+        LookupError: The agent or one of its sets is not available.
+    """
+    from preloop.models.crud import access_samples
+    from preloop.services.dynamic_fastmcp import BUILTIN_TOOLS
+    from preloop.services.mcp_tool_collisions import exposed_tool_name
+
+    _, _, owner_id, _, _ = _resolve_subject(db, account_id, "agent", str(agent_id))
+    surface = tool_sets.resolve(
+        db, account_id, None, None, user_id=owner_id, agent_id=agent_id
+    )
+    if surface is None:
+        return None
+    names = [(None, str(tool["name"]), str(tool["name"])) for tool in BUILTIN_TOOLS]
+    inventory: list[tuple[UUID | None, str, str]] = [*names]
+    for row in access_samples.inventory(db, account_id):
+        if visible(row.server_id):
+            inventory.append(
+                (
+                    row.server_id,
+                    row.tool_name,
+                    exposed_tool_name(row.tool_prefix, row.tool_name),
+                )
+            )
+    tools: list[dict[str, str | None]] = []
+    for server_id, upstream, exposed in inventory:
+        action = surface.decision(server_id, upstream)[0]
+        if action != "deny":
+            tools.append(
+                {
+                    "server_id": str(server_id) if server_id else None,
+                    "name": exposed,
+                    "decision": action,
+                }
+            )
+    sets = dict.fromkeys([surface.name, *(s.name for s in surface.inherited)])
+    return AgentToolLimit([name for name in sets if name], tools)
+
+
 def _workflow_route(
     db: Session, account_id: UUID, workflow_id: Any
 ) -> dict[str, Any] | None:
@@ -504,6 +570,90 @@ def _credential_stage(
     )
 
 
+#: Words of a rule condition as a sentence, with its presence checks left out.
+_CONDITION_WORDS = (
+    (r"\bhas\(\s*args\.\w+\s*\)\s*&&\s*", ""),
+    (r"\bargs\.", ""),
+    (r"\s*&&\s*", " and "),
+    (r"\s*\|\|\s*", " or "),
+    (r"\s*==\s*", " is "),
+    (r"\s*!=\s*", " is not "),
+)
+_OUTCOME_WORDS = {"allow": "allowed", "require_approval": "held", "deny": "refused"}
+
+
+def _reads_arguments(expression: str | None) -> bool:
+    """Whether a rule's condition reads what a call sends.
+
+    ``pii`` bindings are computed from the arguments too. Quoted text never
+    counts, so a rule on the literal ``"args"`` is not one of these.
+    """
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", expression or "")
+    return re.search(r"\b(args|pii)\b", bare) is not None
+
+
+def _condition_phrase(expression: str) -> str:
+    """Write a condition the way a person reads it, clipped to one line."""
+    text = " ".join(expression.split())
+    for pattern, word in _CONDITION_WORDS:
+        text = re.sub(pattern, word, text)
+    return text if len(text) <= 120 else text[:119].rstrip() + "…"
+
+
+def open_policy_stage(
+    trace: list[dict[str, Any]], decision: Any, *, show_conditions: bool
+) -> tuple[Stage, Any] | None:
+    """Explain rules that need the arguments a sample call does not have.
+
+    The rules ran in enforcement order against an empty call. A rule that
+    reads arguments proves nothing there, whether it matched or not: a real
+    call may go either way. A possible hold is shown as held, any other open
+    result as not known. Neither is ever shown as allowed.
+
+    Args:
+        trace: Rules in the order the evaluator read them.
+        decision: The evaluator's result for the empty call.
+        show_conditions: Whether the reader may see the rule text.
+
+    Returns:
+        The policy stage and the workflow a hold would use, or None when no
+        rule reads the arguments.
+    """
+    open_rules = [row for row in trace if _reads_arguments(row["expression"])]
+    if not open_rules:
+        return None
+    phrases = [
+        f"{_OUTCOME_WORDS.get(row['action'], 'checked')} when "
+        + (
+            _condition_phrase(row["expression"])
+            if show_conditions
+            else "its arguments match a rule"
+        )
+        for row in open_rules
+    ]
+    # Without the matching rule the evaluator never read the ones after it.
+    settled = open_rules[-1] is not trace[-1] or not (
+        trace[-1]["matched"] or trace[-1]["error"]
+    )
+    actions = {row["action"] for row in open_rules}
+    if settled:
+        actions.add(decision.action)
+        phrases.append("otherwise " + _OUTCOME_WORDS.get(decision.action, "allowed"))
+    if actions == {"allow"} and settled:
+        return None
+    detail = ", ".join(dict.fromkeys(phrases[:3] + phrases[3:][-1:]))
+    detail = detail[0].upper() + detail[1:]
+    held = next((r for r in open_rules if r["action"] == "require_approval"), None)
+    if held is not None:
+        return Stage("policy", "Policy", "approval", detail), held["workflow_id"]
+    if settled and decision.action == "require_approval":
+        return (
+            Stage("policy", "Policy", "approval", detail),
+            decision.approval_workflow_id,
+        )
+    return Stage("policy", "Policy", "unknown", detail), None
+
+
 def preview_access(
     db: Session,
     *,
@@ -523,10 +673,15 @@ def preview_access(
     preview_scoped: list[dict[str, Any]] | None = None,
     preview_rules: tuple[models.ToolConfiguration, list[models.ToolAccessRule]]
     | None = None,
+    arguments_known: bool = True,
+    show_conditions: bool = False,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
     Args:
+        arguments_known: False for an example call without inputs. Rules that
+            read the arguments are then shown with their condition.
+        show_conditions: Whether the reader may see that condition's text.
         agent_overlay: Server-validated agent, owner, service and endpoint choices.
         preview_scoped: Proposed rules for this agent only.
         preview_rules: Validated ordered rules on this exact route.
@@ -958,7 +1113,14 @@ def preview_access(
     if rule_label.startswith("Rule matched:"):
         # The evaluator falls back to the full expression on unnamed rules.
         rule_label = "Access rule"
-    if errors or getattr(decision, "source", None) == "rule_evaluation_error":
+    open_policy = (
+        None
+        if arguments_known
+        else open_policy_stage(trace, decision, show_conditions=show_conditions)
+    )
+    if open_policy:
+        stages.append(open_policy[0])
+    elif errors or getattr(decision, "source", None) == "rule_evaluation_error":
         stages.append(
             Stage(
                 "policy",
@@ -1000,7 +1162,14 @@ def preview_access(
         workflow_id = (
             approval_workflow if decision.action == "require_approval" else None
         )
-        if decision.action == "allow" and set_action == "require_approval":
+        policy_holds = open_policy is not None and open_policy[0].outcome == "approval"
+        if open_policy:
+            workflow_id = open_policy[1]
+        if (
+            decision.action == "allow"
+            and not policy_holds
+            and set_action == "require_approval"
+        ):
             workflows = (
                 agent_overlay.write_workflows
                 if agent_overlay and agent_overlay.new
@@ -1028,7 +1197,9 @@ def preview_access(
         if_signed_in=if_signed_in,
         matched_rule_id=(
             next((str(r["id"]) for r in trace if r.get("matched")), None)
-            if getattr(decision, "source", None) == "rule" and not errors
+            if getattr(decision, "source", None) == "rule"
+            and not errors
+            and not open_policy
             else None
         ),
     )
@@ -1219,6 +1390,7 @@ def preview_samples(
     now: datetime | None = None,
     limit: int = MAX_SAMPLES,
     include_client_history: bool = False,
+    show_conditions: bool = False,
 ) -> list[Sample]:
     """Preview up to five example calls for one subject, without side effects.
 
@@ -1284,6 +1456,8 @@ def preview_samples(
                 subject_id=subject_id,
                 tool_id=f"{tool.server_id}/{tool.tool_name}",
                 arguments={},
+                arguments_known=False,
+                show_conditions=show_conditions,
                 draft_scope=draft_scope,
                 issued_key=issued_key,
                 proposal=proposal,

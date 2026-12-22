@@ -761,7 +761,7 @@ class TestToolConfigurationEndpoints:
             return_value=config,
         )
 
-        result = await tools.get_tool_configuration(
+        result = tools.get_tool_configuration(
             config_id=config_id,
             account=mock_account,
             current_user=mock_user,
@@ -782,7 +782,7 @@ class TestToolConfigurationEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_configuration(
+            tools.get_tool_configuration(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -909,7 +909,7 @@ class TestApprovalWorkflowEndpoints:
             return_value=[policy],
         )
 
-        result = await tools.list_approval_workflows(
+        result = tools.list_approval_workflows(
             response=Response(),
             account=mock_account,
             current_user=mock_user,
@@ -1008,7 +1008,7 @@ class TestApprovalWorkflowEndpoints:
             return_value=policy,
         )
 
-        result = await tools.get_approval_workflow(
+        result = tools.get_approval_workflow(
             workflow_id=workflow_id,
             account=mock_account,
             current_user=mock_user,
@@ -1088,7 +1088,7 @@ class TestApprovalWorkflowEndpointsErrorHandling:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_approval_workflow(
+            tools.get_approval_workflow(
                 workflow_id=workflow_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -1396,7 +1396,7 @@ class TestApprovalConditionEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_approval_condition(
+            tools.get_tool_approval_condition(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,
@@ -1426,7 +1426,7 @@ class TestApprovalConditionEndpoints:
         )
 
         with pytest.raises(HTTPException) as exc_info:
-            await tools.get_tool_approval_condition(
+            tools.get_tool_approval_condition(
                 config_id=config_id,
                 account=mock_account,
                 current_user=mock_user,

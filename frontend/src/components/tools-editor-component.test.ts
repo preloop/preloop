@@ -1138,6 +1138,33 @@ describe('ToolsEditorComponent – organisation', () => {
     expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
   });
 
+  it("counts only what the agent's tool set allows", async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        mode="scoped"
+        .tools=${tools}
+        .mcpServers=${[own]}
+        .openSections=${['own']}
+        .toolLimit=${{
+          sets: ['Lookup only'],
+          tools: [{ server_id: 'own', name: 'zeta', decision: 'allow' }],
+        }}
+      ></tools-editor-component>
+    `);
+    const count = (title: string) =>
+      groupFor(el, title)
+        .querySelector('[data-testid="group-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(count('payments')).to.contain('1 of 4 allowed by Lookup only');
+    expect(count('Built-in')).to.contain('0 of ');
+    const notes = Array.from(
+      groupFor(el, 'payments').querySelectorAll('tool-list-item')
+    ).map((row: any) => [row.tool.name, row.matchNote]);
+    expect(notes).to.deep.include(['zeta', '']);
+    expect(notes).to.deep.include(['beta', 'refused: outside Lookup only']);
+  });
+
   it('counts only available enabled tools, as "N of M enabled"', async () => {
     const el = await fixture<ToolsEditorComponent>(html`
       <tools-editor-component

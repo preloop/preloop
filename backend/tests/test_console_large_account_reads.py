@@ -221,6 +221,115 @@ def test_json_filtered_counts_stop_at_the_cap(
     )
 
 
+def test_text_search_finds_what_the_single_read_found(
+    db_session: Session,
+    busy_day: dict[str, Any],
+    test_viewer_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unlinked rows are searched apart; the lines and counts stay the same."""
+    account = busy_day["account"]
+    test_viewer_user.full_name = "Jane Doe"
+    at = NOW - timedelta(minutes=50)
+    plain = _audit(db_session, test_viewer_user, at, tool_name="refund_100%")
+    named = _audit(db_session, test_viewer_user, at, managed_agent_name="Orders bot")
+    keyed = _audit(
+        db_session,
+        test_viewer_user,
+        at,
+        runtime_principal_type="api_key",
+        runtime_principal_name="Orders key",
+    )
+    other = _audit(db_session, test_viewer_user, at, agent_name="b")
+    other.user_id = None
+    db_session.flush()
+    searches = {
+        "refund_100%": 1,
+        "orders bot": 1,
+        "ORDERS KEY": 0,
+        str(plain.id): 1,
+        str(named.id)[:13]: 1,
+        "call-one": 1,
+        "legacy": None,
+        str(busy_day["old"].id): None,
+        "approved": None,
+        "jane": None,
+        plain.action: None,
+        # Text cannot match across the end of one column and the next.
+        f"{plain.resource_type}refund": 0,
+        f"{plain.action}{plain.resource_id or plain.resource_type}": 0,
+        "no such thing": 0,
+    }
+    assert keyed.details["runtime_principal_name"] == "Orders key"
+
+    def lines(q: str) -> tuple[list[Any], tuple[int, bool], list[Any]]:
+        filters = {**DAY, "q": q}
+        page = audit_events.read(db_session, account, filters, limit=100)
+        first = audit_events.read(db_session, account, filters, limit=2)
+        after = (
+            audit_events.read(
+                db_session,
+                account,
+                filters,
+                limit=2,
+                before=(first[-1][0].stamp, first[-1][0].id),
+            )
+            if first
+            else []
+        )
+        return (
+            [r[0].group_id for r in page],
+            audit_events.count_groups(db_session, account, filters),
+            [r[0].group_id for r in first + after],
+        )
+
+    split = {q: lines(q) for q in searches}
+    monkeypatch.setattr(audit_events, "_splits", lambda filters: False)
+    for q, expected in searches.items():
+        assert split[q] == lines(q), q
+        assert split[q][1] == (len(split[q][0]), False), q
+        assert expected is None or len(split[q][0]) == expected, q
+
+
+def test_text_search_count_stops_before_the_joins(
+    db_session: Session, busy_day: dict[str, Any]
+) -> None:
+    """Past the cap a count reads unlinked rows only, never the linked ones."""
+    account = busy_day["account"]
+    filters = {**DAY, "q": "a"}
+    counted: list[Any] = []
+    plans = _plans(
+        db_session,
+        lambda: counted.append(
+            audit_events.count_groups(db_session, account, filters, cap=5)
+        ),
+    )
+    assert counted == [(5, True)]
+    assert len(plans) == 1
+    assert not any(
+        n.get("Relation Name") == "approval_request" for n in _nodes(plans[0])
+    )
+
+
+def test_text_search_reads_linked_rows_by_index(
+    db_session: Session, busy_day: dict[str, Any], large_table_costs: None
+) -> None:
+    """The rows that need joins come from their own small index."""
+    _only_index(
+        db_session,
+        "audit_log",
+        "ix_audit_log_linked_time",
+        "ix_audit_log_account_approval",
+    )
+    plans = _plans(
+        db_session,
+        lambda: audit_events.count_groups(
+            db_session, busy_day["account"], {**DAY, "q": "no such thing"}, cap=5
+        ),
+    )
+    assert "ix_audit_log_linked_time" in _indexes(plans)
+
+
 def test_legacy_child_joins_its_latest_parent_call(
     db_session: Session, busy_day: dict[str, Any], test_viewer_user: models.User
 ) -> None:

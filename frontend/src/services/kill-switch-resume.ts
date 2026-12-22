@@ -1,10 +1,10 @@
 /**
- * Resuming stopped areas from outside the Emergency page.
+ * Resuming stopped areas, from the banner and from the Emergency page.
  *
- * Emergency compares example requests against today's rules before a resume.
- * Elsewhere nothing was compared, and the confirmation says so: the
- * comparison is evidence a person may skip, never something they skip
- * without being told.
+ * Emergency compares example requests against today's rules before a resume
+ * and says what it did not compare. Elsewhere nothing was compared, and the
+ * confirmation says so: the comparison is evidence a person may skip, never
+ * something they skip without being told.
  */
 import { deactivateKillSwitch } from '../api';
 import { confirmDialog } from '../components/confirm-dialog';
@@ -36,6 +36,14 @@ export interface ResumeRequest {
   /** The status on screen now, read again after the confirmation. */
   latest: () => KillSwitchStatus | null;
   onStart?: () => void;
+  /** Written to the audit log and shown in the confirmation. */
+  reason?: string;
+  /** The button's own words, repeated as the title and the confirmation. */
+  label?: string;
+  /** What was not compared, in words. '' when everything was. */
+  unchecked?: string;
+  /** False when more than the areas themselves changed while confirming. */
+  stillCurrent?: () => boolean;
 }
 
 /** Same areas, stopped by the same act as when the person reviewed them. */
@@ -56,6 +64,21 @@ function unchanged(
   });
 }
 
+/** Whether two reads describe exactly the same stops. */
+export function sameStops(
+  before: KillSwitchStatus,
+  now: KillSwitchStatus | null
+): boolean {
+  return (
+    before.scopes.length === now?.scopes.length &&
+    unchanged(
+      before.scopes.map((row) => row.scope),
+      before,
+      now
+    )
+  );
+}
+
 /**
  * Confirm, resume and read the state back.
  *
@@ -71,28 +94,35 @@ export async function resumeAreas(
   const names = scopes.map((scope) => STOPPED_AREAS[scope]).join(', ');
   const account = reviewed.account_name || 'this account';
   const others = reviewed.scopes.length > scopes.length;
-  const label = others || scopes.length === 1 ? 'Resume' : 'Resume all';
+  const label =
+    request.label ?? (others || scopes.length === 1 ? 'Resume' : 'Resume all');
+  const reason = request.reason?.trim() || null;
   const confirmed = await confirmDialog({
     title: label,
     returnFocusOnCancel: request.opener,
     message: `Resume ${names} in ${account}?`,
     detail: [
-      `Not checked: example requests were not compared, so what new work in ${names} will be allowed, held or blocked is not shown. Emergency stop compares them.`,
+      request.unchecked ??
+        `Not checked: example requests were not compared, so what new work in ${names} will be allowed, held or blocked is not shown. Emergency stop compares them.`,
       `Current rules will apply. ${others ? 'Other stopped areas remain blocked. ' : ''}Interrupted work will not restart.`,
-    ].join('\n'),
+      reason && `Reason: ${reason}`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
     confirmLabel: label,
   });
   if (!confirmed) return null;
   if (
     currentConsoleSession()?.cache !== session.cache ||
     !canResumeAreas() ||
-    !unchanged(scopes, reviewed, latest())
+    !unchanged(scopes, reviewed, latest()) ||
+    request.stillCurrent?.() === false
   )
     return 'The account or stop changed. Review it again.';
   request.onStart?.();
   try {
     const result = await deactivateKillSwitch({
-      reason: null,
+      reason,
       scopes,
       expected_account_id: session.cache.scope.account,
       expected_activation: Object.fromEntries(

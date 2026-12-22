@@ -447,6 +447,41 @@ describe('Home Activity and Delivery bodies', () => {
       .false;
   });
 
+  it('counts failed runs as errors, in the totals and the chart', async () => {
+    const failed = (extra: object) =>
+      activity([item({ kind: 'run' })], {
+        details: {
+          counts: { calls: 0, errors: 0, work: 0, total: 20, ...extra },
+          histogram: {
+            calls: [0, 0],
+            errors: [0, null],
+            work: [0, 0],
+            failed_runs: [5, 15],
+          },
+        },
+      });
+    fetch.callsFake(async () => json(failed({ failed_runs: 20 })));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity
+        .data=${failed({ failed_runs: 20 })}
+      ></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    expect(root.querySelector('.bar .meta')!.textContent).to.contain(
+      '20 errors (20 failed runs)'
+    );
+    const show = root.querySelector<HTMLSelectElement>(
+      'select[aria-label="Show"]'
+    )!;
+    show.value = 'errors';
+    show.dispatchEvent(new Event('change'));
+    await waitUntil(() => root.querySelector('pulse-histogram'));
+    const chart = root.querySelector('pulse-histogram') as HTMLElement & {
+      series: { values: (number | null)[] }[];
+    };
+    expect(chart.series[0].values).to.deep.equal([5, 15]);
+  });
+
   it('offers Clear filters when nothing matches', async () => {
     fetch.callsFake(async () => json(activity([])));
     const el = await fixture<BriefingActivity>(

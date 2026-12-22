@@ -27,6 +27,9 @@ import {
   preparedConsoleFrame,
 } from '../../utils/console-preferences';
 import { currentConsoleSession } from '../../console-session';
+import { readStatus, type ConsoleReadCache } from '../../console-read-cache';
+import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
+import { acceptedReader, sameReader } from '../../utils/console-reader';
 import { enterConsolePage } from '../../console-transition';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -86,6 +89,7 @@ export class RolloutPlan extends LitElement {
   @state() private stopError = '';
   private abort = new AbortController();
   private cleanup: (() => void)[] = [];
+  private unwatch?: () => void;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -178,14 +182,7 @@ export class RolloutPlan extends LitElement {
     super.connectedCallback();
     this.abort = new AbortController();
     const cache = currentConsoleSession()?.cache;
-    if (cache)
-      this.cleanup.push(
-        cache.onDispose(() => {
-          this.abort.abort();
-          this.scopeLost = true;
-          this.plan = undefined;
-        })
-      );
+    if (cache) this.watch(cache);
     const changed = (): void => void this.read();
     window.addEventListener(PLAN_CHANGED_EVENT, changed);
     this.cleanup.push(() =>
@@ -194,8 +191,41 @@ export class RolloutPlan extends LitElement {
     void this.read();
   }
 
+  /**
+   * Saving a choice changes the navigation revision, and the shell then
+   * replaces the session under this page. That is not lost access: read the
+   * plan again with the accepted session, and say so only when it is refused.
+   */
+  private watch(cache: ConsoleReadCache): void {
+    const login = getConsoleReaderIdentity();
+    this.unwatch = cache.onDispose(() => {
+      const check = cache.permissionCheck;
+      this.abort.abort();
+      this.plan = undefined;
+      this.stopRevision = this.stopError = '';
+      this.failed = false;
+      if (!check) {
+        this.scopeLost = true;
+        return;
+      }
+      this.loading = true;
+      this.abort = new AbortController();
+      const { signal } = this.abort;
+      void check.then((next) => {
+        if (signal.aborted) return;
+        if (!next || !acceptedReader(next, login) || !sameReader(cache, next)) {
+          this.scopeLost = true;
+          return;
+        }
+        this.watch(next);
+        void this.read();
+      });
+    });
+  }
+
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    this.unwatch?.();
     this.abort.abort();
     for (const release of this.cleanup.splice(0)) release();
   }
@@ -212,24 +242,28 @@ export class RolloutPlan extends LitElement {
   }
 
   private async read(): Promise<void> {
-    const { hit, refresh } = readPlan(
-      currentConsoleSession()?.cache,
-      this.abort.signal
-    );
+    const { signal } = this.abort;
+    const { hit, refresh } = readPlan(currentConsoleSession()?.cache, signal);
     if (hit) {
       this.plan = hit;
       this.loading = false;
     }
     try {
       const plan = await refresh;
-      if (this.abort.signal.aborted) return;
+      if (signal.aborted) return;
       this.plan = plan;
       this.failed = false;
-    } catch {
-      // Keep what was read before; only say the check failed.
-      if (!this.abort.signal.aborted) this.failed = true;
+    } catch (error) {
+      if (signal.aborted) return;
+      if ([401, 403].includes(readStatus(error) ?? 0)) {
+        this.plan = undefined;
+        this.scopeLost = true;
+      } else {
+        // Keep what was read before; only say the check failed.
+        this.failed = true;
+      }
     } finally {
-      if (!this.abort.signal.aborted) this.loading = false;
+      if (!signal.aborted) this.loading = false;
     }
     await this.updateComplete;
     this.scrollToHash();

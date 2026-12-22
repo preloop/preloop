@@ -32,6 +32,11 @@ from preloop.models.crud.tool_configuration import (
     get_tool_config_by_id_async,
     get_tool_config_by_tool_name_async,
 )
+from preloop.models.db.session import (
+    in_permission_check_db_scope,
+    permission_check_db_scope,
+    permission_pool_is_reserved,
+)
 from preloop.services.approval_rule_context import (
     SOURCE_RULE_EVALUATION_ERROR,
     SOURCE_SUBJECT_SCOPED_RULE,
@@ -760,6 +765,8 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "action": action,
+                        "workflow_id": approval_workflow_id,
                         "matched": bool(matches),
                         "error": None,
                     }
@@ -836,6 +843,8 @@ def _evaluate_rule_candidates(
                             else str(rule.id)
                         ),
                         "expression": condition_expression,
+                        "action": action,
+                        "workflow_id": approval_workflow_id,
                         "matched": False,
                         "error": str(e),
                     }
@@ -964,6 +973,10 @@ def _evaluate_loaded_access_rules(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "action": rule.action,
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": bool(matches),
                         "error": None,
                     }
@@ -1034,6 +1047,10 @@ def _evaluate_loaded_access_rules(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
+                        "action": rule.action,
+                        "workflow_id": rule.approval_workflow_id
+                        or tool_config.approval_workflow_id
+                        or default_workflow_id_for_account,
                         "matched": False,
                         "error": str(e),
                     }
@@ -1210,6 +1227,28 @@ def _account_authorizer_denial(
         {"source": "access_rule", "rule_ids": list(decision.rule_ids)},
         source="access_rule",
     )
+
+
+async def _account_authorizer_denial_off_loop(
+    db: Any, **call: Any
+) -> Optional[PolicyDecision]:
+    """Ask the account authorizer from a worker thread.
+
+    The authorizer reads its rules synchronously when they are not cached.
+    On the event loop that read stops every request in the process while it
+    waits for a connection. It uses the connections and workers reserved for
+    permission checks, so dashboards that fill the request pool cannot delay
+    or fail a decision. An error propagates: it never becomes an allow.
+    """
+    from preloop.api.loop_safety import run_db_off_loop
+    from preloop.plugins.account_hooks import get_authorizer
+
+    if get_authorizer() is None:
+        return None
+    with permission_check_db_scope(
+        enabled=in_permission_check_db_scope() or permission_pool_is_reserved()
+    ):
+        return await run_db_off_loop(lambda: _account_authorizer_denial(db, **call))
 
 
 def evaluate_policy(
@@ -2063,7 +2102,7 @@ async def evaluate_policy_async(
         _storage_scope_identity(subject_context, server_name or server_label)
     )
     try:
-        denial = _account_authorizer_denial(
+        denial = await _account_authorizer_denial_off_loop(
             db,
             record=record,
             tool_name=tool_name,

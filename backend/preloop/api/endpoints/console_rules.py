@@ -730,7 +730,13 @@ def review_rule(
             result["sample_id"] = selected["id"]
             result["sample"] = selected["name"]
             result["comparison"] = rules.compare(
-                db, current_user, account, selected, change, routing
+                db,
+                current_user,
+                account,
+                selected,
+                change,
+                routing,
+                show_conditions=may(db, current_user, "view_policies"),
             )
             sequence, draft, _ = rules.ordered(selected, change, current_user)
             if draft.approval_workflow_id and not change.remove and draft.is_enabled:
@@ -779,7 +785,14 @@ def verify_rule(
             update={"before": None, "remove": False, "rule_id": None}
         )
         results = rules.compare(
-            db, current_user, account, target, saved, routing, saved_only=True
+            db,
+            current_user,
+            account,
+            target,
+            saved,
+            routing,
+            saved_only=True,
+            show_conditions=may(db, current_user, "view_policies"),
         )
     except (ValueError, LookupError) as exc:
         raise HTTPException(409, "The saved check could not be verified.") from exc

@@ -57,13 +57,17 @@ describe('Home Inventory body', () => {
       ['agents', 'Managed agents'],
       ['flows', 'Non-retired account flows'],
       ['models', 'Models and aliases'],
-      ['tools', 'Account tool routes'],
+      ['tools', 'Enabled tools'],
       ['devices', 'Discovery devices'],
     ]) {
       expect(root.querySelector(`[data-tab="${tab}"]`)?.textContent).to.contain(
         label
       );
     }
+    // Where another page counts a wider set, the panel says what is included.
+    expect(root.querySelector('[data-includes]')?.textContent).to.contain(
+      'Discovered agents and all-time usage are on the Agents page.'
+    );
   });
 
   it('keeps a pinned empty tab and refuses an unavailable sort instead of opening a populated tab', async () => {

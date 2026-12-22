@@ -3,15 +3,18 @@ import type { ConsoleRouteShape } from '../../components/console-route-skeleton'
 // Keep the pre-import skeleton and the populated table in sync.
 export const agentsRoute = {
   heading: 'Agents',
-  state: 'Choose an agent to inspect its work, access and cost.',
+  state:
+    'Choose an agent to inspect its work, access and cost. Usage is all time.',
   filters: ['Search agents', 'Filters', 'All states', 'Group by kind'],
   columns: [
     { label: 'Agent', sort: 'name' },
     { label: 'State', sort: 'state' },
-    { label: 'Connections' },
+    { label: 'Connection' },
     { label: 'Owner and device', sort: 'owner' },
     { label: 'Last seen', sort: 'seen' },
-    { label: 'Cost · all time', numeric: true },
+    { label: 'Requests', numeric: true },
+    { label: 'Tokens', numeric: true },
+    { label: 'Spend', numeric: true },
   ],
 } satisfies ConsoleRouteShape;
 export const connectionsRoute = {

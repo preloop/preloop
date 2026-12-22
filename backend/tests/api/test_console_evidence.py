@@ -23,6 +23,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import runtime_session_artifact as files
 from preloop.services import record_signing, retention_export
+from preloop.services.evidence_job import snapshot
 from preloop.services.evidence_selection import EvidenceSelection
 
 EVENTS = "/api/v1/audit-logs/events"
@@ -130,6 +131,146 @@ def test_capped_count_says_more(
     assert console.post(
         EVENTS + "/count", json={**WINDOW, "agent": "Example"}
     ).json() == {"matched": 5, "total": 9, "matched_more": True, "total_more": False}
+
+
+def agent_calls(
+    db: Session, user: models.User, agent_id: UUID, name: str
+) -> list[models.AuditLog]:
+    """Record five calls of one agent, one per outcome, as enforcement does."""
+    workflow = models.ApprovalWorkflow(
+        account_id=user.account_id,
+        name=f"Review {uuid4()}",
+        approval_type="manual",
+        channel="email",
+    )
+    db.add(workflow)
+    db.flush()
+    principal = {
+        "runtime_principal_type": "managed_agent",
+        "runtime_principal_id": str(agent_id),
+        "runtime_principal_name": name,
+    }
+    rows = []
+    for status, outcome in (
+        ("executed", "allow"),
+        ("executed", "approved"),
+        ("declined", "declined"),
+        ("declined", "deny"),
+        ("declined", "tool_set"),
+    ):
+        details: dict[str, Any] = {**principal, "correlation_id": str(uuid4())}
+        if outcome in ("approved", "declined"):
+            db.add(
+                models.ApprovalRequest(
+                    account_id=user.account_id,
+                    approval_workflow_id=workflow.id,
+                    tool_name="lookup",
+                    tool_args={},
+                    status=outcome,
+                    correlation_id=details["correlation_id"],
+                    managed_agent_id=agent_id,
+                    managed_agent_name=name,
+                    requested_at=START.replace(tzinfo=None),
+                )
+            )
+        if outcome == "tool_set":
+            # This refusal names the agent by id and has no principal type.
+            details = {
+                "managed_agent_id": str(agent_id),
+                "runtime_principal_name": name,
+                "reason_code": "tool_set_denied",
+            }
+        log = crud_audit_log.log_action(
+            db,
+            account_id=user.account_id,
+            user_id=None,
+            action="tool_call",
+            resource_type="tool",
+            resource_id="lookup",
+            status=status,
+            details=details,
+            commit=False,
+        )
+        log.timestamp = START.replace(tzinfo=None)
+        rows.append(log)
+    db.flush()
+    return rows
+
+
+def test_agent_is_named_and_found_for_every_outcome(
+    console: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The agent behind a call is its actor, and every search finds all calls."""
+    agent = models.ManagedAgent(
+        account_id=test_user.account_id,
+        display_name="Renamed since",
+        agent_kind="custom",
+        session_source_type="custom",
+        session_source_id=f"custom:{uuid4()}",
+        last_seen_at=START.replace(tzinfo=None),
+        lifecycle_updated_at=START.replace(tzinfo=None),
+    )
+    db_session.add(agent)
+    db_session.flush()
+    calls = agent_calls(db_session, test_user, agent.id, "Orders bot")
+    ids = {str(row.id) for row in calls}
+    agent_calls(db_session, test_user, uuid4(), "Support bot")
+    # A key's label is not an agent identity, however much it looks like one.
+    event(db_session, test_user, START, api_key_name="Orders bot credential")
+    system = crud_audit_log.log_action(
+        db_session,
+        account_id=test_user.account_id,
+        user_id=None,
+        action="session_timeout",
+        resource_type="session",
+        resource_id="s",
+        status="success",
+        details={"api_key_name": "Orders bot credential"},
+        commit=False,
+    )
+    system.timestamp = START.replace(tzinfo=None)
+    db_session.flush()
+
+    page = console.post(EVENTS + "/page", json=WINDOW).json()["items"]
+    actors = {item["id"]: (item["actor"], item["actor_kind"]) for item in page}
+    assert {actors[i] for i in ids} == {("Orders bot", "agent")}
+    assert actors[str(system.id)] == (None, None)
+
+    for chosen in (
+        {"q": "orders bot"},
+        {"agent": "Orders bot"},
+        {"agent": str(agent.id)},
+        {"actor": "Orders bot"},
+    ):
+        selection = {**WINDOW, **chosen}
+        found = console.post(EVENTS + "/page", json=selection).json()["items"]
+        assert {item["id"] for item in found} == ids, chosen
+        count = console.post(EVENTS + "/count", json=selection).json()
+        assert count["matched"] == 5, chosen
+        exported = snapshot(
+            db_session,
+            test_user.account,
+            test_user,
+            EvidenceSelection.model_validate({"events": selection}),
+        )
+        lines = [
+            json.loads(line)
+            for line in exported.bodies["events.jsonl"].decode().splitlines()
+        ]
+        assert {line["id"] for line in lines} == ids, chosen
+        assert {line["actor"] for line in lines} == {"Orders bot"}
+
+
+def test_agent_search_stays_in_the_account(
+    console: TestClient, db_session: Session, test_viewer_user: models.User
+) -> None:
+    """Another account's agent is never named or counted here."""
+    agent = uuid4()
+    agent_calls(db_session, test_viewer_user, agent, "Orders bot")
+    for chosen in ({"q": "Orders bot"}, {"agent": str(agent)}):
+        selection = {**WINDOW, **chosen}
+        assert console.post(EVENTS + "/page", json=selection).json()["items"] == []
+        assert console.post(EVENTS + "/count", json=selection).json()["matched"] == 0
 
 
 def make_job(client: TestClient, selection: dict[str, Any]) -> dict[str, Any]:

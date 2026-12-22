@@ -7150,6 +7150,7 @@ ${text}</pre>`;
         chip=${chip.label}
         chipTone=${chip.tone}
         .facts=${facts}
+        cause=${failed ? errorLine : ''}
         .steps=${this.runCaseSteps(execution, data, approvals, errorLine, stopLine)}
         .links=${links}
         .record=${data?.record}

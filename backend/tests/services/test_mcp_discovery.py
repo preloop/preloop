@@ -427,3 +427,32 @@ async def test_prefix_is_a_caller_local_projection() -> None:
     assert json.loads(result.content[0].text)["tools"][0]["name"] == listed[0]
     caller.discovery_mode = caller.prefix_builtin_tools = False
     assert (await gateway.list_tools())[0].name == "get_issue"
+
+
+@pytest.mark.asyncio
+async def test_prefix_header_check_uses_builtin_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the selected built-in even when an upstream shares its alias."""
+    caller = UserContext(str(uuid4()), str(uuid4()), "member")
+    caller.prefix_builtin_tools = True
+    gateway = dynamic_fastmcp.DynamicFastMCP("example")
+    gateway.set_user_context_provider(lambda: caller)
+    public = "preloop_get_issue"
+    builtin = Tool(name="get_issue", parameters={"type": "object"})
+    caller.mcp_proxy_server_names = {public: "Remote"}
+    caller.mcp_proxied_tools = {public: MagicMock()}
+    visible = [builtin, Tool(name=public, parameters={})]
+    monkeypatch.setattr(gateway, "_invocation_tools", AsyncMock(return_value=visible))
+    headers = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(gateway, "_may_declare_param_headers", headers)
+    monkeypatch.setattr(dynamic_fastmcp, "_member_listed", lambda _: True)
+    inventory = AsyncMock(return_value=set())
+    monkeypatch.setattr(dynamic_fastmcp, "_member_inventory", inventory)
+
+    checked = await gateway._header_check_tools(public)
+    headers.assert_awaited_with(caller.account_id, builtin.name)
+    assert [(tool.name, tool.parameters) for tool in checked] == [
+        (public, builtin.parameters)
+    ]
+    inventory.assert_not_awaited()

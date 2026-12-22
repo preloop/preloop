@@ -11,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.models.crud.agent_note_policy import seeded_rule
 
 # Display and tree order; Start shows the cards in this order.
 CHOICES: tuple[str, ...] = models.OUTCOME_CHOICES
@@ -160,11 +161,17 @@ def remove_all(db: Session, account_id: UUID) -> None:
     ).delete(synchronize_session=False)
 
 
+# Before this date the rules every account is created with counted as setup.
+# Accounts from before keep the landing page they have.
+SEEDED_RULES_IGNORED_SINCE = datetime(2026, 12, 22, tzinfo=UTC)
+
+
 def has_setup(db: Session, account_id: UUID) -> bool:
     """Whether the account already set anything up, read as cheap probes.
 
     Only owned objects count, never an empty filtered list: a server, an
-    agent, a flow of its own, a tracker or a tool rule.
+    agent, a flow of its own, a tracker or a tool rule. The rules every
+    account is created with are not setup; one of the account's own is.
 
     Args:
         db: Active session.
@@ -173,6 +180,8 @@ def has_setup(db: Session, account_id: UUID) -> bool:
     Returns:
         True when any setup object exists.
     """
+    rule = models.ToolAccessRule
+    created = models.Account.created_at
     probes = [
         exists().where(models.MCPServer.account_id == account_id),
         exists().where(models.ManagedAgent.account_id == account_id),
@@ -184,7 +193,12 @@ def has_setup(db: Session, account_id: UUID) -> bool:
             models.Tracker.account_id == account_id,
             models.Tracker.is_deleted.is_(False),
         ),
-        exists().where(models.ToolAccessRule.account_id == account_id),
+        exists().where(rule.account_id == account_id, ~seeded_rule()),
+        exists().where(
+            rule.account_id == account_id,
+            models.Account.id == rule.account_id,
+            created < SEEDED_RULES_IGNORED_SINCE.replace(tzinfo=None),
+        ),
     ]
     return bool(db.scalar(select(or_(*probes))))
 

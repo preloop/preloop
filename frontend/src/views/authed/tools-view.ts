@@ -5241,6 +5241,18 @@ export class ToolsView extends LitElement {
         >
           ${this.activeTab === 'workflows' ? (this.loading ? placeholder : this._renderWorkflows()) : nothing}
         </sl-tab-panel>
+        ${
+          isNewConsole() &&
+          !this.loading &&
+          !this.toolsDenied &&
+          ['mcp', 'native'].includes(this.activeTab)
+            ? html`<p class="counts-note" data-counts-note>
+                ${this._mcpTools().length} MCP and built-in tools,
+                ${this._nativeTools().length} native. Disabled tools are
+                included here; Home counts enabled ones.
+              </p>`
+            : nothing
+        }
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
           ${this.activeTab === 'mcp' ? (this.loading ? placeholder : this._renderMcpTab()) : nothing}
         </sl-tab-panel>

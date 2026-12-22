@@ -963,6 +963,10 @@ describe('FlowView in the new console', () => {
       'Attempts that posted no review: 1'
     );
     expect(text(q(card, 'section'))).to.include('Cost per run');
+    // Spend reads `flow`; `flow_id` was dropped on arrival.
+    expect(
+      q(el, 'review-cost a[href^="/console/spend"]')!.getAttribute('href')
+    ).to.equal('/console/spend?flow=flow-1');
   });
 
   it('shows the run mean above the tabs for a non-reviewer', async () => {
@@ -1351,6 +1355,32 @@ describe('FlowView in the new console', () => {
     expect(
       fetch.getCalls().some((c) => String(c.args[0]).includes('/review-cost'))
     ).to.equal(false);
+  });
+
+  it('rates failures over the stated period with the last runs beside it', async () => {
+    fetch = stubApi({
+      flow: async () =>
+        json({
+          ...FLOW,
+          execution_stats: {
+            ...FLOW.execution_stats,
+            runs: 130,
+            failed: 10,
+            recent_days: 30,
+            recent_runs: 20,
+            recent_failed: 6,
+          },
+        }),
+    });
+    const el = await mount();
+    await waitUntil(() => q(el, '[data-testid="flow-last-runs"]'));
+    const facts = text(q(el, '.flow-facts'));
+    expect(facts).to.include('Failure rate, last 30 days');
+    expect(facts).to.include('30%');
+    expect(facts).not.to.include('7.7%');
+    expect(text(q(el, '[data-testid="flow-last-runs"]'))).to.match(
+      /1 of the last 2 finished runs failed/
+    );
   });
 
   it('shows lifetime facts, a first run and only supported case costs', async () => {
@@ -1820,9 +1850,14 @@ describe('FlowView in the new console', () => {
             '/api/v1/flows/flow-1'
         ).length;
     const before = flowReads();
+    const rest = sinon.spy((el as any).runActivity, 'reset');
     el.onBeforeEnter({ params: { flowId: 'flow-1' }, search: '?tab=cost' });
     await el.updateComplete;
     expect(flowReads()).to.equal(before);
+    // The rest after a slow read is this flow's; the next one starts fresh.
+    expect(rest.called).to.equal(false);
+    el.onBeforeEnter({ params: { flowId: 'flow-2' } });
+    expect(rest.calledOnce).to.equal(true);
   });
 
   it('links neighbours: model, runner, rules and proposals', async () => {

@@ -1332,7 +1332,7 @@ async def create_tool_configuration(
     "/tool-configurations/{config_id}", response_model=ToolConfigurationResponse
 )
 @require_permission("view_tools")
-async def get_tool_configuration(
+def get_tool_configuration(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -1755,7 +1755,7 @@ def send_slack_test_message(
 
 @router.get("/approval-workflows", response_model=List[ApprovalWorkflowResponse])
 @require_permission("view_approvals")
-async def list_approval_workflows(
+def list_approval_workflows(
     response: Response,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2005,7 +2005,7 @@ async def create_approval_workflow(
     "/approval-workflows/{workflow_id}", response_model=ApprovalWorkflowResponse
 )
 @require_permission("view_approvals")
-async def get_approval_workflow(
+def get_approval_workflow(
     workflow_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2373,7 +2373,7 @@ async def delete_approval_workflow(
     response_model=ToolApprovalConditionResponse,
 )
 @require_permission("view_tools")
-async def get_tool_approval_condition(
+def get_tool_approval_condition(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2775,7 +2775,7 @@ class AccessRuleResponse(BaseModel):
     response_model=List[AccessRuleResponse],
 )
 @require_permission("view_tools")
-async def list_access_rules(
+def list_access_rules(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),

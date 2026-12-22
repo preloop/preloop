@@ -50,6 +50,7 @@ from preloop.services.upstream_mcp_oauth import (
     OAuthClientRejectedError,
     OAuthDiscoveryError,
     OAuthError,
+    OAuthPrivateAddressError,
     OAuthHTTP,
     OAuthRedirectRejectedError,
     client_metadata_url,
@@ -1042,6 +1043,12 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
         response = await http.get(url, probe=True)
         if response.status_code in {404, 410} or response.status_code >= 500:
             raise OAuthError("Missing server")
+    except OAuthPrivateAddressError as exc:
+        raise HTTPException(
+            422,
+            "Private addresses are not allowed on this installation. An operator "
+            "can allow a network with MCP_OAUTH_ALLOWED_CIDRS.",
+        ) from exc
     except OAuthError as exc:
         raise HTTPException(
             422, "Could not reach this server. Check its address and try again."
@@ -1136,7 +1143,7 @@ def list_mcp_servers(
     "/mcp-servers/{server_id}", response_model=SharedResourceRead | MCPServerResponse
 )
 @require_permission("view_mcp_servers")
-async def get_mcp_server(
+def get_mcp_server(
     server_id: UUID,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),

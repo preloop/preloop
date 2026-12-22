@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import List, Optional, Union
+from typing import List, Optional, Sequence, Union
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.common import get_accessible_projects
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.db.session import get_db_session as get_db
 from preloop.models import models as sm_models
 from preloop.models.models.user import User
@@ -108,39 +109,50 @@ async def perform_search(
     except ValueError:
         return SearchResponse(results=[])
 
-    # --- Project and Organization Resolution Logic ---
-    # ALWAYS get accessible projects to apply scope rules
-    accessible_projects = get_accessible_projects(
-        db=db,
-        current_user=current_user,
-        project_ids=[project_id] if project_id else None,
-    )
+    def resolve_scope() -> List[UUID]:
+        # --- Project and Organization Resolution Logic ---
+        # ALWAYS get accessible projects to apply scope rules
+        accessible_projects = get_accessible_projects(
+            db=db,
+            current_user=current_user,
+            project_ids=[project_id] if project_id else None,
+        )
 
-    logger.info(
-        f"Found {len(accessible_projects)} accessible projects for user {current_user.username} "
-        f"(account_id={current_user.account_id})"
-    )
+        logger.info(
+            f"Found {len(accessible_projects)} accessible projects for user {current_user.username} "
+            f"(account_id={current_user.account_id})"
+        )
 
-    # Apply additional filtering based on organization/project name filters
-    if organization_id or organization:
-        # Filter by organization
-        if organization_id:
-            accessible_projects = [
-                p for p in accessible_projects if p.organization_id == organization_uuid
-            ]
-        elif organization:
-            accessible_projects = [
-                p for p in accessible_projects if p.organization.name == organization
-            ]
-        logger.info(f"After organization filter: {len(accessible_projects)} projects")
+        # Apply additional filtering based on organization/project name filters
+        if organization_id or organization:
+            # Filter by organization
+            if organization_id:
+                accessible_projects = [
+                    p
+                    for p in accessible_projects
+                    if p.organization_id == organization_uuid
+                ]
+            elif organization:
+                accessible_projects = [
+                    p
+                    for p in accessible_projects
+                    if p.organization.name == organization
+                ]
+            logger.info(
+                f"After organization filter: {len(accessible_projects)} projects"
+            )
 
-    if project:
-        # Filter by project name
-        accessible_projects = [p for p in accessible_projects if p.name == project]
-        logger.info(f"After project name filter: {len(accessible_projects)} projects")
+        if project:
+            # Filter by project name
+            accessible_projects = [p for p in accessible_projects if p.name == project]
+            logger.info(
+                f"After project name filter: {len(accessible_projects)} projects"
+            )
 
-    # Extract project IDs - this now always contains scope-filtered projects
-    resolved_project_ids_param = [p.id for p in accessible_projects]
+        # Extract project IDs - this now always contains scope-filtered projects
+        return [p.id for p in accessible_projects]
+
+    resolved_project_ids_param = await run_db_off_loop(resolve_scope, session=db)
 
     if not resolved_project_ids_param:
         logger.warning(
@@ -153,18 +165,22 @@ async def perform_search(
 
     # --- End of Project and Organization Resolution Logic ---
 
+    db_results_with_scores: Sequence[tuple[Union[Issue, sm_models.Comment], float]]
     # If no query provided, just list issues from database
     if not query or not query.strip():
         logger.info(
             f"No query provided, listing issues from database for user {current_user.username}"
         )
-        issues = crud_issue.list_in_projects(
-            db,
-            account_id=current_user.account_id,
-            project_ids=resolved_project_ids_param,
-            status=status,
-            skip=skip,
-            limit=limit,
+        issues = await run_db_off_loop(
+            lambda: crud_issue.list_in_projects(
+                db,
+                account_id=current_user.account_id,
+                project_ids=resolved_project_ids_param,
+                status=status,
+                skip=skip,
+                limit=limit,
+            ),
+            session=db,
         )
         db_results_with_scores = [(issue, 1.0) for issue in issues]
 
@@ -182,7 +198,9 @@ async def perform_search(
         # TODO: enforce AI call billing limits before similarity search proceeds.
 
         # 1. Get Active Embedding Model (since model_id is not in signature)
-        active_models = crud_embedding_model.get_active(db)
+        active_models = await run_db_off_loop(
+            lambda: crud_embedding_model.get_active(db), session=db
+        )
         if not active_models:
             logger.error(
                 "similarity search requested, but no active embedding model found."
@@ -225,17 +243,20 @@ async def perform_search(
         # 3. Call similarity_search from CRUD
         # Only pass parameters supported by CRUD and available in the current signature
 
-        db_results_with_scores = crud_issue_embedding.similarity_search(
-            db,
-            model_id=model.id,
-            query_vector=query_vector,
-            limit=limit,
-            skip=skip,
-            project_ids=resolved_project_ids_param,  # Use the new resolved list
-            embedding_type=embedding_type,
-            sort=sort,  # Pass sort parameter to the CRUD method
-            status=status,
-            account_id=str(current_user.account_id),
+        db_results_with_scores = await run_db_off_loop(
+            lambda: crud_issue_embedding.similarity_search(
+                db,
+                model_id=model.id,
+                query_vector=query_vector,
+                limit=limit,
+                skip=skip,
+                project_ids=resolved_project_ids_param,  # Use the new resolved list
+                embedding_type=embedding_type,
+                sort=sort,  # Pass sort parameter to the CRUD method
+                status=status,
+                account_id=str(current_user.account_id),
+            ),
+            session=db,
         )
 
         # Record usage after successful search
@@ -256,82 +277,85 @@ async def perform_search(
             detail=f"Invalid search_type: '{search_type}'. Must be 'similarity' or 'fulltext'.",
         )
 
-    # 4. Transform Results to Pydantic Schemas
-    response_items: List[SearchResultItem] = []
-    for db_obj, score in db_results_with_scores:
-        item_schema: Union[IssueResponse, CommentResponse]
-        item_type_str: str
+    # 4. Transform Results to Pydantic Schemas, reading each item's project
+    def build_items() -> List[SearchResultItem]:
+        response_items: List[SearchResultItem] = []
+        for db_obj, score in db_results_with_scores:
+            item_schema: Union[IssueResponse, CommentResponse]
+            item_type_str: str
 
-        if isinstance(db_obj, sm_models.Issue):
-            issue_project = crud_project.get(
-                db, id=db_obj.project_id, account_id=str(current_user.account_id)
-            )  # Still need project for response model
-            project_name = issue_project.name if issue_project else None
-            project_identifier = (
-                issue_project.identifier or issue_project.slug
-                if issue_project
-                else None
-            )
-            organization_name = None
-            if issue_project:
-                issue_org = crud_organization.get(
-                    db,
-                    id=issue_project.organization_id,
-                    account_id=str(current_user.account_id),
+            if isinstance(db_obj, sm_models.Issue):
+                issue_project = crud_project.get(
+                    db, id=db_obj.project_id, account_id=str(current_user.account_id)
+                )  # Still need project for response model
+                project_name = issue_project.name if issue_project else None
+                project_identifier = (
+                    issue_project.identifier or issue_project.slug
+                    if issue_project
+                    else None
                 )
-                if issue_org:
-                    organization_name = issue_org.name
-            external_url = db_obj.external_url
-            metadata_dict = db_obj.meta_data or {}
+                organization_name = None
+                if issue_project:
+                    issue_org = crud_organization.get(
+                        db,
+                        id=issue_project.organization_id,
+                        account_id=str(current_user.account_id),
+                    )
+                    if issue_org:
+                        organization_name = issue_org.name
+                external_url = db_obj.external_url
+                metadata_dict = db_obj.meta_data or {}
 
-            # Extract label strings from label objects (helper function defined in issues.py)
-            from preloop.api.endpoints.issues import extract_label_strings
+                # Extract label strings from label objects (helper function defined in issues.py)
+                from preloop.api.endpoints.issues import extract_label_strings
 
-            labels = extract_label_strings(metadata_dict.get("labels", []))
+                labels = extract_label_strings(metadata_dict.get("labels", []))
 
-            item_schema = IssueResponse(
-                id=str(db_obj.id),
-                project_id=str(db_obj.project_id),
-                external_id=db_obj.external_id,
-                key=db_obj.key,
-                title=db_obj.title,
-                description=db_obj.description,
-                status=db_obj.status,
-                priority=db_obj.priority,
-                organization=organization_name,
-                project=project_name,
-                project_identifier=project_identifier,
-                url=external_url or f"{settings.preloop_url}/issues/{db_obj.id}",
-                created_at=db_obj.created_at,
-                updated_at=db_obj.updated_at,
-                meta_data=metadata_dict,
-                labels=labels,
-                assignee=metadata_dict.get("assignee"),
-                score=score,
+                item_schema = IssueResponse(
+                    id=str(db_obj.id),
+                    project_id=str(db_obj.project_id),
+                    external_id=db_obj.external_id,
+                    key=db_obj.key,
+                    title=db_obj.title,
+                    description=db_obj.description,
+                    status=db_obj.status,
+                    priority=db_obj.priority,
+                    organization=organization_name,
+                    project=project_name,
+                    project_identifier=project_identifier,
+                    url=external_url or f"{settings.preloop_url}/issues/{db_obj.id}",
+                    created_at=db_obj.created_at,
+                    updated_at=db_obj.updated_at,
+                    meta_data=metadata_dict,
+                    labels=labels,
+                    assignee=metadata_dict.get("assignee"),
+                    score=score,
+                )
+                item_type_str = "issue"
+            elif isinstance(db_obj, sm_models.Comment):
+                item_schema = CommentResponse(
+                    id=str(db_obj.id),
+                    body=db_obj.body,
+                    author=db_obj.author,
+                    created_at=db_obj.created_at,
+                    updated_at=db_obj.updated_at,
+                    issue_id=str(db_obj.issue_id),
+                    meta_data=db_obj.meta_data or {},
+                    score=score,
+                )
+                item_type_str = "comment"
+            else:
+                continue
+
+            response_items.append(
+                SearchResultItem(
+                    item_type=item_type_str, item=item_schema, similarity=score
+                )
             )
-            item_type_str = "issue"
-        elif isinstance(db_obj, sm_models.Comment):
-            item_schema = CommentResponse(
-                id=str(db_obj.id),
-                body=db_obj.body,
-                author=db_obj.author,
-                created_at=db_obj.created_at,
-                updated_at=db_obj.updated_at,
-                issue_id=str(db_obj.issue_id),
-                meta_data=db_obj.meta_data or {},
-                score=score,
-            )
-            item_type_str = "comment"
-        else:
-            continue
 
-        response_items.append(
-            SearchResultItem(
-                item_type=item_type_str, item=item_schema, similarity=score
-            )
-        )
+        return response_items
 
-    return SearchResponse(results=response_items)
+    return SearchResponse(results=await run_db_off_loop(build_items, session=db))
 
 
 router = APIRouter()

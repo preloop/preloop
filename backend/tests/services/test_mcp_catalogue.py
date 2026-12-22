@@ -196,6 +196,63 @@ async def test_repeat_listing_derives_nothing(
     assert counts == {"hash": 1, "inline": 30, "wrapper": 1}
 
 
+@pytest.mark.asyncio
+async def test_dispatch_resolves_settings_of_the_called_tool_only(
+    db_session: Session,
+    test_user: models.User,
+    replicas: list[Replica],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Dispatch asks about one tool, and a listing never reuses its answer."""
+    account = test_user.account_id
+    server = _server(
+        db_session, account, "Desk", *(_definition(f"t{i}") for i in range(30))
+    )
+    for name in ("t3", "t7"):
+        _configure(db_session, server, name, justification_mode="required")
+    resolve = dynamic_fastmcp.resolve_justification_modes
+    asked: list[tuple[list[str], list[str]]] = []
+
+    def recorded(
+        db: Any, caller: Any, meta: Any, configs: Any, builtins: Any, proxies: Any
+    ) -> dict[tuple[bool, str], str]:
+        names, routes = list(builtins), list(proxies)
+        asked.append((names, [route[0] for route in routes]))
+        return resolve(db, caller, meta, configs, names, routes)
+
+    monkeypatch.setattr(dynamic_fastmcp, "resolve_justification_modes", recorded)
+    replica, caller = replicas[0], _caller(account)
+    monkeypatch.setattr(mcp_tool_discovery, "catalogue_store", replica.store)
+    replica.server.set_user_context_provider(lambda: caller)
+
+    def explained(tools: list[Tool]) -> set[str]:
+        return {
+            tool.name
+            for tool in tools
+            if "justification" in tool.parameters["required"]
+        }
+
+    async def dispatch(name: str) -> list[Tool]:
+        token = dynamic_fastmcp._invocation_catalogue.set(name)
+        try:
+            return list(await replica.server.list_tools())
+        finally:
+            dynamic_fastmcp._invocation_catalogue.reset(token)
+
+    called = await dispatch("t7")
+    assert asked == [([], ["t7"])]
+    assert explained([tool for tool in called if tool.name == "t7"]) == {"t7"}
+    await dispatch("t7")
+    assert len(asked) == 1  # The same call may use it again.
+
+    listed = await replica.server.list_tools()
+    external = [tool for tool in listed if tool.name.startswith("t")]
+    assert explained(external) == {"t3", "t7"}
+    assert len(asked[1][1]) == 30
+    # The tools offered do not depend on which one is called.
+    assert [tool.name for tool in called] == [tool.name for tool in listed]
+
+
 def test_queries_do_not_grow_with_servers(
     db_session: Session,
     test_user: models.User,

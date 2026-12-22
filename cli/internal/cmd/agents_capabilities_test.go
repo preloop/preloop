@@ -84,7 +84,10 @@ func TestControlDisclosureText(t *testing.T) {
 	if !strings.Contains(summary.String(), "application behavior unverified") {
 		t.Fatalf("summary must distinguish onboarding from verification: %s", summary.String())
 	}
-	for _, state := range []string{"fully_onboarded", "mcp_proxy_only", "gateway_only", "incomplete"} {
+	if got := onboardingStateLabel("organization_managed"); got != "Organization managed" {
+		t.Fatalf("unexpected organization status: %s", got)
+	}
+	for _, state := range []string{"organization_managed", "fully_onboarded", "mcp_proxy_only", "gateway_only", "incomplete"} {
 		if !strings.Contains(onboardingStateNote(state), "application behavior unverified") {
 			t.Fatalf("status overstates configuration evidence for %s: %s", state, onboardingStateNote(state))
 		}

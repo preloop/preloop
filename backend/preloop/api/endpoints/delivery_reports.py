@@ -126,6 +126,13 @@ def schedule_status(
         if edit and permitted(db, user, "view_users")
         else [user]
     )
+    everyone = own_work_user_id(db, user) is None
+    own = ledger.flow_schedule(db, user.account_id) if everyone else None
+    mine = [
+        s
+        for s in schedules
+        if s.owner_id == user.id or str(user.id) in s.settings["recipients"]
+    ]
     return {
         "self": user.id,
         "email": email_is_configured(),
@@ -144,9 +151,11 @@ def schedule_status(
                     if k != "recipients" or s.owner_id == user.id
                 },
             }
-            for s in schedules
-            if s.owner_id == user.id or str(user.id) in s.settings["recipients"]
+            for s in mine
         ],
+        # Schedules this reader is not part of, without whose they are.
+        "others": everyone and len(schedules) > len(mine),
+        "flow": {"id": own.id, "name": own.name} if own else None,
         "receipts": [
             {
                 "id": r.id,
@@ -162,7 +171,7 @@ def schedule_status(
         "failing": delivery_report_views.failing_report_flows(
             db, account_id=str(user.account_id)
         )
-        if own_work_user_id(db, user) is None
+        if everyone
         else [],
     }
 

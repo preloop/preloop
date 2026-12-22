@@ -398,8 +398,13 @@ export function activitySentence(item: ActivityItem): string {
       if (actor && (state === 'ran' || state === 'succeeded'))
         return `${actor} ran ${tool}`;
       if (actor && (state === 'denied' || state === 'blocked'))
-        return `${actor} ${actor === 'You' ? 'were' : 'was'} blocked from calling ${tool}`;
-      return `${who}${item.subject || 'Tool call'}${state ? ' ' + state : ''}`;
+        return (
+          `${actor} ${actor === 'You' ? 'were' : 'was'} blocked from calling ${tool}` +
+          (item.tool_set ? `: outside tool set ${item.tool_set}` : '')
+        );
+      return `${who}${item.subject || 'Tool call'}${state ? ' ' + state : ''}${
+        item.tool_set ? `: outside tool set ${item.tool_set}` : ''
+      }`;
     }
     case 'approval':
       return `${who}Approval for ${item.subject || 'a tool'}${state ? ' ' + state : ''}`;

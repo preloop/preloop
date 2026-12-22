@@ -7,6 +7,7 @@ import threading
 import time
 import secrets
 import anyio.from_thread
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 from typing import Annotated, Any, Literal, Optional
@@ -69,6 +70,7 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
+from preloop.models import models
 from preloop.models.models.account import Account
 from preloop.models.models.attention_dismissal import AttentionDismissal
 from preloop.models.models.user import User as UserModel
@@ -156,6 +158,7 @@ from preloop.schemas.subject_governance import (
     AccountGovernanceDefaultsResponse,
     FlowGovernanceResponse,
     SubjectGovernanceConfig,
+    AgentToolLimitView,
     SubjectGovernanceResponse,
 )
 from preloop.services.analytics_history import (
@@ -832,6 +835,7 @@ def _enrich_managed_agent_summaries(
             summary["onboarding_state"],
         ) = _managed_agent_onboarding_flags(
             latest_enrollment_summary,
+            session_source_type=summary.get("session_source_type"),
             gateway_traffic_verified=bool(
                 latest_enrollment_summary
                 and str(latest_enrollment_summary["id"]) in verified_enrollments
@@ -1998,6 +2002,7 @@ def agent_directory_page(
     from preloop.services.harness_inventory import viewer_is_account_admin
 
     require_agent_reader(db, current_user, account.id)
+    access = AgentAccess.for_reader(db, current_user)
     try:
         page = agent_directory.agents(
             db,
@@ -2017,6 +2022,7 @@ def agent_directory_page(
             identify=identify,
             manage_all=can_manage_any_agent(db, current_user),
             admin=viewer_is_account_admin(db, current_user),
+            cost_access=access,
         )
     except ValueError as exc:
         raise HTTPException(400, "Invalid agent filter or cursor") from exc
@@ -2039,7 +2045,6 @@ def agent_directory_page(
         result = crud_managed_agent.list_for_account(
             db, account_id=str(account.id), page_ids=list(selected), limit=limit
         )
-        access = AgentAccess.for_reader(db, current_user)
         for summary in _enrich_managed_agent_summaries(
             db, account_id=str(account.id), summaries=result["items"]
         ):
@@ -2747,7 +2752,7 @@ def _governance_defaults_response(
     response_model=AccountGovernanceDefaultsResponse,
 )
 @require_permission("view_policies")
-async def get_account_governance_defaults_endpoint(
+def get_account_governance_defaults_endpoint(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -2950,12 +2955,48 @@ def reset_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _agent_tool_limit(
+    db: Session, user: UserModel, agent: models.ManagedAgent
+) -> tuple[AgentToolLimitView | None, bool]:
+    """Read the tools the agent's sets leave it, for a reader who may see tools.
+
+    Args:
+        db: Active session.
+        user: The caller; servers they may not see are left out.
+        agent: The agent, already visible to the caller.
+
+    Returns:
+        The limit, or None, and whether a limit exists that cannot be shown.
+    """
+    from preloop.api.auth.permissions import has_permission
+    from preloop.models.crud import access_samples, agent_access
+    from preloop.services.effective_access import agent_tool_limit
+
+    may_see = has_permission(user, "view_tools", db)
+    visible: set[UUID] = set()
+    if may_see:
+        inventory = access_samples.inventory(db, agent.account_id)
+        visible = agent_access.visible_servers(
+            db, user, {row.server_id for row in inventory}
+        )
+    try:
+        limit = agent_tool_limit(
+            db, agent.account_id, agent.id, lambda server: server in visible
+        )
+    except LookupError:
+        return None, True
+    if limit is None or not may_see:
+        # The owner's and teams' sets limit the agent as much as its own.
+        return None, limit is not None
+    return AgentToolLimitView.model_validate(asdict(limit)), False
+
+
 @router.get(
     "/agents/{agent_id}/governance",
     response_model=SubjectGovernanceResponse,
 )
 @require_permission("view_agents")
-async def get_account_managed_agent_governance(
+def get_account_managed_agent_governance(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -2971,9 +3012,12 @@ async def get_account_managed_agent_governance(
     _require_managed_agent_view(
         db, current_user, account_id=str(agent.account_id), agent_id=agent_id
     )
+    tool_limit, tool_limit_unknown = _agent_tool_limit(db, current_user, agent)
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
+        tool_limit=tool_limit,
+        tool_limit_unknown=tool_limit_unknown,
         config=SubjectGovernanceConfig.model_validate(
             get_subject_governance(
                 account.meta_data or {},
@@ -3134,7 +3178,7 @@ async def create_account_managed_agent(
     response_model=list[ManagedAgentCredentialSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_credentials(
+def list_account_managed_agent_credentials(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -3362,7 +3406,7 @@ async def revoke_account_managed_agent_credential(
     response_model=list[ManagedAgentEnrollmentSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_enrollments(
+def list_account_managed_agent_enrollments(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),

@@ -4532,6 +4532,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         start_date: Optional[datetime] = None,
         *,
         include_lifetime_usage: bool = True,
+        recent_since: Optional[datetime] = None,
     ) -> List[Any]:
         """Get execution statistics for a list of flow IDs.
 
@@ -4557,6 +4558,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 scan grows with each run, and the windowed flows list does
                 not show either figure, so it passes ``False`` and gets
                 ``estimated_cost=None`` instead.
+            recent_since: Also count ``recent_runs`` and ``recent_failed``
+                from this time, in the scan that is made anyway and without
+                the usage reads a full window needs.
 
         Returns:
             One row per flow that has ever executed. Lifetime and window costs
@@ -4592,6 +4596,17 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .filter(in_window, self.model.status.in_(FAILURE_STATUSES))
                 .label("failed"),
                 func.max(self.model.start_time).filter(in_window).label("last_run_at"),
+            ]
+        if recent_since is not None:
+            recent = and_(
+                self.model.start_time >= recent_since,
+                self.model.status != self.STATUS_SKIPPED,
+            )
+            window_columns += [
+                func.count(self.model.id).filter(recent).label("recent_runs"),
+                func.count(self.model.id)
+                .filter(recent, self.model.status.in_(FAILURE_STATUSES))
+                .label("recent_failed"),
             ]
         exec_stats = (
             db.query(
@@ -4758,6 +4773,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 self.flow_id = row.flow_id
                 self.lifetime_runs = row.lifetime_runs
                 self.lifetime_failed = row.lifetime_failed
+                self.recent_runs = getattr(row, "recent_runs", 0)
+                self.recent_failed = getattr(row, "recent_failed", 0)
                 self.total_execs = row.total_execs
                 self.running_execs = row.running_execs
                 self.last_seen_at = row.last_seen_at

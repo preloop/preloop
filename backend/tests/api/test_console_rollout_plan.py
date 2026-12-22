@@ -330,6 +330,48 @@ def test_reports_flow_schedule_waits_fails_and_posts(
     assert done.href == f"/console/reports/delivery/{posted.id}"
 
 
+@pytest.mark.parametrize(
+    ("status", "result"),
+    [("FAILED", {"status": "error"}), ("SUCCEEDED", {"status": "error"})],
+)
+def test_reports_failed_run_with_a_result_is_not_done(
+    db_session: Session, test_user: models.User, status: str, result: dict[str, Any]
+) -> None:
+    """A stored error report is a failure, not a posted report."""
+    row = report_flow(db_session, test_user)
+    failed = report_run(db_session, row, status=status, result=result)
+    needs = team_step(db_session, test_user, "reports")
+    assert (needs.state, needs.evidence) == ("needs_you", "The last report failed.")
+    assert needs.href == f"/console/reports/delivery/{failed.id}"
+
+
+def test_reports_made_by_hand_do_not_hide_a_failing_schedule(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Two failed scheduled runs need a person until a scheduled one succeeds."""
+    row = report_flow(db_session, test_user)
+    due = {"payload": {"scheduled_at": "2026-12-01T09:00:00Z"}}
+    first = report_run(db_session, row, status="FAILED", result=None, days_ago=14)
+    first.trigger_event_details = due
+    report_run(db_session, row, status="SUCCEEDED", result={"summary": {}}, days_ago=1)
+    db_session.flush()
+    # One failure is not yet a failing schedule.
+    assert team_step(db_session, test_user, "reports").state == "done"
+    second = report_run(db_session, row, status="TIMEOUT", result=None, days_ago=7)
+    second.trigger_event_details = due
+    db_session.flush()
+    needs = team_step(db_session, test_user, "reports")
+    assert (needs.state, needs.evidence) == (
+        "needs_you",
+        "The scheduled reports are failing.",
+    )
+    assert needs.href == f"/console/reports/delivery/{second.id}"
+    fixed = report_run(db_session, row, status="SUCCEEDED", result={"summary": {}})
+    fixed.trigger_event_details = due
+    db_session.flush()
+    assert team_step(db_session, test_user, "reports").state == "done"
+
+
 def test_reports_delivery_schedule_counts_as_scheduled(
     db_session: Session, test_user: models.User
 ) -> None:
@@ -350,6 +392,53 @@ def test_reports_delivery_schedule_counts_as_scheduled(
     row = team_step(db_session, test_user, "reports")
     assert (row.state, row.evidence) == ("waiting", "Schedule saved. No report yet.")
     assert row.facts["timezone"] == "Europe/Paris"
+
+
+def test_reports_page_and_start_agree_on_the_schedule(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A schedule kept on the flow, or held by others, is still a schedule."""
+    from preloop.models.crud import console_preference
+
+    chosen = console_preference.get(db_session, test_user, None)
+    console_preference.update(
+        db_session,
+        test_user,
+        revision=chosen.revision,
+        changes={"new_console": True},
+    )
+    path = "/api/v1/delivery-reports/schedules"
+    row = report_flow(db_session, test_user, scheduled=False)
+    body = client.get(path).json()
+    assert (body["flow"], body["others"]) == (None, False)
+    row.schedule_config = {"cron": "0 9 * * 1", "timezone": "UTC"}
+    project = _project(db_session, test_user.account_id, "example/app")
+    colleague = models.User(
+        account_id=test_user.account_id,
+        username=f"colleague-{uuid4().hex[:8]}",
+        email=f"{uuid4().hex[:8]}@example.com",
+        is_active=True,
+    )
+    db_session.add(colleague)
+    db_session.flush()
+    db_session.add(
+        models.DeliverySchedule(
+            account_id=test_user.account_id,
+            project_id=project.id,
+            owner_id=colleague.id,
+            settings={"timezone": "UTC", "recipients": []},
+            revision=1,
+            next_at=datetime.now(UTC) + timedelta(days=1),
+        )
+    )
+    db_session.flush()
+    body = client.get(path).json()
+    assert body["flow"] == {"id": str(row.id), "name": row.name}
+    assert body["others"] is True
+    assert body["schedules"] == []
+    row.is_enabled = False
+    db_session.flush()
+    assert client.get(path).json()["flow"] is None
 
 
 @pytest.fixture

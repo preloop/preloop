@@ -41,6 +41,7 @@ async def test_note_approval_lifecycle(
     # Bind FastAPI's dependencies before replacing the shared session factory.
     # Importing this module inside the patches would retain a mock in Depends.
     from preloop.api.endpoints import public_approval
+    from preloop.services import ask_user_inband  # noqa: F401
 
     author = crud_managed_agent.create_custom_agent(
         db_session,

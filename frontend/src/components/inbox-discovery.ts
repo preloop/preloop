@@ -3,6 +3,8 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import type { InboxRow } from '../console-inbox-item';
+import './short-hash';
+import { isHash } from './short-hash';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { extensionSelection } from '../console-inbox-bulk';
@@ -206,9 +208,10 @@ export class InboxDiscovery extends LitElement {
     const people = evidence.people
       ? `${evidence.people} ${evidence.people === 1 ? 'person' : 'people'}`
       : '';
-    const refs = evidence.device_refs?.length
-      ? evidence.device_refs.join(', ')
-      : '';
+    // A device without a name reports its 64-character fingerprint.
+    const named = (evidence.device_refs ?? []).filter((r) => !isHash(r));
+    const hashes = (evidence.device_refs ?? []).filter(isHash);
+    const refs = named.join(', ');
     const parts: unknown[] = [
       evidence.extension_kind === 'agent'
         ? `${kind} · ${evidence.name && evidence.name !== evidence.agent_kind ? evidence.name : agentWords}`
@@ -225,6 +228,10 @@ export class InboxDiscovery extends LitElement {
       );
       if (refs) parts.push(refs);
     }
+    if (hashes.length)
+      parts.push(
+        html`${this.compact ? '' : 'Unnamed '}${hashes.map((hash, i) => html`${i ? ', ' : ''}<short-hash label="device" .value=${hash}></short-hash>`)}`
+      );
     parts.push(
       evidence.versions?.length
         ? `Version ${evidence.versions.join(', ')}`
@@ -307,13 +314,13 @@ export class InboxDiscovery extends LitElement {
               ${e.evidence_only ? 'Request a named report before deciding.' : nothing}
               ${
                 e.content_hash
-                  ? html`<details>
-                      <summary>
-                        Reported hash ·
-                        <code>${e.content_hash.slice(0, 19)}…</code>
-                      </summary>
-                      <code>${e.content_hash}</code>
-                    </details>`
+                  ? html`<p class="meta">
+                      Reported hash ·
+                      <short-hash
+                        label="content hash"
+                        .value=${e.content_hash}
+                      ></short-hash>
+                    </p>`
                   : nothing
               }
               ${e.missing_hash ? 'Content could not be verified. Ask for a fresh report.' : changed && e.pin_count ? 'Compare the changed content with the previous pins.' : ''}

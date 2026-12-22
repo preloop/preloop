@@ -33,10 +33,15 @@ import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
+import { formatCount } from '../utils/count-format';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
 import './inbox-access';
-import { timeLeft } from './inbox-decision';
+import {
+  timeLeft,
+  type DecidedLine,
+  type InboxDecidedDetail,
+} from './inbox-decision';
 import './inbox-discovery';
 import { isOld } from './inbox-notice';
 
@@ -82,6 +87,8 @@ export function savedShapes(
 export interface SavedSizes {
   w: number;
   rows: [string, number][];
+  /** Height of the failing flows and budgets named below the rows. */
+  trouble?: number;
 }
 
 /** The saved row heights of the last visit, or undefined when unusable. */
@@ -107,7 +114,8 @@ export function savedSizes(
           Number.isFinite(r[1]) &&
           r[1] > 0 &&
           r[1] < 2000
-      )
+      ) &&
+      (raw.trouble === undefined || (raw.trouble > 0 && raw.trouble < 500))
     )
       return raw;
   } catch {
@@ -189,6 +197,10 @@ const DECISION_KINDS = ['approvals', 'questions', 'access', 'discoveries'];
 
 /** Rows read for Home, so hidden items can be backfilled in place. */
 const PAGE = 10;
+/** The server's largest page, for the notices behind the requests. */
+const BEHIND_PAGE = 50;
+/** Failing flows, and budgets, named on Home before "and N more". */
+const TROUBLE_NAMES = 3;
 
 type Reason = 'expected' | 'snoozed' | 'fixed';
 const REASON_RECEIPT: Record<Reason, string> = {
@@ -220,9 +232,34 @@ export function needsYouLabel(shown: number, total: number): string {
 /** Placeholder rows while the routed count is still unknown. */
 const UNKNOWN_SHAPES = ['agent', 'agent', 'agent'];
 
-type Page = { rows: InboxRow[]; more: boolean };
+type Page = {
+  rows: InboxRow[];
+  more: boolean;
+  /** Failing flows and budgets that wait behind a full page of requests. */
+  behind?: InboxRow[];
+};
 type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'>;
-type Slot = InboxRow | { height: number };
+type Slot = InboxRow | { height: number } | { settled: DecidedLine };
+
+/** Confirmations kept on Home at once; the oldest line leaves first. */
+const SETTLED_LIMIT = 3;
+
+/**
+ * The same item, with the same thing to decide and the same rights to it.
+ * A new deadline or another person's vote updates the row in place; other
+ * arguments or fewer rights never do, because the controls on show would
+ * then act on something the person did not read.
+ */
+function sameItem(a: InboxRow, b: InboxRow): boolean {
+  if (a.id !== b.id || a.state !== b.state || a.eligible !== b.eligible)
+    return false;
+  if (!REQUEST_KINDS.has(a.kind)) return a.kind === b.kind;
+  const decided = ({ evidence }: InboxRow): string => {
+    const { votes: _votes, ...rest } = evidence;
+    return JSON.stringify(rest);
+  };
+  return a.kind === b.kind && decided(a) === decided(b);
+}
 
 /** A measured border box in layout pixels, including at fractional zoom. */
 function cssHeight(el: HTMLElement): number {
@@ -242,6 +279,8 @@ export class InboxNeedsYou extends LitElement {
   @state() private rows: InboxRow[] = [];
   /** Every eligible row read, in Inbox order, to backfill from. */
   private pool: InboxRow[] = [];
+  /** Failing flows and budgets read past the pool, only to name them. */
+  private behind: InboxRow[] = [];
   /** The routed queue continues beyond the rows read. */
   private more = false;
   /** This person's hides in this scope: row id to revision. */
@@ -271,6 +310,13 @@ export class InboxNeedsYou extends LitElement {
   /** Only unchanged rows may keep their old positions until Show latest. */
   @state() private pending?: Slot[];
   private focusLatest = false;
+  /** Decided here: never listed again while the next read catches up. */
+  private decided = new Set<string>();
+  /** A decision made here is on its way; the row stays until it lands. */
+  private deciding = false;
+  /** The next read may fill the space a decision made here gave back. */
+  private fill = false;
+  private focusSettled?: string;
   /** A previously absent strip has no space above the live plan. */
   private collapsed = false;
   private reportedDeferred = false;
@@ -293,6 +339,7 @@ export class InboxNeedsYou extends LitElement {
     this.abort?.abort();
     this.rows = [];
     this.pool = [];
+    this.behind = [];
     this.hiddenSeen = 0;
     this.receipt = undefined;
     // Nothing to reserve once the session or access ends: hide, rather
@@ -307,6 +354,9 @@ export class InboxNeedsYou extends LitElement {
     this.counted = false;
     this.focusLatest = false;
     this.pending = undefined;
+    this.decided.clear();
+    this.deciding = this.fill = false;
+    this.focusSettled = undefined;
     this.policyHeight = undefined;
     this.policyId = undefined;
     this.collapsed = false;
@@ -322,6 +372,8 @@ export class InboxNeedsYou extends LitElement {
   private readonly onCount = (event: Event) => {
     const count = (event as CustomEvent<number>).detail;
     if (typeof count === 'number' && this.loaded) {
+      // The badge counts a decision as made while it is still being sent.
+      if (!count && this.deciding) return;
       const wasEmpty = this.total === 0;
       const routed =
         event instanceof InboxCountEvent && routedInboxBadge(this.cache);
@@ -456,6 +508,24 @@ export class InboxNeedsYou extends LitElement {
       .policy-place {
         overflow: auto;
       }
+      /* What this person decided here: one line where the card was. */
+      article.settled {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0 var(--sl-spacing-small);
+        padding-block: var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
+      article.settled:focus {
+        outline: none;
+      }
+      article.settled:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: -2px;
+      }
       article.stale {
         display: flex;
         align-items: center;
@@ -578,6 +648,7 @@ export class InboxNeedsYou extends LitElement {
         color: var(--console-meta-color);
       }
       .rest,
+      .trouble,
       .receipt {
         margin: 6px 0 0;
         padding: 0 var(--sl-spacing-medium);
@@ -680,6 +751,10 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px) {
+        /* The 44 px link already carries the space around the line. */
+        article.settled {
+          padding-block: 0;
+        }
         article.notice {
           grid-template-columns: minmax(0, 1fr);
           padding-bottom: 0;
@@ -865,6 +940,15 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
+  /** What a deferred strip holds, for the control that reveals it. */
+  get waitingLabel(): string {
+    const reviews = this.policies.preview;
+    const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
+    if (!waiting) return 'Show waiting items';
+    const least = this.partial || reviews?.partial || this.failed;
+    return `Show ${least ? 'at least ' : ''}${waiting.toLocaleString()} waiting ${waiting === 1 ? 'item' : 'items'}`;
+  }
+
   /** Expand in response to a deliberate action, keeping focus in the queue. */
   reveal = async (): Promise<void> => {
     const policy =
@@ -894,23 +978,85 @@ export class InboxNeedsYou extends LitElement {
    */
   private keepSlots(next: InboxRow[]): void {
     const slots = this.pending ?? this.rows;
-    const same = (a: InboxRow, b?: InboxRow) =>
-      a.id === b?.id && JSON.stringify(a) === JSON.stringify(b);
-    if (
-      slots.length === next.length &&
-      slots.every((row, i) => 'id' in row && same(row, next[i]))
-    )
-      return;
     const articles =
       this.renderRoot.querySelectorAll<HTMLElement>('.rows > article');
-    this.pending = slots.map((row, i) => {
-      if (!('id' in row)) return row;
-      const fresh = next.find((item) => same(row, item));
-      if (fresh) return fresh;
+    const kept: Slot[] = [];
+    slots.forEach((slot, i) => {
+      if (!('id' in slot)) {
+        // Nothing waits any more: only the confirmations are worth space.
+        if (next.length || 'settled' in slot) kept.push(slot);
+        return;
+      }
+      const fresh = next.find((item) => sameItem(slot, item));
+      if (fresh) {
+        kept.push(fresh);
+        return;
+      }
+      if (!next.length) return;
       const article = articles[i];
       if (article?.matches(':focus-within')) this.focusLatest = true;
-      return { height: article ? cssHeight(article) : 0 };
+      kept.push({ height: article ? cssHeight(article) : 0 });
     });
+    if (this.fill) {
+      this.fill = false;
+      const open = (): number => kept.filter((slot) => 'id' in slot).length;
+      for (const row of next)
+        if (open() < NEEDS_YOU_LIMIT && !kept.includes(row)) kept.push(row);
+    }
+    this.pending =
+      kept.length === next.length && kept.every((slot, i) => slot === next[i])
+        ? undefined
+        : kept;
+  }
+
+  /** Lines that say what this person decided here. */
+  private get settled(): boolean {
+    return !!this.pending?.some((slot) => 'settled' in slot);
+  }
+
+  /** Something changed that the kept slots do not show yet. */
+  private get unseen(): boolean {
+    const slots = this.pending;
+    return (
+      !!slots &&
+      (slots.some((slot) => 'height' in slot) ||
+        this.rows.some((row) => !slots.includes(row)))
+    );
+  }
+
+  private onDeciding(): void {
+    this.deciding = true;
+  }
+
+  private onRefused(): void {
+    this.deciding = false;
+  }
+
+  /**
+   * One line takes the place of a card this person decided, and what waits
+   * next may use the space it gives back.
+   */
+  private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
+    this.deciding = false;
+    const { id, text, href } = event.detail;
+    const article = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(id)}"]`
+    );
+    if (article?.matches(':focus-within')) this.focusSettled = id;
+    const line: Slot = { settled: { id, text, href } };
+    const slots: Slot[] = (this.pending ?? this.rows).map((slot) =>
+      'id' in slot && slot.id === id ? line : slot
+    );
+    let extra =
+      slots.filter((slot) => 'settled' in slot).length - SETTLED_LIMIT;
+    this.pending = slots.filter((slot) => !('settled' in slot) || extra-- <= 0);
+    this.decided.add(id);
+    this.pool = this.pool.filter((row) => row.id !== id);
+    this.rows = this.rows.filter((row) => row.id !== id);
+    this.fill = true;
+    // The kept height was for the card. It must not stay behind empty.
+    this.place = undefined;
+    this.overflowing = false;
   }
 
   // Use only sizes for the first paint. The ordered page supplies actual rows.
@@ -987,13 +1133,15 @@ export class InboxNeedsYou extends LitElement {
       const count = readInboxCounts({}, signal, cache);
       const badge = routedInboxBadge(cache);
       if (!this.loaded && result?.hit && badge) {
-        const { rows, more } = result.hit.value;
+        const { rows, more, behind } = result.hit.value;
+        this.behind = behind ?? [];
         this.show(rows, badge, more);
       }
       let painted = false;
       const [page, counts] = await Promise.all([
         (result?.refresh ?? this.readPool(signal)).then((page) => {
           if (signal.aborted || cache?.disposed) return page;
+          this.behind = page.behind ?? [];
           const current = routedInboxBadge(cache);
           if (!this.loaded && this.shapes !== undefined && !this.sized) {
             this.shapes = this.visible(page.rows)
@@ -1057,7 +1205,33 @@ export class InboxNeedsYou extends LitElement {
       cursor = page.next_cursor;
       if (!cursor || this.visible(rows).length >= NEEDS_YOU_LIMIT) break;
     }
-    return { rows, more: !!cursor };
+    // Requests come first, then budgets. Whatever the bounded read left out is
+    // read apart, so Home names every failing flow and not just the first.
+    const unread: ('limits' | 'failures')[] = !cursor
+      ? []
+      : rows.every(
+            (row) => REQUEST_KINDS.has(row.kind) || row.kind === 'limits'
+          )
+        ? ['limits', 'failures']
+        : ['failures'];
+    let behind: InboxRow[] | undefined;
+    if (unread.length)
+      behind = (
+        await Promise.all(
+          unread.map((kind) =>
+            readInboxPage({ state: 'waiting', kind }, null, BEHIND_PAGE, signal)
+              .then((page) => page.items.filter((row) => row.eligible))
+              .catch((error: unknown) => {
+                const status = (error as { status?: number }).status;
+                // The requests above stay useful without these names.
+                if (signal.aborted || status === 401 || status === 403)
+                  throw error;
+                return [];
+              })
+          )
+        )
+      ).flat();
+    return { rows, more: !!cursor, behind };
   }
 
   private isHidden(row: InboxRow): boolean {
@@ -1067,7 +1241,12 @@ export class InboxNeedsYou extends LitElement {
   /** Show requests first, keeping the Inbox order within each group. */
   private visible(rows: InboxRow[]): InboxRow[] {
     return rows
-      .filter((row) => !this.isHidden(row) && !this.gone.has(row.id))
+      .filter(
+        (row) =>
+          !this.isHidden(row) &&
+          !this.gone.has(row.id) &&
+          !this.decided.has(row.id)
+      )
       .sort(
         (a, b) =>
           Number(REQUEST_KINDS.has(b.kind)) - Number(REQUEST_KINDS.has(a.kind))
@@ -1090,7 +1269,11 @@ export class InboxNeedsYou extends LitElement {
   /** Recompute the rows on show from the pool. */
   private refilter(background = false): void {
     const next = this.visible(this.pool).slice(0, NEEDS_YOU_LIMIT);
-    if (background && this.loaded && !this.hidden && next.length)
+    if (
+      this.loaded &&
+      !this.hidden &&
+      ((background && next.length) || this.settled)
+    )
       this.keepSlots(next);
     else this.pending = undefined;
     this.rows = next;
@@ -1168,6 +1351,13 @@ export class InboxNeedsYou extends LitElement {
       this.focusLatest = false;
       this.renderRoot
         .querySelector<HTMLButtonElement>('button.latest')
+        ?.focus({ preventScroll: true });
+    }
+    if (this.focusSettled) {
+      const id = this.focusSettled;
+      this.focusSettled = undefined;
+      this.renderRoot
+        .querySelector<HTMLElement>(`[data-settled="${CSS.escape(id)}"]`)
         ?.focus({ preventScroll: true });
     }
     if (changed.has('rows') && this.loaded) this.measure();
@@ -1600,6 +1790,86 @@ export class InboxNeedsYou extends LitElement {
     </p>`;
   }
 
+  /** Failing flows and budgets that are not among the rows on show. */
+  private renderTrouble(): unknown {
+    if (this.failed) return nothing;
+    const shown = new Set(this.rows.map((row) => row.id));
+    const seen = new Set<string>();
+    const rows = this.visible([...this.pool, ...this.behind]).filter((row) => {
+      if (shown.has(row.id) || seen.has(row.id)) return false;
+      seen.add(row.id);
+      return true;
+    });
+    const flows = new Map<
+      string,
+      { name: string; causes: string[]; runs: number }
+    >();
+    const budgets: InboxRow[] = [];
+    for (const row of rows) {
+      const { flow_id, flow, policy_id, test } = row.evidence;
+      if (row.kind === 'failures' && flow_id && flow) {
+        const id = String(flow_id);
+        const entry = flows.get(id) ?? {
+          name: String(flow),
+          causes: [],
+          runs: 0,
+        };
+        entry.causes.push(row.detail.toLowerCase());
+        entry.runs += Number(row.evidence.count) || 0;
+        flows.set(id, entry);
+      } else if (row.kind === 'limits' && policy_id && !test) budgets.push(row);
+    }
+    const others = (n: number, href: string) =>
+      n > 0 ? html` and <a href=${href}>${formatCount(n)} more</a>` : nothing;
+    // The flow that fails most comes first.
+    const failing = [...flows].sort(([, a], [, b]) => b.runs - a.runs);
+    const causes = '/console/runs?group=cause&status=failed&range=7d';
+    return html`${
+      failing.length
+        ? html`<p class="trouble" data-trouble="flows">
+            <strong>Failing:</strong>
+            ${failing
+              .slice(0, TROUBLE_NAMES)
+              .map(
+                ([id, flow], i) =>
+                  html`${i ? ', ' : ''}<a
+                      href=${`/console/runs?group=cause&status=failed&range=7d&flow_id=${encodeURIComponent(id)}`}
+                      >${flow.name}</a
+                    >
+                    (${flow.causes.slice(0, 2).join(', ')})`
+              )}${others(failing.length - TROUBLE_NAMES, causes)}.
+            <a href=${causes}>Runs by cause</a>
+          </p>`
+        : nothing
+    }
+    ${
+      budgets.length
+        ? html`<p class="trouble" data-trouble="budgets">
+            <strong>Budgets:</strong>
+            ${budgets.slice(0, TROUBLE_NAMES).map((row, i) => {
+              const { scope, policy_id, stopped, refused, spent_usd } =
+                row.evidence;
+              const period = String(row.evidence.period ?? '').replace(
+                /_/g,
+                ' '
+              );
+              const state =
+                stopped || refused
+                  ? 'at its limit'
+                  : Number(spent_usd) >= Number(row.evidence.soft_limit_usd)
+                    ? 'past its warning'
+                    : 'close to its warning';
+              return html`${i ? ', ' : ''}<a
+                  href=${`/console/spend/budgets?policy=${encodeURIComponent(String(policy_id))}`}
+                  >${String(scope)}, ${period}</a
+                >
+                (${state})`;
+            })}${others(budgets.length - TROUBLE_NAMES, '/console/inbox?kind=limits')}.
+          </p>`
+        : nothing
+    }`;
+  }
+
   /** Remember the settled rows' heights at this width for the next visit. */
   private measure(): void {
     if (
@@ -1624,6 +1894,11 @@ export class InboxNeedsYou extends LitElement {
         // Tenths of a pixel: whole pixels would drift by the rounding.
         Math.round(a.getBoundingClientRect().height * 10) / 10,
       ]),
+      trouble:
+        [...this.renderRoot.querySelectorAll('.trouble')].reduce(
+          (sum, p) => sum + p.getBoundingClientRect().height + 6,
+          0
+        ) || undefined,
     });
   }
 
@@ -1641,6 +1916,7 @@ export class InboxNeedsYou extends LitElement {
       this.failed ||
       (this.loaded
         ? this.partial ||
+          this.settled ||
           (this.total > 0 && !!(this.rows.length || this.hiddenSeen))
         : this.shapes?.length !== 0)
     );
@@ -1706,6 +1982,7 @@ export class InboxNeedsYou extends LitElement {
             )
           }
         </div>
+        ${this.fit && this.sizes?.trouble ? html`<div aria-hidden="true" style=${`height:${this.sizes.trouble}px`}></div>` : nothing}
       </section>`;
     const routed =
       !this.failed && this.total > 0 && !!(this.rows.length || this.hiddenSeen);
@@ -1716,13 +1993,16 @@ export class InboxNeedsYou extends LitElement {
             <a href="/console/inbox">Check Inbox</a>
           </p>`
         : nothing;
+    const settled = !this.failed && this.settled;
     if (!routed && !this.policies.visible && !kept && !this.pending)
       return incomplete;
     const reviews = this.policies.preview;
     const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
     const shown = this.rows.length + (reviews?.first ? 1 : 0);
     const label = !waiting
-      ? nothing
+      ? settled
+        ? 'Nothing else is waiting'
+        : nothing
       : this.partial ||
           reviews?.partial ||
           this.failed ||
@@ -1740,7 +2020,7 @@ export class InboxNeedsYou extends LitElement {
       this.policies.visible &&
       (this.policyHeight === 0 ||
         (!!this.policyId && this.policyId !== reviews?.first?.id));
-    const latest = !!this.pending || newPolicy;
+    const latest = this.unseen || newPolicy;
     const body = html`<div
         class="policy-place"
         style=${this.policyHeight !== undefined ? `height:${this.policyHeight}px` : nothing}
@@ -1756,11 +2036,30 @@ export class InboxNeedsYou extends LitElement {
         }
       </div>
       ${error} ${incomplete}
-      <div class="rows">
+      <div
+        class="rows"
+        @inbox-deciding=${this.onDeciding}
+        @inbox-decided=${this.onDecided}
+        @inbox-refused=${this.onRefused}
+      >
         ${repeat(
-          routed ? (this.pending ?? this.rows) : [],
-          (row, i) => ('id' in row ? row.id : i),
+          routed || settled ? (this.pending ?? this.rows) : [],
+          (row, i) =>
+            'id' in row
+              ? row.id
+              : 'settled' in row
+                ? `settled:${row.settled.id}`
+                : i,
           (row) => {
+            if ('settled' in row)
+              return html`<article
+                class="settled"
+                data-settled=${row.settled.id}
+                tabindex="-1"
+              >
+                <span role="status">${row.settled.text}</span>
+                <a href=${row.settled.href}>Open case</a>
+              </article>`;
             if (!('id' in row))
               return html`<article
                 class="stale"
@@ -1803,7 +2102,7 @@ export class InboxNeedsYou extends LitElement {
             </p>`
           : nothing
       }
-      ${this.renderReceipt()}`;
+      ${this.renderReceipt()} ${this.renderTrouble()}`;
     // Changes the person has not asked to see yet take no new line: the
     // header keeps its height and the kept place its own.
     const header = html`${

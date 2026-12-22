@@ -1,6 +1,7 @@
 """Approval intent follows the concrete route advertised to the client."""
 
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
@@ -250,3 +251,78 @@ def test_client_only_hold_requires_justification() -> None:
     }
     caller.oauth_client_id = "second"
     assert not justification_modes(MagicMock(), caller, meta, [], ["search"], [])
+
+
+@pytest.mark.parametrize("default", [None, "optional", "required"])
+@pytest.mark.parametrize("agent", [False, True])
+def test_one_tool_resolves_as_it_does_among_all(
+    default: str | None, agent: bool
+) -> None:
+    """Dispatch asks about the called tool alone and must get the same answer."""
+    own, servers = uuid4(), [uuid4(), uuid4()]
+    context = UserContext(
+        user_id=str(uuid4()),
+        account_id=str(uuid4()),
+        username="tester",
+        has_tracker=False,
+        managed_agent_id=str(own) if agent else None,
+    )
+    meta = set_account_governance_defaults({}, defaults={"justification_mode": default})
+    proxies = [
+        (f"s{index}_{name}", server, name, f"server {index}")
+        for index, server in enumerate(servers)
+        for name in ("plain", "held", "off", "overridden", "legacy")
+    ]
+    review = uuid4()
+
+    def row(name: str, **values: Any) -> models.ToolConfiguration:
+        values = {"tool_source": "mcp", "mcp_server_id": servers[0], **values}
+        return models.ToolConfiguration(id=uuid4(), tool_name=name, **values)
+
+    configs = [
+        row("held", upstream_name="held", approval_workflow_id=review),
+        row("off", upstream_name="off", justification_mode="off"),
+        row("overridden", upstream_name="overridden", justification_mode="required"),
+        # Rows from before upstream names: one matches its server, one does not.
+        row("s0_legacy", justification_mode="required"),
+        row("s1_legacy", justification_mode="required"),
+        row("search", tool_source="builtin", mcp_server_id=None)
+        if default
+        else row(
+            "search",
+            tool_source="builtin",
+            mcp_server_id=None,
+            justification_mode="optional",
+        ),
+    ]
+    if agent:
+        configs.append(
+            row(
+                "overridden",
+                upstream_name="overridden",
+                justification_mode="optional",
+                managed_agent_id=own,
+            )
+        )
+    builtins = ["search", "get_issue"]
+    with patch(
+        "preloop.models.crud.crud_tool_access_rule.approval_config_ids",
+        return_value={configs[5].id},
+    ):
+        every = justification_modes(
+            MagicMock(), context, meta, configs, builtins, proxies
+        )
+        for proxy in proxies:
+            alone = justification_modes(
+                MagicMock(), context, meta, configs, [], [proxy]
+            )
+            assert alone.get((False, proxy[0])) == every.get((False, proxy[0]))
+        for name in builtins:
+            alone = justification_modes(MagicMock(), context, meta, configs, [name], [])
+            assert alone.get((True, name)) == every.get((True, name))
+    assert every.get((False, "s0_held")) == default
+    assert every[(False, "s0_overridden")] == ("optional" if agent else "required")
+    assert every[(False, "s0_legacy")] == "required"
+    assert (False, "s0_off") not in every
+    assert (False, "s1_legacy") not in every
+    assert every[(True, "search")] == (default or "optional")

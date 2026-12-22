@@ -514,7 +514,9 @@ async def _send_delayed_approval_email(
             failed_raw = result.get("failed")
             sent_count = sent_raw if isinstance(sent_raw, int) else 0
             failed_count = failed_raw if isinstance(failed_raw, int) else 0
-            if sent_count > 0 and failed_count == 0:
+            if result.get("not_configured"):
+                status = "not_configured"
+            elif sent_count > 0 and failed_count == 0:
                 status = "sent"
             elif sent_count > 0:
                 status = "partial"
@@ -4071,8 +4073,8 @@ class ApprovalService:
         """Persist a single channel fan-out result to the audit log.
 
         Translates the heterogeneous per-channel result dicts into a normalised
-        ``status`` (sent / partial / failed / skipped / no_devices / scheduled)
-        and forwards the structured counts to ``_log_approval_notification_async``.
+        ``status`` (sent / partial / failed / skipped / no_devices /
+        not_configured / scheduled) and forwards the structured counts to ``_log_approval_notification_async``.
         """
         try:
             sent = channel_result.get("sent")
@@ -4084,6 +4086,8 @@ class ApprovalService:
 
             if scheduled is not None:
                 status = "scheduled"
+            elif channel_result.get("not_configured"):
+                status = "not_configured"
             elif channel_result.get("no_devices"):
                 status = "no_devices"
             elif success is False and (sent or 0) == 0:
@@ -4343,6 +4347,7 @@ class ApprovalService:
         sent_count = 0
         failed_count = 0
         skipped_count = 0
+        not_configured = False
 
         for user_id in approver_user_ids:
             try:
@@ -4385,7 +4390,7 @@ class ApprovalService:
                 # Send email (redact tool_args for display)
                 from preloop.utils.redaction import redact_dict
 
-                await send_approval_request_email(
+                outcome = await send_approval_request_email(
                     user_email=email_address,
                     tool_name=approval_request.tool_name,
                     tool_args={}
@@ -4419,6 +4424,13 @@ class ApprovalService:
                     ),
                 )
 
+                if outcome == "not_configured":
+                    # No mail server: true for every recipient.
+                    not_configured = True
+                    break
+                if outcome == "failed":
+                    failed_count += 1
+                    continue
                 sent_count += 1
                 logger.info(f"Sent approval email to {email_address}")
 
@@ -4428,6 +4440,14 @@ class ApprovalService:
                 )
                 failed_count += 1
 
+        if not_configured:
+            return {
+                "success": False,
+                "not_configured": True,
+                "sent": 0,
+                "failed": failed_count,
+                "skipped": skipped_count,
+            }
         return {
             "success": failed_count == 0,
             "sent": sent_count,

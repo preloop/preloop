@@ -166,6 +166,21 @@ A computed null subscription block means no subscription traffic; an omitted
 block is unavailable. Fresh zero or unpriced results replace the previous value.
 These view-local snapshots clear on account cache invalidation and disposal.
 
+#### Reads refused by a busy server
+
+`fetchWithAuth` asks again for a `GET` or `HEAD` that got `503` with
+`Preloop-Refusal: dashboard-read` (`src/utils/read-retry.ts`). The server did not
+start that read. Other errors and all writes go to the caller at once.
+
+- At most four retries, never sooner than `Retry-After`, with a random spread
+  that doubles each time.
+- The retry is part of the read. A second caller joins it, and
+  `ActivityRefresh` starts nothing until it settles. A passive read that cannot
+  join gives way to one already waiting.
+- A read with a signal ends with its signal. Any other read ends when its page is
+  left, unless it sets `outlivesPage` because it serves the console frame. Signing
+  out or switching account ends all of them.
+
 #### Live updates
 
 A live message says that something changed, usually elsewhere. It must never
@@ -379,6 +394,15 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+- Home reads three live sessions once for its "working now" line
+  (`src/components/working-now.ts`) and again only when the person returns to
+  the page after a minute. It needs `view_runtime_sessions`.
+- **All runs** (`/console/runs?group=all`, `src/views/authed/all-runs.ts`)
+  pages every run newest first. Sorting by another column orders the loaded
+  rows only, and the page says so.
+- Emergency stop compares example requests before a resume as evidence. The
+  comparison never blocks the resume; the page and the confirmation name what
+  was not checked.
 - Old addresses keep working. The route table selects the Inbox, Home and
   Sessions views for the active frame before applying aliases.
 

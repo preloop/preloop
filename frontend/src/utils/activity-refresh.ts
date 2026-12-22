@@ -29,7 +29,7 @@ export class ActivityRefresh {
 
   /** A new directory loads itself when it attaches. */
   markRead(): void {
-    this.reset();
+    this.cancel();
     this.started = Date.now();
   }
 
@@ -72,7 +72,17 @@ export class ActivityRefresh {
     };
   }
 
+  /**
+   * Leave this scope: the page goes away or shows somebody else's data. The
+   * next scope starts fresh, so nothing the old one cost delays its reads.
+   */
   reset(): void {
+    this.cancel();
+    this.started = this.rested = this.totalled = 0;
+  }
+
+  /** Drop what is queued. The rest after a slow read of this scope stays. */
+  private cancel(): void {
     this.generation++;
     this.pending = this.busy = false;
     this.urgent = false;

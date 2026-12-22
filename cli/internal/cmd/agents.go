@@ -4437,6 +4437,8 @@ func onboardingStateFromValidation(validation map[string]interface{}) string {
 
 func onboardingStateLabel(state string) string {
 	switch strings.TrimSpace(state) {
+	case "organization_managed":
+		return "Organization managed"
 	case "fully_onboarded":
 		return "MCP bridge and model gateway configured"
 	case "mcp_proxy_only":
@@ -4450,6 +4452,8 @@ func onboardingStateLabel(state string) string {
 
 func onboardingStateNote(state string) string {
 	switch strings.TrimSpace(state) {
+	case "organization_managed":
+		return "Inventory reported through Claude organization settings. MCP and model routing depend on organization settings and sign-in; application behavior unverified."
 	case "fully_onboarded":
 		return "Managed MCP entry and model gateway are configured; only calls routed through the managed MCP entry reach Preloop; application behavior unverified."
 	case "mcp_proxy_only":
