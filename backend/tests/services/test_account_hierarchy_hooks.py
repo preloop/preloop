@@ -351,20 +351,62 @@ def test_h3_mcp_server_resolution_includes_shared_servers(db_session: Session) -
 
 
 def test_h3_mcp_tool_discovery_uses_the_visible_servers(
-    db_session: Session, monkeypatch: pytest.MonkeyPatch
+    db_session: Session,
 ) -> None:
+    """A shared server's tools are listed while shared, never another's."""
+    from preloop.models.crud import crud_mcp_tool, crud_tool_configuration
     from preloop.services import mcp_tool_discovery
 
-    seen: list[str] = []
+    mine = _account(db_session, "Mine")
+    other = _account(db_session, "Other")
+    servers = {}
+    for name in ("shared", "hidden"):
+        server = models.MCPServer(
+            name=name,
+            url="http://localhost:8080/mcp",
+            transport="http-streaming",
+            auth_type="none",
+            account_id=other.id,
+            status="active",
+        )
+        db_session.add(server)
+        db_session.flush()
+        crud_mcp_tool.replace_inventory(
+            db_session,
+            server_id=server.id,
+            tools=[
+                {
+                    "name": f"{name}_tool",
+                    "description": "Example",
+                    "input_schema": {"type": "object"},
+                    "discovered_at": "2026-01-01",
+                }
+            ],
+        )
+        crud_tool_configuration.create(
+            db_session,
+            obj_in={
+                "tool_name": f"{name}_tool",
+                "tool_source": "mcp",
+                "mcp_server_id": server.id,
+                "account_id": mine.id,
+                "is_enabled": True,
+            },
+        )
+        servers[name] = server
+    db_session.flush()
 
-    def visible(db, account_id):
-        seen.append(account_id)
-        return []
+    def listed() -> list[str]:
+        found = mcp_tool_discovery._get_proxied_tools_sync(str(mine.id), db_session)
+        return [tool.name for _, tool in found]
 
-    monkeypatch.setattr(crud_mcp_server, "get_active_visible_by_account", visible)
-    account_id = str(uuid.uuid4())
-    assert mcp_tool_discovery._get_proxied_tools_sync(account_id, db_session) == []
-    assert seen == [account_id]
+    assert listed() == []
+    account_hooks.register_visibility_provider(
+        _Visible(**{VISIBLE_MCP_SERVER: [servers["shared"].id]})
+    )
+    assert listed() == ["shared_tool"]
+    account_hooks.register_visibility_provider(None)
+    assert listed() == []
 
 
 def test_h3_mcp_tool_call_resolves_the_server_through_visible_servers() -> None:
