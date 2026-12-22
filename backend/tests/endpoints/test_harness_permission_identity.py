@@ -172,6 +172,7 @@ def restricted_review(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     key = SimpleNamespace(
         id=uuid4(),
         account_id=account_id,
+        last_used_at=None,
         scopes=["mcp:read"],
         context_data={
             "read_only_review": True,
