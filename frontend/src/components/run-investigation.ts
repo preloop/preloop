@@ -225,6 +225,17 @@ export class RunInvestigation extends LitElement {
         if (generation !== this.generation) return;
         if (pinned) this.rows = [pinned, ...matches];
       }
+      // The run page names this count while its details are still closed.
+      this.dispatchEvent(
+        new CustomEvent('run-sessions', {
+          bubbles: true,
+          detail: {
+            id: this.executionId,
+            count: this.offset + this.rows.length,
+            more: this.more,
+          },
+        })
+      );
       await this.updateComplete;
       this.restoreLink();
     } catch {

@@ -574,8 +574,7 @@ export class AgentsView extends LitElement {
   });
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
-  private activity = new ActivityRefresh(() => void this.loadAgents());
+  private activity = new ActivityRefresh(() => void this.loadAgents(true));
   private searchTimer?: number;
 
   static styles = [
@@ -1912,10 +1911,6 @@ export class AgentsView extends LitElement {
     this.narrowViewportSubscription?.disconnect();
     this.narrowViewportSubscription = null;
     this.resizeObserver.disconnect();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     window.clearTimeout(this.searchTimer);
     this.searchTimer = undefined;
     for (const timer of this.nodeAnimationTimers.values()) {
@@ -2020,14 +2015,13 @@ export class AgentsView extends LitElement {
   }
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
     const update = (message: unknown) => {
-      if (!isAgentActivity(message)) scheduleRefresh();
-      else if (this.refreshTimer === null) this.activity.request();
+      if (!isAgentActivity(message)) this.activity.prompt();
+      else this.activity.request();
     };
     const unsubscribers = [
       unifiedWebSocketManager.subscribe('managed_agents', update),
-      unifiedWebSocketManager.subscribe('agent_control', scheduleRefresh),
+      unifiedWebSocketManager.subscribe('agent_control', this.activity.prompt),
       unifiedWebSocketManager.subscribe('runtime_sessions', update),
       unifiedWebSocketManager.subscribe('gateway_activity', (message) =>
         this.handleGatewayActivity(message)
@@ -2039,17 +2033,6 @@ export class AgentsView extends LitElement {
       }
     };
     void unifiedWebSocketManager.connect();
-  }
-
-  private scheduleRefresh(): void {
-    this.activity.reset();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.loadAgents();
-    }, 250);
   }
 
   private async fetchUsers(): Promise<
@@ -2147,20 +2130,17 @@ export class AgentsView extends LitElement {
     }
   }
 
-  private async loadAgents(): Promise<void> {
-    const finish = this.activity.begin();
-    try {
-      await this.readAgents();
-    } finally {
-      finish();
-    }
+  private loadAgents(passive = false): Promise<void> {
+    return this.activity.run(() => this.readAgents(passive));
   }
 
-  private async readAgents(): Promise<void> {
+  private async readAgents(passive: boolean): Promise<void> {
     if (this.inventorySession) {
-      this.renderRoot
-        .querySelector<AgentInventory>('agent-inventory')
-        ?.refresh();
+      const inventory =
+        this.renderRoot.querySelector<AgentInventory>('agent-inventory');
+      const totals = this.activity.totals(passive);
+      if (passive) await inventory?.revalidate(totals);
+      else inventory?.refresh();
       return;
     }
     const generation = ++this.agentsLoadGeneration;

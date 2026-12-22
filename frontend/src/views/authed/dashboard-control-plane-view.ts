@@ -3445,10 +3445,8 @@ export class DashboardView extends AuthedElement {
         this.compliancePromise = this.loadCompliance();
       }
       if (!options.preserveLoadingState) {
-        // The activity feed waits for this list instead of asking for its
-        // own, so it starts as soon as the permission and the licence flag
-        // are known rather than after the fold: started later, the feed's
-        // wait ran out and the page asked for the same list twice.
+        // Start the shared list as soon as permissions and licensing are
+        // known so the feed can show names on its first paint.
         this.usersPromise = Promise.all([adminPromise, featuresPromise]).then(
           () => this.fetchUsersList()
         );
@@ -6328,11 +6326,12 @@ export class DashboardView extends AuthedElement {
           agents: this.managedAgents,
           executions: this.flowExecutions,
           budgetPolicies: this.budgetPolicies,
-          users: this.accountUsers,
+          users:
+            this.fetchingUsers && !this.accountUsers.length
+              ? undefined
+              : this.accountUsers,
         }}
-        ?usersFromHost=${
-          !this.profileResolved || !this.featuresResolved || this.fetchesUsers
-        }
+        usersFromHost
         ?canManageTools=${hasPermission(this.permissions, 'manage_tools') && hasPermission(this.permissions, 'view_audit_logs')}
         ?canDefineOutcomes=${hasPermission(this.permissions, 'manage_budgets')}
         @open-budget-limits=${() => (this.showBudgetDialog = true)}

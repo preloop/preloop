@@ -1,17 +1,61 @@
-/** Coalesce passive activity across the list's initial and explicit reads. */
+/** The shortest gap between the starts of two passive reads. */
+export const PASSIVE_FLOOR_MS = 30_000;
+/** The same gap when somebody is waiting, such as a new approval. */
+export const PROMPT_FLOOR_MS = 5_000;
+const MAX_REST_MS = 120_000;
+
+/**
+ * Coalesce passive activity across the list's initial and explicit reads.
+ *
+ * Every page that re-reads because of a live message goes through this. A
+ * message never aborts or overlaps a read in flight, a hidden tab waits, and
+ * reads that take long rest for as long as they took. A person's own change
+ * calls the read directly, which replaces whatever was queued here.
+ */
 export class ActivityRefresh {
   private timer?: number;
+  private urgent = false;
+  private rested = 0;
   private generation = 0;
   private pending = false;
   private busy = false;
   private started = 0;
+  private totalled = 0;
 
-  constructor(private readonly refresh: () => void) {}
+  constructor(
+    private readonly refresh: () => void,
+    private readonly gap = (): number => PASSIVE_FLOOR_MS
+  ) {}
 
   /** A new directory loads itself when it attaches. */
   markRead(): void {
     this.reset();
     this.started = Date.now();
+  }
+
+  /**
+   * Whether the read under way should also renew totals and statistics, which
+   * cost more than rows. News somebody waits for reads rows often, but renews
+   * totals no sooner than `PASSIVE_FLOOR_MS`; a later read then catches up.
+   * Call this inside `run`, after `begin`.
+   */
+  totals(passive: boolean): boolean {
+    if (passive && Date.now() - this.totalled < PASSIVE_FLOOR_MS) {
+      this.request();
+      return false;
+    }
+    this.totalled = Date.now();
+    return true;
+  }
+
+  /** Hold passive reads back until this one settles. */
+  async run<T>(read: () => Promise<T>): Promise<T> {
+    const finish = this.begin();
+    try {
+      return await read();
+    } finally {
+      finish();
+    }
   }
 
   /** An explicit read replaces queued activity, even during a scope change. */
@@ -22,6 +66,8 @@ export class ActivityRefresh {
     return () => {
       if (generation !== this.generation) return;
       this.busy = false;
+      const now = Date.now();
+      this.rested = now + Math.min(now - this.started, MAX_REST_MS);
       this.schedule();
     };
   }
@@ -29,9 +75,10 @@ export class ActivityRefresh {
   reset(): void {
     this.generation++;
     this.pending = this.busy = false;
+    this.urgent = false;
     window.clearTimeout(this.timer);
     this.timer = undefined;
-    document.removeEventListener('visibilitychange', this.schedule);
+    document.removeEventListener('visibilitychange', this.returned);
   }
 
   request = (): void => {
@@ -39,21 +86,42 @@ export class ActivityRefresh {
     this.schedule();
   };
 
+  /** Somebody is waiting for this news: use the shorter gap. */
+  prompt = (): void => {
+    this.pending = true;
+    if (!this.urgent) {
+      this.urgent = true;
+      window.clearTimeout(this.timer);
+      this.timer = undefined;
+    }
+    this.schedule();
+  };
+
+  /** Count the gap again for the tab as it is now, seen or not. */
+  private returned = (): void => {
+    window.clearTimeout(this.timer);
+    this.timer = undefined;
+    this.schedule();
+  };
+
   private schedule = (): void => {
     if (!this.pending || this.busy || this.timer !== undefined) return;
     if (document.hidden) {
-      document.addEventListener('visibilitychange', this.schedule);
-      return;
-    }
-    document.removeEventListener('visibilitychange', this.schedule);
+      document.addEventListener('visibilitychange', this.returned);
+      // News somebody waits for still reaches a background tab, slowly.
+      if (!this.urgent) return;
+    } else document.removeEventListener('visibilitychange', this.returned);
+    const gap = this.urgent && !document.hidden ? PROMPT_FLOOR_MS : this.gap();
     this.timer = window.setTimeout(
       () => {
         this.timer = undefined;
-        if (document.hidden) return this.schedule();
+        if (document.hidden && !this.urgent) return this.schedule();
+        document.removeEventListener('visibilitychange', this.returned);
         this.pending = false;
+        this.urgent = false;
         this.refresh();
       },
-      Math.max(250, this.started + 30_000 - Date.now())
+      Math.max(250, Math.max(this.started + gap, this.rested) - Date.now())
     );
   };
 }

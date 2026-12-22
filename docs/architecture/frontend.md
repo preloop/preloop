@@ -181,6 +181,30 @@ start that read. Other errors and all writes go to the caller at once.
   left, unless it sets `outlivesPage` because it serves the console frame. Signing
   out or switching account ends all of them.
 
+#### Live updates
+
+A live message says that something changed, usually elsewhere. It must never
+abort a read in flight. Every page that reads again because of a message uses
+one `ActivityRefresh` (`src/utils/activity-refresh.ts`):
+
+- `request()` is for passive activity: at most one read every 30 seconds.
+- `prompt()` is for news somebody waits for, such as an approval: at most one
+  read every five seconds. Totals and statistics (`totals()`) still wait for
+  30 seconds.
+- `run()` wraps every read of the list, so messages wait until it has settled
+  and a slow server rests for as long as the read took.
+
+A person's own change calls the read directly. Use `ConsolePager.revalidate`
+and `ConsoleReadCache.expire` for live messages, and `refresh` and
+`invalidate`, which abort, only for a person's change. When a message carries
+the new state, patch the row (`ConsolePager.patch`) instead of reading it.
+`src/test-helpers/live-reads.ts` checks these bounds for each such page; add
+new pages there.
+
+Shell reads that nothing on screen waits for go through `whenQuiet`, after the
+page's own reads. `console-reload-notice` offers a reload when the server
+serves a newer build than the tab runs. It never reloads by itself.
+
 ### Capability-gated account views (`src/capabilities.ts`, `src/components/capability-extension.ts`)
 
 Views served by an extension plugin (account switcher, subaccounts, access
@@ -296,8 +320,17 @@ Each person can switch to the new console frame from the person menu
 and the old frame stays the default. The router and shell share one in-memory
 read of the choice, profile and features. Only a verified member who opted
 in starts the navigation and account label reads. The opening page can reuse
-a matching account response once. A missing or late choice falls back to
-Classic after one second. While the frame is being selected,
+a matching account response once.
+
+After the server confirms the new console, the browser keeps a small hint for
+that person and account (`preloop.console.frame`). The next visit opens the
+new frame from the hint and confirms it in the background. An answer never
+swaps the frame on screen: a saved Classic applies at the next navigation.
+Sign-out, another person or account, impersonation and an account without the
+new frame ignore or clear the hint, and `ui=classic` always wins. Without a
+hint the console waits up to ten seconds, then offers either frame for the
+visit. A server that does not offer the choice opens Classic. While the frame
+is being selected,
 the console shows a neutral loading header. This matters on a direct link to
 `/console/sessions`, which opens runtime sessions in the new frame and
 conversations in the previous one. Explicit `view=continue`, `view=all` and

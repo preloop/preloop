@@ -15,10 +15,17 @@ import {
   readGrouping,
   savedGrouping,
   PagedFlows,
+  applyRun,
   rangeStartDate,
+  runEvent,
   withholdFlowUsage,
   type FlowQuery,
+  type RunEvent,
 } from './paged-flows';
+import {
+  ActivityRefresh,
+  PASSIVE_FLOOR_MS,
+} from '../../utils/activity-refresh';
 import './flow-windowed-list';
 import '../../components/console-route-skeleton';
 import {
@@ -1465,7 +1472,12 @@ export class FlowsView extends LitElement {
         if (entry.contentRect.width) this.paneWidth = entry.contentRect.width;
       });
       this.observer.observe(this);
-      paged.connect(this.query, () => void this.loadInFlight(), this.groupBy);
+      paged.connect(
+        this.query,
+        () => this.loadInFlight(),
+        (event) => this.noteRun(event),
+        this.groupBy
+      );
       if (paged.allowed) {
         void this.loadInFlight();
         if (paged.can('view_trackers')) void this.loadTrackerNames();
@@ -1506,10 +1518,8 @@ export class FlowsView extends LitElement {
     this.unsubscribeCacheReset = null;
     ++this.flowsLoadGeneration;
     ++this.statsLoadGeneration;
-    if (this.summaryRefreshTimer !== null) {
-      clearTimeout(this.summaryRefreshTimer);
-      this.summaryRefreshTimer = null;
-    }
+    this.activity.reset();
+    this.activeUnknown = false;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     window.removeEventListener('focus', this.refreshOnReturn);
@@ -1575,7 +1585,12 @@ export class FlowsView extends LitElement {
    */
   private refreshOnReturn = (): void => {
     if (!this.isConnected) return;
-    void this.refreshExecutions();
+    // Coming back is not a change: it never interrupts a read in flight.
+    if (this.paged) this.paged.returned();
+    else {
+      this.activeUnknown = true;
+      this.activity.prompt();
+    }
   };
 
   private handleVisibilityChange = (): void => {
@@ -1712,8 +1727,12 @@ export class FlowsView extends LitElement {
     return true;
   }
 
-  async loadData(): Promise<void> {
-    if (this.classicDenied || this.renewing) return;
+  loadData(): Promise<void> {
+    if (this.classicDenied || this.renewing) return Promise.resolve();
+    return this.activity.run(() => this.readData());
+  }
+
+  private async readData(): Promise<void> {
     const generation = ++this.flowsLoadGeneration;
     const statsGeneration = ++this.statsLoadGeneration;
     const range = this.range;
@@ -1902,26 +1921,31 @@ export class FlowsView extends LitElement {
     }
   }
 
-  /** Coalescing window for websocket-driven summary refreshes. */
-  static summaryRefreshDelayMs = 1000;
+  /** The shortest gap between two reads that only live activity asked for. */
+  static summaryRefreshDelayMs = PASSIVE_FLOOR_MS;
 
-  private summaryRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeUnknown = false;
+  private readonly activity = new ActivityRefresh(
+    () => void this.refreshPassively(),
+    () => (this.constructor as typeof FlowsView).summaryRefreshDelayMs
+  );
 
   /**
-   * Re-read the flow summaries after a run event, so the server-counted Last
-   * run, runs and spend do not go stale. A burst of events within the delay
-   * collapses into one request; presets and the 200-run sample are not
-   * re-fetched.
+   * Classic: check the server-counted Last run, runs and spend behind the
+   * rows a run event already updated. The runs in flight are read again only
+   * when the events could not keep them current.
    */
-  private scheduleSummaryRefresh(): void {
-    if (!this.countsFromServer || this.summaryRefreshTimer !== null) return;
-    this.summaryRefreshTimer = setTimeout(
-      () => {
-        this.summaryRefreshTimer = null;
-        if (this.isConnected) void this.refreshSummaryStats();
-      },
-      (this.constructor as typeof FlowsView).summaryRefreshDelayMs
-    );
+  private async refreshPassively(): Promise<void> {
+    if (!this.isConnected || this.paged || this.renewing || this.classicDenied)
+      return;
+    const active = this.activeUnknown || !this.countsFromServer;
+    this.activeUnknown = false;
+    await this.activity.run(async () => {
+      await Promise.all([
+        this.refreshSummaryStats(),
+        active ? this.readRuns() : undefined,
+      ]);
+    });
   }
 
   private async refreshSummaryStats(): Promise<void> {
@@ -1964,8 +1988,12 @@ export class FlowsView extends LitElement {
       await this.loadInFlight();
       return;
     }
+    void this.activity.run(() => this.refreshSummaryStats());
+    await this.readRuns();
+  }
+
+  private async readRuns(): Promise<void> {
     const connection = this.connection;
-    this.scheduleSummaryRefresh();
     const read = ++this.activeRead;
     const [executions, activeExecutions] = await Promise.all([
       this.countsFromServer
@@ -1993,36 +2021,46 @@ export class FlowsView extends LitElement {
   }
 
   private handleWebSocketMessage(message: any) {
-    if (message.type === 'status_update' && message.execution_id) {
-      const index = this.activeExecutions.findIndex(
-        (exec) => exec.id === message.execution_id
-      );
-      if (index >= 0) {
-        const status = message.payload?.status;
-        const updated = [...this.activeExecutions];
-        if (!RUNNING_STATUSES.has(status)) {
-          // A run that reached a terminal status is no longer in flight. It
-          // used to be updated in place and left in the list, so the page
-          // went on counting runs that had already stopped.
-          updated.splice(index, 1);
-        } else {
-          updated[index] = {
-            ...updated[index],
-            status,
-            ...(message.payload.end_time && {
-              end_time: message.payload.end_time,
-            }),
-          };
-        }
-        this.activeExecutions = updated;
-      } else {
-        void this.refreshExecutions();
-      }
-    }
+    const event = runEvent(message);
+    if (!event) return;
+    this.flows = this.flows.map((flow) => {
+      if (flow.id !== event.flow_id || !flow.execution_stats) return flow;
+      const row = { ...flow, execution_stats: { ...flow.execution_stats } };
+      applyRun(row, event);
+      return row;
+    });
+    if (!this.noteRun(event)) this.activeUnknown = true;
+    this.activity.request();
+  }
 
-    if (message.type === 'execution_started' && message.payload) {
-      void this.refreshExecutions();
-    }
+  /**
+   * Keep the runs in flight current from the event itself.
+   *
+   * @returns False when the event names a live run this list never saw.
+   */
+  private noteRun(event: RunEvent): boolean {
+    const { execution_id: id, flow_id: flowId, payload } = event;
+    const live = RUNNING_STATUSES.has(payload.status);
+    const known = this.activeExecutions.some((run) => run.id === id);
+    if (known)
+      this.activeExecutions = live
+        ? this.activeExecutions.map((run) =>
+            run.id === id ? { ...run, status: payload.status } : run
+          )
+        : this.activeExecutions.filter((run) => run.id !== id);
+    else if (live && event.type === 'execution_started' && flowId)
+      this.activeExecutions = [
+        {
+          id,
+          flow_id: flowId,
+          flow_name: payload.flow_name,
+          status: payload.status,
+          start_time: event.timestamp ?? new Date().toISOString(),
+        },
+        ...this.activeExecutions,
+      ].slice(0, 20);
+    else return !live;
+    return true;
   }
 
   // --- Rows ---

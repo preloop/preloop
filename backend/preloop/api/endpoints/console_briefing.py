@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
 from preloop.api.auth.permissions import get_user_permissions
-from preloop.api.endpoints.console_inbox import Range, inbox_access
+from preloop.api.endpoints.console_inbox import inbox_access
 from preloop.api.endpoints.console_navigation import operator_id, permitted_children
 from preloop.api.endpoints.console_preferences import UsageUnit, view_scope
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
@@ -49,8 +49,12 @@ DEFAULT_TOOLS = tuple(
 )
 
 
+# Rolling windows, and the UTC calendar periods budgets are measured against.
+Range = Literal["24h", "7d", "30d", "1y", "today", "this-month"]
+
+
 class BriefingQuery(BaseModel):
-    """The range is rolling UTC. An old account's request can never follow a switch."""
+    """The range is read in UTC. An old account's request never follows a switch."""
 
     model_config = ConfigDict(extra="forbid")
     range: Range = "30d"

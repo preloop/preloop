@@ -136,6 +136,12 @@ describe('Home row words', () => {
     expect(priorDelta(12, 10, '7d')).to.equal('+20% vs the previous 7d');
     expect(priorDelta(0, 0, '7d')).to.equal('Same as the previous 7d');
     expect(priorDelta(5, 0, '7d')).to.equal(null);
+    expect(priorDelta(12, 10, 'this-month')).to.equal(
+      '+20% vs the same part of last month'
+    );
+    expect(priorDelta(0, 0, 'today')).to.equal(
+      'Same as the same part of yesterday'
+    );
   });
 
   describe('Activity', () => {

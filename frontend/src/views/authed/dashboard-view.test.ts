@@ -3973,9 +3973,9 @@ describe('DashboardView', () => {
       );
 
       // Same filter the report quotes next to the 30 from code reading.
-      // Child widgets own: activity-feed /audit-logs and /users (the
-      // feed also falls back after HOST_USERS_WAIT_MS), invite-dialog
-      // /teams /roles. The 30 includes three page audit-logs this
+      // Exclude the feed's audit reads and the invite dialog's team and
+      // role reads. Overview owns /users, counted separately in the
+      // realtime subscription test. The 30 includes three page audit-logs this
       // filter drops, so the measured set is 27. /ai-models is the
       // Inventory list once; preloop-deploy-wizard does not mount on
       // an onboarded account. The Attention inputs also read

@@ -1124,6 +1124,30 @@ def _label(value: Optional[str], labels: dict[str, str]) -> Optional[str]:
     return labels.get(value) or value.replace("_", " ").strip().capitalize()[:64]
 
 
+def _started_by(db: Session, user: User, runtime: Any) -> Optional[str]:
+    """The run a recorded session belongs to, when this caller may read it.
+
+    Args:
+        db: Database session.
+        user: The caller.
+        runtime: The runtime session, or None for a thread without one.
+
+    Returns:
+        The execution id, or None when no run started the session or the run
+        is hidden from the caller.
+    """
+    if getattr(runtime, "session_source_type", None) != "flow_execution":
+        return None
+    try:
+        execution_id = uuid.UUID(str(runtime.session_source_id))
+        if not _may(db, user, "view_flows"):
+            return None
+        ensure_execution_visible(db, user, execution_id)
+    except (ValueError, HTTPException):
+        return None
+    return str(execution_id)
+
+
 @router.get("/session/{session_id}", response_model=SessionCase)
 @require_permission("view_runtime_sessions")
 def read_session_case(
@@ -1248,11 +1272,10 @@ def read_session_case(
             rules.href = "/console/inbox?tab=decided"
 
     run_status = None
-    if row.execution_id:
+    run_id = row.execution_id or _started_by(db, current_user, runtime)
+    if run_id:
         # Account-scoped through the run's flow; a hidden run stays unnamed.
-        rows = crud_work_case.run(
-            db, account_id=account_id, execution_id=row.execution_id
-        )
+        rows = crud_work_case.run(db, account_id=account_id, execution_id=run_id)
         if rows is not None:
             run_status = str(rows.execution.status)
     result = SessionResult(
@@ -1261,7 +1284,7 @@ def read_session_case(
         stop_reason=getattr(conversation, "stop_reason", None),
         summary=(getattr(runtime, "summary", None) or None),
         run_status=run_status,
-        run_href=f"/console/runs/{row.execution_id}" if run_status else None,
+        run_href=f"/console/runs/{run_id}" if run_status else None,
     )
 
     if scope.costs:

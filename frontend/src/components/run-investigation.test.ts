@@ -308,6 +308,35 @@ describe('Run investigation', () => {
     expect(api.callsTo(path + '/session-1')).to.be.empty;
   });
 
+  it('counts a linked session that is older than the first page', async () => {
+    const before = location.href;
+    history.replaceState(null, '', '?sessionId=older');
+    const counts: number[] = [];
+    try {
+      api = mockApi({
+        routes: [
+          { path, body: { items: [row], has_more: false } },
+          // The linked session is looked up by its id.
+          { path, method: 'POST', body: { items: [{ ...row, id: 'older' }] } },
+          { path: path + '/older', body: { ...row, id: 'older' } },
+        ],
+      });
+      const host = await fixture(
+        html`<div
+          @run-sessions=${(event: CustomEvent) => counts.push(event.detail.count)}
+        >
+          <run-investigation executionId="run-1"></run-investigation>
+        </div>`
+      );
+      await waitUntil(() => counts.length > 0);
+      const root = host.querySelector('run-investigation')!.shadowRoot!;
+      await waitUntil(() => root.querySelectorAll('article').length === 2);
+      expect(counts).to.eql([2]);
+    } finally {
+      history.replaceState(null, '', before);
+    }
+  });
+
   it('denies session reads without permission', async () => {
     api = mockApi({ profile: { permissions: ['view_flows'] } });
     const panel = await fixture<RunInvestigation>(

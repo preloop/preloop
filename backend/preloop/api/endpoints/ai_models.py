@@ -311,6 +311,7 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
                 "completion_tokens": 0,
                 "total_tokens": 0,
                 "estimated_cost": 0.0,
+                "priced_cost": 0.0,
                 "unpriced_request_count": 0,
                 "failed_request_count": 0,
                 "failed_request_count_since": 0,
@@ -330,6 +331,7 @@ def _collapse_usage_by_model(usage_rows: List[Dict]) -> Dict[str, Dict]:
             "failed_request_count_since",
         ):
             total[key] += row.get(key) or 0
+        total["priced_cost"] += row.get("priced_cost") or 0.0
         # A renamed model can have both priced and unpriced alias groups.
         if row.get("estimated_cost") is None or total["estimated_cost"] is None:
             total["estimated_cost"] = None

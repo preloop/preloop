@@ -1,3 +1,5 @@
+import { skipTime } from '../../test-helpers/skip-time';
+import { applyRun, runEvent } from './paged-flows';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -403,9 +405,9 @@ describe('Flows shared list behind the personal switch', () => {
         return [x, y, width, height];
       };
       const geometry = (body: ShadowRoot): number[][] => [
-        ...['h1', 'nav', '.count'].map((selector) =>
-          box(root.querySelector(selector)!)
-        ),
+        ...['h1', 'nav'].map((selector) => box(root.querySelector(selector)!)),
+        // The words replace a placeholder of about their width.
+        box(root.querySelector('.count')!).filter((_, i) => i % 2),
         ...['tr.data', 'tr.data:nth-child(2)', 'td.name', 'td.action'].map(
           (selector) => box(body.querySelector(selector)!)
         ),
@@ -414,7 +416,8 @@ describe('Flows shared list behind the personal switch', () => {
       expect(root.querySelector('nav')!.querySelectorAll('a')).to.have.length(
         4
       );
-      expect(root.querySelector('.count')!.textContent).to.contain('500');
+      // The rows bring the total with them, so nothing else asks for it.
+      expect(root.querySelector('.count[data-skeleton-count]')).to.exist;
       expect(root.querySelector('sl-spinner')).to.equal(null);
       expect(placeholders.querySelector('[data-skeleton-row]')).to.exist;
       const reads = fetchStub.args.map(
@@ -426,7 +429,7 @@ describe('Flows shared list behind the personal switch', () => {
             url.pathname.endsWith('/flows') &&
             url.searchParams.get('limit') === '0'
         )
-      ).to.equal(true);
+      ).to.equal(false);
       const summary = reads.find(
         (url) => url.pathname === '/api/v1/flows/summary'
       )!;
@@ -441,6 +444,7 @@ describe('Flows shared list behind the personal switch', () => {
       await waitUntil(() => !!list(view)?.shadowRoot?.querySelector('tbody a'));
       await nextFrame();
       expect(geometry(list(view)!.shadowRoot!)).to.deep.equal(initial);
+      expect(root.querySelector('.count')!.textContent).to.contain('500');
       expect(shape(view).busy).to.be.false;
       const status = view.shadowRoot!.querySelector('[data-console-status]')!;
       expect(status.textContent).to.equal('Loading updates.');
@@ -527,6 +531,46 @@ describe('Flows shared list behind the personal switch', () => {
     expect(root.activeElement).to.equal(button);
     expect(root.querySelector('.data')!.textContent).to.include('Enabled');
     expect(view.shadowRoot!.textContent).to.include('This flow changed.');
+  });
+
+  it('renews the account total behind a filter, seldom for live activity', async () => {
+    history.replaceState(null, '', '/console/flows?status=paused');
+    const totals = () =>
+      fetchStub.args.filter(([url]) => /\/flows\?limit=0$/.test(String(url)))
+        .length;
+    const el = await mount(cache);
+    await waitUntil(() => list(el)?.rows.length && totals() === 1);
+    const { pager } = el['paged']!;
+    await waitUntil(() => pager.countConfirmed);
+    await pager.revalidate();
+    expect(totals()).to.equal(1);
+    skipTime(5 * 60_000);
+    await pager.revalidate();
+    await waitUntil(() => totals() === 2);
+    // A change made here, such as a delete, moves the total at once.
+    el['paged']!.invalidate();
+    await waitUntil(() => totals() === 3);
+  });
+
+  it('gives a page and its count one cutoff, renewed by a later refresh', async () => {
+    history.replaceState(null, '', '/console/flows?status=paused');
+    const real = Date.now.bind(Date);
+    let ahead = 0;
+    // No two reads of the clock agree.
+    sinon.stub(Date, 'now').callsFake(() => real() + ++ahead);
+    const cutoffs = () =>
+      fetchStub.args
+        .map(([url]) => new URL(String(url), location.origin))
+        .filter((url) => url.pathname === '/api/v1/flows/summary')
+        .map((url) => url.searchParams.get('stats_since'));
+    const el = await mount(cache);
+    await waitUntil(() => list(el)?.rows.length && cutoffs().length === 2);
+    expect(new Set(cutoffs())).to.have.length(1);
+    ahead += 60_000;
+    el['paged']!.invalidate();
+    await waitUntil(() => cutoffs().length === 4);
+    expect(new Set(cutoffs().slice(2))).to.have.length(1);
+    expect(cutoffs()[2]).not.to.equal(cutoffs()[0]);
   });
 
   it('uses the receipt, invalidates Home and revalidates the visible list', async () => {
@@ -1051,7 +1095,8 @@ describe('Flows shared list behind the personal switch', () => {
   });
 
   it('separates no matches from an empty account and retries an independent count without hiding rows', async () => {
-    page = async () => response([flow(7)]);
+    // This server does not state the total beside the rows.
+    page = async () => Response.json([flow(7)]);
     let offline = true;
     fetchStub.callsFake(async (input: string) => {
       const url = new URL(input, location.origin);
@@ -1114,5 +1159,54 @@ describe('Flows shared list behind the personal switch', () => {
     ).to.equal(null);
     expect(root.querySelector('sl-menu-item[value=open]')).to.exist;
     expect(shape(member).shadowRoot!.querySelector('.primary')).to.equal(null);
+  });
+});
+
+describe('a run event', () => {
+  const event = (
+    type: string,
+    status: string,
+    id = 'run-2'
+  ): NonNullable<ReturnType<typeof runEvent>> =>
+    runEvent({
+      type,
+      execution_id: id,
+      flow_id: 'flow',
+      timestamp: '2026-01-02T00:00:00Z',
+      payload: { status },
+    })!;
+  const flow = (last: object): any => ({
+    id: 'flow',
+    execution_stats: { last_run: last, running_execs: 1, failed: 0 },
+  });
+
+  it('is ignored when it does not describe a run', () => {
+    expect(runEvent({ type: 'log', execution_id: 'a', payload: {} })).to.equal(
+      null
+    );
+    expect(runEvent(undefined)).to.equal(null);
+  });
+
+  it('puts a new run on its row and finishes the run it already shows', () => {
+    const row = flow({ id: 'run-1', status: 'SUCCEEDED' });
+    expect(applyRun(row, event('execution_started', 'RUNNING'))).to.equal(true);
+    expect(row.execution_stats.last_run.id).to.equal('run-2');
+    const running = row.execution_stats.running_execs;
+    expect(applyRun(row, event('status_update', 'FAILED'))).to.equal(false);
+    expect(row.execution_stats.last_run.status).to.equal('FAILED');
+    expect(row.execution_stats.last_run.end_time).to.equal(
+      '2026-01-02T00:00:00Z'
+    );
+    expect(row.execution_stats.running_execs).to.equal(running - 1);
+    expect(row.execution_stats.failed).to.equal(1);
+  });
+
+  it('leaves the last run alone when an older run changes', () => {
+    const row = flow({ id: 'run-9', status: 'RUNNING' });
+    applyRun(row, event('status_update', 'FAILED', 'run-1'));
+    expect(row.execution_stats.last_run).to.deep.equal({
+      id: 'run-9',
+      status: 'RUNNING',
+    });
   });
 });
