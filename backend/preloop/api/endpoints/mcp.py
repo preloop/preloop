@@ -1353,21 +1353,13 @@ async def _check_github_approval_summary(
             repository=repository,
             pull_request=number,
             head_sha=sha,
+            github_approval_flow_id=execution.flow_id,
         )
-        if (
-            prior is not None
-            and prior.provider == "github"
-            and prior.review_action == "approve"
-            and prior.provider_review_id
-        ):
-            previous = crud_flow_execution.get_without_workspace(
-                db, id=prior.execution_id, account_id=user.account_id
-            )
-            if previous is not None and previous.flow_id == execution.flow_id:
-                review_id = str(prior.provider_review_id)
-                db.close()
-                if await tracker.approval_still_stands(str(number), sha, review_id):
-                    return
+        if prior is not None and prior.provider_review_id:
+            review_id = str(prior.provider_review_id)
+            db.close()
+            if await tracker.approval_still_stands(str(number), sha, review_id):
+                return
     raise HTTPException(
         status_code=409,
         detail="No confirmed GitHub approval for this flow, PR and reviewed SHA. "

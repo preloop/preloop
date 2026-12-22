@@ -74,20 +74,25 @@ class CRUDReviewPublicationReceipt(CRUDBase[models.ReviewPublicationReceipt]):
         repository: str,
         pull_request: str | int,
         head_sha: str,
+        github_approval_flow_id: UUID | str | None = None,
     ) -> Optional[models.ReviewPublicationReceipt]:
-        """A receipt from any run for the same pull request and head commit."""
+        """Find the latest receipt, optionally scoped to one GitHub approver flow."""
         model = models.ReviewPublicationReceipt
-        return (
-            db.query(model)
-            .filter(
-                model.account_id == UUID(str(account_id)),
-                model.repository == normalize_repository(repository),
-                model.pull_request == str(pull_request),
-                model.head_sha == str(head_sha).lower(),
-            )
-            .order_by(model.created_at.desc())
-            .first()
+        query = db.query(model).filter(
+            model.account_id == UUID(str(account_id)),
+            model.repository == normalize_repository(repository),
+            model.pull_request == str(pull_request),
+            model.head_sha == str(head_sha).lower(),
         )
+        if github_approval_flow_id is not None:
+            execution = models.FlowExecution
+            query = query.join(execution, execution.id == model.execution_id).filter(
+                execution.flow_id == UUID(str(github_approval_flow_id)),
+                model.provider == "github",
+                model.review_action == "approve",
+                model.provider_review_id.isnot(None),
+            )
+        return query.order_by(model.created_at.desc()).first()
 
 
 crud_review_publication_receipt = CRUDReviewPublicationReceipt(

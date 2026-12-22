@@ -231,18 +231,7 @@ async def test_retry_edits_summary_only_for_standing_approval(
     lookup = Mock(return_value=prior)
     monkeypatch.setattr(crud_review_publication_receipt, "find_for_target", lookup)
     if case == "other_flow":
-        monkeypatch.setattr(
-            crud_flow_execution,
-            "get_without_workspace",
-            Mock(
-                side_effect=[
-                    SimpleNamespace(
-                        flow_id="flow", trigger_event_details={"source": "github"}
-                    ),
-                    SimpleNamespace(flow_id="unrelated"),
-                ]
-            ),
-        )
+        lookup.return_value = None
     edit = mcp.update_comment(
         "https://github.com/org/repo/pull/2",
         "123",
@@ -259,5 +248,10 @@ async def test_retry_edits_summary_only_for_standing_approval(
             await edit
         tracker.update_issue_comment.assert_not_awaited()
     lookup.assert_called_once_with(
-        db, account_id="account", repository="org/repo", pull_request="2", head_sha=HEAD
+        db,
+        account_id="account",
+        repository="org/repo",
+        pull_request="2",
+        head_sha=HEAD,
+        github_approval_flow_id="flow",
     )
