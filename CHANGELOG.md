@@ -58,6 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: failed runs count as errors on Home. A flow's failure rate
   covers the last 30 days, says so, and shows its last runs beside it.
 
+- Home and the Agents page: a request whose stored cost is not in US dollars,
+  or is marked as unpriced, counts as missing a price. It is no longer dropped
+  from Home without a word or added to an agent's spend.
+
 - Previews of what a person or an agent may do show a rule that depends on the
   call's arguments with its condition ("Held when amount > 100"), never as
   allowed. A rule review names the people who can approve.

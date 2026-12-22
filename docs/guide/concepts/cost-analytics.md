@@ -67,6 +67,9 @@ The optional detail `aggregate` covers the requested time window. Its numeric
 `estimated_cost` sums priced requests. Check `aggregate.unpriced_requests`
 before interpreting a zero. A missing aggregate provides no fallback amount.
 
+A request also counts as unpriced when its stored cost is marked as unpriced or
+is not in US dollars. That cost is left out of `estimated_cost`.
+
 ## Preloop compared with Preloop Cloud and Preloop Enterprise
 
 | Question | Preloop | Preloop Cloud and Preloop Enterprise (billing and RBAC plugins) |

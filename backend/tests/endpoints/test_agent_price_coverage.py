@@ -15,7 +15,12 @@ from uuid import uuid4
 import pytest
 
 from preloop.models import models
-from preloop.models.crud import crud_api_usage, crud_runtime_session
+from preloop.models.crud import (
+    crud_api_usage,
+    crud_managed_agent,
+    crud_runtime_session,
+)
+from tests.api.test_console_preferences import _save
 
 
 def _agent(client: Any, db_session: Any, test_user: Any) -> tuple[str, Any]:
@@ -47,8 +52,11 @@ def _log(
     *,
     cost: Optional[float],
     cost_source: Optional[str] = None,
+    currency: Optional[str] = None,
+    tokens: int = 160,
+    principal: Optional[str] = None,
 ) -> None:
-    """Record one synthetic gateway request with tokens and ``cost``."""
+    """Record one synthetic gateway request with ``tokens`` and ``cost``."""
     crud_api_usage.log_gateway_request(
         db_session,
         endpoint="/openai/v1/responses",
@@ -60,13 +68,14 @@ def _log(
         runtime_session_id=str(session.id),
         model_alias="example/model",
         provider_name="example",
-        prompt_tokens=120,
-        completion_tokens=40,
-        total_tokens=160,
+        prompt_tokens=tokens * 3 // 4,
+        completion_tokens=tokens // 4,
+        total_tokens=tokens,
         estimated_cost=cost,
         cost_source=cost_source,
+        currency=currency,
         runtime_principal_type="claude_code",
-        runtime_principal_id=source,
+        runtime_principal_id=principal or source,
         runtime_principal_name="Synthetic worker",
     )
 
@@ -184,6 +193,97 @@ def test_subscription_and_unpriced_requests_count_apart(
         assert view["cost_unpriced_requests"] == 1
         assert view["estimated_cost"] is None
     assert _aggregate(client, source)["unpriced_requests"] == 1
+
+
+#: One request of each kind: cost, source, currency, tokens, and whether it is
+#: in the spend or among the requests that miss a price.
+KINDS: dict[str, tuple[Optional[float], Optional[str], Optional[str], int, str]] = {
+    "priced": (0.12, "catalog", "USD", 160, "spend"),
+    "priced_before_sources": (0.12, None, None, 160, "spend"),
+    "real_zero": (0.0, "catalog", "USD", 160, "neither"),
+    "no_cost": (None, None, None, 160, "missing"),
+    "unpriced": (None, "unpriced", None, 160, "missing"),
+    "unpriced_with_a_cost": (0.05, "unpriced", "USD", 160, "missing"),
+    "unpriced_at_zero": (0.0, "unpriced", "USD", 160, "missing"),
+    "other_currency": (0.07, "model_config", "EUR", 160, "missing"),
+    "subscription": (None, "subscription", None, 160, "neither"),
+    "failed_without_tokens": (None, None, None, 0, "neither"),
+    "untrusted_without_tokens": (0.05, "unpriced", "USD", 0, "neither"),
+}
+
+
+@pytest.mark.parametrize("own_principal", [True, False])
+def test_home_and_agents_miss_no_request(
+    client: Any, db_session: Any, test_user: Any, read_path: str, own_principal: bool
+) -> None:
+    """A request is in the spend or counted as missing, alike on both pages.
+
+    One agent per kind of request and one with all of them; requests are under
+    the agent's own principal, or under a run's in a session the agent owns.
+    """
+    _save(client, new_console=True)
+    agents: dict[str, tuple[str, list[Any]]] = {}
+    for kind in [*KINDS, "all"]:
+        source, session = _agent(client, db_session, test_user)
+        rows = list(KINDS.values()) if kind == "all" else [KINDS[kind]]
+        agents[kind] = (source, rows)
+        for cost, cost_source, currency, tokens, _ in rows:
+            _log(
+                db_session,
+                test_user,
+                source,
+                session,
+                cost=cost,
+                cost_source=cost_source,
+                currency=currency,
+                tokens=tokens,
+                principal=None if own_principal else f"{source}:run-1",
+            )
+    # The writer fills in USD; older rows can hold no currency at all.
+    db_session.query(models.ApiUsage).filter(
+        models.ApiUsage.account_id == test_user.account_id,
+        models.ApiUsage.cost_source.is_(None),
+    ).update({"currency": None})
+    db_session.flush()
+
+    listed = {
+        item["session_source_id"]: item
+        for item in client.get("/api/v1/agents").json()["items"]
+    }
+    home = {
+        row["id"]: row
+        for row in client.get(
+            "/api/v1/console/briefing/inventory/page?tab=agents&limit=50"
+        ).json()["items"]
+    }
+    for kind, (source, rows) in agents.items():
+        spend = sum(row[0] or 0 for row in rows if row[4] == "spend")
+        missing = sum(row[4] == "missing" for row in rows)
+        expected = None if missing and not spend else pytest.approx(spend)
+        item = listed[source]
+        assert item["total_requests"] == len(rows), kind
+        assert item["cost_unpriced_requests"] == missing, kind
+        assert item["estimated_cost"] == expected, kind
+        if own_principal:
+            row = home[item["id"]]
+            assert (row["requests"], row["unpriced"]) == (len(rows), missing), kind
+            assert (row["spend"] or 0) == pytest.approx(spend), kind
+    # The agent page: its total, and the models that add up to it.
+    source, rows = agents["all"]
+    agent_id = listed[source]["id"]
+    for view in _views(client, source):
+        assert view["cost_unpriced_requests"] == 5
+        assert view["estimated_cost"] == pytest.approx(0.24)
+    assert _aggregate(client, source)["unpriced_requests"] == 5
+    (model,) = crud_managed_agent.get_usage_by_model_for_account(
+        db_session, account_id=str(test_user.account_id), agent_id=agent_id
+    )
+    assert model["request_count"] == len(rows)
+    assert model["estimated_cost"] == pytest.approx(0.24)
+    assert model["subscription_request_count"] == 1
+    assert model["zero_priced_request_count"] == 1
+    # This count keeps the covered request, which it lists beside it.
+    assert model["unpriced_request_count"] == 6
 
 
 def test_withheld_reader_gets_no_price_coverage(

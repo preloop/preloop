@@ -1850,9 +1850,14 @@ describe('FlowView in the new console', () => {
             '/api/v1/flows/flow-1'
         ).length;
     const before = flowReads();
+    const rest = sinon.spy((el as any).runActivity, 'reset');
     el.onBeforeEnter({ params: { flowId: 'flow-1' }, search: '?tab=cost' });
     await el.updateComplete;
     expect(flowReads()).to.equal(before);
+    // The rest after a slow read is this flow's; the next one starts fresh.
+    expect(rest.called).to.equal(false);
+    el.onBeforeEnter({ params: { flowId: 'flow-2' } });
+    expect(rest.calledOnce).to.equal(true);
   });
 
   it('links neighbours: model, runner, rules and proposals', async () => {

@@ -47,7 +47,9 @@ from .api_usage import (
     cache_split_from_row,
     exclude_customer_overhead_condition,
     gateway_action_condition,
+    missing_price_condition,
     unpriced_execution_condition,
+    untrusted_price_condition,
     zero_price_alert_condition,
 )
 from .base import CRUDBase
@@ -660,6 +662,91 @@ def _add_usage_totals(aggregate: dict[str, Any], row: Any) -> None:
         aggregate[key] = int(aggregate.get(key) or 0) + value
 
 
+def _set_untrusted_prices_apart(
+    db: Session,
+    *,
+    account_id: str,
+    ownership: _AgentSessionOwnership,
+    results: dict[tuple[str, str], dict[str, Any]],
+    start_date: Optional[datetime] = None,
+    end_date: Optional[datetime] = None,
+) -> None:
+    """Move untrusted costs out of the spend and into the unpriced count.
+
+    The stored counters and the covering index sum every stored cost and know
+    neither its source nor its currency. This finds the few rows whose cost
+    does not count (:func:`untrusted_price_condition`) with an index-only pass
+    over ``ix_api_usage_briefing_traffic`` and reads only those rows from the
+    table. Preloop's own review and replay calls are not in that index.
+
+    Args:
+        db: Active database session.
+        account_id: Account that owns the usage.
+        ownership: Sessions owned by each principal.
+        results: Aggregates to correct in place.
+        start_date: Optional inclusive lower bound for usage.
+        end_date: Optional inclusive upper bound for usage.
+    """
+    conditions = [
+        ApiUsage.account_id == account_id,
+        gateway_action_condition(),
+        exclude_customer_overhead_condition(),
+        untrusted_price_condition(),
+    ]
+    if start_date:
+        conditions.append(ApiUsage.timestamp >= start_date)
+    if end_date:
+        conditions.append(ApiUsage.timestamp <= end_date)
+    moments = (
+        select(ApiUsage.timestamp)
+        .where(*conditions)
+        .distinct()
+        .cte("untrusted_price_moments")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    source = (
+        ApiUsage.runtime_principal_type,
+        ApiUsage.runtime_principal_id,
+        ApiUsage.runtime_session_id,
+    )
+    rows = db.execute(
+        select(
+            *source,
+            func.sum(ApiUsage.estimated_cost).label("cost"),
+            func.count().filter(missing_price_condition()).label("unpriced"),
+        )
+        .join(moments, moments.c.timestamp == ApiUsage.timestamp)
+        .where(*conditions)
+        .group_by(*source)
+    ).all()
+    if not rows:
+        return
+    known = set(ownership.known_principals)
+    owners: dict[str, list[tuple[str, str]]] = {}
+    for principal, session_ids in ownership.sessions_by_principal.items():
+        for session_id in session_ids:
+            owners.setdefault(str(session_id), []).append(principal)
+    for row in rows:
+        principal = (row.runtime_principal_type, row.runtime_principal_id)
+        # A row under an agent's own principal is that agent's wherever it ran.
+        if principal in results:
+            targets = [principal]
+        elif principal in known:
+            continue
+        else:
+            targets = owners.get(str(row.runtime_session_id), [])
+        for target in targets:
+            aggregate = results.get(target)
+            if aggregate is None:
+                continue
+            # Rounded, so a sum that is all untrusted leaves an exact zero.
+            aggregate["estimated_cost"] = round(
+                aggregate["estimated_cost"] - float(row.cost), 12
+            )
+            if aggregate["unpriced_requests"] is not None:
+                aggregate["unpriced_requests"] += int(row.unpriced)
+
+
 def _like_prefix(value: str) -> str:
     """Escape ``value`` for use as a literal LIKE prefix."""
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1106,6 +1193,9 @@ def _read_stored_usage(
         results=results,
         latest_usage_ids=latest_usage_ids,
     )
+    _set_untrusted_prices_apart(
+        db, account_id=account_id, ownership=ownership, results=results
+    )
     for result in results.values():
         result["_stored_totals"] = True
     return results
@@ -1498,6 +1588,14 @@ def _usage_aggregates_for_principals(
                 if key in results:
                     _add_subscription(results[key], row)
 
+    _set_untrusted_prices_apart(
+        db,
+        account_id=account_id,
+        ownership=ownership,
+        results=results,
+        start_date=start_date,
+        end_date=end_date,
+    )
     if include_latest_model:
         # The model is the agent's own newest call: Preloop's summaries and
         # reviews recorded under the agent run on another model.
@@ -3293,7 +3391,8 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         """Return historical model usage grouped across all sessions for one agent.
 
         Each row also counts the requests its summed cost leaves out
-        (``unpriced_request_count``: tokens and no price), the ones priced at
+        (``unpriced_request_count``: tokens and no price, or a stored cost that
+        is untrusted or not in dollars), the ones priced at
         exactly zero outside subscriptions and client cancellations (HTTP 499),
         and subscription-covered requests. Cancellations still count toward
         usage and the priced subtotal.
@@ -3302,7 +3401,10 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
         if agent is None:
             return []
         has_tokens = ApiUsage.total_tokens > 0
-        unpriced = and_(ApiUsage.estimated_cost.is_(None), has_tokens)
+        unpriced = or_(
+            and_(ApiUsage.estimated_cost.is_(None), has_tokens),
+            missing_price_condition(),
+        )
         subscription = ApiUsage.cost_source == "subscription"
 
         q = db.query(
@@ -3315,12 +3417,19 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
                 "completion_tokens"
             ),
             func.coalesce(func.sum(ApiUsage.total_tokens), 0).label("total_tokens"),
-            func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
+            func.sum(
+                case((untrusted_price_condition(), None), else_=ApiUsage.estimated_cost)
+            ).label("estimated_cost"),
             func.coalesce(func.sum(case((unpriced, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
             func.count()
-            .filter(exclude_customer_overhead_condition(), zero_price_alert_condition())
+            .filter(
+                exclude_customer_overhead_condition(),
+                zero_price_alert_condition(),
+                # An untrusted zero is unpriced, not priced at zero.
+                untrusted_price_condition().is_not(true()),
+            )
             .label("zero_priced_request_count"),
             func.coalesce(func.sum(case((subscription, 1), else_=0)), 0).label(
                 "subscription_request_count"

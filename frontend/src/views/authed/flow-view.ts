@@ -353,6 +353,8 @@ export class FlowView extends LitElement {
         (this.checkingRun || this.showTestRunModal))
     )
       this.dismissAction();
+    // The next flow does not wait out the rest of this one's slow read.
+    if (this.flowId !== nextFlowId) this.runActivity.reset();
     this.flowId = nextFlowId;
     this._routeSearch = nextSearch;
     this.isEditing = nextIsEditing;

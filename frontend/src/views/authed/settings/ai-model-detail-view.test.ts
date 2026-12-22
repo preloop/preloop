@@ -1018,7 +1018,12 @@ describe('AIModelDetailView', () => {
           sinon.match((url: unknown) => String(url).includes('model-2'))
         )
         .returns(new Promise(() => {}));
+      const rest = sinon.spy((element as any).liveReads, 'reset');
+      element.onBeforeEnter({ params: { modelId: 'model-1' } });
+      expect(rest.called).to.equal(false);
       element.onBeforeEnter({ params: { modelId: 'model-2' } });
+      // The rest after a slow read of the first model does not carry over.
+      expect(rest.called).to.equal(true);
       await element.updateComplete;
       expect(card()).to.not.contain('Configured agent');
       expect(root.querySelector('[data-testid="model-observed"]')).to.not.exist;

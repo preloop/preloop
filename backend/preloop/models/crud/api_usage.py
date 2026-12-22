@@ -609,6 +609,37 @@ def unpriced_execution_condition() -> Any:
     )
 
 
+def untrusted_price_condition() -> Any:
+    """Match a stored cost that no spend total may add.
+
+    It is tagged as unpriced, or it is not in US dollars. Current writers do
+    not store either; legacy rows can.
+    """
+    return and_(
+        ApiUsage.estimated_cost.is_not(None),
+        or_(
+            ApiUsage.cost_source == literal_column("'unpriced'"),
+            ApiUsage.currency != literal_column("'USD'"),
+        ),
+    )
+
+
+def missing_price_condition() -> Any:
+    """Match every call with billable tokens that a trusted sum leaves out.
+
+    Either no cost is stored, or the stored one cannot be trusted. Calls that
+    a subscription covers are not missing a price.
+    """
+    return or_(
+        unpriced_execution_condition(),
+        and_(
+            untrusted_price_condition(),
+            ApiUsage.cost_source.is_distinct_from(literal_column("'subscription'")),
+            ApiUsage.total_tokens > literal_column("0"),
+        ),
+    )
+
+
 class CRUDApiUsage(CRUDBase[ApiUsage]):
     """CRUD operations for API usage tracking."""
 
