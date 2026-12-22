@@ -20,6 +20,7 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.jwt import get_user_from_token_if_valid
 from preloop.api.auth.key_scopes import is_single_purpose_api_key
 from preloop.models import models
@@ -203,7 +204,8 @@ class PreloopBearerAuthBackend(AuthenticationBackend):
                     access.oauth_client_id,
                 )
         finally:
-            db.close()
+            # Closing the auth transaction can issue a deferred API key update.
+            await run_db_off_loop(db.close, releasing_connection=True)
 
         if connected:
             await asyncio.to_thread(record_agent_connection, *connected)
