@@ -2511,13 +2511,14 @@ class DynamicFastMCP(FastMCP):
                 f"Total registered tools after dynamic registration: {len(all_registered)}"
             )
 
+            registered_names = {tool.name for tool in all_registered}
             for original_name, (
                 internal_name,
                 mcp_tool,
                 mcp_server,
             ) in proxied_tool_map.items():
                 # Check if this tool was registered
-                if any(t.name == internal_name for t in all_registered):
+                if internal_name in registered_names:
                     # Add with original name for client visibility
                     tool = Tool(
                         name=original_name,  # Client sees original name
@@ -2527,7 +2528,7 @@ class DynamicFastMCP(FastMCP):
                     )
                     available_tools.append(tool)
                     proxy_server_names[original_name] = mcp_server.name
-                    logger.info(
+                    logger.debug(
                         "Exposing proxied tool: tool=%s server_id=%s",
                         original_name,
                         mcp_server.id,
@@ -2707,8 +2708,9 @@ class DynamicFastMCP(FastMCP):
         ):
             return []
 
-        for tool in available_tools:
-            logger.info(f"  - {tool.name}")
+        if logger.isEnabledFor(logging.DEBUG):
+            for tool in available_tools:
+                logger.debug("  - %s", tool.name)
 
         available_tools = self._ask_user_variant(
             user_context, available_tools, account_meta, builtin_names

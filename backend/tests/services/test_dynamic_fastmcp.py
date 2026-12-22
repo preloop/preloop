@@ -319,9 +319,14 @@ class TestListTools:
         "tool_name", ["proxied_tool", "user-keys", "users.read", "class", "1st"]
     )
     async def test_list_tools_includes_proxied_tools(
-        self, dynamic_mcp, user_context, tool_name: str
+        self,
+        dynamic_mcp,
+        user_context,
+        tool_name: str,
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Test that proxied tools are included in tool list."""
+        """Test that proxied tools are listed without per-tool INFO output."""
+        caplog.set_level("INFO", logger="preloop.services.dynamic_fastmcp")
         dynamic_mcp._user_context_provider = lambda: user_context
 
         # Mock proxied tool data
@@ -348,6 +353,8 @@ class TestListTools:
             ):
                 result = await dynamic_mcp.list_tools()
 
+        assert "Exposing proxied tool:" not in caplog.text
+        assert f"  - {tool_name}" not in caplog.messages
         # Should include proxied tool with original name (not internal name)
         assert any(t.name == tool_name for t in result)
         # Should NOT include internal name in results
