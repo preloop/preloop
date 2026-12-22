@@ -33,8 +33,8 @@ export interface ApprovalActionContext extends ActionContext {
  * who hears about it.
  *
  * @param call The tool, the agent that asked, and how many approvals the
- *   request needs when the caller knows. With several, one denial can be a
- *   vote, so the text does not promise that the request ends.
+ *   request needs. With several, one denial can be a vote, so the text does
+ *   not promise that the request ends. Nor does it when the number is unknown.
  */
 export function denyConfirmation(call: {
   tool: string;
@@ -42,16 +42,19 @@ export function denyConfirmation(call: {
   approvalsRequired?: number | null;
 }): ConfirmDialogOptions {
   const agent = call.agent || 'The agent';
+  const needed = call.approvalsRequired;
   return {
     title: 'Deny this request?',
-    ...((call.approvalsRequired ?? 1) > 1
+    ...(needed === 1
       ? {
-          message: `${call.tool} will not run unless enough other people approve it.`,
-          detail: `${agent} is told when the request closes.`,
-        }
-      : {
           message: `${call.tool} will not run.`,
           detail: `${agent} is told it was denied.`,
+        }
+      : {
+          message: needed
+            ? `${call.tool} will not run unless enough other people approve it.`
+            : `${call.tool} will not run, unless this request needs several approvals and others give them.`,
+          detail: `${agent} is told when the request closes.`,
         }),
     confirmLabel: 'Deny',
     variant: 'danger',

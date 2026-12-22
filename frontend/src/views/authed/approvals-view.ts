@@ -1708,6 +1708,7 @@ export class ApprovalsView extends AuthedElement {
       denyConfirmation({
         tool: request.tool_name,
         agent: request.managed_agent_name,
+        // The list does not carry how many approvals a request needs.
       })
     );
     this.confirming = false;
