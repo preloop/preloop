@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   within the original deadline. Adjust `--tls-handshake-timeout` if needed.
   Hooks using `--credential-file` always fail closed.
 
+- The flow form loads its tool picker one page at a time instead of downloading
+  every tool with its schema. Search runs on the server, and a failed load says
+  so and can be retried. `GET /tools/summary` accepts `limit`, `offset`, `q` and
+  `source`.
+
 ### Fixed
 
 - New console, Audit log: a call made with an agent's own credential names that

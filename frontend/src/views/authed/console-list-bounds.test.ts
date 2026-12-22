@@ -169,6 +169,15 @@ describe('Heavy console list defaults at 1440x900', () => {
             },
           })),
         };
+      } else if (url.includes('/tools/summary?')) {
+        const query = new URL(url, location.origin).searchParams;
+        const offset = Number(query.get('offset'));
+        return new Response(
+          JSON.stringify(
+            tools.slice(offset, offset + Number(query.get('limit')))
+          ),
+          { headers: { 'X-Total-Count': String(tools.length) } }
+        );
       } else if (url.includes('/tools')) body = tools;
       else if (url.includes('/flows/presets')) body = presets;
       else if (url.includes('/users/me'))
@@ -256,14 +265,16 @@ describe('Heavy console list defaults at 1440x900', () => {
     toolPager.dispatchEvent(
       new CustomEvent('page-change', { detail: { pageIndex: 19 } })
     );
-    await el.updateComplete;
-    expect(root.querySelector('[data-builtin-tool="example_tool_199"]')).to
-      .exist;
+    await waitUntil(() =>
+      root.querySelector('[data-builtin-tool="example_tool_199"]')
+    );
     expect(root.querySelectorAll('[data-builtin-tool]').length).to.equal(10);
     toolPager.dispatchEvent(
       new CustomEvent('page-change', { detail: { pageIndex: 0 } })
     );
-    await el.updateComplete;
+    await waitUntil(() =>
+      root.querySelector('[data-builtin-tool="example_tool_0"]')
+    );
     expect(
       (
         root.querySelector(
