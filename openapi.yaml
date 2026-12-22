@@ -99873,6 +99873,13 @@ components:
           description: Fail the run unless a review the code host accepted is on record
             for the triggering pull request
           default: false
+        preserve_success_on_retry:
+          type: boolean
+          title: Preserve Success On Retry
+          description: On GitHub, keep this flow's successful status on the same PR
+            head while retrying and if only the delivery receipt is missing. The execution
+            still fails without required delivery proof.
+          default: false
       additionalProperties: false
       type: object
       title: ReviewPublication

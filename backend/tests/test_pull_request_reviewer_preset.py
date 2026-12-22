@@ -549,6 +549,8 @@ def test_managed_reviewer_keeps_review_and_completion(prompt: str) -> None:
     assert "add_reaction" not in resolved and "remove_reaction" not in resolved
     assert "PHASE 1:" in resolved and "Step 8.2: Record Completion" in resolved
     assert "review_action" in resolved and "get_pull_request" in resolved
+    assert "A summary comment is never proof" in resolved
+    assert "Never repeat an accepted or ambiguous submission" in resolved
 
 
 _LEGACY_REACTION_STEPS = """PHASE 0: ACKNOWLEDGE REVIEW IS STARTING

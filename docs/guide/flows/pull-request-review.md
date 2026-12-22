@@ -394,8 +394,19 @@ Confirm in your deployment system that the running MCP API and every worker
 use the intended image digest or version. Then opt in one canary reviewer
 flow and verify receipt writing before enabling other flows.
 
-Use the flows API with an account API token permitted to view and edit the
-flow; the flow form has no control for this switch. Set `PRELOOP_URL` to your
+In the Pull Request Reviewer editor, choose **Require review delivery on
+save** and save the flow. A managed GitHub reviewer checks for a matching
+approval receipt before posting or editing its Approved summary.
+
+**Keep a successful GitHub check while retrying the same PR commit** is
+optional and off by default. Enable it only if you want to keep the original
+check visible during a retry. The retry still has to prove delivery. If
+the only failure is a missing receipt, Preloop records the failed retry
+and leaves the GitHub status alone. Other failures still update GitHub.
+Leave the option off if each retry must block merging until verification.
+
+To configure this through the API, use an account API token permitted to
+view and edit the flow. Set `PRELOOP_URL` to your
 instance URL, `PRELOOP_TOKEN` to that token, and `FLOW_ID` to the flow's UUID.
 The example requires `curl` and `jq`:
 
