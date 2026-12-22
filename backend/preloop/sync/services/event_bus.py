@@ -1,15 +1,19 @@
+import asyncio
+import json
+import logging
+import uuid
+from dataclasses import dataclass
+from typing import Any, Optional
+from weakref import WeakKeyDictionary
+
 import nats
 from nats.aio.client import Client as NATSClient
-from nats.aio.errors import ErrConnectionClosed, ErrTimeout, ErrNoServers
+from nats.aio.errors import ErrConnectionClosed, ErrNoServers, ErrTimeout
+from nats.aio.subscription import Subscription
+from nats.errors import SlowConsumerError
 from nats.js.api import StreamConfig
 from nats.js.errors import APIError
-
-import logging
-from typing import Any, Optional
-from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception_type
-
-import json
-import uuid
+from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed
 
 from preloop.sync.services.realtime_publisher import realtime_publisher
 
@@ -22,6 +26,76 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 NATS_FLUSH_TIMEOUT_SECONDS = 5.0
+SLOW_CONSUMER_LOG_INTERVAL_SECONDS = 60.0
+
+_CONSUMER_FAMILIES = {
+    "flow-updates.*": "flow_updates",
+    "account-updates.*": "account_updates",
+    "approval-updates": "approval_updates",
+    "admin.activity": "admin_activity",
+    "auth.revoked": "auth_revocations",
+}
+_CONSUMER_PREFIXES = {
+    "flow-updates.": "flow_execution_updates",
+    "flow-commands.": "flow_commands",
+    "agent-control.commands.": "agent_commands",
+    "preloop.runner_models.": "runner_models",
+    "desktop.": "desktop",
+    "_INBOX.": "request_reply",
+}
+
+
+@dataclass
+class _SlowConsumerWindow:
+    """Track repeated callbacks and peak pending counts for one family."""
+
+    suppressed: int = 0
+    peak_pending_msgs: int = 0
+    peak_pending_bytes: int = 0
+
+
+# Share the limit across clients on one loop, including per-WebSocket clients.
+_slow_consumer_windows: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, _SlowConsumerWindow]
+] = WeakKeyDictionary()
+
+
+def _consumer_family(subscription: Subscription) -> str:
+    """Return a fixed log category for a NATS subscription."""
+    subject = subscription.subject
+    if subject == "flow-updates.*" and subscription.queue == "log-persisters":
+        return "flow_log_persistence"
+    if subject in _CONSUMER_FAMILIES:
+        return _CONSUMER_FAMILIES[subject]
+    for prefix, family in _CONSUMER_PREFIXES.items():
+        if subject.startswith(prefix):
+            return family
+    return "unknown"
+
+
+def _report_slow_consumer_window(
+    windows: dict[str, _SlowConsumerWindow], family: str
+) -> None:
+    """Report repeats even when no further callbacks arrive."""
+    window = windows.pop(family)
+    if window.suppressed:
+        logger.error(
+            "NATS client error: SlowConsumerError consumer_family=%s "
+            "suppressed=%d peak_pending_msgs=%d peak_pending_bytes=%d",
+            family,
+            window.suppressed,
+            window.peak_pending_msgs,
+            window.peak_pending_bytes,
+        )
+        # A summary also starts a cooldown so an error immediately after it
+        # cannot produce a second log for the same family.
+        windows[family] = _SlowConsumerWindow()
+        asyncio.get_running_loop().call_later(
+            SLOW_CONSUMER_LOG_INTERVAL_SECONDS,
+            _report_slow_consumer_window,
+            windows,
+            family,
+        )
 
 
 class _TaskPayloadEncoder(json.JSONEncoder):
@@ -113,8 +187,42 @@ class EventBus:
             self.nc = None
             self.js = None
 
-    async def _error_cb(self, e: Exception):
-        logger.error(f"NATS client error: {type(e).__name__}")
+    async def _error_cb(self, e: Exception) -> None:
+        """Log client errors with bounded diagnostics for slow consumers."""
+        if not isinstance(e, SlowConsumerError):
+            logger.error("NATS client error: %s", type(e).__name__)
+            return
+
+        subscription = e.sub
+        family = _consumer_family(subscription)
+        pending_msgs = subscription.pending_msgs
+        pending_bytes = subscription.pending_bytes
+        loop = asyncio.get_running_loop()
+        windows = _slow_consumer_windows.setdefault(loop, {})
+        window = windows.get(family)
+        if window is not None:
+            window.suppressed += 1
+            window.peak_pending_msgs = max(window.peak_pending_msgs, pending_msgs)
+            window.peak_pending_bytes = max(window.peak_pending_bytes, pending_bytes)
+            return
+
+        logger.error(
+            "NATS client error: SlowConsumerError consumer_family=%s "
+            "pending_msgs=%d pending_bytes=%d",
+            family,
+            pending_msgs,
+            pending_bytes,
+        )
+        windows[family] = _SlowConsumerWindow(
+            peak_pending_msgs=pending_msgs,
+            peak_pending_bytes=pending_bytes,
+        )
+        loop.call_later(
+            SLOW_CONSUMER_LOG_INTERVAL_SECONDS,
+            _report_slow_consumer_window,
+            windows,
+            family,
+        )
 
     async def _reconnected_cb(self):
         logger.info("NATS client reconnected")
