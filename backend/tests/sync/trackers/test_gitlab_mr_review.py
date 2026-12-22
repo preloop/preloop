@@ -10,6 +10,7 @@ This module tests the MR review functionality:
 """
 
 import unittest
+import pytest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -786,3 +787,47 @@ class TestCreateMrDiscussion(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["approve", "unapprove"])
+@pytest.mark.parametrize("failure", ["lookup", "auth", "permission", "timeout"])
+async def test_gitlab_approval_rejection_single_attempt(
+    operation: str, failure: str
+) -> None:
+    """Never replay an approval write or repeat an authorization refusal."""
+    import gitlab
+    import requests
+    from preloop.sync.exceptions import (
+        TrackerAuthenticationError,
+        TrackerPermissionError,
+    )
+
+    with patch("preloop.sync.trackers.gitlab.gitlab.Gitlab") as constructor:
+        tracker = GitLabTracker("tracker", "test", {"project_id": "project"})
+        lookup = constructor.return_value.projects.get
+        mr = lookup.return_value.mergerequests.get.return_value
+        write = getattr(mr, operation)
+        attempted = lookup if failure == "lookup" else write
+        if failure == "timeout":
+            attempted.side_effect = requests.Timeout()
+            expected = TrackerResponseError
+        elif failure == "permission":
+            attempted.side_effect = gitlab.exceptions.GitlabHttpError(
+                "denied", response_code=403
+            )
+            expected = TrackerPermissionError
+        else:
+            attempted.side_effect = gitlab.exceptions.GitlabAuthenticationError(
+                "rejected", response_code=401
+            )
+            expected = TrackerAuthenticationError
+        with (
+            patch("preloop.sync.trackers.utils.asyncio.sleep") as sleep,
+            pytest.raises(expected),
+        ):
+            await getattr(tracker, f"{operation}_merge_request")("7")
+        attempted.assert_called_once()
+        sleep.assert_not_awaited()
+        if failure == "lookup":
+            write.assert_not_called()

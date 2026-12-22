@@ -177,6 +177,7 @@ def async_retry(
     delay: float = DEFAULT_RETRY_DELAY,
     exceptions: Union[Type[Exception], tuple] = Exception,
     backoff_factor: float = 1.0,
+    non_retryable: tuple[type[Exception], ...] = (),
 ):
     """
     Async retry decorator for handling transient failures.
@@ -186,6 +187,7 @@ def async_retry(
         delay: Initial delay between retries in seconds
         exceptions: Exception types to retry on
         backoff_factor: Multiplier for delay after each retry
+        non_retryable: Failures that should propagate immediately.
     """
 
     def decorator(func: Callable) -> Callable:
@@ -197,6 +199,8 @@ def async_retry(
             for attempt in range(max_attempts):
                 try:
                     return await func(*args, **kwargs)
+                except non_retryable:
+                    raise
                 except exceptions as e:
                     last_exception = e
                     if attempt == max_attempts - 1:

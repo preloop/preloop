@@ -2361,22 +2361,27 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         if not approved:
             return error
 
-        result = await mcp_router.update_pull_request(
-            pull_request=pull_request,
-            title=title,
-            description=description,
-            state=state,
-            labels=labels,
-            assignees=assignees,
-            reviewers=reviewers,
-            draft=draft,
-            review_action=review_action,
-            review_body=review_body,
-            review_comments=review_comments,
-            add_reaction=add_reaction,
-            remove_reaction=remove_reaction,
-            project=project,
-        )
+        try:
+            result = await mcp_router.update_pull_request(
+                pull_request=pull_request,
+                title=title,
+                description=description,
+                state=state,
+                labels=labels,
+                assignees=assignees,
+                reviewers=reviewers,
+                draft=draft,
+                review_action=review_action,
+                review_body=review_body,
+                review_comments=review_comments,
+                add_reaction=add_reaction,
+                remove_reaction=remove_reaction,
+                project=project,
+            )
+        except mcp_router.GitLabApprovalDenied as denial:
+            from fastmcp.exceptions import ToolError
+
+            raise ToolError(denial.detail, log_level=logging.WARNING) from None
         return result.model_dump_json()
 
     # Register Tool 12: create_pull_request
