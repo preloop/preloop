@@ -302,6 +302,11 @@ export function runFilters(state: RunsState): RunFilters {
   };
 }
 
+function groupTotals(by: RunGroupBy, groups: readonly RunGroup[]): RunCount {
+  const total = groups.reduce((sum, group) => sum + group.runs, 0);
+  return { matched: total, total, groups: { [by]: groups.length } };
+}
+
 function filtered(state: RunsState): boolean {
   return Boolean(
     state.exact !== 'all' ||
@@ -671,7 +676,8 @@ export class ConsoleRunsPage extends LitElement {
       unifiedWebSocketManager.subscribe('flow_executions', () => {
         if (!this.fresh) {
           this.fresh = true;
-          this.cache.invalidate(...RESOURCES);
+          // The first event must not abort the page's own first reads.
+          this.cache.expire(...RESOURCES);
         }
       }),
       unifiedWebSocketManager.onStateChange((state) => {
@@ -825,7 +831,12 @@ export class ConsoleRunsPage extends LitElement {
         const asOf = (page as { as_of?: string }).as_of;
         if (asOf && asOf !== this.state.asOf) {
           this.state = { ...this.state, asOf };
-          this.readCount();
+          // One page with every group already adds up to the total.
+          this.readCount(
+            page.next_cursor === null && !filtered(this.state)
+              ? groupTotals(by, page.items)
+              : undefined
+          );
           if (open && (!this.open || this.open === open))
             this.expand(open, pages, true, refresh);
         }
@@ -838,7 +849,7 @@ export class ConsoleRunsPage extends LitElement {
     return { groups: this.groups.load(Math.max(1, groupPages)), members };
   }
 
-  private readCount(): void {
+  private readCount(known?: RunCount): void {
     this.countRequest?.abort();
     const request = (this.countRequest = new AbortController());
     const filters = runFilters(this.state);
@@ -849,7 +860,8 @@ export class ConsoleRunsPage extends LitElement {
         this.cache,
         'runs.count',
         this.keyFilters(),
-        (signal) => runCount(filters, signal),
+        (signal) =>
+          known ? Promise.resolve(known) : runCount(filters, signal),
         request.signal
       );
     } catch {

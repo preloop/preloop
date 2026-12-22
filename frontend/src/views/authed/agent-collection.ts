@@ -78,13 +78,20 @@ export function optionalSection<T>(
   };
 }
 
+const directoryResources = (): string[] => [
+  ...[agentsPath, connectionsPath, ciPath].flatMap((p) => [p, p + '.count']),
+  summaryPath,
+  'home',
+  ...DEVICE_COVERAGE_RESOURCES,
+];
+
 export function invalidateDirectory(session: ConsoleSession): void {
-  session.cache.invalidate(
-    ...[agentsPath, connectionsPath, ciPath].flatMap((p) => [p, p + '.count']),
-    summaryPath,
-    'home',
-    ...DEVICE_COVERAGE_RESOURCES
-  );
+  session.cache.invalidate(...directoryResources());
+}
+
+/** The same, for activity nobody here caused: reads under way finish. */
+export function expireDirectory(session: ConsoleSession): void {
+  session.cache.expire(...directoryResources());
 }
 
 export function when(value?: string | null): unknown {
@@ -547,6 +554,12 @@ export abstract class AgentCollection<
     if (!this.live) return;
     invalidateDirectory(this.session);
     void this.directory?.pager.refresh();
+  }
+  /** Live activity: re-read the rows shown, never the read under way. */
+  public async revalidate(_totals = true): Promise<void> {
+    if (!this.live) return;
+    expireDirectory(this.session);
+    await this.directory?.pager.revalidate();
   }
   protected get unavailable(): unknown {
     return html`<p role="alert">

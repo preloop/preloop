@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../../utils/activity-refresh';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pressConsoleLink } from '../../console-transition';
 import {
@@ -663,8 +664,9 @@ export class FlowExecutionsView extends AuthedElement {
 
   private requestGeneration = 0;
   private executionsAbort?: AbortController;
-  private liveRefreshTimer?: number;
-  private liveRefreshQueued = false;
+  private readonly activity = new ActivityRefresh(
+    () => void this.loadExecutions()
+  );
 
   /** Shared by the catalogue, pool and prompts across ordinary page reads. */
   private access = new AbortController();
@@ -1075,10 +1077,8 @@ export class FlowExecutionsView extends AuthedElement {
     this.executionsAbort?.abort();
     const controller = new AbortController();
     this.executionsAbort = controller;
-    // An explicit filter/page read covers invalidations queued before it.
-    this.liveRefreshQueued = false;
-    window.clearTimeout(this.liveRefreshTimer);
-    this.liveRefreshTimer = undefined;
+    // An explicit filter/page read covers activity queued before it.
+    const finish = this.activity.begin();
     try {
       if (
         this.access.signal.aborted &&
@@ -1159,20 +1159,13 @@ export class FlowExecutionsView extends AuthedElement {
     } finally {
       if (generation === this.requestGeneration) {
         this.executionsAbort = undefined;
-        if (this.liveRefreshQueued) this.scheduleLiveRefresh();
       }
+      finish();
     }
   }
 
-  /** Collapse a burst, retaining a refresh for events received during a read. */
   private scheduleLiveRefresh(): void {
-    if (!this.isConnected || this.access.signal.aborted) return;
-    this.liveRefreshQueued = true;
-    if (this.executionsAbort || this.liveRefreshTimer !== undefined) return;
-    this.liveRefreshTimer = window.setTimeout(() => {
-      this.liveRefreshTimer = undefined;
-      void this.loadExecutions();
-    }, 150);
+    if (this.isConnected && !this.access.signal.aborted) this.activity.prompt();
   }
 
   private clearFlowFilter(): void {
@@ -1593,9 +1586,7 @@ export class FlowExecutionsView extends AuthedElement {
     this.requestGeneration += 1;
     this.executionsAbort?.abort();
     this.executionsAbort = undefined;
-    window.clearTimeout(this.liveRefreshTimer);
-    this.liveRefreshTimer = undefined;
-    this.liveRefreshQueued = false;
+    this.activity.reset();
     this.stopDurationTicker();
     if (this.searchDebounceId !== undefined) {
       clearTimeout(this.searchDebounceId);

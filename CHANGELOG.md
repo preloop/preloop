@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Console pages finish loading on busy accounts. A live update no longer
+  restarts a list that is still loading, and totals and statistics are read
+  again at most every 30 seconds. Your own changes still refresh at once.
+
+- The new console no longer opens as Classic when the API is slow. This
+  browser remembers a confirmed choice for the signed-in person and account.
+  If the choice cannot be read, you can open either console for the visit.
+
+- Console pages start their own reads sooner and no longer repeat counts. A
+  tab left open across a release now offers a reload, and never reloads by
+  itself.
+
 - GitHub reviewers with custom review criteria keep Preloop-managed reactions
   and the limited PR update fields when the preset reaction steps are intact.
   Standalone review placeholders no longer count as reviews or repair requests.
