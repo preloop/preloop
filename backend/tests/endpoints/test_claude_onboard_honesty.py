@@ -36,8 +36,9 @@ def _failed_enrollment(db: Session, user: models.User, agent_id: str) -> Any:
     )
 
 
+@pytest.mark.parametrize("inactive", ["revoked", "expired"])
 def test_gateway_success_reconciles_console_state(
-    client: Any, db_session: Session, test_user: models.User
+    client: Any, db_session: Session, test_user: models.User, inactive: str
 ) -> None:
     """An authenticated request with mocked upstream supersedes a failed probe."""
     agent_id, token = _seed_pauseable_agent(
@@ -53,6 +54,17 @@ def test_gateway_success_reconciles_console_state(
     assert after["onboarding_state"] == "fully_onboarded"
     # Retain the probe's historical result, but do not let it mislabel routing.
     assert after["live_validation_status"] == "failed"
+
+    # A rollback revokes the probe key but can keep the agent and usage row.
+    key = crud_api_key.get_by_key(db_session, key=token)
+    if inactive == "revoked":
+        crud_api_key.deactivate(db_session, key_id=key.id)
+    else:
+        key.expires_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=1)
+        db_session.commit()
+    rolled_back = client.get(f"/api/v1/agents/{agent_id}").json()["agent"]
+    assert rolled_back["model_gateway_configured"] is False
+    assert rolled_back["onboarding_state"] != "fully_onboarded"
 
 
 @pytest.mark.parametrize(
