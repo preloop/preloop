@@ -1,4 +1,4 @@
-"""Authentication must let the API loop progress during real row contention."""
+"""Authentication must let the API loop progress during real database contention."""
 
 import asyncio
 from collections.abc import Iterator
@@ -7,11 +7,12 @@ from uuid import UUID, uuid4
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine, event, select, text
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_password_hash, get_user_from_token_if_valid
 from preloop.api.auth.router import authenticate_user
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.services.model_gateway_auth import authenticate_bearer_token
 
@@ -57,11 +58,11 @@ def committed_auth_identity(db_engine: Engine) -> Iterator[tuple[UUID, UUID, str
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["login", "gateway", "manual_token"])
-async def test_auth_row_lock_does_not_block_loop(
+async def test_auth_lock_does_not_block_loop(
     db_engine: Engine, committed_auth_identity: tuple[UUID, UUID, str, str], kind: str
 ) -> None:
-    """A timer on the request loop can release a competing auth-row writer."""
-    user_id, key_id, username, token = committed_auth_identity
+    """A timer on the request loop can release a blocked login write or key read."""
+    user_id, _, username, token = committed_auth_identity
     locked = threading.Event()
     release = threading.Event()
     errors: list[Exception] = []
@@ -69,9 +70,19 @@ async def test_auth_row_lock_does_not_block_loop(
     def hold_lock() -> None:
         try:
             with Session(db_engine) as db:
-                row = models.User if kind == "login" else models.ApiKey
-                row_id = user_id if kind == "login" else key_id
-                db.execute(select(row).where(row.id == row_id).with_for_update())
+                if kind == "login":
+                    db.execute(
+                        select(models.User)
+                        .where(models.User.id == user_id)
+                        .with_for_update()
+                    )
+                else:
+                    # Token authentication reads the key without taking row
+                    # locks. Its later best-effort UPDATE skips busy rows.
+                    # Block the required read in this isolated test database.
+                    db.execute(
+                        text("LOCK TABLE api_key IN ACCESS EXCLUSIVE MODE NOWAIT")
+                    )
                 locked.set()
                 if not release.wait(3):
                     raise AssertionError("Lock owner did not receive release")
@@ -85,11 +96,11 @@ async def test_auth_row_lock_does_not_block_loop(
     assert await asyncio.to_thread(locked.wait, 3)
     assert not errors
     loop_released = False
-    write_started = threading.Event()
+    query_started = threading.Event()
     loop_thread = threading.get_ident()
     loop_statements: list[str] = []
 
-    def observe_write(
+    def observe_query(
         conn: Any,
         cursor: Any,
         statement: str,
@@ -99,31 +110,33 @@ async def test_auth_row_lock_does_not_block_loop(
     ) -> None:
         if threading.get_ident() == loop_thread:
             loop_statements.append(statement.split()[0])
-        if statement.startswith(
-            'UPDATE "user"' if kind == "login" else "UPDATE api_key"
+        if (
+            statement.startswith('UPDATE "user"')
+            if kind == "login"
+            else statement.startswith("SELECT") and "FROM api_key" in statement
         ):
-            write_started.set()
+            query_started.set()
 
-    event.listen(db_engine, "before_cursor_execute", observe_write)
+    event.listen(db_engine, "before_cursor_execute", observe_query)
 
     def release_from_loop() -> None:
         nonlocal loop_released
         loop_released = True
         release.set()
 
-    async def release_when_writer_waits() -> None:
-        assert await asyncio.to_thread(write_started.wait, 3)
+    async def release_when_query_waits() -> None:
+        assert await asyncio.to_thread(query_started.wait, 3)
         await asyncio.sleep(0.05)
         release_from_loop()
 
-    timer = asyncio.create_task(release_when_writer_waits())
+    timer = asyncio.create_task(release_when_query_waits())
     # A blocked loop never sets loop_released, so the assertion still fails.
-    # The timer only unblocks the row lock. It stays under the holder's 3s
-    # wait, and above a slow checkout, so the update can still reach the loop.
+    # Keep the watchdog below the lock holder's timeout.
     watchdog = threading.Timer(2.5, release.set)
     watchdog.start()
     try:
-        with Session(db_engine) as db:
+        db = Session(db_engine)
+        try:
             if kind == "login":
                 result = await authenticate_user(
                     username, "local-test-password", db, source_ip="testclient"
@@ -135,17 +148,20 @@ async def test_auth_row_lock_does_not_block_loop(
             assert result is not None
             resolved_user = result.user if kind == "gateway" else result
             assert resolved_user.id == user_id
-            assert not loop_statements, (
-                f"Auth or returned user loaded on loop: {loop_statements}"
-            )
             assert loop_released, (
                 "Authentication blocked the loop until watchdog release"
             )
+        finally:
+            # Caller-owned session cleanup may flush deferred key usage.
+            await run_db_off_loop(db.close, releasing_connection=True)
+        assert not loop_statements, (
+            f"Auth or returned user loaded on loop: {loop_statements}"
+        )
     finally:
         release.set()
         timer.cancel()
         await asyncio.gather(timer, return_exceptions=True)
-        event.remove(db_engine, "before_cursor_execute", observe_write)
+        event.remove(db_engine, "before_cursor_execute", observe_query)
         watchdog.cancel()
         await asyncio.to_thread(holder.join, 3)
     assert not errors
@@ -154,7 +170,6 @@ async def test_auth_row_lock_does_not_block_loop(
 @pytest.mark.asyncio
 async def test_off_loop_cancellation_waits_for_session_owner() -> None:
     """Request cleanup must not race a canceled auth operation still using DB."""
-    from preloop.api.loop_safety import run_db_off_loop
 
     started = threading.Event()
     release = threading.Event()
@@ -305,7 +320,6 @@ async def test_summary_timeout_does_not_reuse_active_worker_session(
 async def test_anyio_cancellation_drains_worker_without_blocking_loop() -> None:
     """ASGI-style cancellation must wait for the worker while timers still run."""
     import anyio
-    from preloop.api.loop_safety import run_db_off_loop
 
     started = threading.Event()
     release = threading.Event()
@@ -348,3 +362,72 @@ async def test_anyio_cancellation_drains_worker_without_blocking_loop() -> None:
         watchdog.cancel()
     assert drained is None
     assert returned and finished.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mcp_http", "oauth"])
+async def test_mcp_deferred_usage_runs_off_loop(
+    db_engine: Engine,
+    committed_auth_identity: tuple[UUID, UUID, str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """Closing the MCP auth session can issue a deferred credential update."""
+    from starlette.requests import HTTPConnection
+    from preloop.services import mcp_http, oauth_provider
+
+    _, _, _, token = committed_auth_identity
+    loop_thread = threading.get_ident()
+    updates: list[int] = []
+
+    def observe_update(
+        conn: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        if statement.startswith("UPDATE api_key"):
+            updates.append(threading.get_ident())
+
+    event.listen(db_engine, "before_cursor_execute", observe_update)
+    try:
+        if kind == "mcp_http":
+            monkeypatch.setattr(mcp_http, "get_db", lambda: iter([Session(db_engine)]))
+            conn = HTTPConnection(
+                {
+                    "type": "http",
+                    "headers": [(b"authorization", f"Bearer {token}".encode())],
+                }
+            )
+            result = await mcp_http.PreloopBearerAuthBackend().authenticate(conn)
+        else:
+            monkeypatch.setattr(oauth_provider, "_get_db", lambda: Session(db_engine))
+            provider = oauth_provider.PreloopOAuthProvider("https://example.invalid")
+            result = await provider.load_access_token(token)
+        assert result is not None
+        assert updates and loop_thread not in updates
+    finally:
+        event.remove(db_engine, "before_cursor_execute", observe_update)
+
+
+@pytest.mark.asyncio
+async def test_auth_cleanup_can_release_connection_when_workers_are_busy() -> None:
+    """A worker waiting for a checkout must not prevent session cleanup."""
+    import anyio
+
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    original = limiter.total_tokens
+    limiter.total_tokens = 1
+    try:
+        async with limiter:
+            closed = threading.Event()
+            cleanup = asyncio.create_task(
+                run_db_off_loop(closed.set, releasing_connection=True)
+            )
+            done, _ = await asyncio.wait({cleanup}, timeout=1)
+        await cleanup
+        assert done and closed.is_set()
+    finally:
+        limiter.total_tokens = original
