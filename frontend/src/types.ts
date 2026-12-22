@@ -112,6 +112,10 @@ export interface FlowExecutionStats {
   /** What the hold measured (rule, count, limit); null if not held. */
   hold?: import('./utils/flow-governor').GovernorHoldDetail | null;
   running_execs?: number;
+  /** Runs that started in the last `recent_days`, and how many failed. */
+  recent_days?: number;
+  recent_runs?: number;
+  recent_failed?: number;
   last_seen_at?: string | null;
   /** All-time spend. Null on a windowed `/flows/summary` read, which skips it. */
   estimated_cost?: number | null;

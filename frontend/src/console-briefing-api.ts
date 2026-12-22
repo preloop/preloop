@@ -141,6 +141,8 @@ export interface ActivityItem {
   agent_name: string | null;
   actor_name?: string | null;
   object_name?: string | null;
+  /** The tool set that refused this call. */
+  tool_set?: string;
   estimated_cost?: number | null;
   audit_id: string | null;
   terminal_location?: Pick<

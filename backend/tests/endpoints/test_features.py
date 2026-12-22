@@ -129,6 +129,7 @@ class TestGetFeatures:
                 "preloop_agent": False,
                 "ticket_readiness": False,
                 "desktop_views": False,
+                "email_delivery": False,
                 "sso_login": False,
             },
         }
@@ -176,6 +177,7 @@ class TestGetFeatures:
                 "preloop_agent": False,
                 "ticket_readiness": False,
                 "desktop_views": False,
+                "email_delivery": False,
                 "sso_login": False,
             },
         }
@@ -207,7 +209,7 @@ class TestGetFeatures:
         assert "plugins" in result
         assert "features" in result
         assert len(result["plugins"]) == 3
-        assert len(result["features"]) == 24
+        assert len(result["features"]) == 25
         assert "preloop_agent" in result["features"]
         assert "registration_altcha" in result["features"]
         assert result["features"]["mfa_totp"] is True

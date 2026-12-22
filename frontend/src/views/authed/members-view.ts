@@ -1077,6 +1077,11 @@ export class MembersView extends LitElement {
         ?open=${this.inviting && this.canInvite}
         @invite-person-sent=${() => this.invalidate()}
         @invite-person-closed=${this.closeInvite}
+        @invite-create-direct=${(e: Event) => {
+          e.preventDefault();
+          this.closeInvite();
+          this.setDialog('create');
+        }}
       ></invite-person>
       <invite-several
         @invite-access-verified=${this.inviteVerified}

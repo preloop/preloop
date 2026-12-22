@@ -2406,6 +2406,8 @@ export class AuditView extends AuthedElement {
         return { variant: 'warning', label: 'Partial' };
       case 'no_devices':
         return { variant: 'neutral', label: 'Not delivered' };
+      case 'not_configured':
+        return { variant: 'neutral', label: 'Not configured' };
       case 'skipped':
         return { variant: 'neutral', label: 'Skipped' };
       default:
@@ -2491,6 +2493,8 @@ export class AuditView extends AuthedElement {
             d.channel === 'mobile_push' ? ' (no registered devices)' : '';
           return `${channel} notification not delivered${reason}`;
         }
+        if (sub.status === 'not_configured')
+          return `${channel} notification not sent: no mail server is configured`;
         if (sub.status === 'failed' || sub.status === 'skipped') {
           return `${channel} notification ${sub.status}${d.error ? ` (${d.error})` : ''}`;
         }

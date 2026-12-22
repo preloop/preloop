@@ -100,6 +100,41 @@ AUDIT_ACTIONS = (
 )
 
 
+def _refusing_sets(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Name the tool set behind each refused call the reader made or may audit.
+
+    Args:
+        read: The scoped reader.
+        rows: Rows already selected for this reader.
+
+    Returns:
+        Set names by event id, only for calls outside a tool set.
+    """
+    log = models.AuditLog
+    audits = "audit" in read.rights and not read.owner
+    ids = [
+        UUID(row.id)
+        for row in rows
+        if row.kind == "tool"
+        and row.status not in ("ran", "succeeded", "success")
+        and (audits or row.caller == str(read.user.id))
+    ]
+    if not ids:
+        return {}
+    name = log.details["tool_set"].astext
+    return {
+        str(uid): label
+        for uid, label in read.db.execute(
+            select(log.id, name).where(
+                log.account_id == read.account,
+                log.id.in_(ids),
+                log.details["reason_code"].astext == "tool_set_denied",
+                name.is_not(None),
+            )
+        )
+    }
+
+
 def _audit_object(read: Read) -> Any:
     """Select only resource fields whose stored meaning is known."""
     log = models.AuditLog
@@ -682,6 +717,7 @@ def activity(
                 .having(func.bool_and(priced()))
             )
         }
+    refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
     previous = None
     last = None
     for row in rows[:MAX_EVENTS]:
@@ -693,7 +729,8 @@ def activity(
         if approval and row.kind == "audit" and row.subject.startswith("approval_"):
             target = approval[1]
         run = row.execution if row.execution in runs else None
-        fold = (row.subject, row.actor, row.caller, row.status, aid, run)
+        refused = refused_by.get(row.id)
+        fold = (row.subject, row.actor, row.caller, row.status, aid, run, refused)
         if row.kind == "tool" and previous == fold:
             item = result.items[-1]
             item["count"] += 1
@@ -721,6 +758,7 @@ def activity(
                     "agent_name": agents.get(row.actor),
                     "actor_name": callers.get(row.caller) if not row.actor else None,
                     "object_name": target,
+                    **({"tool_set": refused} if refused else {}),
                     **(
                         {"estimated_cost": costs.get(row.id)}
                         if row.kind == "run" and "cost" in read.rights

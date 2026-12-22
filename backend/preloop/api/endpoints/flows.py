@@ -2,7 +2,7 @@ import asyncio
 import secrets
 from hmac import compare_digest
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import (
     Annotated,
     Any,
@@ -6852,9 +6852,14 @@ def read_flow(
     cost_visible = visible_runs and work_selection.holds_permission(
         db, current_user, "view_cost"
     )
+    # The page states its cost for the last 30 days; failures use the same.
+    recent_since = datetime.now(timezone.utc) - timedelta(days=30)
     stats = (
         crud_flow_execution.get_execution_stats_for_flows(
-            db, [flow.id], include_lifetime_usage=cost_visible
+            db,
+            [flow.id],
+            include_lifetime_usage=cost_visible,
+            recent_since=recent_since,
         )
         if visible_runs
         else []
@@ -6871,6 +6876,9 @@ def read_flow(
             ),
             "runs": int(getattr(stat, "lifetime_runs", 0) or 0),
             "failed": int(getattr(stat, "lifetime_failed", 0) or 0),
+            "recent_days": 30,
+            "recent_runs": int(getattr(stat, "recent_runs", 0) or 0),
+            "recent_failed": int(getattr(stat, "recent_failed", 0) or 0),
             "has_ci_health": flow_state.has_state(
                 db, account_id=current_user.account_id, flow_id=flow.id, key=LEDGER_KEY
             ),

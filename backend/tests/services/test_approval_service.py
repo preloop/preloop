@@ -1686,6 +1686,49 @@ class TestSendEmailNotification:
             assert result["success"] is False
             assert "No approvers" in result["error"]
 
+    @pytest.mark.parametrize(
+        ("outcome", "status"),
+        [
+            ("sent", "sent"),
+            ("failed", "failed"),
+            ("not_configured", "not_configured"),
+        ],
+    )
+    async def test_audit_records_what_the_mail_sender_returned(
+        self,
+        approval_service,
+        mock_db,
+        sample_approval_request,
+        sample_approval_workflow,
+        outcome,
+        status,
+    ):
+        """Without a mail server the audit log must not claim "1 sent"."""
+        user_id = uuid.uuid4()
+        sample_approval_request.approval_token = "token123"
+        mock_db.run_sync = AsyncMock(return_value=("approver@example.com", None))
+        audit = AsyncMock()
+        with (
+            patch(
+                "preloop.utils.email.send_approval_request_email",
+                AsyncMock(return_value=outcome),
+            ),
+            patch(
+                "preloop.services.approval_service.run_db_off_loop",
+                AsyncMock(return_value=set()),
+            ),
+            patch("preloop.services.approval_service.enqueue_approval_audit", audit),
+        ):
+            result = await approval_service._send_email_notification(
+                sample_approval_request, sample_approval_workflow, user_ids=[user_id]
+            )
+            await approval_service._audit_notification_result(
+                sample_approval_request, "email", result, [user_id], None
+            )
+        recorded = audit.call_args.kwargs
+        assert recorded["status"] == status
+        assert recorded["sent_count"] == (1 if outcome == "sent" else 0)
+
     @patch("preloop.utils.email.send_approval_request_email")
     @patch("preloop.models.crud.notification_preferences")
     @patch("preloop.models.db.session.get_db_session")

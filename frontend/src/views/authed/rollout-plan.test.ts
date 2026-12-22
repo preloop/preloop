@@ -447,7 +447,7 @@ describe('Rollout plan', () => {
     )!;
     expect(button.textContent!.trim()).to.equal('Continue');
     expect(button.getAttribute('href')).to.equal(
-      '/console/agents?onboard=govern'
+      '/console/agents?dialog=onboard'
     );
     expect(rows(view).querySelector('sl-dropdown')).to.equal(null);
     expect(

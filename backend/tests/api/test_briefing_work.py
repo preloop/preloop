@@ -816,3 +816,35 @@ def test_delivery_unit_costs(
         )
         assert "per_review_usd" not in client.get(ROOT + "delivery").text
         cost.assert_not_called()
+
+
+def test_refused_call_names_its_tool_set(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A call outside the tool set says which set refused it, and to whom."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC)
+    refusal = {"reason_code": "tool_set_denied", "tool_set": "Lookup only"}
+    _audit(
+        db_session,
+        test_user.account_id,
+        "tool_call",
+        "declined",
+        now - timedelta(seconds=1),
+        refusal,
+        "db_delete_table",
+    )
+    # A set recorded on any other outcome is not a reason for it.
+    _audit(
+        db_session,
+        test_user.account_id,
+        "tool_call",
+        "failed",
+        now - timedelta(seconds=2),
+        {"tool_set": "Lookup only"},
+        "db_read_table",
+    )
+    db_session.flush()
+    items = client.get(ROOT + "activity?kind=tool").json()["items"]
+    named = {item["subject"]: item.get("tool_set") for item in items}
+    assert named == {"db_delete_table": "Lookup only", "db_read_table": None}

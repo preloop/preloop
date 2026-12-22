@@ -215,6 +215,18 @@ describe('Home row words', () => {
       expect(
         phrase('model_gateway_request', 'budget_denied', 'small-model')
       ).to.include('small-model blocked by budget');
+      const refused = {
+        id: 'r',
+        kind: 'tool',
+        at,
+        status: 'denied',
+        subject: 'db_delete_table',
+        actor_name: 'You',
+        tool_set: 'Lookup only',
+      } as ActivityItem;
+      expect(activitySentence(refused)).to.equal(
+        'You were blocked from calling db_delete_table: outside tool set Lookup only'
+      );
       expect(phrase('configuration_change', 'success', 'tool_rule')).to.equal(
         'Support agent changed a tool rule'
       );

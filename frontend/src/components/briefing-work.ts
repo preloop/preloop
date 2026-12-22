@@ -737,6 +737,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             : nothing
         }</span
       >
+      ${
+        item.tool_set
+          ? html`<span
+              >The tool set ${item.tool_set} does not include this tool. An
+              administrator can add it.</span
+            >`
+          : nothing
+      }
       ${open ? html`<a href=${open}>Open case</a>` : nothing}
       ${item.kind === 'session' && item.case_id ? sessionWindow(item.case_id) : nothing}
       ${this.copyFailed ? html`<span role="alert">Could not copy. ID ${item.id}</span>` : nothing}
