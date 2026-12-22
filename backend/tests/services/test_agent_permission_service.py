@@ -839,6 +839,26 @@ async def test_apply_native_access_rules_honours_scoped_agent_or_absent_source()
 
 
 @pytest.mark.asyncio
+async def test_timeout_after_config_lookup_propagates() -> None:
+    """A later timeout must not be reported as a failed initial read."""
+    with (
+        patch("preloop.services.agent_permission_service.get_async_db_session"),
+        patch(
+            "preloop.models.crud.tool_configuration."
+            "get_tool_config_by_name_and_source_async",
+            return_value=None,
+        ),
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules",
+            side_effect=TimeoutError("rule evaluation"),
+        ) as evaluate,
+        pytest.raises(TimeoutError, match="rule evaluation"),
+    ):
+        await request_agent_permission(**_permission_kwargs())
+    evaluate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_request_agent_permission_deny_rule_short_circuits_before_approval() -> (
     None
 ):

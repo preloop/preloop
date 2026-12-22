@@ -53,6 +53,52 @@ def _post_permission_check(client, token: str, payload: dict):
     )
 
 
+@pytest.mark.parametrize(
+    ("tool", "lookup"),
+    [
+        ("read", "get_tool_config_by_name_and_source_async"),
+        ("mcp__example__read", "get_tool_config_for_route_async"),
+    ],
+)
+def test_permission_config_timeout(
+    client: TestClient, caplog: pytest.LogCaptureFixture, tool: str, lookup: str
+) -> None:
+    """An unavailable policy read cannot authorize a call or create an approval."""
+    token = _issue_opencode_runtime_token(client)
+    with (
+        patch(
+            f"preloop.models.crud.tool_configuration.{lookup}",
+            side_effect=TimeoutError("private connection details"),
+        ) as read_config,
+        patch(
+            "preloop.services.agent_permission_service.apply_native_access_rules"
+        ) as evaluate,
+        patch(
+            "preloop.api.endpoints.agent_permission._audit_permission_denial_safely"
+        ) as denial,
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "opencode",
+                "tool_name": tool,
+                "tool_input": {"path": "private-tool-input"},
+                "client_decision": "allow",
+            },
+        )
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Permission check temporarily unavailable"}
+    assert response.headers["Retry-After"] == "1"
+    read_config.assert_awaited_once()
+    evaluate.assert_not_awaited()
+    denial.assert_not_awaited()
+    assert "Permission check tool configuration lookup timed out" in caplog.text
+    assert "private connection details" not in caplog.text
+    assert "private-tool-input" not in caplog.text
+
+
 def test_policy_approval_preserves_hook_attribution(client: TestClient) -> None:
     """A policy approval keeps its historical label with no held outcome."""
     from uuid import uuid4

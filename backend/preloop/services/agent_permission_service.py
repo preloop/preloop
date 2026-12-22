@@ -683,6 +683,10 @@ async def apply_native_access_rules(
     )
 
 
+class PermissionConfigTimeoutError(RuntimeError):
+    """The initial permission configuration read timed out before evaluation."""
+
+
 async def request_agent_permission(
     *,
     base_url: str,
@@ -774,6 +778,9 @@ async def request_agent_permission(
         deny is the expiry of an unanswered approval rather than a human (or
         policy) judgement. Both remain denials; adapters must not replace
         required central approval with a local prompt.
+
+    Raises:
+        PermissionConfigTimeoutError: The initial tool configuration read timed out.
     """
     decision = (client_decision or "").strip().lower()
     # Claude already marks its ordinary reads allow. An ask for a read means
@@ -810,21 +817,26 @@ async def request_agent_permission(
     )
 
     async with get_async_db_session() as db:
-        if parse_mcp_tool_name(tool_name):
-            existing = await get_tool_config_for_route_async(
-                db,
-                account_id=account_id,
-                tool_name=tool_name,
-                tool_source="mcp",
-                mcp_server_id=None,
-            )
-        else:
-            existing = await get_tool_config_by_name_and_source_async(
-                db,
-                account_id=account_id,
-                tool_name=tool_name,
-                tool_source=AGENT_TOOL_SOURCE,
-            )
+        # asyncpg can raise a built-in TimeoutError during connection setup
+        # or the first query. Keep approval waits and writes outside this catch.
+        try:
+            if parse_mcp_tool_name(tool_name):
+                existing = await get_tool_config_for_route_async(
+                    db,
+                    account_id=account_id,
+                    tool_name=tool_name,
+                    tool_source="mcp",
+                    mcp_server_id=None,
+                )
+            else:
+                existing = await get_tool_config_by_name_and_source_async(
+                    db,
+                    account_id=account_id,
+                    tool_name=tool_name,
+                    tool_source=AGENT_TOOL_SOURCE,
+                )
+        except TimeoutError as exc:
+            raise PermissionConfigTimeoutError from exc
         # A pre-tool check, and a host that already allowed the command,
         # let it run when no rule is honoured. A permission request that
         # still asks, and the permission prompt, create an approval, so
