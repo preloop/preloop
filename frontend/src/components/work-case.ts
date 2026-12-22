@@ -71,6 +71,8 @@ const CHIP_VARIANT: Record<ChipTone, string> = {
 
 /** Below this the "In this case" column folds into a disclosure. */
 const MEDIUM = '(max-width: 1099px)';
+/** Below this a decision follows the call it is about. */
+const NARROW = '(max-width: 767px)';
 
 @customElement('work-case')
 export class WorkCase extends LitElement {
@@ -109,7 +111,14 @@ export class WorkCase extends LitElement {
    * header. The host puts a link back to the full console in `actions`.
    */
   @property({ type: Boolean, reflect: true }) compact = false;
+  /**
+   * Where the page actions sit. A decision follows the call on a phone, and
+   * at every width when it needs a form, so the two are read in order.
+   */
+  @property({ attribute: false }) actionsAt:
+    'header' | 'narrow-decision' | 'decision' = 'header';
   @state() private medium = false;
+  @state() private narrow = false;
   /** The heading is longer than two lines and is currently cut. */
   @state() private titleClamped = false;
   /** The person asked to see the whole heading. */
@@ -121,6 +130,10 @@ export class WorkCase extends LitElement {
   private query?: MediaQueryList;
   private readonly onMedia = (event: MediaQueryListEvent | MediaQueryList) => {
     this.medium = event.matches;
+  };
+  private narrowQuery?: MediaQueryList;
+  private readonly onNarrow = (event: MediaQueryListEvent | MediaQueryList) => {
+    this.narrow = event.matches;
   };
 
   static styles = [
@@ -211,6 +224,7 @@ export class WorkCase extends LitElement {
       .actions {
         display: flex;
         flex-wrap: wrap;
+        align-items: center;
         gap: 8px;
         flex-shrink: 0;
       }
@@ -464,10 +478,16 @@ export class WorkCase extends LitElement {
       this.onMedia(this.query);
       this.query.addEventListener?.('change', this.onMedia);
     }
+    this.narrowQuery = window.matchMedia?.(NARROW);
+    if (this.narrowQuery) {
+      this.onNarrow(this.narrowQuery);
+      this.narrowQuery.addEventListener?.('change', this.onNarrow);
+    }
   }
 
   disconnectedCallback(): void {
     this.query?.removeEventListener?.('change', this.onMedia);
+    this.narrowQuery?.removeEventListener?.('change', this.onNarrow);
     this.titleObserver?.disconnect();
     this.titleObserver = undefined;
     super.disconnectedCallback();
@@ -710,6 +730,12 @@ export class WorkCase extends LitElement {
             }
           </div>
         </header>`;
+    const below =
+      this.actionsAt === 'decision' ||
+      (this.actionsAt === 'narrow-decision' && this.narrow);
+    const actions = html`<div class="actions">
+      <slot name="actions"></slot>
+    </div>`;
     const timeline = !this.tabs.length || this.tab === this.tabs[0]?.id;
     return html`
       ${crumb}
@@ -765,7 +791,7 @@ export class WorkCase extends LitElement {
             ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
           </div>
         </div>
-        <div class="actions"><slot name="actions"></slot></div>
+        ${below ? nothing : actions}
       </header>
       ${
         this.error
@@ -779,7 +805,12 @@ export class WorkCase extends LitElement {
       <div class="grid">
         <div class="stack">
           ${this.renderTabs()}
-          ${this.kind === 'approval' ? html`<slot name="intent"></slot>` : nothing}
+          ${
+            this.kind === 'approval'
+              ? html`<slot name="call"></slot><slot name="intent"></slot
+                  ><slot name="decision"></slot>${below ? actions : nothing}`
+              : nothing
+          }
           ${timeline ? this.renderChain() : nothing}
           ${
             this.kind === 'session'

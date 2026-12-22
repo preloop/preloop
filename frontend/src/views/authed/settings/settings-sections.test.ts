@@ -851,6 +851,112 @@ describe('Settings in the new console', () => {
     await waitUntil(() => root.querySelectorAll('sl-checkbox').length === 2);
   });
 
+  /** Three stopped areas and a comparison that answers as told. */
+  function stoppedAccount(preview: () => Promise<Response>) {
+    let areas = ['gateway', 'tools', 'flows'];
+    const requests: { scopes: string[] }[] = [];
+    sinon.stub(window, 'fetch').callsFake(async (input, init) => {
+      if (String(input).endsWith('/kill-switch/preview')) return preview();
+      if (String(input).endsWith('/deactivate')) {
+        const body = JSON.parse(String(init?.body));
+        requests.push(body);
+        areas = areas.filter((area) => !body.scopes.includes(area));
+      }
+      return response({
+        account_name: 'Example account',
+        account_id: 'account',
+        active: areas.length > 0,
+        scopes: areas.map((scope) => ({
+          scope,
+          activated_at: '2026-01-02T03:04:05Z',
+        })),
+      });
+    });
+    return requests;
+  }
+
+  const recoveryDialog = () =>
+    document.querySelector('confirm-dialog')?.shadowRoot;
+
+  for (const [state, preview, words] of [
+    [
+      'fail',
+      async () => response({}, 503),
+      'example requests could not be compared',
+    ],
+    [
+      'never answer',
+      () => new Promise<Response>(() => undefined),
+      'example requests are still being compared',
+    ],
+  ] as const) {
+    it(`resumes a chosen area when the examples ${state}, saying what was not checked`, async () => {
+      const requests = stoppedAccount(preview);
+      const el = await fixture(html`<emergency-view></emergency-view>`);
+      const root = el.shadowRoot!;
+      await waitUntil(() => root.querySelectorAll('sl-checkbox').length === 3);
+      root
+        .querySelectorAll('sl-checkbox')[1]
+        .dispatchEvent(new Event('sl-change'));
+      await waitUntil(() =>
+        root.querySelector('[data-unchecked]')?.textContent?.includes(words)
+      );
+      const resume = root.querySelector<HTMLElement>('[data-resume=selected]')!;
+      expect(resume.hasAttribute('disabled')).to.equal(false);
+      resume.click();
+      await waitUntil(() =>
+        Boolean(recoveryDialog()?.querySelector('sl-dialog[open]'))
+      );
+      expect(recoveryDialog()!.textContent).to.contain('Not checked:');
+      expect(recoveryDialog()!.textContent).to.contain('Tools');
+      expect(requests).to.have.length(0);
+      recoveryDialog()!
+        .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+        .click();
+      await waitUntil(() => requests.length === 1);
+      expect(requests[0].scopes).to.deep.equal(['tools']);
+    });
+  }
+
+  it('resumes everything in one confirmed step and names what was not checked', async () => {
+    const requests = stoppedAccount(async () => response({}, 503));
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    const root = el.shadowRoot!;
+    await waitUntil(() => Boolean(root.querySelector('[data-resume=all]')));
+    root.querySelector<HTMLElement>('[data-resume=all]')!.click();
+    await waitUntil(() =>
+      Boolean(recoveryDialog()?.querySelector('sl-dialog[open]'))
+    );
+    const asked = recoveryDialog()!.textContent!;
+    for (const part of [
+      'Not checked:',
+      'Model gateway',
+      'Tools',
+      'Flow starts',
+    ])
+      expect(asked).to.contain(part);
+    expect(asked).not.to.contain('Other stopped areas remain blocked');
+    recoveryDialog()!
+      .querySelector<HTMLElement>('[data-testid=confirm-dialog-confirm]')!
+      .click();
+    await waitUntil(() => requests.length === 1);
+    expect(requests[0]).to.deep.include({
+      scopes: ['gateway', 'tools', 'flows'],
+      expected_account_id: 'account',
+    });
+    await waitUntil(() => root.textContent!.includes('All areas resumed.'));
+  });
+
+  it('offers no resume to someone who may not manage the stop', async () => {
+    setConsoleSession({ enabled: true, permissions: ['view_cost'], cache });
+    stoppedAccount(async () => response({}, 503));
+    const el = await fixture(html`<emergency-view></emergency-view>`);
+    await waitUntil(() => el.shadowRoot?.textContent?.includes('grant access'));
+    expect(Boolean(el.shadowRoot!.querySelector('[data-resume]'))).to.equal(
+      false
+    );
+  });
+
   it('returns keyboard focus to Stop everything after cancellation', async () => {
     setKillSwitchStatus({ active: false, scopes: [] });
     const el = await fixture(html`<emergency-view></emergency-view>`);

@@ -291,6 +291,23 @@ export class AnswerForm extends LitElement {
     return Object.keys(this.errors).length === 0;
   }
 
+  /** Move to the first field `validate()` rejected, so the gap is in view. */
+  async focusFirstError(): Promise<void> {
+    await this.updateComplete;
+    const name = Object.keys(this.errors)[0];
+    if (name === undefined) return;
+    const field = [
+      ...this.renderRoot.querySelectorAll<HTMLElement>('[data-field]'),
+    ].find((node) => node.dataset.field === name.split('.')[0]);
+    const control = field?.matches('sl-input, sl-textarea, sl-select')
+      ? field
+      : field?.querySelector<HTMLElement>(
+          'sl-input, sl-textarea, sl-select, sl-radio, sl-switch, sl-checkbox, input, textarea, button'
+        );
+    (control ?? field)?.focus();
+    (control ?? field)?.scrollIntoView({ block: 'nearest' });
+  }
+
   /** Put the server's 422 complaints on the fields that earned them. */
   setServerErrors(errors: AnswerFieldError[]): void {
     const mapped: Record<string, string> = {};
