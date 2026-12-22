@@ -1085,7 +1085,8 @@ async def test_real_sdk_transport_never_replays_a_mutation_after_lost_response()
 
 @pytest.mark.parametrize("operation", ["connect", "list_tools", "call_tool"])
 @pytest.mark.parametrize(
-    "failure", ["stream", "protocol", "denied", "rpc_closed", "unavailable"]
+    "failure",
+    ["stream", "protocol", "denied", "rpc_closed", "unavailable", "connect_error"],
 )
 async def test_oauth_inventory_classification(
     operation: str, failure: str, caplog: pytest.LogCaptureFixture
@@ -1103,6 +1104,7 @@ async def test_oauth_inventory_classification(
     private = "private-provider-detail"
     request = httpx.Request("POST", f"https://example.com/{private}")
     errors = {
+        "connect_error": httpx.ConnectError(private, request=request),
         "stream": anyio.BrokenResourceError(private),
         "rpc_closed": MCPError(types.CONNECTION_CLOSED, private),
         "unavailable": httpx.HTTPStatusError(
@@ -1121,6 +1123,7 @@ async def test_oauth_inventory_classification(
     failing = session.discover if operation == "connect" else session.list_tools
     failing.side_effect = ExceptionGroup("failed operation", [errors[failure]])
     expected = {
+        "connect_error": ConnectionError,
         "stream": ConnectionError,
         "rpc_closed": ConnectionError,
         "unavailable": ConnectionError,
@@ -1148,6 +1151,13 @@ async def test_oauth_inventory_classification(
     assert is_mcp_unavailable_error(caught.value) is (
         expected[failure] is ConnectionError
     )
+    if failure == "connect_error" and operation == "list_tools":
+        assert "Could not connect" in diagnostic
+        assert any(
+            record.levelname == "WARNING" and "ConnectError" in record.message
+            for record in caplog.records
+        )
+        assert not any(record.levelname == "ERROR" for record in caplog.records)
     if failure == "protocol":
         assert f"JSON-RPC {types.INVALID_PARAMS}" in diagnostic
         if operation == "list_tools":

@@ -3056,6 +3056,7 @@ async def proxied_tool_wrapper({params_str}):
         from preloop.services.mcp_client_pool import (
             _unwrap_exception_group,
             is_mcp_unavailable_error,
+            MCPAuthenticationError,
             MCPToolOutcomeUnknownError,
             MCPReadOnlyCallError,
             MCPReadValidationError,
@@ -3064,10 +3065,16 @@ async def proxied_tool_wrapper({params_str}):
 
         cause = _unwrap_exception_group(e)
         server_label = snapshot.server_name
-        logger.error(
-            "Error executing proxied tool %s: error_type=%s",
-            tool_name, type(cause).__name__,
-        )
+        if isinstance(cause, MCPAuthenticationError) and cause.status_code in (401, 403):
+            logger.warning(
+                "Upstream MCP authorization rejected: status=%s dispatched=%s correlation_id=%s",
+                cause.status_code, cause.dispatched, corr_id,
+            )
+        else:
+            logger.error(
+                "Error executing proxied tool %s: error_type=%s",
+                tool_name, type(cause).__name__,
+            )
         if isinstance(cause, MCPReadOnlyCallError):
             cause = MCPReadOnlyCallError(tool_name)
         if isinstance(cause, MCPToolNotAdvertisedError):
@@ -3078,7 +3085,10 @@ async def proxied_tool_wrapper({params_str}):
         outcome = _proxied_exception_outcome(
             cause, server_id=None if snapshot.identity.get("connection_id") else locals().get("server_id"), unavailable=unavailable
         )
-        if snapshot.identity.get("assignment_id") and getattr(cause, "status_code", None) == 401:
+        if getattr(cause, "status_code", None) == 401 and (
+            snapshot.identity.get("assignment_id") or
+            (snapshot.identity.get("mode") == "member" and snapshot.identity.get("connection_id"))
+        ):
             error = SignInRequiredError(snapshot.client_config["server_id"], server_label,
                 reason="reconnect_required", **machine_recovery(snapshot.identity, user_context))
             result = _wrapper_tool_error(str(error), status=outcome)

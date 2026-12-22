@@ -459,8 +459,9 @@ async def test_read_rejection_is_not_replayed(
     peer = Peer(call_status=status)
     client = install_peer(monkeypatch, peer)
     await client.connect()
-    with pytest.raises(MCPAuthenticationError):
+    with pytest.raises(MCPAuthenticationError) as rejected:
         await client.call_tool("echo", {}, read_only=True)
+    assert rejected.value.dispatched is True
     assert peer.methods.count("tools/call") == 1
 
 
