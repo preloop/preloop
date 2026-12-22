@@ -103,6 +103,7 @@ interface World {
   newest: Json[];
   credentials: Json[];
   rules: Json;
+  limit?: Json;
   requests: Array<{ url: string; body?: Json }>;
 }
 
@@ -217,7 +218,10 @@ async function route(
     return json(world.activity);
   }
   if (url.includes('/governance'))
-    return json({ config: { tool_rules: world.rules } });
+    return json({
+      config: { tool_rules: world.rules },
+      ...(world.limit ?? {}),
+    });
   if (url.endsWith('/credentials')) return json(world.credentials);
   if (/\/agents\/agent-[12](\?|$)/.test(url)) {
     const id = url.includes('agent-2') ? 'agent-2' : 'agent-1';
@@ -1219,6 +1223,47 @@ describe('AgentDetailView in the new console', () => {
     el.requestUpdate();
     await el.updateComplete;
     expect(link()).to.exist;
+  });
+
+  it('states the tool set on Rules, and says when it cannot be read', async () => {
+    const permissions = currentConsoleSession()!.permissions!;
+    permissions.push('manage_own_agents', 'manage_tools');
+    world.agent = agent({ tool_set_id: 'set-1', tool_set_name: 'Lookup only' });
+    world.limit = {
+      tool_limit: {
+        sets: ['Lookup only'],
+        tools: [{ server_id: null, name: 'search', decision: 'allow' }],
+      },
+      tool_limit_unknown: false,
+    };
+    const text = (el: AgentDetailView) =>
+      $(el, '[data-testid="tool-limit"]')!.textContent!.replace(/\s+/g, ' ');
+    fetchStub.callsFake(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith('/account/governance-defaults'))
+          return json({ defaults: { native_tool_approvals: 'off' } });
+        if (
+          /\/(tools|approval-workflows|ai-models|mcp-servers)$/.test(
+            String(input)
+          )
+        )
+          return json([]);
+        return route(input, init);
+      }
+    );
+    let el = await mount('?tab=rules');
+    await waitUntil(() => $(el, '[data-testid="tool-limit"]'));
+    expect(text(el)).to.contain('Limited to Lookup only.');
+    expect(
+      ($(el, 'tools-editor-component') as unknown as Json).toolLimit
+    ).to.deep.equal(world.limit.tool_limit);
+    expect($(el, '[data-testid="agent-rules-link"]')!.textContent).to.match(
+      /own\s+rules/
+    );
+    world.limit = { tool_limit: null, tool_limit_unknown: true };
+    el = await mount('?tab=rules');
+    await waitUntil(() => $(el, '[data-testid="tool-limit"]'));
+    expect(text(el)).to.contain('Cannot tell yet');
   });
 
   it('keeps Cursor guidance in Rules and More', async () => {

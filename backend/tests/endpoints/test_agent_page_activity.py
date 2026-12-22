@@ -7,8 +7,10 @@ from typing import Any
 from uuid import uuid4
 
 from preloop.models import models
-from preloop.models.crud import crud_approval_workflow
+from preloop.models.crud import console_preference, crud_approval_workflow
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
+from preloop.services.dynamic_mcp_server import UserContext
+from preloop.services.tool_set_access import record_denial
 
 URL = "/api/v1/agents/{agent_id}/activity"
 
@@ -453,3 +455,34 @@ def test_range_cost_binds_each_run_list_once(db_session: Any, test_user: Any) ->
     finally:
         event.remove(engine, "before_cursor_execute", record)
     assert sizes and max(sizes) < 40
+
+
+def test_calls_outside_the_tool_set_count_as_denied(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """The gateway refuses these before a session exists; the page counts them."""
+    state = console_preference.get(db_session, test_user)
+    console_preference.update(
+        db_session, test_user, revision=state.revision, changes={"new_console": True}
+    )
+    agent, _ = _agent(db_session, test_user)
+    other, _ = _agent(db_session, test_user)
+
+    for target in (agent, agent, other):
+        record_denial(
+            db_session,
+            UserContext(
+                user_id=str(test_user.id),
+                account_id=str(test_user.account_id),
+                username="agent-owner",
+                managed_agent_id=str(target.id),
+            ),
+            "refund",
+            "Lookup only",
+        )
+    db_session.commit()
+
+    totals = client.get(URL.format(agent_id=agent.id)).json()["totals"]
+    assert totals["denied"] == 2
+    assert totals["tool_calls"] == 2
+    assert client.get(URL.format(agent_id=other.id)).json()["totals"]["denied"] == 1

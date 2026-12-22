@@ -255,7 +255,8 @@ def test_example_calls_show_the_condition_never_allowed(
     rule = (
         db_session.query(models.ToolAccessRule)
         .filter_by(
-            account_id=test_user.account_id, description="Large GBP refunds need approval"
+            account_id=test_user.account_id,
+            description="Large GBP refunds need approval",
         )
         .one()
     )
@@ -936,3 +937,50 @@ def test_selected_schema_is_private_scoped_and_current(
     assert _counts(db_session) == before
     with patch("preloop.models.crud.tool_sets.can_manage", return_value=False):
         assert admin_client.get(path, params={"tool_id": tool_id}).status_code == 403
+
+
+def test_agent_governance_names_the_tools_its_set_leaves(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The agent page can show the real tool set, by the name a call uses."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    url = f"/api/v1/agents/{agent.id}/governance"
+    free = admin_client.get(url).json()
+    assert free["tool_limit"] is None
+    assert free["tool_limit_unknown"] is False
+
+    scope = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Lookup only",
+        slug="lookup-only",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, "lookup")},
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "agents", agent.id, scope.id
+    )
+    db_session.commit()
+
+    limited = admin_client.get(url).json()["tool_limit"]
+    assert limited["sets"] == ["Lookup only"]
+    assert [row for row in limited["tools"] if row["server_id"]] == [
+        {"server_id": str(server.id), "name": "pay_lookup", "decision": "allow"}
+    ]
+    assert [row["name"] for row in limited["tools"] if not row["server_id"]] == [
+        "get_approval_status"
+    ]
+
+    # A reader who may not see tools learns that a limit exists, not its content.
+    with patch(
+        "preloop.api.auth.permissions.has_permission",
+        side_effect=lambda _user, name, _db: name != "view_tools",
+    ):
+        hidden = admin_client.get(url).json()
+    assert hidden["tool_limit"] is None
+    assert hidden["tool_limit_unknown"] is True

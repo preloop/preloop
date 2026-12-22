@@ -60382,6 +60382,24 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentToolLimitView:
+      properties:
+        sets:
+          items:
+            type: string
+          type: array
+          title: Sets
+        tools:
+          items:
+            $ref: '#/components/schemas/LimitedTool'
+          type: array
+          title: Tools
+      type: object
+      required:
+      - sets
+      - tools
+      title: AgentToolLimitView
+      description: The sets that limit an agent and every tool they still allow.
     AgentTypeUse:
       properties:
         agent_kind:
@@ -81573,6 +81591,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
         has_override:
           type: boolean
           title: Has Override
@@ -88903,6 +88929,29 @@ components:
       - reason
       title: LegalHoldRelease
       description: Lift a hold. The release reason is recorded too.
+    LimitedTool:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Id
+        name:
+          type: string
+          title: Name
+        decision:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          title: Decision
+      type: object
+      required:
+      - server_id
+      - name
+      - decision
+      title: LimitedTool
+      description: One tool an agent's sets leave it, by the name it is called with.
     LoginRequest:
       properties:
         username:
@@ -111199,6 +111248,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
       type: object
       required:
       - subject_type

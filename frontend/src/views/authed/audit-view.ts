@@ -681,7 +681,8 @@ export class AuditView extends AuthedElement {
         (row.details?.change?.target || row.resource_id || '')
       );
     return [
-      row.agent,
+      // The actor line already names an agent that acted for itself.
+      row.agent === row.actor ? null : row.agent,
       this._getPrimaryLabel(row),
       row.resource_type === 'approval' ? row.resource_id : null,
     ]

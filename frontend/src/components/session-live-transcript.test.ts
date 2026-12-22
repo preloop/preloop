@@ -340,8 +340,10 @@ describe('session-live-transcript', () => {
     el.shadowRoot!.querySelector<HTMLButtonElement>(
       '.tool details button'
     )!.click();
-    await waitUntil(() => urls.length === 3);
-    expect(urls[2].searchParams.get('around')).to.equal('a');
+    await waitUntil(() => urls.length === 4);
+    const opened = urls[3];
+    expect(opened.pathname).to.equal(recordings.pathname);
+    expect(opened.searchParams.get('around')).to.equal('a');
     expect(body).to.contain('Model not reported · Not metered');
     expect(body).to.contain('Claude Code');
   });

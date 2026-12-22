@@ -388,6 +388,71 @@ def _surface(
     return replace(first, inherited=tuple(others))
 
 
+@dataclass(frozen=True)
+class AgentToolLimit:
+    """The tools an agent's assigned sets leave it, by exposed name."""
+
+    sets: list[str]
+    tools: list[dict[str, str | None]]
+
+
+def agent_tool_limit(
+    db: Session, account_id: UUID, agent_id: UUID, visible: Callable[[UUID], bool]
+) -> AgentToolLimit | None:
+    """List what the gateway lets an agent's tool sets call.
+
+    The sets are intersected exactly as for a live call. A set bound to one
+    key can limit that key further and is not part of this list.
+
+    Args:
+        db: Database session, read only.
+        account_id: The agent's account.
+        agent_id: The managed agent.
+        visible: Whether the reader may see a server.
+
+    Returns:
+        The names of the sets and the tools they allow or hold, or None when
+        no set limits the agent.
+
+    Raises:
+        LookupError: The agent or one of its sets is not available.
+    """
+    from preloop.models.crud import access_samples
+    from preloop.services.dynamic_fastmcp import BUILTIN_TOOLS
+    from preloop.services.mcp_tool_collisions import exposed_tool_name
+
+    _, _, owner_id, _, _ = _resolve_subject(db, account_id, "agent", str(agent_id))
+    surface = tool_sets.resolve(
+        db, account_id, None, None, user_id=owner_id, agent_id=agent_id
+    )
+    if surface is None:
+        return None
+    names = [(None, str(tool["name"]), str(tool["name"])) for tool in BUILTIN_TOOLS]
+    inventory: list[tuple[UUID | None, str, str]] = [*names]
+    for row in access_samples.inventory(db, account_id):
+        if visible(row.server_id):
+            inventory.append(
+                (
+                    row.server_id,
+                    row.tool_name,
+                    exposed_tool_name(row.tool_prefix, row.tool_name),
+                )
+            )
+    tools: list[dict[str, str | None]] = []
+    for server_id, upstream, exposed in inventory:
+        action = surface.decision(server_id, upstream)[0]
+        if action != "deny":
+            tools.append(
+                {
+                    "server_id": str(server_id) if server_id else None,
+                    "name": exposed,
+                    "decision": action,
+                }
+            )
+    sets = dict.fromkeys([surface.name, *(s.name for s in surface.inherited)])
+    return AgentToolLimit([name for name in sets if name], tools)
+
+
 def _workflow_route(
     db: Session, account_id: UUID, workflow_id: Any
 ) -> dict[str, Any] | None:
@@ -1091,9 +1156,7 @@ def preview_access(
         workflow_id = (
             approval_workflow if decision.action == "require_approval" else None
         )
-        policy_holds = (
-            open_policy is not None and open_policy[0].outcome == "approval"
-        )
+        policy_holds = open_policy is not None and open_policy[0].outcome == "approval"
         if open_policy:
             workflow_id = open_policy[1]
         if (
