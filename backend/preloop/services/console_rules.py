@@ -8,7 +8,12 @@ from pydantic import ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import approval_readiness, console_rules as store, crud_chat
+from preloop.models.crud import (
+    approval_readiness,
+    console_rules as store,
+    crud_chat,
+    crud_managed_agent,
+)
 from preloop.models.crud.access_request import digest
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.services.agent_guard import secret_field
@@ -27,7 +32,6 @@ from preloop.services.policy_simulation import DraftToolRule
 from preloop.services.subject_governance import (
     get_account_governance_defaults,
     get_subject_governance,
-    get_scoped_tool_rules,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_MCP_CLIENTS,
     SUBJECT_TYPE_MEMBERS,
@@ -612,7 +616,16 @@ def compare(
         mcp_server_id=target["server_id"],
         is_enabled=target["default_enabled"],
     )
-    actor = change.member_id or user.id
+    actor: UUID | None = change.member_id or user.id
+    if change.agent_id and target["source"] == "agent":
+        # MCP and built-in previews resolve the caller in preview_access.
+        # Native checks go straight to the evaluator and need the same owner.
+        agent = crud_managed_agent.get_for_account(
+            db, account_id=str(account.id), agent_id=str(change.agent_id)
+        )
+        if agent is None:
+            raise LookupError("Agent unavailable.")
+        actor = agent.owner_user_id
     if change.client_id:
         actor, _ = parse_client_id(change.client_id)
     subject = change.client_id or str(change.agent_id or actor)
@@ -621,24 +634,6 @@ def compare(
         if change.scoped and not saved_only
         else None
     )
-
-    if scoped is not None:
-        scoped = [
-            row for row in scoped if row.get("source") in (None, "", target["source"])
-        ]
-        # A client falls through to its signed-in member, including after
-        # deleting its last restriction. Native agent checks also pass an actor.
-        if change.client_id or (change.agent_only and target["source"] == "agent"):
-            scoped.extend(
-                get_scoped_tool_rules(
-                    account.meta_data,
-                    tool_name=target["name"],
-                    subject_context={
-                        "user_id": str(actor),
-                        "tool_source": target["source"],
-                    },
-                )
-            )
 
     def result(args: dict[str, Any], after: bool) -> dict[str, Any]:
         live = [r for r in proposed if r.is_enabled]

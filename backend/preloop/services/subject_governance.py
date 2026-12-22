@@ -275,7 +275,13 @@ def get_scoped_tool_rules(
     *,
     tool_name: str,
     subject_context: dict[str, Optional[str]],
+    preview_first: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    """Resolve the live caller chain, optionally replacing just its first scope.
+
+    An empty preview removes the last restriction for the selected caller.
+    Remaining scopes, including the agent owner or signed-in member, still apply.
+    """
     matched_rules: list[dict[str, Any]] = []
     replaced = False
     for subject_type, subject_id in subject_scope_chain(subject_context):
@@ -283,13 +289,17 @@ def get_scoped_tool_rules(
         # restriction still applies on a miss before the legacy default.
         if replaced and subject_type != SUBJECT_TYPE_MEMBERS:
             continue
-        config = get_subject_governance(
-            meta_data, subject_type=subject_type, subject_id=subject_id
-        )
-        tool_rules = config.get("tool_rules")
-        if not isinstance(tool_rules, dict):
-            continue
-        rules = tool_rules.get(tool_name)
+        if preview_first is not None:
+            rules = preview_first
+            preview_first = None
+        else:
+            config = get_subject_governance(
+                meta_data, subject_type=subject_type, subject_id=subject_id
+            )
+            tool_rules = config.get("tool_rules")
+            if not isinstance(tool_rules, dict):
+                continue
+            rules = tool_rules.get(tool_name)
         if isinstance(rules, list):
             copied = [rule for rule in deepcopy(rules) if isinstance(rule, dict)]
             wanted_source = subject_context.get("tool_source")

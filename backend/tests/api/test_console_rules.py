@@ -1769,3 +1769,51 @@ def test_rule_coverage_includes_visible_restrictions(
     assert editor.delete("/api/v1/access-rules/" + key).status_code == 204
     assert editor.get(api).json() == []
     assert editor.get(path, params=counts).json()["matched"] == 0
+
+
+@pytest.mark.parametrize("source", ["mcp", "builtin", "agent"])
+def test_agent_removal_previews_owner_restriction(
+    editor: TestClient, db_session: Session, test_user: models.User, source: str
+) -> None:
+    """An admin removing another member's agent rule sees that owner's fallback."""
+    from tests.api.test_access_requests import member
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    owner = member(db_session, test_user)
+    agent = _agent(db_session, test_user.account_id, owner.id)
+    tool = {
+        "mcp": f"{_server(db_session, test_user.account_id).id}/lookup",
+        "builtin": "builtin/get_issue",
+        "agent": "agent/Bash",
+    }[source]
+    restriction = dict(ids=[tool], action="deny", samples=[{"quantity": 1}])
+    personal = dict(restriction, member_only=True, member_id=str(owner.id))
+    machine = dict(restriction, agent_only=True, agent_id=str(agent.id))
+    for draft in (personal, machine):
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        saved = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        )
+        assert saved.status_code == 200, saved.text
+    removal = dict(machine, remove=True, rule_id=saved.json()["ids"][0])
+    review = editor.post(ROOT + "/review", json=removal).json()
+    proposed = review["comparison"][0]["proposed"]
+    if source == "agent":
+        assert "Rule result · deny" in proposed["reason"]
+    else:
+        assert proposed["outcome"] == "blocked"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(removal, revision=review["revision"])
+        ).status_code
+        == 200
+    )
+    verified = editor.post(ROOT + "/verify", json=dict(removal, sample_id=tool))
+    actual = verified.json()["results"][0]
+    assert actual["outcome"] == proposed["outcome"]
+    assert actual["reason"] == proposed["reason"]
