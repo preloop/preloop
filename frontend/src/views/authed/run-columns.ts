@@ -177,6 +177,6 @@ export function runColumns(
       column.id === 'cost' || column.group === 'Tokens'
         ? canViewCost
         : undefined,
-    headerTitle: 'Sort runs in this group',
+    headerTitle: 'Sort these runs',
   }));
 }

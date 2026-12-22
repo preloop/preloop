@@ -135,6 +135,210 @@ describe('Runs grouped behind the personal switch', () => {
   const page = (view: FlowExecutionsView): HTMLElement | null =>
     view.shadowRoot!.querySelector('console-runs-page');
 
+  describe('All runs', () => {
+    /** Runs of two flows, newest first, one minute apart. */
+    const listed = (i: number) => ({
+      id: 'run-' + i,
+      flow_id: i % 2 ? 'flow-b' : 'flow-a',
+      flow_name: i % 2 ? 'CI triage' : 'Review every pull request',
+      status: i === 1 ? 'FAILED' : i === 0 ? 'RUNNING' : 'SUCCEEDED',
+      failure_category: i === 1 ? 'agent_error' : null,
+      start_time: new Date(
+        Date.UTC(2026, 0, 30, 12) - i * 60_000
+      ).toISOString(),
+      end_time:
+        i === 0
+          ? null
+          : new Date(
+              Date.UTC(2026, 0, 30, 12) - i * 60_000 + (i % 7) * 1000 + 1000
+            ).toISOString(),
+      trigger_subject: 'Subject ' + i,
+      trigger_subject_url: i === 2 ? 'javascript:alert(1)' : null,
+      tool_calls_count: i,
+      token_usage: { total_tokens: 1000 + i, prompt_tokens: 900 },
+      estimated_cost: 0.5,
+      model_alias: 'example-model',
+      retry_kind: 'ordinary',
+    });
+    const TOTAL = 120;
+    let status = 200;
+
+    beforeEach(() => {
+      status = 200;
+      const stub = window.fetch as sinon.SinonStub;
+      stub
+        .withArgs(sinon.match(/\/flows\/executions(\?|$)/))
+        .callsFake(async (input: RequestInfo | URL) => {
+          const url = new URL(String(input), location.origin);
+          calls.push(url);
+          if (status !== 200) return json({ detail: 'x' }, status);
+          const headers = {
+            'Content-Type': 'application/json',
+            'X-Total-Count': String(TOTAL),
+          };
+          if (url.searchParams.get('part') === 'count')
+            return new Response('[]', { headers });
+          const skip = Number(url.searchParams.get('skip') ?? 0);
+          const limit = Number(url.searchParams.get('limit'));
+          const rows = Array.from(
+            { length: Math.min(limit, TOTAL - skip) },
+            (_, i) => listed(skip + i)
+          );
+          return new Response(JSON.stringify(rows), { headers });
+        });
+    });
+
+    const open = async (
+      search = '?group=all',
+      permissions: string[] | null = null
+    ) => {
+      history.replaceState(null, '', location.pathname + search);
+      const view = await mount(true, permissions);
+      await waitUntil(() => Boolean(page(view)));
+      return page(view)! as ConsoleRunsPage;
+    };
+    const root = (el: HTMLElement) => el.shadowRoot!;
+    const shown = (el: HTMLElement) =>
+      (root(el).textContent ?? '').replace(/\s+/g, ' ');
+    const subjects = (el: HTMLElement) =>
+      [...root(el).querySelectorAll('[data-window^="run-"]')].map((row) =>
+        row.getAttribute('data-window')
+      );
+    const lists = () =>
+      calls.filter(
+        (url) =>
+          url.pathname.endsWith('/flows/executions') &&
+          url.searchParams.get('part') === 'page'
+      );
+
+    it('lists runs of every flow in order, without reading groups', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await open();
+      await waitUntil(() => subjects(el).length > 2);
+      expect(subjects(el).slice(0, 3)).to.deep.equal([
+        'run-0',
+        'run-1',
+        'run-2',
+      ]);
+      for (const part of [
+        'Review every pull request',
+        'CI triage',
+        'Subject 1',
+        'example-model',
+        'Newest first · 50 of 120 runs',
+      ])
+        expect(shown(el)).to.include(part);
+      const heads = [...root(el).querySelectorAll('th')].map((th) =>
+        th.textContent!.trim()
+      );
+      for (const head of [
+        'Subject',
+        'Status',
+        'Started',
+        'Duration',
+        'Model',
+        'Tools',
+        'Tokens',
+        '$ est.',
+      ])
+        expect(heads.some((text) => text.startsWith(head))).to.equal(true);
+      expect(
+        calls.some((url) => url.pathname.includes('/runs/groups'))
+      ).to.equal(false);
+      expect(lists()[0].searchParams.get('limit')).to.equal('51');
+      // A link that is not http(s) never reaches the page.
+      expect(Boolean(root(el).querySelector('a[href^="javascript"]'))).to.equal(
+        false
+      );
+    });
+
+    it('reaches All runs from the tabs with the keyboard and keeps it in the address', async () => {
+      const el = await open('');
+      await waitUntil(() => Boolean(root(el).querySelector('[data-group]')));
+      const first = root(el).querySelector<HTMLElement>('[role=tab]')!;
+      first.focus();
+      await sendKeys({ press: 'ArrowLeft' });
+      await waitUntil(() => subjects(el).length > 0);
+      expect(new URLSearchParams(location.search).get('group')).to.equal('all');
+      expect(root(el).activeElement!.textContent!.trim()).to.equal('All runs');
+      // Back to the groups: a new snapshot from the server, not a local one.
+      await sendKeys({ press: 'ArrowLeft' });
+      await waitUntil(() =>
+        calls.some(
+          (url) =>
+            url.pathname.endsWith('/runs/groups') &&
+            url.searchParams.get('by') === 'cause' &&
+            !url.searchParams.get('as_of')
+        )
+      );
+    });
+
+    it('sends status, flow, text and range to the list read', async () => {
+      const el = await open(
+        '?group=all&status=failed&flow_id=flow-b&q=Subject&range=24h&skipped=hidden'
+      );
+      await waitUntil(() => subjects(el).length > 0);
+      const sent = lists()[0].searchParams;
+      expect(sent.getAll('status')).to.include.members(['FAILED', 'TIMEOUT']);
+      expect(sent.get('flow_id')).to.equal('flow-b');
+      expect(sent.get('search')).to.equal('Subject');
+      const age = Date.now() - Date.parse(sent.get('started_after')!);
+      expect(Math.round(age / 36e5)).to.equal(24);
+      expect(sent.getAll('exclude_status')).to.deep.equal(['SKIPPED']);
+    });
+
+    it('says which filters it cannot apply instead of ignoring them', async () => {
+      const el = await open('?group=all&runner_id=runner-1&tracker_id=t-1');
+      await waitUntil(() => subjects(el).length > 0);
+      expect(shown(el)).to.include(
+        'All runs cannot be filtered by runner or tracker'
+      );
+      expect(el.viewState.runner).to.equal('');
+      expect(shown(el)).not.to.include('One runner');
+    });
+
+    it('pages without moving earlier rows and says when a sort covers only loaded runs', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await open();
+      await waitUntil(() => subjects(el).length > 0);
+      root(el).querySelector<HTMLElement>('[data-more=members]')!.click();
+      await waitUntil(() => shown(el).includes('100 of 120 runs'));
+      expect(subjects(el)[0]).to.equal('run-0');
+      expect(lists().at(-1)!.searchParams.get('skip')).to.equal('50');
+      const before = lists().length;
+      [...root(el).querySelectorAll<HTMLElement>('th button')]
+        .find((button) => button.textContent!.includes('Tools'))!
+        .click();
+      await waitUntil(() => shown(el).includes('Sorted within the 100 loaded'));
+      expect(lists().length).to.equal(before);
+    });
+
+    it('withholds cost and offers no stop without the permissions', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await open('?group=all', ['view_flows']);
+      await waitUntil(() => subjects(el).length > 0);
+      expect(shown(el)).not.to.include('$ est.');
+      expect(shown(el)).not.to.include('0.50');
+      root(el)
+        .querySelector<HTMLElement>('[data-window="run-0"] .row-actions button')
+        ?.click();
+      await el.updateComplete;
+      expect(shown(el)).not.to.match(/\bStop\b/);
+    });
+
+    it('offers a retry when the list cannot be read', async () => {
+      status = 500;
+      const el = await open();
+      await waitUntil(() => shown(el).includes('Runs could not refresh.'));
+      status = 200;
+      [...root(el).querySelectorAll('.notice[role=alert]')]
+        .find((notice) => notice.textContent!.includes('Runs could not'))!
+        .querySelector<HTMLElement>('.btn')!
+        .click();
+      await waitUntil(() => subjects(el).length > 0);
+    });
+  });
+
   for (const keyboard of [false, true]) {
     it(`announces the list heading with a ring only after keyboard navigation (${keyboard})`, async () => {
       await loadShoelaceTokens();
