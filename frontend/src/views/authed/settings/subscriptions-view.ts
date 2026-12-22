@@ -727,7 +727,29 @@ export class SubscriptionsView extends LitElement {
 
   @state() private opened = '';
 
-  private renderSeat({ id, group, seat, logins }: SeatRow) {
+  /** The window closest to its limit, so a closed row says how full it is. */
+  private renderFullest({ seat, logins }: SeatRow): unknown {
+    const windows = logins.length
+      ? logins.flatMap((login) => login.quota?.windows ?? [])
+      : seat.usage_status === 'no_usage_routed'
+        ? []
+        : (seat.windows ?? []);
+    const [top] = windows
+      .filter((w) => w.state !== 'reset' && w.used_percent != null)
+      .sort((a, b) => b.used_percent! - a.used_percent!);
+    if (!top) return nothing;
+    const tone = windowTone(top);
+    // The list draws its rows in its own shadow root, so the tint is inline.
+    const colour =
+      tone === 'neutral' ? 'inherit' : `var(--sl-color-${tone}-700)`;
+    return html`<br /><span class="fullest ${tone}" style="color: ${colour}"
+        >${top.label}: ${Math.round(top.used_percent!)}%
+        used${top.state === 'stale' ? ' · stale' : ''}</span
+      >`;
+  }
+
+  private renderSeat(row: SeatRow) {
+    const { id, group, seat, logins } = row;
     const active = logins.filter(
       (login) => login.credential_status === 'active'
     ).length;
@@ -765,7 +787,7 @@ export class SubscriptionsView extends LitElement {
         }
         <small
           >${group.provider_label} ·
-          ${title === seat.assigned_user?.name ? group.plan_label || 'Plan unknown' : (seat.assigned_user?.name ?? 'Unassigned')}</small
+          ${title === seat.assigned_user?.name ? group.plan_label || 'Plan unknown' : (seat.assigned_user?.name ?? 'Unassigned')}${this.renderFullest(row)}</small
         >
       </summary>
       ${

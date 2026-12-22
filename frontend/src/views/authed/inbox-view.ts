@@ -1,3 +1,4 @@
+import '../../components/browser-alerts';
 import '../../components/pin-view';
 import {
   InboxPriceReview,
@@ -2799,6 +2800,7 @@ export class InboxView extends LitElement {
             ></inbox-summary>`
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
+      ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
       ${
         this.showPolicyReviews &&
         this.permissions !== undefined &&

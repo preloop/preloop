@@ -2821,7 +2821,7 @@ class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
                 : nothing
             }
             <p>Missing evidence stays unknown.</p>
-            ${this.can('view_agents') ? html`<a href="/console/agents/extensions">Agents and extensions</a><a href=${main + '?inventory=1'}>Inventory and policy settings</a>` : nothing}
+            ${this.can('view_agents') ? html`<a href="/console/agents/extensions">Agents and extensions</a><a href=${main + '?inventory=1#agent-types'}>Agent types: approved, blocked and versions</a><a href=${main + '?inventory=1#decisions'}>Decision history and its CSV</a><a href=${main + '?inventory=1'}>Inventory and policy settings</a>` : nothing}
             ${this.can('view_device_fleet') ? html`<a href="/console/devices">Devices</a>` : nothing}
             ${
               data?.id
