@@ -31,6 +31,7 @@ from uuid import UUID
 
 from fastmcp.tools import Tool
 from fastmcp.utilities.json_schema import dereference_refs
+from mcp.shared.inbound import X_MCP_HEADER_KEY
 from mcp.types import ToolAnnotations
 from pydantic import PrivateAttr
 from sqlalchemy.orm import Session
@@ -85,6 +86,30 @@ def schema_fingerprint(schema: Any) -> str:
     """
     canonical = json.dumps(schema or {}, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def declares_param_headers(schema: Any) -> bool:
+    """Whether a schema mentions ``x-mcp-header`` anywhere.
+
+    Broader than the protocol's rule, which also restricts where the key may
+    stand: a no is certain, a yes means the exact check has to run.
+
+    Args:
+        schema: A tool's input schema (JSON-compatible, possibly None).
+
+    Returns:
+        True when the key occurs at any depth.
+    """
+    pending = [schema]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if X_MCP_HEADER_KEY in value:
+                return True
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return False
 
 
 class ProxiedTool(Tool):
@@ -156,6 +181,7 @@ class CatalogueTool:
         "wrapper_ok",
         "_fingerprint",
         "_advertised",
+        "_param_headers",
     )
 
     def __init__(self, server: Any, row: Any) -> None:
@@ -172,6 +198,14 @@ class CatalogueTool:
         self.wrapper_ok: Optional[bool] = None
         self._fingerprint: Optional[str] = None
         self._advertised: dict[Optional[str], ProxiedTool] = {}
+        self._param_headers: Optional[bool] = None
+
+    @property
+    def param_headers(self) -> bool:
+        """Whether the schema mentions parameter headers, computed once."""
+        if self._param_headers is None:
+            self._param_headers = declares_param_headers(self.input_schema)
+        return self._param_headers
 
     @property
     def fingerprint(self) -> str:

@@ -50,8 +50,18 @@ def justification_modes(
     routes.update(
         {(False, name): (sid, tool, label) for name, sid, tool, label in proxies}
     )
+    configs = list(configs)
+    # Only routes that a row names can match one. Text ids for every tool of a
+    # large account would cost more than the rest of this function.
+    named = {
+        upstream
+        for config in configs
+        if isinstance(upstream := getattr(config, "upstream_name", None), str)
+    }
     identities = {
-        (str(sid), tool): key for key, (sid, tool, _) in routes.items() if sid
+        (str(sid), tool): key
+        for key, (sid, tool, _) in routes.items()
+        if sid and tool in named
     }
     overrides: dict[tuple[bool, str], str] = {}
     held: set[tuple[bool, str]] = set()

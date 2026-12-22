@@ -183,6 +183,34 @@ grants, member OAuth inventories, restricted runtimes and flow allow-lists are
 evaluated per request and never cached there. The Python wrapper that calls an
 external tool is built when the tool is called, not when it is listed.
 
+**Member inventories:**
+A listing or search asks each per-member OAuth server which tools the caller's
+sign-in includes (`preloop/services/member_inventory.py`). Every request first
+resolves the caller's connection and checks its grant. Only the upstream answer
+is shared: equal concurrent questions are asked once, and an answer is reused for
+up to 30 seconds while the account, member, connection and server are unchanged.
+A reconnect, revocation, token rotation or server change leads to a new question,
+on every replica. Each server has 5 seconds. A server that fails or takes longer
+keeps its stored tools listed, as unknown is not the same as empty, and never
+holds back the others. Failures are not remembered.
+
+**One call, one server:**
+A `tools/call` contacts only the server it calls. The SDK runs `tools/list`
+before a modern call to compare its `Mcp-Param-*` headers with the tool's schema.
+`DynamicFastMCP` answers that lookup with the called tool alone, and only if its
+schema declares `x-mcp-header`. Dispatch checks the called server's live inventory
+on its own session, whatever a listing showed.
+Dispatch still selects the route from the caller's whole catalogue, but resolves
+justification settings for the called tool only. A listing never reuses that
+catalogue.
+
+**Garbage collection:**
+A full Python collection stops every thread, the event loop included. At the end
+of startup the API exempts all objects loaded so far (`gc.freeze`), so a full
+collection walks only what requests created. Work that creates objects for every
+tool on every call makes full collections more frequent; reuse the catalogue's
+shared entries instead.
+
 **Tool Registration:**
 All built-in tools are registered in `preloop/services/initialize_mcp.py` using
 FastMCP's `@mcp.tool()` decorator, then filtered at runtime based on user context.

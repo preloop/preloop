@@ -203,7 +203,9 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
-        self.mcp_catalogue_for_dispatch: bool | None = None
+        # What the cached catalogue may be reused for: anything (None), or only
+        # the dispatch of the named tool, or only a listing (a None name).
+        self.mcp_catalogue_use: tuple[str | None] | None = None
         self.mcp_proxy_server_names: dict[str, str] | None = None
         # Entries behind the last listing, by exposed name, for dispatch.
         self.mcp_proxied_tools: Optional[Dict[str, "CatalogueTool"]] = None

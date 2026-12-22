@@ -58,6 +58,17 @@ DEFAULT_AUTHORIZATION_PARAMS = {
 }
 
 
+#: Credential attempts in progress. The event loop alone keeps weak references.
+_refreshes: set[asyncio.Task[Any]] = set()
+
+
+def _finish_refresh(task: asyncio.Task[Any]) -> None:
+    """Forget a finished attempt and mark an error nobody waited for as handled."""
+    _refreshes.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
 
@@ -1025,42 +1036,77 @@ class UpstreamMCPOAuthService:
         force_version: int | None = None,
         connection_id: Any = None,
     ) -> Any:
-        """Read before every session; serialize refresh without caching grants."""
-        from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+        """Read before every session; serialize refresh without caching grants.
 
+        Each attempt runs to its end even if the caller is cancelled. A provider
+        that rotates refresh tokens has already retired the old one when it
+        answers, so stopping between the claim and the stored result would sign
+        the member out. Waiting for another request's refresh ends with the
+        caller.
+
+        Args:
+            server_id: Upstream MCP server.
+            force_version: Refresh if this version is still current.
+            connection_id: Member or machine connection; None for the server's.
+
+        Returns:
+            The current credential snapshot.
+        """
         deadline = time.monotonic() + 17
         while time.monotonic() < deadline:
-            snapshot = await self._db(
-                "prepare",
-                server_id,
-                force_version=force_version,
-                **(
-                    {"connection_id": connection_id}
-                    if connection_id is not None
-                    else {}
-                ),
+            attempt = asyncio.create_task(
+                self._read_or_refresh(server_id, force_version, connection_id)
             )
-            if snapshot is None:
-                await asyncio.sleep(0.05)
-                continue
-            if snapshot.lease_id is None:
+            _refreshes.add(attempt)
+            attempt.add_done_callback(_finish_refresh)
+            snapshot, refreshed = await asyncio.shield(attempt)
+            if snapshot is not None:
                 return snapshot
-            try:
-                config = await request_tokens(snapshot.config, self.http_factory())
-            except (OAuthError, KeyError) as error:
-                retry_after = (
-                    error.retry_after if isinstance(error, OAuthTokenError) else None
-                )
-                await self._db("fail", snapshot, retry_after=retry_after)
-                raise OAuthError(
-                    "OAuth refresh failed. Reconnect the account or retry after the provider rate limit."
-                ) from None
-            if not await self._db("complete", snapshot, config):
-                raise OAuthContextError(
-                    "OAuth configuration changed during refresh. Start a new connection."
-                )
-            # Re-read the winning version, including any concurrent disconnect.
-            force_version = None
+            if refreshed:
+                # Re-read the winning version, including any concurrent disconnect.
+                force_version = None
+            else:
+                await asyncio.sleep(0.05)
         error = OAuthError("OAuth refresh is in progress. Try the request again later.")
         error.reason = "retry_later"  # type: ignore[attr-defined]
         raise error
+
+    async def _read_or_refresh(
+        self, server_id: Any, force_version: int | None, connection_id: Any
+    ) -> tuple[Any, bool]:
+        """Read the credential once, refreshing it if this call claims the lease.
+
+        Args:
+            server_id: Upstream MCP server.
+            force_version: Refresh if this version is still current.
+            connection_id: Member or machine connection; None for the server's.
+
+        Returns:
+            The usable snapshot or None, and whether a refresh was stored. None
+            without a refresh means another request holds the lease.
+        """
+        from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
+
+        snapshot = await self._db(
+            "prepare",
+            server_id,
+            force_version=force_version,
+            **({"connection_id": connection_id} if connection_id is not None else {}),
+        )
+        if snapshot is None or snapshot.lease_id is None:
+            return snapshot, False
+        try:
+            config = await request_tokens(snapshot.config, self.http_factory())
+        except (OAuthError, KeyError) as error:
+            retry_after = (
+                error.retry_after if isinstance(error, OAuthTokenError) else None
+            )
+            await self._db("fail", snapshot, retry_after=retry_after)
+            raise OAuthError(
+                "OAuth refresh failed. Reconnect the account or retry after the provider rate limit."
+            ) from None
+        if not await self._db("complete", snapshot, config):
+            raise OAuthContextError(
+                "OAuth configuration changed during refresh. Start a new connection."
+            )
+        return None, True

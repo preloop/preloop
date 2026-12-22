@@ -18,6 +18,7 @@ import logging
 import threading
 import unicodedata
 import uuid
+from collections.abc import Hashable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Union
 
@@ -33,14 +34,19 @@ from fastmcp.server.middleware.middleware import CallNext, MiddlewareContext
 from fastmcp.server.providers.local_provider import LocalProvider
 from fastmcp.tools import Tool
 from fastmcp.tools import ToolResult
+from mcp.server.context import ServerRequestContext
+from mcp.shared.inbound import MCP_METHOD_HEADER, MCP_NAME_HEADER, decode_header_value
 from mcp.types import (
     AudioContent,
     EmbeddedResource,
     ImageContent,
+    ListToolsResult,
+    PaginatedRequestParams,
     ResourceLink,
     TextContent,
     ToolAnnotations,
 )
+from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 
 from preloop.api.auth.key_scopes import mcp_scope_allowed
 from preloop.schemas.management_tools import MANAGEMENT_NAMES
@@ -49,6 +55,7 @@ from preloop.services.mcp_catalogue import (
     ProxiedTool,
     as_catalogue_tool,
     catalogue_store,
+    declares_param_headers,
 )
 from preloop.services.mcp_discovery import (
     CallTool,
@@ -71,7 +78,11 @@ from preloop.services.member_connections import (
     matches_approval,
     machine_recovery,
 )
-from preloop.services.mcp_client_pool import get_mcp_client_pool
+from preloop.services.mcp_client_pool import (
+    get_mcp_client_pool,
+    mcp_client_config_fingerprint,
+)
+from preloop.services.member_inventory import member_inventories
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.services.grant_introspection import GrantResult, grant_introspector
 from preloop.models import models
@@ -116,10 +127,44 @@ logger = logging.getLogger(__name__)
 
 # Invocation uses the same account/tool catalogue as discovery, but does not
 # grant the caller discovery authority. Keep this internal lookup local to the
-# current task and reset it before dispatching any tool implementation.
-_invocation_catalogue: ContextVar[bool] = ContextVar(
-    "invocation_catalogue", default=False
+# current task and reset it before dispatching any tool implementation. The value
+# is the called tool's exposed name (possibly empty), or None in a listing.
+_invocation_catalogue: ContextVar[Optional[str]] = ContextVar(
+    "invocation_catalogue", default=None
 )
+
+# The tool named by the ``tools/call`` whose headers the SDK is checking. It
+# asks for a full ``tools/list`` first, but reads this one schema from it.
+_header_check_name: ContextVar[Optional[str]] = ContextVar(
+    "header_check_name", default=None
+)
+
+# Set while FastMCP looks for local app tools to name in a finished result.
+_binding_app_tools: ContextVar[bool] = ContextVar("binding_app_tools", default=False)
+
+
+def _header_check_target(ctx: ServerRequestContext[Any, Any]) -> Optional[str]:
+    """Name the tool being called when the SDK lists tools to check its headers.
+
+    The SDK compares ``Mcp-Method`` and ``Mcp-Name`` with the request body
+    before it does this, and only on modern protocol versions. A client's own
+    ``tools/list`` can therefore never carry ``tools/call`` here. Older versions
+    do not compare them, so their headers mean nothing.
+
+    Args:
+        ctx: Context of a ``tools/list`` handler run.
+
+    Returns:
+        The called tool, or None for a listing a client asked for.
+    """
+    headers = getattr(ctx.request, "headers", None)
+    if (
+        headers is None
+        or ctx.protocol_version not in MODERN_PROTOCOL_VERSIONS
+        or headers.get(MCP_METHOD_HEADER) != "tools/call"
+    ):
+        return None
+    return decode_header_value(headers.get(MCP_NAME_HEADER))
 
 
 def with_builtin_annotations(tool: Tool) -> Tool:
@@ -935,23 +980,69 @@ async def _prepare_grant_dispatch(
     return snapshot, await _evaluate_snapshot_grant(snapshot) if introspect else None
 
 
+def _member_inventory_key(snapshot: GrantDispatchSnapshot) -> Hashable:
+    """Identify one sign-in at one state; any change to it asks upstream again.
+
+    Args:
+        snapshot: The caller's connection as resolved for this request.
+
+    Returns:
+        A process-local key. Credentials enter it only as a digest.
+    """
+    config = snapshot.client_config
+    return (
+        snapshot.account_id,
+        config["server_id"],
+        snapshot.registry_revision,
+        snapshot.grant_revision,
+        tuple(sorted(snapshot.identity.items())),
+        snapshot.connection_version,
+        mcp_client_config_fingerprint(
+            config.get("url", ""),
+            config.get("auth_type", "none"),
+            config.get("auth_config"),
+            config.get("transport", ""),
+        ),
+    )
+
+
 async def _member_inventory(
     caller: UserContext, server_id: str, exposed_name: str
-) -> set[str] | None:
-    """List a member's upstream names, preserving sign-in prompts on failure."""
+) -> frozenset[str] | None:
+    """List a member's upstream names, preserving sign-in prompts on failure.
+
+    The caller's connection and grant are resolved on every call. Only the
+    upstream answer for that exact state is shared or reused.
+
+    Args:
+        caller: Whose sign-in decides.
+        server_id: The per-member server asked.
+        exposed_name: Any tool it serves, used to resolve the route.
+
+    Returns:
+        The upstream names, or None when they are unknown.
+    """
+    inventories = member_inventories()
     try:
-        snapshot, grant = await _prepare_grant_dispatch(
-            caller.account_id, exposed_name, caller=caller
-        )
-        if (
-            snapshot is None
-            or snapshot.client_config["server_id"] != server_id
-            or snapshot.identity.get("mode") != "member"
-            or (grant and grant.deny_reason)
-        ):
-            return None
-        client = await get_mcp_client_pool().get_client(**snapshot.client_config)
-        return {tool.name for tool in await client.list_tools()}
+        async with asyncio.timeout(inventories.lookup_seconds):
+            async with inventories.preparing:
+                snapshot, grant = await _prepare_grant_dispatch(
+                    caller.account_id, exposed_name, caller=caller
+                )
+            if (
+                snapshot is None
+                or snapshot.client_config["server_id"] != server_id
+                or snapshot.identity.get("mode") != "member"
+                or (grant and grant.deny_reason)
+            ):
+                return None
+            config = snapshot.client_config
+
+            async def fetch() -> frozenset[str]:
+                client = await get_mcp_client_pool().get_client(**config)
+                return frozenset(tool.name for tool in await client.list_tools())
+
+            return await inventories.names(_member_inventory_key(snapshot), fetch)
     except SignInRequiredError:
         return None
     except Exception as error:
@@ -2000,6 +2091,14 @@ def _wrapper_signature(
     return ", ".join(req_params + opt_params), param_names
 
 
+def _member_listed(server: Any) -> bool:
+    """Whether each member's own sign-in decides which tools a server offers."""
+    return (
+        getattr(server, "connection_mode", None) == "per_member"
+        and server.auth_type == "oauth"
+    )
+
+
 def _wrapper_can_be_built(tool: CatalogueTool) -> bool:
     """Whether a call to this tool could be dispatched; checked once per schema.
 
@@ -2071,6 +2170,10 @@ class DynamicFastMCP(FastMCP):
     def __init__(self, *args, **kwargs):
         dereference = kwargs.pop("dereference_schemas", True)
         super().__init__(*args, dereference_schemas=False, **kwargs)
+        # Newer FastMCP releases answer the SDK's header check from one cache of
+        # schemas by tool name. This server's names mean different tools in
+        # different accounts, so the check must keep asking for the caller's.
+        self._mcp_server.get_tool_input_schema = None
         if dereference:
             self.add_middleware(_DereferenceBuiltins())
         self._proxied_provider = _ProxiedToolProvider(on_duplicate="replace")
@@ -2203,6 +2306,118 @@ class DynamicFastMCP(FastMCP):
             )
         return await super().get_prompt(name, version)
 
+    async def _on_list_tools(
+        self,
+        ctx: ServerRequestContext[Any, Any],
+        params: PaginatedRequestParams | None,
+    ) -> ListToolsResult:
+        """Answer ``tools/list``, or the SDK's lookup before a ``tools/call``.
+
+        Args:
+            ctx: Request context.
+            params: Pagination of the listing.
+
+        Returns:
+            The caller's tools, or only the called one for a header check.
+        """
+        token = _header_check_name.set(_header_check_target(ctx))
+        try:
+            return await super()._on_list_tools(ctx, params)
+        finally:
+            _header_check_name.reset(token)
+
+    async def _header_check_tools(self, name: str) -> list[Tool]:
+        """Return the called tool if its schema can make the SDK refuse headers.
+
+        Only a schema that declares ``x-mcp-header`` can. Without one the check
+        passes whatever is listed, so nothing is. Otherwise the caller must be
+        able to see the tool, exactly as in a listing: a refusal here must not
+        reveal a hidden one. At most the called server is contacted.
+
+        Args:
+            name: Exposed name of the called tool.
+
+        Returns:
+            That tool, or nothing. Dispatch decides about the call either way.
+        """
+        caller = self._get_current_user_context()
+        if (
+            caller is None
+            # The facade's own two tools declare no headers.
+            or getattr(caller, "discovery_mode", False) is True
+            or not self._api_key_scope_allowed("mcp:read")
+            or not await self._may_declare_param_headers(caller.account_id, name)
+        ):
+            return []
+        token = _invocation_catalogue.set(name)
+        try:
+            visible = await self.list_tools()
+        finally:
+            _invocation_catalogue.reset(token)
+        tool = next((tool for tool in visible if tool.name == name), None)
+        if tool is None:
+            return []
+        entry = (
+            (caller.mcp_proxied_tools or {}).get(name)
+            if name in (caller.mcp_proxy_server_names or {})
+            else None
+        )
+        if entry is not None and _member_listed(entry.server):
+            inventory = await _member_inventory(caller, str(entry.server.id), name)
+            if inventory is not None and entry.name not in inventory:
+                return []
+        return [tool]
+
+    async def _may_declare_param_headers(self, account_id: str, name: str) -> bool:
+        """Whether any tool of this name declares headers, visible or not.
+
+        Args:
+            account_id: Account whose external tools are searched.
+            name: Exposed name of the called tool.
+
+        Returns:
+            False only when no such tool does. A failed lookup is a yes.
+        """
+
+        def external() -> bool:
+            db = next(get_db())
+            try:
+                return any(
+                    tool.param_headers
+                    for _, tool in catalogue_store.get(db, account_id).enabled
+                    if tool.exposed_name == name
+                )
+            finally:
+                db.close()
+
+        try:
+            builtin = await self.get_tool(name)
+            if builtin is not None and declares_param_headers(builtin.parameters):
+                return True
+            return await run_db_off_loop(external)
+        except Exception as error:
+            logger.warning("Header declaration lookup: %s", type(error).__name__)
+            return True
+
+    async def _rebind_prefab_tool_names(self, result: Any) -> Any:
+        """Finish a result without listing every server's tools for it.
+
+        FastMCP names the local app tools a Prefab payload refers to. This
+        server has none, and an upstream's references must not bind to other
+        tools, so there is nothing to look up.
+
+        Args:
+            result: The finished call result.
+
+        Returns:
+            The result, with unknown references in their portable form.
+        """
+        token = _binding_app_tools.set(True)
+        try:
+            return await super()._rebind_prefab_tool_names(result)
+        finally:
+            _binding_app_tools.reset(token)
+
     async def list_tools(self, *, run_middleware: bool = True) -> list[Tool]:
         """Override FastMCP's list_tools to filter based on user context.
 
@@ -2218,9 +2433,16 @@ class DynamicFastMCP(FastMCP):
         Returns:
             List of tools available to the current user
         """
-        if not _invocation_catalogue.get() and not self._api_key_scope_allowed(
-            "mcp:read"
-        ):
+        if _binding_app_tools.get():
+            return []
+        if (checked := _header_check_name.get()) is not None:
+            token = _header_check_name.set(None)
+            try:
+                return await self._header_check_tools(checked)
+            finally:
+                _header_check_name.reset(token)
+        called = _invocation_catalogue.get()
+        if called is None and not self._api_key_scope_allowed("mcp:read"):
             return []
         user_context = self._get_current_user_context()
         if getattr(user_context, "tool_set_unavailable", False) is True:
@@ -2237,7 +2459,7 @@ class DynamicFastMCP(FastMCP):
             visible = list(await super().list_tools(run_middleware=True))
             # Only change the protocol list. Dispatch and approval replay use
             # the full caller-specific catalogue, including its route metadata.
-            if discovery and not _invocation_catalogue.get() and visible:
+            if discovery and called is None and visible:
                 return discovery_tools()
             return visible
 
@@ -2318,8 +2540,7 @@ class DynamicFastMCP(FastMCP):
             surface is None
             and self.management_bridge is None
             and user_context.mcp_tools_cache is not None
-            and user_context.mcp_catalogue_for_dispatch
-            in (None, _invocation_catalogue.get())
+            and user_context.mcp_catalogue_use in (None, (called,))
             and not any(
                 tool.name in BRIDGE_SCHEMAS for tool in user_context.mcp_tools_cache
             )
@@ -2373,20 +2594,23 @@ class DynamicFastMCP(FastMCP):
                         allowed_resources = {
                             str(grant.server_id): set(grant.tools) for grant in grants
                         }
+                    # Keep the shared pairs. New tuples for every tool of a large
+                    # account, on every call, bring on full garbage collections.
                     proxied = [
-                        (owner, as_catalogue_tool(owner, tool))
-                        for owner, tool in _get_proxied_tools_sync(
-                            user_context.account_id, db
-                        )
+                        pair
+                        if isinstance(pair[1], CatalogueTool)
+                        else (pair[0], as_catalogue_tool(*pair))
+                        for pair in _get_proxied_tools_sync(user_context.account_id, db)
                     ]
                     if allowed_resources is not None:
                         # Discovery retains the current deterministic owner of
                         # duplicate exposed names. Filtering that owner cannot
                         # fall through to a shadowed, separately granted server.
                         proxied = [
-                            (owner, tool)
-                            for owner, tool in proxied
-                            if tool.name in allowed_resources.get(str(owner.id), set())
+                            pair
+                            for pair in proxied
+                            if pair[1].name
+                            in allowed_resources.get(str(pair[0].id), set())
                         ]
                     configs = crud_tool_configuration.get_multi_by_account(
                         db, account_id=str(user_context.account_id), limit=None
@@ -2414,10 +2638,16 @@ class DynamicFastMCP(FastMCP):
                         user_context,
                         meta,
                         visible,
-                        (tool.name for tool in filtered_tools),
+                        # Dispatch reads no other tool's settings.
+                        (
+                            tool.name
+                            for tool in filtered_tools
+                            if called is None or tool.name == called
+                        ),
                         (
                             (tool.exposed_name, owner.id, tool.name, owner.name)
                             for owner, tool in proxied
+                            if called is None or tool.exposed_name == called
                         ),
                     )
                     approval_status = True
@@ -2457,15 +2687,16 @@ class DynamicFastMCP(FastMCP):
                     # form is kept, so an unchanged tool costs one lookup.
                     usable, invalid, failures = [], 0, 0
                     shown: dict[str, Tool] = {}
-                    for owner, tool in proxied:
+                    for pair in proxied:
+                        tool = pair[1]
                         if not is_valid_mcp_tool_name(tool.exposed_name):
                             invalid += 1
                         elif not _wrapper_can_be_built(tool):
                             failures += 1
                         else:
-                            usable.append((owner, tool))
+                            usable.append(pair)
                             shown[tool.exposed_name] = tool.advertised(
-                                modes.get((False, tool.exposed_name))
+                                modes.get((False, tool.exposed_name)) if modes else None
                             )
                     if invalid or failures:
                         logger.warning(
@@ -2495,21 +2726,18 @@ class DynamicFastMCP(FastMCP):
 
             if surface is not None:
                 proxied_tools_data = [
-                    (owner, tool)
-                    for owner, tool in proxied_tools_data
-                    if surface.allows(owner.id, tool.name)
+                    pair
+                    for pair in proxied_tools_data
+                    if surface.allows(pair[0].id, pair[1].name)
                 ]
 
             # Filter after owner and tool-set selection, never falling through
             # to a shadowed server. Internal routing must not contact unrelated
             # providers whenever the caller invokes a tool.
             for owner, entry in proxied_tools_data:
-                if (
-                    getattr(owner, "connection_mode", None) == "per_member"
-                    and owner.auth_type == "oauth"
-                ):
+                if _member_listed(owner):
                     member_routes.setdefault(str(owner.id), entry.exposed_name)
-            if member_routes and not _invocation_catalogue.get():
+            if member_routes and called is None:
                 inventories = await asyncio.gather(
                     *(
                         _member_inventory(user_context, server_id, name)
@@ -2714,8 +2942,10 @@ class DynamicFastMCP(FastMCP):
             len(available_tools),
             len(user_context.mcp_proxy_server_names),
         )
-        user_context.mcp_catalogue_for_dispatch = (
-            _invocation_catalogue.get() if member_routes else None
+        # A dispatch catalogue describes only the called tool completely and is
+        # not filtered by member inventories, so nothing else may reuse it.
+        user_context.mcp_catalogue_use = (
+            (called,) if called is not None or member_routes else None
         )
         user_context.mcp_tools_cache = available_tools
         return await self._hide_ask_user_for_bridge(user_context, available_tools)
@@ -3531,7 +3761,7 @@ async def proxied_tool_wrapper({params_str}):
 
         # Use the caller's catalogue to choose the route before applying
         # name-based builtin configuration or translating to a proxy wrapper.
-        catalogue_token = _invocation_catalogue.set(True)
+        catalogue_token = _invocation_catalogue.set(name)
         try:
             available_tools = await self.list_tools(run_middleware=run_middleware)
         finally:
@@ -5861,7 +6091,7 @@ async def proxied_tool_wrapper({params_str}):
             ):
                 return _tool_error_result(denial)
         if getattr(user_context, "tool_surface", None) is not None:
-            token = _invocation_catalogue.set(True)
+            token = _invocation_catalogue.set(client_name)
             try:
                 visible = await self.list_tools(run_middleware=False)
             finally:

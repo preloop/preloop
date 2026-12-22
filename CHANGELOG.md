@@ -129,6 +129,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a
   tool setting changes, and call wrappers are built when a tool is called.
+- Calling a tool contacts only the server that provides it. Before, clients on
+  the current MCP protocol made Preloop list every server with member sign-ins
+  first. Listings and searches wait at most 5 seconds for such a server.
+
+- Full garbage collections no longer pause the API for over 100 ms. They skip
+  what startup loaded, and a tool call resolves settings for that tool only.
+- An upstream OAuth refresh is stored even if the request that started it is
+  cancelled, so a rotated refresh token is no longer lost.
 - External MCP tools whose parameter names use compatibility characters, such as
   fullwidth letters or ligatures, are called with every argument intact, and such
   a name can no longer stand in for one the call wrapper uses itself.

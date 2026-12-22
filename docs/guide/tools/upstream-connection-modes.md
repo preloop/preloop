@@ -23,8 +23,9 @@ Your connections** in Classic. A member without a connection gets a
 Tool settings, tool sets, access rules and approvals still apply account-wide.
 For OAuth servers, tool lists and search results show only tools the provider
 advertises to your sign-in when Preloop can retrieve that list. If the list
-is unavailable, Preloop keeps the account catalogue visible and checks your
-sign-in again when you call a tool. The connection page shows each member's state and last use.
+is unavailable or takes longer than 5 seconds, Preloop keeps the account
+catalogue visible and checks your sign-in again when you call a tool. A change
+the provider makes to your tools can take 30 seconds to show. The connection page shows each member's state and last use.
 Choose **Revoke** to remove a member's provider credential and assignments.
 
 ## Agents and API keys
