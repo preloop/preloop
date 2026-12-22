@@ -33,9 +33,13 @@ route are stored as `<unmatched>`.
 Recording happens outside the restricted CI middleware, so CI requests that the
 middleware rejects are counted too. Records are collected in memory on the
 request path and written in one batch every `API_TRAFFIC_FLUSH_SECONDS`
-(default 10). Memory use is bounded. If the database is down, data is kept for
-the next flush up to that bound, and anything over the bound is counted as
-dropped.
+(default 10). Replicas write rollups in a consistent key order to avoid
+deadlocks on shared minute rows. After a failed flush the recorder restores
+the batch within its memory bounds. It drops the batch after three consecutive
+failures. The failure log includes the exception type, PostgreSQL SQLSTATE
+when available, attempt number, batch sizes and records dropped during that
+attempt. A failed request can contribute both a rollup count and an event.
+Check for SQLSTATE `40P01` when investigating deadlocks.
 
 `API_USAGE_LOGGING_ENABLED=false` turns this recording off, together with the
 older per-request usage rows.

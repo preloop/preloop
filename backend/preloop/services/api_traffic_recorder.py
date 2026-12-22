@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -160,7 +161,7 @@ class ApiTrafficRecorder:
         self._consecutive_failures = 0
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
-        self._last_log = 0.0
+        self._last_log = -float("inf")
 
     # -- request path -------------------------------------------------------
 
@@ -214,30 +215,42 @@ class ApiTrafficRecorder:
             self._writer(pending.rollups, pending.events)
             self._consecutive_failures = 0
             return True
-        except Exception:
+        except Exception as exc:
             self._failed_flushes += 1
             self._consecutive_failures += 1
-            if self._consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            attempt = self._consecutive_failures
+            if attempt >= MAX_CONSECUTIVE_FAILURES:
                 self._consecutive_failures = 0
+                dropped = len(pending.events) + sum(
+                    c.request_count for c in pending.rollups.values()
+                )
                 with self._lock:
-                    self._dropped += len(pending.events) + sum(
-                        c.request_count for c in pending.rollups.values()
-                    )
+                    self._dropped += dropped
             else:
-                self._restore(pending)
+                dropped = self._restore(pending)
             now = time.monotonic()
-            if now - self._last_log >= LOG_THROTTLE_SECONDS:
+            if dropped or now - self._last_log >= LOG_THROTTLE_SECONDS:
+                from preloop.models.crud.audit_chain import postgres_sqlstate
+
                 self._last_log = now
+                # Driver messages and tracebacks can include SQL and bind values.
+                code = postgres_sqlstate(exc) or ""
                 logger.error(
-                    "API traffic flush failed (%d failures so far); the data "
-                    "is kept for the next attempt within its memory bound.",
-                    self._failed_flushes,
+                    "API traffic flush failed error_type=%s sqlstate=%s "
+                    "attempt=%d series=%d events=%d dropped=%d",
+                    type(exc).__name__,
+                    code if re.fullmatch(r"[A-Z0-9]{5}", code) else "unknown",
+                    attempt,
+                    len(pending.rollups),
+                    len(pending.events),
+                    dropped,
                 )
             return False
 
-    def _restore(self, pending: _Pending) -> None:
-        """Put a failed flush back in front of newer data, within bounds."""
+    def _restore(self, pending: _Pending) -> int:
+        """Restore within bounds and return the number of records lost."""
         with self._lock:
+            before = self._dropped
             current = self._pending
             for key, counts in pending.rollups.items():
                 existing = current.rollups.get(key)
@@ -251,6 +264,7 @@ class ApiTrafficRecorder:
             kept = pending.events[:room]
             self._dropped += len(pending.events) - len(kept)
             current.events[:0] = kept
+            return self._dropped - before
 
     def stats(self) -> dict[str, int]:
         """Counters for tests and health reporting."""
