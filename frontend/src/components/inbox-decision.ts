@@ -82,8 +82,11 @@ export interface DecidedLine {
   href: string;
 }
 
-/** Longest answer a confirmation repeats; the case has all of it. */
+/** Longest question or answer a confirmation repeats; the case has it all. */
 const ANSWER_LENGTH = 80;
+
+const clip = (text: string): string =>
+  text.length > ANSWER_LENGTH ? text.slice(0, ANSWER_LENGTH - 1) + '…' : text;
 
 /**
  * What the server recorded, in the words of the control that was pressed.
@@ -94,13 +97,16 @@ export function decidedText(
   question: boolean,
   approved: boolean,
   answer?: QuestionAnswerDetail,
-  recorded?: string
+  recorded?: string,
+  title = ''
 ): string {
   if (question) {
-    if (!approved) return 'Dismissed the question. The agent was told.';
+    // Several questions can wait at once, so the line says which one.
+    const asked = title.trim() ? ` “${clip(title.trim())}”` : '';
+    if (!approved) return `Dismissed the question${asked}. The agent was told.`;
     const given = (answer?.answerText ?? answer?.selectedOption ?? '').trim();
-    if (!given) return 'Answered. The form was sent.';
-    return `Answered: ${given.length > ANSWER_LENGTH ? given.slice(0, ANSWER_LENGTH - 1) + '…' : given}`;
+    if (!given) return `Answered${asked}. The form was sent.`;
+    return `Answered${asked}: ${clip(given)}`;
   }
   if (recorded === 'pending')
     return `Your ${approved ? 'approval' : 'denial'} of ${evidence.tool} is recorded. Waiting on others.`;
@@ -615,7 +621,8 @@ export class InboxDecision extends LitElement {
           question,
           approved,
           answer,
-          result?.status
+          result?.status,
+          this.row?.title
         );
         this.said = text;
         // Before the counts settle: the last row must not leave the page

@@ -271,7 +271,8 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('Later reply');
   });
 
-  it('shows the arguments of a finished call that no rule held', async () => {
+  it('names the arguments of a finished call and never shows its result as them', async () => {
+    // The shape the server stores: names with byte sizes, and result text.
     respond = (url) =>
       url.pathname.endsWith('/activity')
         ? json({
@@ -279,8 +280,24 @@ describe('session-live-transcript', () => {
               {
                 activity_id: 'a',
                 activity_type: 'tool_call',
-                tool_name: 'Edit',
-                summary: 'src/refunds.py',
+                tool_name: 'create_refund',
+                summary: 'Refund created',
+                metadata: {
+                  arguments_summary: { amount: 3, id: 10, '...': 2 },
+                },
+              },
+              {
+                activity_id: 'b',
+                activity_type: 'tool_call',
+                tool_name: 'list_refunds',
+                summary: null,
+                metadata: { arguments_summary: {} },
+              },
+              {
+                activity_id: 'c',
+                activity_type: 'tool_call',
+                tool_name: 'old_call',
+                summary: null,
                 metadata: {},
               },
             ],
@@ -290,18 +307,31 @@ describe('session-live-transcript', () => {
           : json(
               page([
                 turn(1, {
-                  tools: [{ id: 'a', name: 'Edit', decision: 'unknown' }],
-                  tool_count: 1,
+                  tools: [
+                    { id: 'a', name: 'create_refund', decision: 'unknown' },
+                    { id: 'b', name: 'list_refunds', decision: 'unknown' },
+                    { id: 'c', name: 'old_call', decision: 'unknown' },
+                  ],
+                  tool_count: 3,
                 }),
               ])
             );
     const el = await mount();
-    await waitUntil(() => text(el).includes('src/refunds.py'));
-    expect(text(el)).to.contain('No rule held this call');
+    await waitUntil(() => text(el).includes('Refund created'));
+    const calls = [...el.shadowRoot!.querySelectorAll('.tool')].map((call) =>
+      call.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(calls[0]).to.contain(
+      'Arguments: amount, id and 2 more. Their values are not kept in this record.'
+    );
+    expect(calls[0]).to.contain('Recorded summary: Refund created');
+    const line = el.shadowRoot!.querySelector('.tool summary')!.textContent!;
+    expect(line).to.contain('amount, id and 2 more');
+    expect(line).not.to.contain('Refund created');
+    expect(calls[1]).to.contain('Called without arguments.');
+    expect(calls[2]).to.contain('Arguments were not recorded.');
+    expect(calls[0]).to.contain('No rule held this call');
     expect(text(el)).not.to.contain('Not decided yet');
-    expect(
-      el.shadowRoot!.querySelector('.tool summary')!.textContent
-    ).to.contain('src/refunds.py');
   });
 
   it('reads one bounded window and shows facts and decisions', async () => {

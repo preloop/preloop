@@ -984,3 +984,40 @@ def test_agent_governance_names_the_tools_its_set_leaves(
         hidden = admin_client.get(url).json()
     assert hidden["tool_limit"] is None
     assert hidden["tool_limit_unknown"] is True
+
+
+def test_agent_governance_says_an_inherited_limit_is_hidden(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The owner's set limits the agent, also for a reader who sees no tools."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    url = f"/api/v1/agents/{agent.id}/governance"
+
+    def hidden() -> dict[str, Any]:
+        with patch(
+            "preloop.api.auth.permissions.has_permission",
+            side_effect=lambda user, name, db: name != "view_tools",
+        ):
+            return admin_client.get(url).json()
+
+    assert hidden()["tool_limit_unknown"] is False
+    scope = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Lookup only",
+        slug="lookup-only",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, "lookup")},
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "users", test_user.id, scope.id
+    )
+    db_session.commit()
+    assert admin_client.get(url).json()["tool_limit"]["sets"] == ["Lookup only"]
+    assert hidden()["tool_limit"] is None
+    assert hidden()["tool_limit_unknown"] is True

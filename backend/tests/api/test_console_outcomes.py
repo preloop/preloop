@@ -111,6 +111,23 @@ def test_seeded_rules_do_not_hide_an_own_rule(
     assert client.get(URL).json()["landing"] == "briefing"
 
 
+def test_seeded_rule_without_a_description_is_an_own_rule(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A missing description cannot make an edited rule disappear."""
+    seed_note_policy(db_session, account_id=test_user.account_id)
+    assert client.get(URL).json()["landing"] == "start"
+    rule = (
+        db_session.query(models.ToolAccessRule)
+        .filter_by(account_id=test_user.account_id)
+        .first()
+    )
+    assert rule is not None
+    rule.description = None
+    db_session.flush()
+    assert client.get(URL).json()["landing"] == "briefing"
+
+
 def test_older_account_keeps_its_landing(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

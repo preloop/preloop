@@ -129,6 +129,33 @@ interface Recording {
   lastEventId: string | null;
 }
 
+/** The parts of a call its activity row keeps. */
+interface CallFacts {
+  /** Argument names; empty for a call without any, null when unrecorded. */
+  names: string | null;
+  /** Result or error text. Never the arguments. */
+  note: string;
+}
+
+/**
+ * The record holds the names and sizes of a call's arguments, never their
+ * values. The sizes are left out: beside a name they would read as values.
+ */
+function callFacts(
+  metadata: Record<string, unknown> | null | undefined,
+  summary: string | null | undefined
+): CallFacts {
+  const sizes = metadata?.arguments_summary;
+  let names: string | null = null;
+  if (sizes && typeof sizes === 'object' && !Array.isArray(sizes)) {
+    const { '...': more, ...known } = sizes as Record<string, unknown>;
+    names =
+      Object.keys(known).join(', ') +
+      (Number(more) > 0 ? ` and ${Number(more)} more` : '');
+  }
+  return { names, note: summary?.trim() ?? '' };
+}
+
 @customElement('session-live-transcript')
 export class SessionLiveTranscript extends LitElement {
   /** Runtime session id whose turns are read. */
@@ -671,8 +698,8 @@ export class SessionLiveTranscript extends LitElement {
     }
   }
 
-  /** What each recorded call was asked to do, by its activity id. */
-  @state() private askedFor: ReadonlyMap<string, string> = new Map();
+  /** What was recorded about each call, by its activity id. */
+  @state() private callFacts: ReadonlyMap<string, CallFacts> = new Map();
   /** Calls whose arguments were read already, recorded or not. */
   private argumentsRead = new Set<string>();
 
@@ -693,15 +720,13 @@ export class SessionLiveTranscript extends LitElement {
         { limit: ARGUMENT_TURNS, around }
       );
       if (generation !== this.generation) return;
-      const next = new Map(this.askedFor);
+      const next = new Map(this.callFacts);
       for (const item of items) {
         if (item.activity_type !== 'tool_call' || !item.activity_id) continue;
-        const summary = item.metadata?.arguments_summary;
-        const text = typeof summary === 'string' ? summary : item.summary;
-        if (text?.trim()) next.set(item.activity_id, text.trim());
+        next.set(item.activity_id, callFacts(item.metadata, item.summary));
         this.argumentsRead.add(item.activity_id);
       }
-      this.askedFor = next;
+      this.callFacts = next;
     } catch {
       // The transcript stays readable; the next read may try these again.
       if (generation === this.generation)
@@ -854,7 +879,7 @@ export class SessionLiveTranscript extends LitElement {
           ? tools.findIndex((t) => t.name === tool.name)
           : -1;
         const capture = index < 0 ? null : tools.splice(index, 1)[0];
-        const asked = this.askedFor.get(tool.id);
+        const facts = this.callFacts.get(tool.id);
         return html`<div class="tool">
           ${
             capture
@@ -862,9 +887,19 @@ export class SessionLiveTranscript extends LitElement {
               : html`<details>
                   <summary>
                     ${tool.name ?? 'Tool call'}
-                    ${asked ? html`<code>${asked}</code>` : nothing}
+                    ${facts?.names ? html`<code>${facts.names}</code>` : nothing}
                   </summary>
-                  ${asked ? html`<pre>${asked}</pre>` : html`<p>Arguments were not recorded.</p>`}
+                  ${
+                    facts?.names
+                      ? html`<p>
+                          Arguments: <code>${facts.names}</code>. Their values
+                          are not kept in this record.
+                        </p>`
+                      : html`<p>
+                          ${facts?.names === '' ? 'Called without arguments.' : 'Arguments were not recorded.'}
+                        </p>`
+                  }
+                  ${facts?.note ? html`<p>Recorded summary: ${facts.note}</p>` : nothing}
                   <p>No result is linked to this call.</p>
                   <button @click=${() => void this.loadRecordings(tool.id)}>
                     Check recording

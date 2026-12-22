@@ -2191,6 +2191,21 @@ export class InboxView extends LitElement {
     this.apply({ ...this.filters, [key]: value }, true);
   }
 
+  /** One kind is a part of what the menu counts: name the part and the whole. */
+  private partSentence(
+    kind: InboxKind,
+    waiting: number,
+    counts: InboxCounts
+  ): string {
+    const name = INBOX_KINDS.find(([key]) => key === kind)?.[1] ?? 'Items';
+    const all = counts.decisions ?? 0;
+    const whole =
+      DECISION_KINDS.has(kind) && all > waiting
+        ? `, of ${all.toLocaleString()} requests that need your decision`
+        : '';
+    return `${name}: ${waiting.toLocaleString()} waiting for you${whole}.`;
+  }
+
   private sentence(): unknown {
     if (this.showPolicyReviews && this.proposalId !== null)
       return 'Policy reviews are separate from the Inbox count.';
@@ -2212,7 +2227,11 @@ export class InboxView extends LitElement {
         : 'Some sources reached their limit. The count is incomplete.';
     if (this.policies.visible) {
       if (waiting)
-        return `${!preview || preview.partial ? 'At least ' : ''}${waiting.toLocaleString()} waiting for you.`;
+        return !preview || preview.partial
+          ? `At least ${waiting.toLocaleString()} waiting for you.`
+          : kind
+            ? this.partSentence(kind, waiting, counts)
+            : `${waiting.toLocaleString()} waiting for you.`;
       return preview?.failed
         ? 'Could not check all waiting items.'
         : skeletonStroke();
@@ -2227,6 +2246,7 @@ export class InboxView extends LitElement {
     }
     if (!kind && !q && counts.decisions !== undefined)
       return decisionSentence(counts.decisions, waiting - counts.decisions);
+    if (waiting && kind) return this.partSentence(kind, waiting, counts);
     return waiting
       ? `${waiting.toLocaleString()} waiting for you.`
       : kind || q

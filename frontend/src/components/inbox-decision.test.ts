@@ -286,10 +286,12 @@ describe('inbox-decision', () => {
     await waitUntil(() => decided.calledOnce);
     expect(posts).to.have.length(1);
     expect(posts[0].body.selected_option).to.equal('Friday');
-    expect(decided.firstCall.args[0].detail.text).to.equal('Answered: Friday');
+    expect(decided.firstCall.args[0].detail.text).to.match(
+      /^Answered “.+”: Friday$/
+    );
     await el.updateComplete;
     expect(el.shadowRoot!.querySelector('[role="alert"]')).to.equal(null);
-    expect(el.shadowRoot!.textContent).to.contain('Answered: Friday');
+    expect(el.shadowRoot!.textContent).to.contain('”: Friday');
   });
 
   it('says what was recorded, and never that an approved call ran', () => {
@@ -304,6 +306,17 @@ describe('inbox-decision', () => {
       'Your approval of stripe_create_refund is recorded. Waiting on others.'
     );
     expect(decidedText(facts, true, false)).to.contain('Dismissed');
+    // With several questions waiting the line says which one was answered.
+    expect(
+      decidedText(
+        facts,
+        true,
+        true,
+        { selectedOption: 'Team' },
+        undefined,
+        'Which plan should I move the customer to?'
+      )
+    ).to.equal('Answered “Which plan should I move the customer to?”: Team');
     expect(
       decidedText(facts, true, true, { answerText: 'x'.repeat(200) }).length
     ).to.be.lessThan(100);

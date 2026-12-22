@@ -2961,18 +2961,22 @@ def _agent_tool_limit(
     from preloop.models.crud import access_samples, agent_access
     from preloop.services.effective_access import agent_tool_limit
 
-    if not has_permission(user, "view_tools", db):
-        return None, agent.tool_set_id is not None
-    servers = {row.server_id for row in access_samples.inventory(db, agent.account_id)}
-    visible = agent_access.visible_servers(db, user, servers)
+    may_see = has_permission(user, "view_tools", db)
+    visible: set[UUID] = set()
+    if may_see:
+        inventory = access_samples.inventory(db, agent.account_id)
+        visible = agent_access.visible_servers(
+            db, user, {row.server_id for row in inventory}
+        )
     try:
         limit = agent_tool_limit(
             db, agent.account_id, agent.id, lambda server: server in visible
         )
     except LookupError:
         return None, True
-    if limit is None:
-        return None, False
+    if limit is None or not may_see:
+        # The owner's and teams' sets limit the agent as much as its own.
+        return None, limit is not None
     return AgentToolLimitView.model_validate(asdict(limit)), False
 
 

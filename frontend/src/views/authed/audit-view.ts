@@ -665,7 +665,13 @@ export class AuditView extends AuthedElement {
     }
   }
 
+  private isNotice(row: AuditEvent): boolean {
+    return row.action === 'approval_notification_sent';
+  }
+
   private actorFor(row: AuditEvent): string {
+    // Preloop itself tells the reviewers; no person or agent sent this.
+    if (!row.actor && this.isNotice(row)) return 'Preloop';
     return (
       row.actor || (row.user_id || row.approval ? 'Not recorded' : 'System')
     );
@@ -768,7 +774,7 @@ export class AuditView extends AuthedElement {
       annotation: this.agentActions(row),
       facts: [
         this.eventBadge(row),
-        html`${row.decider || this.actorFor(row)} ·
+        html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
         ${relativeTime(row.timestamp)}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>

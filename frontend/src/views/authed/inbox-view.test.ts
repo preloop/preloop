@@ -330,6 +330,23 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  it('says how one kind relates to the number in the menu', async () => {
+    counts = {
+      ...counts,
+      waiting: 5,
+      decisions: 4,
+      by_kind: { approvals: 2, questions: 2, failures: 1 },
+    };
+    const view = await mount('/console/inbox', '?kind=approvals');
+    await ready(view);
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('waiting')
+    );
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      'Approvals: 2 waiting for you, of 4 requests that need your decision.'
+    );
+  });
+
   it('opens the first decidable request ahead of eligible notices and incomplete evidence', async () => {
     counts = { ...counts, waiting: 4, by_kind: { approvals: 3, failures: 1 } };
     pages = () =>

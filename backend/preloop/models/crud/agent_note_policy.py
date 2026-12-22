@@ -4,7 +4,7 @@ import logging
 from typing import Any
 from uuid import UUID, NAMESPACE_URL, uuid5
 
-from sqlalchemy import and_, select, tuple_
+from sqlalchemy import and_, func, select, tuple_
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -156,7 +156,9 @@ def seed_note_policy(db: Session, *, account_id: Any) -> bool:
 def seeded_rule() -> Any:
     """Match a tool rule exactly as this module seeded it.
 
-    An edited rule no longer matches, so it reads as the account's own.
+    An edited rule no longer matches, so it reads as the account's own. The
+    nullable columns are compared as empty text: the condition is always true
+    or false, so its negation finds a rule without a description too.
 
     Returns:
         A condition on ``ToolAccessRule``.
@@ -175,10 +177,12 @@ def seeded_rule() -> Any:
     ] + [("deny", "true", _DENY_DESCRIPTION)]
     return and_(
         rule.is_enabled.is_(True),
-        rule.condition_type == "cel",
-        tuple_(rule.action, rule.condition_expression, rule.description).in_(
-            signatures
-        ),
+        func.coalesce(rule.condition_type, "") == "cel",
+        tuple_(
+            rule.action,
+            func.coalesce(rule.condition_expression, ""),
+            func.coalesce(rule.description, ""),
+        ).in_(signatures),
         rule.tool_configuration_id.in_(
             select(config.id).where(
                 config.account_id == rule.account_id,

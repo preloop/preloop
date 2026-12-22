@@ -65,7 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: an agent limited by a tool set shows the tools that set leaves
   it, and its refused calls are counted. A refused call names the tool set.
 
-- New console: a session shows the recorded arguments of its tool calls. A new
+- New console: a session names the arguments of its tool calls and says that
+  their values are not kept. A new
   account lands on its first steps even though it already has built-in rules.
   In the rollout plan, **Onboard** and **Choose presets** open the right dialog
   and page. An invitation on a server without email points to creating the user
