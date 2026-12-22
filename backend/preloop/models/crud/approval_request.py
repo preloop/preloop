@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, Text, and_, cast, false, func, literal_column, or_
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Query, Session, selectinload
+from sqlalchemy.orm import Query, Session, aliased, selectinload
 from sqlalchemy.future import select
 
 from preloop.models import models
@@ -1321,6 +1321,76 @@ async def get_replay_request_async(
         .with_for_update()
     )
     return result.scalar_one_or_none()
+
+
+async def is_approval_continuation(
+    db: AsyncSession,
+    *,
+    request: models.ApprovalRequest,
+    flow_id: str,
+    execution_id: str,
+    user_id: str,
+) -> bool:
+    """Verify the committed human park link and the original credential owner.
+
+    Args:
+        db: Session holding the approval lock.
+        request: Account-scoped approval being polled.
+        flow_id: Flow from the authenticated runtime credential.
+        execution_id: Execution bound to that credential.
+        user_id: User behind the polling credential.
+
+    Returns:
+        Whether this execution directly resumed this user's parked call.
+    """
+    from . import crud_flow_execution
+
+    if not request.api_key_id or not request.execution_id:
+        return False
+    try:
+        original = UUID(str(request.execution_id))
+        resumed = UUID(str(execution_id))
+        flow = UUID(str(flow_id))
+        owner = UUID(str(user_id))
+    except ValueError:
+        return False
+
+    parked = models.FlowExecution
+    continuation = aliased(models.FlowExecution)
+    key = models.ApiKey
+    # The original key is normally inactive by now. Its ownership survives
+    # rotation, while the runtime session and execution principal both change.
+    result = await db.execute(
+        select(parked.id)
+        .join(continuation, continuation.id == parked.resume_execution_id)
+        .join(models.Flow, models.Flow.id == parked.flow_id)
+        .join(key, key.id == request.api_key_id)
+        .where(
+            parked.id == original,
+            parked.park_request_id == request.id,
+            parked.parked_at.is_not(None),
+            or_(
+                parked.park_kind == crud_flow_execution.PARK_KIND_HUMAN,
+                parked.park_kind.is_(None),
+            ),
+            continuation.id == resumed,
+            continuation.flow_id == flow,
+            continuation.root_execution_id.is_not_distinct_from(
+                parked.root_execution_id
+            ),
+            continuation.parent_execution_id.is_not_distinct_from(
+                parked.parent_execution_id
+            ),
+            continuation.delegation_depth == parked.delegation_depth,
+            parked.flow_id == flow,
+            models.Flow.account_id == request.account_id,
+            key.account_id == request.account_id,
+            key.user_id == owner,
+            key.context_data.op("->>")("flow_id") == str(flow),
+            key.context_data.op("->>")("flow_execution_id") == str(original),
+        )
+    )
+    return result.scalar_one_or_none() is not None
 
 
 async def hand_off_pending_call(
