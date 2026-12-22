@@ -2972,12 +2972,16 @@ describe('AIModelDetailView', () => {
     );
   });
 
-  async function saveAPrice(element: AIModelDetailView) {
-    (
-      pricingCard(element).querySelector(
+  async function saveAPrice(element: AIModelDetailView): Promise<void> {
+    // Pricing can render before the profile confirms edit permission.
+    const editPrice = (): HTMLElement | null =>
+      pricingCard(element).querySelector<HTMLElement>(
         '[data-testid="edit-price"]'
-      ) as HTMLElement
-    ).click();
+      );
+    await waitUntil(editPrice, 'Edit price did not become available', {
+      timeout: 5000,
+    });
+    editPrice()!.click();
     await element.updateComplete;
     (element as any).setPriceField('input', '4');
     (element as any).setPriceField('output', '20');
