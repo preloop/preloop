@@ -54,7 +54,10 @@ runtime principal ID. The account's subject governance store keys client
 rules by the pair of membership and registration IDs used by tool sets.
 Token rotation and label changes preserve that identity. Both rule editors
 validate the caller and lock the account on apply. Preview and live
-evaluation use the same ordering. A matching scoped rule decides first.
+evaluation use the same ordering. A matching scoped rule runs first.
+Before requesting approval, the evaluator checks whether the ordered
+general rules would deny the call. A denial wins and only the final
+decision is audited.
 New restrictions carry `inherit_on_miss` so a miss continues to the
 authenticated member's rules, general rules and account defaults. The
 member key comes from the authenticated user ID. A member can propose a

@@ -733,10 +733,8 @@ def scoped_rules(
         subject_id=key,
     )
     rules = list((config.get("tool_rules") or {}).get(target["name"], []))
-    if (
-        not rules
-        and draft.action == "require_approval"
-        and any(r.action == "deny" and r.is_enabled for r in target["rules"])
+    if draft.action == "require_approval" and any(
+        r.action == "deny" and r.is_enabled for r in target["rules"]
     ):
         raise ValueError(
             "An account refusal takes priority. Review that rule before adding a hold."

@@ -844,9 +844,11 @@ async def test_client_scope_before_general_rules(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("scoped", [False, True])
+@pytest.mark.parametrize("expression", ["true", "invalid {{"])
 async def test_approval_behavior_across_member_calls(
     monkeypatch: pytest.MonkeyPatch,
     scoped: bool,
+    expression: str,
 ) -> None:
     """Both saved and scoped rules deny flow runs or carry the single-use flag."""
     from preloop.services.subject_governance import set_subject_governance
@@ -855,8 +857,8 @@ async def test_approval_behavior_across_member_calls(
     config = MagicMock(id=uuid4(), approval_workflow_id=None, tool_source="builtin")
     rule = dict(
         id=str(uuid4()),
-        condition_expression="true",
-        condition_type="simple",
+        condition_expression=expression,
+        condition_type="cel",
         action="require_approval",
         approval_workflow_id=str(uuid4()),
         is_enabled=True,
@@ -917,3 +919,61 @@ async def test_approval_behavior_across_member_calls(
                 assert decision.action == "require_approval"
                 if behavior == "every_call":
                     assert decision.rule_context["approval_behavior"] == "every_call"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quantity", [1, 2])
+async def test_general_denial_limits_a_scoped_hold(
+    quantity: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a matching general denial displaces the scoped decision and audit."""
+    from preloop.services import policy_evaluator as evaluator
+
+    hold = {
+        "id": "member-hold",
+        "action": "require_approval",
+        "approval_workflow_id": str(uuid4()),
+        "inherit_on_miss": True,
+        "condition_expression": "true",
+    }
+    monkeypatch.setattr(evaluator, "get_scoped_tool_rules", lambda *a, **k: [hold])
+    monkeypatch.setattr(evaluator, "get_meta_data_async", AsyncMock(return_value={}))
+    monkeypatch.setattr(
+        evaluator, "get_default_approval_workflow_async", AsyncMock(return_value=None)
+    )
+    config = MagicMock(id=uuid4(), approval_workflow_id=None, tool_source="builtin")
+    refusal = MagicMock(
+        id=uuid4(),
+        condition_expression="args.quantity > 1",
+        condition_type="cel",
+        action="deny",
+        description="General denial",
+        approval_workflow_id=None,
+        priority=0,
+    )
+    monkeypatch.setattr(
+        evaluator, "get_tool_config_for_route_async", AsyncMock(return_value=config)
+    )
+    monkeypatch.setattr(
+        evaluator, "get_multi_by_config_async", AsyncMock(return_value=[refusal])
+    )
+    audit = MagicMock()
+    monkeypatch.setattr(evaluator, "_log_policy_decision_async", audit)
+    decision = await evaluate_policy_async(
+        db=AsyncMock(),
+        tool_name="search",
+        tool_args={"quantity": quantity},
+        tool_source="builtin",
+        account_id=uuid4(),
+        user_id=uuid4(),
+    )
+    assert decision.action == ("deny" if quantity > 1 else "require_approval")
+    assert decision.approval_workflow_id == (
+        None if quantity > 1 else hold["approval_workflow_id"]
+    )
+    audit.assert_called_once()
+    assert audit.call_args.kwargs["action"] == decision.action
+    assert audit.call_args.kwargs["extra_details"]["rule_id"] == (
+        str(refusal.id) if quantity > 1 else hold["id"]
+    )

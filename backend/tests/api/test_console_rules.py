@@ -1548,3 +1548,44 @@ def test_save_approval_behavior(
     else:
         assert result.action == "require_approval"
         assert result.rule_context["approval_behavior"] == "every_call"
+
+
+def test_account_refusal_after_member_hold(
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+) -> None:
+    """A later refusal governs preview and saved calls and prevents another hold."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    hold = dict(
+        ids=["agent/Bash"],
+        member_id=str(test_user.id),
+        member_only=True,
+        action="require_approval",
+        workflow_id=str(route.id),
+    )
+    refusal = dict(ids=["agent/Bash"], action="deny", samples=[{"value": 1}])
+    for draft in (hold, refusal):
+        response = editor.post(ROOT + "/review", json=draft)
+        assert response.status_code == 200, response.text
+        if draft == refusal:
+            assert "deny" in response.json()["comparison"][0]["proposed"]["reason"]
+        save = dict(draft, revision=response.json()["revision"])
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        tool_args={},
+        record=False,
+    )
+    assert result.action == "deny"
+    second = editor.post(
+        ROOT + "/review", json=dict(hold, condition_expression="args.value > 1")
+    )
+    assert second.status_code == 409
+    assert "refusal" in second.json()["detail"]

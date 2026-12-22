@@ -372,8 +372,9 @@ registration needs its own rule.
 
 Choose **Deny** or require approval. Verify the **Only** label before
 saving. Existing rules for this caller run first, followed by the new
-restriction, then general rules if no scoped rule matches. A scoped rule
-cannot grant access to a tool outside the caller's tool sets.
+restriction. A miss continues to general rules. When a scoped rule asks for
+approval, a general rule that would deny the call still blocks it. A scoped
+rule cannot grant access to a tool outside the caller's tool sets.
 
 For an approval rule, choose a workflow and an **Approval behavior**.
 
