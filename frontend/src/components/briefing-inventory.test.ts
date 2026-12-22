@@ -66,7 +66,7 @@ describe('Home Inventory body', () => {
     }
     // Where another page counts a wider set, the panel says what is included.
     expect(root.querySelector('[data-includes]')?.textContent).to.contain(
-      'Discovered agents are on the Agents page only.'
+      'Discovered agents and all-time usage are on the Agents page.'
     );
   });
 

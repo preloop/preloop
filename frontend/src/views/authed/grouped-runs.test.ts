@@ -297,6 +297,19 @@ describe('Runs grouped behind the personal switch', () => {
       expect(shown(el)).not.to.include('One runner');
     });
 
+    it('keeps each run on one line at 1440', async () => {
+      await setViewport({ width: 1440, height: 900 });
+      const el = await open();
+      await waitUntil(() => subjects(el).length > 0);
+      const row = root(el).querySelector('[data-window="run-0"] tr')!;
+      const links = [...row.querySelectorAll('.run-tools a, .run-tools button')]
+        .map((node) => node.getBoundingClientRect())
+        .filter((box) => box.height);
+      const middles = links.map((box) => Math.round(box.top + box.height / 2));
+      expect(Math.max(...middles) - Math.min(...middles)).to.be.below(3);
+      expect(row.getBoundingClientRect().height).to.be.below(48);
+    });
+
     it('pages without moving earlier rows and says when a sort covers only loaded runs', async () => {
       await setViewport({ width: 1440, height: 900 });
       const el = await open();

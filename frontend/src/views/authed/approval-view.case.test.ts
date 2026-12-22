@@ -1,6 +1,8 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import { denyConfirmation } from '../../actions/approval-actions';
 import { invalidateApiCaches } from '../../api';
 import './approval-view';
 import type { ApprovalView } from './approval-view';
@@ -400,9 +402,9 @@ describe('ApprovalView in the new console', () => {
       stubFetch(request(), caseOf());
       const { view } = await mount();
       deny(view);
-      expect(await confirmation('confirm')).to.include(
-        'Record your decline for create_refund?'
-      );
+      const said = await confirmation('confirm');
+      expect(said).to.include('create_refund will not run.');
+      expect(said).to.include('is told it was denied.');
       await waitUntil(() => decisions.length === 1);
       expect(decisions).to.deep.equal(['decline']);
     });
@@ -558,8 +560,43 @@ describe('ApprovalView in the new console', () => {
     const approve = view.shadowRoot!.querySelector<HTMLElement>(
       'work-case > sl-button.approve'
     )!;
-    expect(call(view).getBoundingClientRect().bottom).to.be.at.most(
-      approve.getBoundingClientRect().top
+    // The page's own scroller, as the console frame has one.
+    const scroller = view.parentElement as HTMLElement;
+    scroller.style.cssText =
+      'height: 360px; overflow-y: auto; width: 390px; padding: 16px; box-sizing: border-box';
+    await setViewport({ width: 390, height: 844 });
+    await frame.updateComplete;
+    const bar = () =>
+      frame.shadowRoot!.querySelector('.actions')!.getBoundingClientRect();
+    const edge = () => scroller.getBoundingClientRect().bottom;
+    scroller.scrollTop = 0;
+    expect(Math.abs(bar().bottom - edge())).to.be.below(2);
+    expect(approve.getBoundingClientRect().bottom).to.be.at.most(edge());
+    // At the end the bar has its own place, so it covers nothing.
+    scroller.scrollTop = scroller.scrollHeight;
+    const last = view.shadowRoot!.querySelector('.case-side-actions')!;
+    expect(last.getBoundingClientRect().bottom).to.be.at.most(bar().top);
+    // The call is still read before the buttons.
+    const slot = frame.shadowRoot!.querySelector('slot[name=call]')!;
+    expect(
+      slot.compareDocumentPosition(
+        frame.shadowRoot!.querySelector('.actions')!
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).to.be.greaterThan(0);
+    await setViewport({ width: 1440, height: 900 });
+  });
+
+  it('does not promise the end of a request that needs several approvals', () => {
+    const several = denyConfirmation({
+      tool: 'create_refund',
+      agent: 'Example agent',
+      approvalsRequired: 2,
+    });
+    expect(several.message).to.equal(
+      'create_refund will not run unless enough other people approve it.'
+    );
+    expect(several.detail).to.equal(
+      'Example agent is told when the request closes.'
     );
   });
 

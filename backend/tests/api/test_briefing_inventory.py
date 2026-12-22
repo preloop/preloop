@@ -60,6 +60,7 @@ def test_six_tabs(
     held.runtime_principal_id = str(agent.id)
     held.model_alias = "sample"
     held.estimated_cost = None
+    held.total_tokens = 100
     _audit(db_session, test_user.account_id, "tool_call", "executed", datetime.now(UTC))
     db_session.flush()
     counts = client.get(URL).json()
@@ -85,9 +86,9 @@ def test_six_tabs(
         if tab == "models":
             assert all(item["spend"] is None for item in data["items"])
         if tab in ("agents", "people"):
-            assert (
-                row["spend"] is None and row["unpriced"] == 1 and row["requests"] == 2
-            )
+            # One of the two is priced: its cost shows, the other is counted.
+            assert row["spend"] == 0.001
+            assert row["unpriced"] == 1 and row["requests"] == 2
         if tab == "flows":
             assert row["subject"] == "sample/project#23" and "private" not in page.text
             assert row["runs"] == 1 and row["status"] == "SUCCEEDED"
@@ -375,8 +376,27 @@ def test_agent_session_totals_and_latest_visible_model(
     db_session.flush()
     (summary,) = client.get(url).json()["items"]
     assert summary["model"] is None
-    assert summary["spend"] is None
+    # The priced part stays, as on the Agents page, with what it leaves out.
+    assert summary["spend"] == 2
     assert summary["unpriced"] == 1
+
+
+def test_agent_state_matches_the_agents_page(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """An active agent shows its activity; a suspended one its lifecycle."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ended, suspended = (_seed(db_session, test_user, "agent") for _ in range(2))
+    session = _seed(db_session, test_user, "runtime")
+    session.ended_at = now
+    ended.runtime_session_id = session.id
+    ended.lifecycle_state = "active"
+    suspended.lifecycle_state = "suspended"
+    db_session.flush()
+    items = client.get(URL + "/page?tab=agents").json()["items"]
+    states = {row["id"]: row["state"] for row in items}
+    assert states == {str(ended.id): "ended", str(suspended.id): "suspended"}
 
 
 def test_agent_tied_and_zero_cost_pages(

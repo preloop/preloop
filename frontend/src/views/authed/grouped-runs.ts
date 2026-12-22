@@ -1571,22 +1571,24 @@ export class ConsoleRunsPage extends LitElement {
       >
         ${renderListCells(this.table, run)}
         <td>
-          ${this.runActions(run)}
-          <button
-            type="button"
-            class="btn text detail-toggle"
-            aria-label=${label}
-            aria-expanded=${expanded}
-            aria-controls=${expanded ? 'run-details-' + run.id : nothing}
-            data-anchor=${'details:' + run.id}
-            @click=${() => {
-              if (expanded) this.expandedRuns.delete(run.id);
-              else this.expandedRuns.add(run.id);
-              this.requestUpdate();
-            }}
-          >
-            Details
-          </button>
+          <div class="run-tools">
+            ${this.runActions(run)}
+            <button
+              type="button"
+              class="btn text detail-toggle"
+              aria-label=${label}
+              aria-expanded=${expanded}
+              aria-controls=${expanded ? 'run-details-' + run.id : nothing}
+              data-anchor=${'details:' + run.id}
+              @click=${() => {
+                if (expanded) this.expandedRuns.delete(run.id);
+                else this.expandedRuns.add(run.id);
+                this.requestUpdate();
+              }}
+            >
+              Details
+            </button>
+          </div>
         </td>
       </tr>
       ${
@@ -1617,7 +1619,7 @@ export class ConsoleRunsPage extends LitElement {
     const rows = this.memberWindow.render(
       list,
       (r) => r.id,
-      this.compact ? 104 : 66,
+      this.compact ? 104 : this.state.by === 'all' ? 45 : 66,
       [pinned],
       (r, index) => this.renderRun(r, index),
       this.compact ? 0 : this.table.visibleColumns.length + 1
@@ -1629,7 +1631,7 @@ export class ConsoleRunsPage extends LitElement {
       : html`<div class="table-wrap">
           <table
             class="run-rows"
-            style=${'min-width:' + (this.table.visibleColumns.reduce((width, column) => width + (this.table.widthOfColumn(column.id) ?? column.minWidth ?? 0), 0) + 128) + 'px'}
+            style=${'min-width:' + (this.table.visibleColumns.reduce((width, column) => width + (this.table.widthOfColumn(column.id) ?? column.minWidth ?? 0), 0) + (this.state.by === 'all' ? 224 : 128)) + 'px'}
             aria-label=${label}
             aria-rowcount=${this.memberCount === undefined ? -1 : this.memberCount + 1}
           >
@@ -2474,6 +2476,44 @@ export class ConsoleRunsPage extends LitElement {
       }
       .all-runs .group-tools {
         padding-block: var(--sl-spacing-x-small);
+      }
+      /* One line a run in the wide list. Names cut here keep the whole text in
+         their title, and the runner is in the row's details. */
+      .all-runs tr.member td {
+        padding-block: 0;
+      }
+      .all-runs tr.member td > a,
+      .all-runs tr.member .subject {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .all-runs tr.member .runner {
+        display: none;
+      }
+      .all-runs tr.member .execution-subject,
+      .all-runs tr.member .execution-subject-link {
+        max-width: 100%;
+        min-width: 0;
+        flex-wrap: nowrap;
+      }
+      .all-runs tr.member .execution-subject-text {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .all-runs .actions-heading {
+        width: 14rem;
+      }
+      .all-runs .run-tools {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+      }
+      .run-tools:has(.refusal) {
+        flex-wrap: wrap;
       }
       .sort-button {
         min-height: var(--hit);

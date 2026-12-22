@@ -34,6 +34,7 @@ import {
 import { readLinkedFinding, type LinkedFinding } from '../../mcp-findings-api';
 import { LOCATION_CHANGED } from '../../router';
 import { legacyConsolePath } from '../../console-route-aliases';
+import { denyConfirmation } from '../../actions/approval-actions';
 import { confirmDialog } from '../../components/confirm-dialog';
 import '../../components/inbox-access';
 import '../../components/permission-denied';
@@ -2478,6 +2479,7 @@ export class InboxView extends LitElement {
    */
   private async decideByKey(row: InboxRow, approve: boolean): Promise<void> {
     if (this.keyBusy || !canDecideByKey(row)) return;
+    const evidence = row.evidence as unknown as ApprovalEvidence;
     this.keyBusy = true;
     try {
       const opened = !this.expanded.has(row.id);
@@ -2491,12 +2493,13 @@ export class InboxView extends LitElement {
       }
       if (
         !approve &&
-        !(await confirmDialog({
-          title: 'Deny this request?',
-          message: `Record your denial for ${row.title}?`,
-          confirmLabel: 'Deny',
-          variant: 'danger',
-        }))
+        !(await confirmDialog(
+          denyConfirmation({
+            tool: evidence.tool,
+            agent: evidence.agent,
+            approvalsRequired: evidence.approvals_required,
+          })
+        ))
       )
         return;
       if (!this.isConnected || this.cache?.disposed) return;

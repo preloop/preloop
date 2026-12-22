@@ -17,7 +17,8 @@ import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { RANGE_LABEL, statusWord, TAB_WORDS } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
-import { formatUsd } from '../utils/money';
+import { spendWords } from '../utils/agent-spend';
+import { formatUsd, formatUsdExact } from '../utils/money';
 import { relativeTime } from '../utils/relative-time';
 import { briefingBodyStyles } from './briefing-trend';
 import { visibleRows } from './briefing-work';
@@ -35,7 +36,7 @@ const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
 
 /** What a count includes, where another page counts a wider set. */
 const INVENTORY_INCLUDES: Partial<Record<InventoryTab, string>> = {
-  agents: 'Discovered agents are on the Agents page only.',
+  agents: 'Discovered agents and all-time usage are on the Agents page.',
   tools: 'Enabled MCP, built-in and native tools.',
 };
 
@@ -78,12 +79,21 @@ const time = (key: string) => (row: InventoryRow) =>
     : '—';
 const count = (key: string) => (row: InventoryRow) =>
   row[key] == null ? '—' : formatCount(Number(row[key]));
-const spend = (row: InventoryRow) =>
-  row.spend == null
-    ? row.unpriced
-      ? 'Unpriced'
-      : '—'
-    : formatUsd(Number(row.spend)) + ' est.';
+/** The same words as the Agents page: "≥" when some requests have no price. */
+const spend = (row: InventoryRow) => {
+  const unpriced = Number(row.unpriced ?? 0);
+  if (row.spend == null && !unpriced) return '—';
+  const words = spendWords(
+    row.spend == null
+      ? { kind: 'unpriced', count: unpriced }
+      : { kind: 'amount', value: Number(row.spend), unpriced },
+    formatUsd,
+    formatUsdExact
+  );
+  return html`<span title=${words.title}
+    >${words.text}${row.spend == null ? '' : ' est.'}</span
+  >`;
+};
 const text = (key: string) => (row: InventoryRow) =>
   row[key] == null || row[key] === '' ? '—' : statusWord(String(row[key]));
 

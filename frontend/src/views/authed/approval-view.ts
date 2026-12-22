@@ -19,7 +19,10 @@ import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { approvalDecisionCause } from '../../utils/approvals';
-import { hasExternalDecision } from '../../actions/approval-actions';
+import {
+  denyConfirmation,
+  hasExternalDecision,
+} from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, nothing, unsafeCSS, type PropertyValues } from 'lit';
@@ -322,6 +325,13 @@ export class ApprovalView extends AuthedElement {
         min-height: 32px;
         color: var(--console-link-color);
         cursor: pointer;
+      }
+      @media (max-width: 767px) {
+        /* In the pinned bar: the notice takes what the buttons leave. */
+        .hidden-call {
+          flex: 1 1 0;
+          min-width: 0;
+        }
       }
       .hidden-call button:focus-visible {
         outline: var(--sl-focus-ring);
@@ -1597,12 +1607,13 @@ export class ApprovalView extends AuthedElement {
     this.confirming = true;
     let confirmed = false;
     try {
-      confirmed = await confirmDialog({
-        title: 'Deny this request?',
-        message: `Record your decline for ${request.tool_name}?`,
-        confirmLabel: 'Deny',
-        variant: 'danger',
-      });
+      confirmed = await confirmDialog(
+        denyConfirmation({
+          tool: request.tool_name,
+          agent: request.managed_agent_name,
+          approvalsRequired: this.caseData?.routing.approvals_required,
+        })
+      );
     } finally {
       this.confirming = false;
     }

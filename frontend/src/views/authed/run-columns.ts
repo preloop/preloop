@@ -24,7 +24,7 @@ export function caseHref(run: RunRow): string {
 }
 
 export function runSubject(run: RunRow): unknown {
-  return html`<span class="subject"
+  return html`<span class="subject" title=${run.subject ?? nothing}
       >${renderSubjectLink(run.subject, run.subject_url, 'Run ' + run.id.slice(-8))}</span
     >
     ${run.trigger_subject_ci ? html`<span class="meta">via ${renderSubjectLink(run.trigger_subject_ci, run.trigger_subject_ci_url)}</span>` : nothing}
@@ -63,7 +63,7 @@ export function runColumns(
             data-anchor=${'flow:' + r.id}
             >${r.flow_name}</a
           >
-          ${r.runner_name ? html`<span class="meta">${r.runner_name}</span>` : nothing}`,
+          ${r.runner_name ? html`<span class="meta runner">${r.runner_name}</span>` : nothing}`,
     },
     {
       id: 'subject',

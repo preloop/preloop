@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A failing weekly report shows as needing attention in Start, and a flow whose
   schedule was cleared no longer counts as scheduled.
+- Home shows the same state and priced cost for an agent as the Agents page.
 
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a

@@ -1,3 +1,4 @@
+import type { ConfirmDialogOptions } from '../components/confirm-dialog';
 import { consoleHref } from '../console-route-aliases';
 /**
  * What an approval request offers, by status and expiry.
@@ -25,6 +26,36 @@ export interface ApprovalActionContext extends ActionContext {
   onDeny?: (request: ApprovalRequest) => void;
   /** List rows link to the request page; the page itself does not. */
   includeDetails?: boolean;
+}
+
+/**
+ * The one confirmation before a denial. It says what happens to the call and
+ * who hears about it.
+ *
+ * @param call The tool, the agent that asked, and how many approvals the
+ *   request needs when the caller knows. With several, one denial can be a
+ *   vote, so the text does not promise that the request ends.
+ */
+export function denyConfirmation(call: {
+  tool: string;
+  agent?: string | null;
+  approvalsRequired?: number | null;
+}): ConfirmDialogOptions {
+  const agent = call.agent || 'The agent';
+  return {
+    title: 'Deny this request?',
+    ...((call.approvalsRequired ?? 1) > 1
+      ? {
+          message: `${call.tool} will not run unless enough other people approve it.`,
+          detail: `${agent} is told when the request closes.`,
+        }
+      : {
+          message: `${call.tool} will not run.`,
+          detail: `${agent} is told it was denied.`,
+        }),
+    confirmLabel: 'Deny',
+    variant: 'danger',
+  };
 }
 
 /** A question is answered in its own panel, not approved or denied. */

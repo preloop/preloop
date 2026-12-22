@@ -24000,7 +24000,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24064,7 +24063,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24117,7 +24115,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24170,7 +24167,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24283,7 +24279,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24393,7 +24388,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24446,7 +24440,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24562,7 +24555,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24693,7 +24685,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -24779,7 +24770,6 @@ paths:
           - 7d
           - 30d
           - 1y
-          - all
           type: string
           default: 30d
           title: Range
@@ -65368,7 +65358,6 @@ components:
           - 7d
           - 30d
           - 1y
-          - all
           title: Range
         since:
           type: string
@@ -73323,7 +73312,6 @@ components:
           - 7d
           - 30d
           - 1y
-          - all
           title: Range
           default: 30d
         scope:
@@ -74061,7 +74049,6 @@ components:
           - 7d
           - 30d
           - 1y
-          - all
           title: Range
           default: 30d
         scope:
@@ -115767,7 +115754,6 @@ components:
             - 7d
             - 30d
             - 1y
-            - all
           - type: 'null'
           title: Range
         status:

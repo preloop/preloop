@@ -432,6 +432,32 @@ export class WorkCase extends LitElement {
         .actions {
           width: 100%;
         }
+        /* One column, so the bar's place is the end of the whole case. It is
+           in the flow there: at the end of the page it covers nothing. */
+        .pins {
+          display: flex;
+          flex-direction: column;
+          align-items: stretch;
+        }
+        .pins > .stack {
+          display: contents;
+        }
+        .actions.pinned {
+          order: 1;
+          position: sticky;
+          /* Over the scroller's own padding, down to the navigation. */
+          bottom: calc(-1 * var(--console-page-padding-x-compact));
+          margin-inline: calc(-1 * var(--console-page-padding-x-compact));
+          width: auto;
+          z-index: 2;
+          box-sizing: border-box;
+          flex-wrap: nowrap;
+          justify-content: flex-end;
+          padding: var(--sl-spacing-x-small)
+            var(--console-page-padding-x-compact);
+          background: var(--console-page-background, var(--sl-color-neutral-0));
+          border-top: 1px solid var(--console-hairline);
+        }
         .chain {
           padding: 16px 14px 0 34px;
         }
@@ -733,7 +759,10 @@ export class WorkCase extends LitElement {
     const below =
       this.actionsAt === 'decision' ||
       (this.actionsAt === 'narrow-decision' && this.narrow);
-    const actions = html`<div class="actions">
+    // On a phone the decision stays in reach: it follows the call in reading
+    // order and is drawn at the bottom of the screen while the case scrolls.
+    const pinned = this.actionsAt === 'narrow-decision' && this.narrow;
+    const actions = html`<div class=${pinned ? 'actions pinned' : 'actions'}>
       <slot name="actions"></slot>
     </div>`;
     const timeline = !this.tabs.length || this.tab === this.tabs[0]?.id;
@@ -802,7 +831,7 @@ export class WorkCase extends LitElement {
           : nothing
       }
       ${this.empty ? html`<p class="notice" role="status">${this.empty}</p>` : nothing}
-      <div class="grid">
+      <div class=${pinned ? 'grid pins' : 'grid'}>
         <div class="stack">
           ${this.renderTabs()}
           ${
