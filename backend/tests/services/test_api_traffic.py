@@ -6,11 +6,13 @@ Route templates are stored, never raw paths or query values.
 
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from unittest.mock import Mock
 from uuid import uuid4
 
 import fastapi
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from preloop.api.app import ApiUsageMiddleware
@@ -106,6 +108,76 @@ def test_a_failed_flush_keeps_the_data_for_the_next_attempt() -> None:
     assert len(events) == 2
     assert [c.request_count for c in rollups.values()] == [2]
     assert recorder.stats()["failed_flushes"] == 1
+
+
+def test_rollup_upserts_ignore_arrival_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Competing replicas must lock identical keys in the same order across chunks."""
+    monkeypatch.setattr("preloop.models.crud.api_traffic._INSERT_CHUNK", 2)
+    row: dict[str, Any] = dict(
+        bucket_start=NOW.replace(second=0),
+        account_id=uuid4(),
+        principal_kind="session",
+        method="GET",
+        route_template="/api/v1/users",
+        status_class=2,
+        request_count=1,
+        total_duration_ms=1,
+        max_duration_ms=1,
+    )
+    rows = [
+        row,
+        dict(row, account_id=None),
+        dict(row, principal_kind="api_key"),
+        dict(row, status_class=4),
+        dict(row, method="POST"),
+        dict(row, route_template="/api/v1/issues"),
+        dict(row, bucket_start=NOW.replace(second=0) + timedelta(minutes=1)),
+    ]
+
+    def statements(batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        db = Mock(spec=Session)
+        assert crud_api_traffic.add_rollups(db, rows=batch, commit=False) == len(rows)
+        db.commit.assert_not_called()
+        return [call.args[0].compile().params for call in db.execute.call_args_list]
+
+    forward = statements(rows)
+    assert len(forward) == 4
+    assert forward == statements(list(reversed(rows)))
+
+
+def test_flush_diagnostics(caplog: pytest.LogCaptureFixture) -> None:
+    """A deadlock log identifies the SQLSTATE without SQL or parameters."""
+
+    class DeadlockError(RuntimeError):
+        sqlstate = "40P01"
+
+    cause = DeadlockError("private database message")
+    writer = Mock(side_effect=OperationalError("private SQL", {"private": 1}, cause))
+    recorder = _recorder(writer)
+    recorder.record(_sample(500))
+    assert not recorder.flush()
+    assert "sqlstate=40P01" in caplog.text
+    assert "error_type=OperationalError" in caplog.text
+    assert "dropped=0" in caplog.text
+    assert "private" not in caplog.text
+    assert caplog.records[-1].exc_info is None
+
+
+def test_restore_overflow(caplog: pytest.LogCaptureFixture) -> None:
+    """A pending batch may no longer fit after new records arrive during a write."""
+    writer = Mock()
+    recorder = _recorder(writer, max_rollup_keys=1, max_pending_events=1)
+    recorder.record(_sample(500))
+
+    def fail_with_new_traffic(*args: Any) -> None:
+        recorder.record(_sample(404))
+        raise RuntimeError("private detail")
+
+    writer.side_effect = fail_with_new_traffic
+    assert not recorder.flush()
+    assert recorder.stats()["dropped"] == 2
+    assert "dropped=2" in caplog.text
+    assert "private detail" not in caplog.text
 
 
 def test_memory_is_bounded_and_overflow_is_counted() -> None:
@@ -364,12 +436,15 @@ def test_a_long_method_is_truncated_and_flushes(
     assert event is not None and event.method == "UNSUBSCRIB"
 
 
-def test_a_batch_that_keeps_failing_is_dropped_not_retried_forever() -> None:
+def test_a_batch_that_keeps_failing_is_dropped_not_retried_forever(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     writer = _Capture(fail=3)
     recorder = _recorder(writer)
     recorder.record(_sample(500))
     assert [recorder.flush() for _ in range(3)] == [False, False, False]
     assert recorder.stats()["dropped"] == 2  # one event, one rollup request
+    assert "dropped=2" in caplog.records[-1].getMessage()
     recorder.record(_sample(200))
     assert recorder.flush() is True
     [(rollups, events)] = writer.flushes
