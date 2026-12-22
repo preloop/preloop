@@ -97,7 +97,9 @@ async def test_intent_on_prefixed_tool_set(
     mcp.set_user_context_provider(lambda: context)
     exposed = "data_" + name
     with (
-        patch("preloop.models.db.session.get_session_factory"),
+        # A first import of tool_set_access during dispatch must retain the
+        # real accessor for subsequent approval rechecks.
+        patch("preloop.models.db.session._session_factory", MagicMock()),
         patch(
             "preloop.services.dynamic_fastmcp.get_db",
             side_effect=lambda: iter([MagicMock()]),
