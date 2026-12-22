@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -30,8 +32,8 @@ def _bind(
 
 
 @pytest.fixture
-def database(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    """Replace the session boundary and leave actual event classification intact."""
+def database(monkeypatch: pytest.MonkeyPatch) -> Iterator[MagicMock]:
+    """Run real scope checks off-loop against an isolated mock session."""
     db = MagicMock()
     monkeypatch.setattr(
         "preloop.services.db_executor.get_db_session", lambda: iter([db])
@@ -41,7 +43,11 @@ def database(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
         "session_source_type": "flow_execution",
         "session_source_id": f"{RUN}:generation",
     }
-    return db
+    # Unrelated work on the process-wide pool can exhaust the publisher's
+    # scope-check timeout before this test's mocked lookup starts.
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        monkeypatch.setattr("preloop.services.db_executor._db_executor", executor)
+        yield db
 
 
 @pytest.mark.asyncio
