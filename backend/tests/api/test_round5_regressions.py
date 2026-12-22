@@ -455,6 +455,9 @@ async def test_recovery_settles_result_finalization(
     )
     if recovery == "check_error":
         executor.get_status.side_effect = RuntimeError("Synthetic status failure")
+    # Import before patching the session factory, or this module keeps the mock.
+    from preloop.services import flow_execution_runner  # noqa: F401
+
     with (
         patch("preloop.agents.create_executor_for_execution", return_value=executor),
         patch("preloop.services.execution_recovery._retire_runtime_credentials"),

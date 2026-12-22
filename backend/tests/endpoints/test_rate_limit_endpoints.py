@@ -43,6 +43,12 @@ class _NoCloseSession:
 
 @pytest.fixture
 def client(db_session: Session) -> Iterator[TestClient]:
+    # These routes import the consent module, and the routers behind it, on first
+    # use. Inside the patch below those routers would keep the mock in Depends and
+    # answer 422 to every later test in this process.
+    from preloop.api.endpoints import oauth_consent
+
+    assert oauth_consent.get_db_session is get_db_session
     app = FastAPI()
     install_rate_limit_handler(app)
     app.include_router(oauth_router)
