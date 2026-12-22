@@ -120,6 +120,50 @@ describe('Audit evidence in the new console', () => {
     }
   });
 
+  it('says what the default range leaves out and widens it in one press', async () => {
+    history.replaceState(null, '', '/console/audit');
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() => !!table(view)?.querySelector('.name a'));
+    const note = () =>
+      view.shadowRoot!.querySelector<HTMLElement>('[data-range-note]');
+    const days = () => {
+      const { start, end } = requests
+        .filter(({ url }) => url.includes('/events/page'))
+        .at(-1)!.body as { start: string; end: string };
+      return Math.round((Date.parse(end) - Date.parse(start)) / 86400000);
+    };
+    expect(days()).to.equal(1);
+    expect(note()!.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+      'Only the last 24 hours. Earlier events are not counted. Show 7 days'
+    );
+    expect(
+      Boolean(note()!.previousElementSibling?.matches('.record-count'))
+    ).to.equal(true);
+    note()!.querySelector('button')!.click();
+    await waitUntil(() => days() === 7);
+    expect(new URL(location.href).searchParams.get('range')).to.equal('7d');
+    await waitUntil(() => note()?.textContent?.includes('30 days'));
+  });
+
+  it('offers a wider range when the last 24 hours are empty', async () => {
+    history.replaceState(null, '', '/console/audit');
+    fetchStub.callsFake(async (input) =>
+      String(input).includes('/count')
+        ? reply({ matched: 0, total: 0 })
+        : String(input).includes('/events/')
+          ? reply({ items: [], nextCursor: null })
+          : reply([])
+    );
+    const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
+    await waitUntil(() =>
+      view.shadowRoot!.textContent!.includes('No events in the last 24 hours')
+    );
+    expect(
+      Boolean(view.shadowRoot!.querySelector('[data-wider-range]'))
+    ).to.equal(true);
+    expect(view.shadowRoot!.textContent).to.include('Connect an agent');
+  });
+
   it('does not rebuild the classic timeline when the pager disconnects', async () => {
     const view = await fixture<AuditView>(html`<audit-view></audit-view>`);
     await waitUntil(() => !!table(view)?.querySelector('.name a'));

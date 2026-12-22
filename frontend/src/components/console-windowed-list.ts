@@ -19,6 +19,8 @@ export interface ConsoleColumn {
   /** Keep a consequence or multi-line fact readable in the collapsed row. */
   wrap?: boolean;
   sort?: string;
+  /** Sort the largest first on the first press, for figures. */
+  descendingFirst?: boolean;
 }
 
 export interface ListAnchor {
@@ -341,6 +343,18 @@ export class ConsoleWindowedList<
     this.expanded = open ? id : undefined;
   }
 
+  private nextSort(column: ConsoleColumn): string {
+    const up = column.sort!,
+      down = '-' + up;
+    return this.sort === (column.descendingFirst ? down : up)
+      ? column.descendingFirst
+        ? up
+        : down
+      : column.descendingFirst
+        ? down
+        : up;
+  }
+
   private sortBy(sort: string): void {
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
@@ -522,7 +536,7 @@ export class ConsoleWindowedList<
                   class=${c.numeric ? 'number' : ''}
                   aria-sort=${ifDefined(!c.sort ? undefined : this.sort === c.sort ? 'ascending' : this.sort === '-' + c.sort ? 'descending' : 'none')}
                 >
-                  ${c.sort ? html`<button part="sort" @click=${() => this.sortBy(this.sort === c.sort ? '-' + c.sort : c.sort!)}>${c.label}</button>` : c.label}
+                  ${c.sort ? html`<button part="sort" @click=${() => this.sortBy(this.nextSort(c))}>${c.label}</button>` : c.label}
                 </th>`
             )}
             <th scope="col" class="action">Actions</th>

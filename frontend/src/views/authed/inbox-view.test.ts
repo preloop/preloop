@@ -18,7 +18,9 @@ import {
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { InboxView } from './inbox-view';
+import { InboxPriceReview } from '../../components/inbox-price-review';
 import { readPins } from '../../console-pins';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './inbox-view';
 import './attention-view';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -291,6 +293,170 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('[data-id="approval:req-3"] .detail')
         ?.textContent
     ).to.include('stripe_create_refund');
+  });
+
+  describe('requests first, then grouped notices', () => {
+    const press = async (view: InboxView, id: string, key: string) => {
+      const row = root(view).querySelector<HTMLElement>(
+        `[data-id="${id}"] .row`
+      )!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, composed: true })
+      );
+      await view.updateComplete;
+    };
+    const votes = () =>
+      requests.filter((url) => /\/(approve|decline)$/.test(url.pathname));
+    const said = (view: InboxView) => root(view).textContent!;
+    const dialogButton = async (name: 'confirm' | 'cancel') => {
+      const selector =
+        name === 'confirm'
+          ? '[data-testid="confirm-dialog-confirm"]'
+          : '.cancel';
+      const find = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector<HTMLElement>(selector);
+      await waitUntil(find);
+      find()!.click();
+    };
+    afterEach(() => resetConfirmDialogForTests());
+
+    it('heads each group once, decisions before notices', async () => {
+      const limit = (id: string, priority: number): InboxRow => ({
+        ...failure,
+        id,
+        kind: 'limits',
+        priority,
+      });
+      pages = () =>
+        json({
+          items: [
+            approval(1),
+            approval(2),
+            limit('limit:1', 2),
+            failure,
+            { ...failure, id: 'failure:2' },
+            limit('limit:2', 5),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      const headings = [...root(view).querySelectorAll('.list .group')].map(
+        (heading) =>
+          [...heading.childNodes]
+            .filter((node) => node.nodeType === Node.TEXT_NODE)
+            .map((node) => node.textContent!.trim())
+            .join('')
+      );
+      expect(headings).to.deep.equal([
+        'Needs your decision',
+        'Limits stopping work',
+        'Failures and setup',
+        'Limits and prices',
+      ]);
+    });
+
+    it('puts the price question below the requests', async () => {
+      sinon
+        .stub(InboxPriceReview.prototype, 'render')
+        .returns(html`<section class="price-review">Recorded $0</section>`);
+      const view = await mount();
+      await ready(view);
+      const list = root(view).querySelector('.list')!;
+      const price = root(view).querySelector('.price-review')!;
+      expect(
+        Boolean(
+          list.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING
+        )
+      ).to.equal(true);
+    });
+
+    it('A opens a closed request before it can approve it', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view, 'approval:req-2', 'a');
+      await waitUntil(() => said(view).includes('press A again'));
+      expect(votes().length).to.equal(0);
+      expect(
+        root(view)
+          .querySelector('[data-id="approval:req-2"] .row')!
+          .getAttribute('aria-expanded')
+      ).to.equal('true');
+      await press(view, 'approval:req-2', 'a');
+      await waitUntil(() => votes().length === 1);
+      expect(votes()[0].pathname).to.include('req-2/approve');
+    });
+
+    it('D confirms, and cancelling records nothing', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view, 'approval:req-1', 'd');
+      await dialogButton('cancel');
+      await nextFrame();
+      expect(votes().length).to.equal(0);
+      await waitUntil(() => !(view as unknown as { keyBusy: boolean }).keyBusy);
+      await press(view, 'approval:req-1', 'd');
+      await dialogButton('confirm');
+      await waitUntil(() => votes().length === 1);
+      expect(votes()[0].pathname).to.include('req-1/decline');
+    });
+
+    it('ignores A and D where the person may not decide, and with modifiers', async () => {
+      pages = () =>
+        json({
+          items: [
+            approval(1, { eligible: false }),
+            approval(2, {
+              evidence: { ...approval(2).evidence, own: true },
+            }),
+            failure,
+            approval(3),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      for (const id of ['approval:req-1', 'approval:req-2', failure.id])
+        for (const key of ['a', 'a', 'd']) await press(view, id, key);
+      const row = root(view).querySelector<HTMLElement>(
+        '[data-id="approval:req-3"] .row'
+      )!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true })
+      );
+      await nextFrame();
+      expect(votes().length).to.equal(0);
+      expect(said(view)).not.to.include('press A again');
+    });
+  });
+
+  it('offers All time for decided items only, and never by default', async () => {
+    const waiting = await mount('/console/inbox', '?range=all');
+    await ready(waiting);
+    const options = (view: InboxView) =>
+      [...root(view).querySelectorAll('sl-option')].map((o) =>
+        o.textContent!.trim()
+      );
+    expect(options(waiting)).not.to.include('All time');
+    expect(inboxFilters('/console/inbox', '?range=all').range).to.equal('30d');
+    expect(inboxFilters('/console/inbox', '?state=decided').range).to.equal(
+      '30d'
+    );
+    requests.length = 0;
+    const decided = await mount('/console/inbox', '?state=decided&range=all');
+    await ready(decided);
+    expect(options(decided)).to.include('All time');
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname.endsWith('/console/inbox') &&
+          url.searchParams.get('range') === 'all'
+      )
+    ).to.equal(true);
   });
 
   it('counts requests apart from notices and leads with the request (#3355)', async () => {

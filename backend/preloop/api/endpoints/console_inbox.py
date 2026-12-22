@@ -29,7 +29,8 @@ RANGES = {
     "30d": timedelta(days=30),
     "1y": timedelta(days=365),
 }
-Range = Literal["24h", "7d", "30d", "1y"]
+#: ``all`` has no lower bound. Reads stay paged, so it is a choice, not a default.
+Range = Literal["24h", "7d", "30d", "1y", "all"]
 HistoryStatus = Literal["pending", "approved", "declined", "expired", "cancelled"]
 Kind = Literal[
     "approvals",
@@ -121,7 +122,9 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
     )
 
 
-def _since(range_: Range) -> datetime:
+def _since(range_: Range) -> datetime | None:
+    if range_ == "all":
+        return None
     return datetime.now(UTC) - RANGES[range_]
 
 

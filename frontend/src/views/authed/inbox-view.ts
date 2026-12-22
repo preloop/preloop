@@ -51,6 +51,7 @@ import {
   timeLeft,
   whyHeld,
   type ApprovalEvidence,
+  type InboxDecision,
 } from '../../components/inbox-decision';
 import '../../components/inbox-discovery';
 import '../../components/extension-bulk-review';
@@ -165,6 +166,31 @@ function rowSource(
 }
 
 /** The second line: for a request, who asked and why it was held. */
+const DECISION_GROUP = 'Needs your decision';
+const DECISION_KINDS = new Set<InboxKind>(['approvals', 'questions', 'access']);
+/** The server ranks a limit that already stops work above other notices. */
+const STOPPING_PRIORITY = 2;
+
+/** Requests share one group; notices are grouped by what they are about. */
+function groupTitle(row: InboxRow): string {
+  if ((row.evidence as { own?: boolean }).own) return 'Waiting on others';
+  if (DECISION_KINDS.has(row.kind)) return DECISION_GROUP;
+  if (row.kind === 'limits' && row.priority <= STOPPING_PRIORITY)
+    return 'Limits stopping work';
+  return INBOX_KINDS.find(([kind]) => kind === row.kind)?.[1] ?? 'Notices';
+}
+
+/** A held call this person may decide now. Questions need an answer instead. */
+function canDecideByKey(row: InboxRow): boolean {
+  return (
+    row.kind === 'approvals' &&
+    row.eligible &&
+    row.state === 'waiting' &&
+    !(row.evidence as { own?: boolean }).own &&
+    hasDecisionFacts(row)
+  );
+}
+
 function rowDetail(row: InboxRow): string {
   if (row.kind !== 'approvals' && row.kind !== 'questions') return row.detail;
   const evidence = row.evidence as unknown as ApprovalEvidence;
@@ -486,6 +512,26 @@ export class InboxView extends LitElement {
         margin-top: calc(-1 * var(--sl-spacing-x-small));
         padding: var(--sl-spacing-x-small) 0;
         background: var(--console-page);
+      }
+      .group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: var(--sl-spacing-x-small);
+        margin: 0;
+        padding: var(--sl-spacing-large) 0 var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        font-weight: 600;
+        color: var(--console-meta-color);
+      }
+      .group .keys {
+        font-weight: 400;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .group .keys {
+          display: none;
+        }
       }
       header.stuck {
         box-shadow: 0 1px 0 var(--console-hairline);
@@ -1301,6 +1347,8 @@ export class InboxView extends LitElement {
     ) {
       next = { ...next, status: undefined, tool: undefined };
     }
+    if (next.state !== 'decided' && next.range === 'all')
+      next = { ...next, range: '30d' };
     const same =
       this.pager &&
       next.state === this.filters.state &&
@@ -1838,6 +1886,22 @@ export class InboxView extends LitElement {
       }
       return;
     }
+    if (
+      ['a', 'A', 'd', 'D'].includes(event.key) &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.repeat &&
+      target.classList?.contains('row')
+    ) {
+      const id = target.closest('article')?.dataset.id;
+      const row = this.pager?.rows.find((item) => item.id === id);
+      if (row && canDecideByKey(row)) {
+        event.preventDefault();
+        void this.decideByKey(row, event.key.toLowerCase() === 'a');
+      }
+      return;
+    }
     if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
     if (!target.classList?.contains('row')) return;
     const id = target.closest('article')?.dataset.id;
@@ -2314,7 +2378,10 @@ export class InboxView extends LitElement {
         ${select(
           'Range',
           this.filters.range,
-          INBOX_RANGES.map((range) => [range, range]),
+          INBOX_RANGES.filter(
+            // Waiting items have no age limit, so only Decided offers all time.
+            (range) => range !== 'all' || this.filters.state === 'decided'
+          ).map((range) => [range, range === 'all' ? 'All time' : range]),
           (value) => this.set('range', value as InboxRange)
         )}
       </div>
@@ -2385,6 +2452,66 @@ export class InboxView extends LitElement {
     this.lastVisible = index + 14;
   }
 
+  /**
+   * The heading above the first row of each group: requests for a decision,
+   * then notices by kind. The server already orders the rows this way.
+   */
+  private renderGroup(
+    rows: readonly InboxRow[],
+    index: number,
+    start: number
+  ): unknown {
+    if (this.filters.state !== 'waiting' || this.filters.kind) return nothing;
+    const title = groupTitle(rows[index]);
+    const before = index ? groupTitle(rows[index - 1]) : null;
+    if (title === before) return nothing;
+    const keys = title === DECISION_GROUP && start + index === 0;
+    return html`<h2 class="group">
+      ${title}
+      ${keys ? html`<span class="keys" aria-hidden="true">J and K move · A approve · D deny · X select</span>` : nothing}
+    </h2>`;
+  }
+
+  /**
+   * A and D on the focused request. The call is opened first, so nothing is
+   * approved unseen; deny confirms, as its button on the case page does.
+   */
+  private async decideByKey(row: InboxRow, approve: boolean): Promise<void> {
+    if (this.keyBusy || !canDecideByKey(row)) return;
+    this.keyBusy = true;
+    try {
+      const opened = !this.expanded.has(row.id);
+      if (opened) {
+        this.expanded = new Set(this.expanded).add(row.id);
+        await this.updateComplete;
+      }
+      if (approve && opened) {
+        this.reviewSaid = 'Read the call, then press A again to approve it.';
+        return;
+      }
+      if (
+        !approve &&
+        !(await confirmDialog({
+          title: 'Deny this request?',
+          message: `Record your denial for ${row.title}?`,
+          confirmLabel: 'Deny',
+          variant: 'danger',
+        }))
+      )
+        return;
+      if (!this.isConnected || this.cache?.disposed) return;
+      await this.renderRoot
+        .querySelector<InboxDecision>(
+          `article[data-id="${CSS.escape(row.id)}"] inbox-decision`
+        )
+        ?.decide(approve);
+    } finally {
+      this.keyBusy = false;
+    }
+  }
+
+  private keyBusy = false;
+
   private renderRow(row: InboxRow, index: number): unknown {
     const open = this.expanded.has(row.id);
     // Keep active controls and in-progress forms mounted while scrolling.
@@ -2430,6 +2557,7 @@ export class InboxView extends LitElement {
           class="row"
           aria-expanded=${open ? 'true' : 'false'}
           aria-controls=${bodyId}
+          aria-keyshortcuts=${canDecideByKey(row) ? 'A D' : nothing}
           @click=${() => this.toggle(row)}
         >
           <sl-icon
@@ -2594,7 +2722,8 @@ export class InboxView extends LitElement {
         ${repeat(
           rows,
           (row) => row.id,
-          (row, index) => this.renderRow(row, index)
+          (row, index) =>
+            html`${this.renderGroup(rows, index, start)}${this.renderRow(row, index)}`
         )}
       </div>
       ${
@@ -2783,7 +2912,7 @@ export class InboxView extends LitElement {
           ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
           : this.policies.render()
       }
-      ${this.renderFinding()} ${this.prices.render()} ${this.renderFilters()}
+      ${this.renderFinding()} ${this.renderFilters()}
       ${
         this.countFailed
           ? html`<div role="alert">
@@ -2803,7 +2932,7 @@ export class InboxView extends LitElement {
             ></price-gap-dismissed>`
           : nothing
       }
-      ${this.renderList()}
+      ${this.renderList()} ${this.prices.render()}
       <spend-outlier-settings-dialog
         ?open=${this.spendAlerts}
         @spend-outlier-settings-hide=${() => (this.spendAlerts = false)}

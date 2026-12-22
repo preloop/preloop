@@ -14,8 +14,11 @@ export type RequestScope = {
 
 const SCOPE_KEYS = ['model', 'provider', 'agent', 'flow'] as const;
 
-export function requestScope(): RequestScope {
-  const params = new URLSearchParams(location.search);
+export function requestScope(search = location.search): RequestScope {
+  const params = new URLSearchParams(search);
+  // Older links name the flow `flow_id`.
+  if (!params.get('flow') && params.get('flow_id'))
+    params.set('flow', params.get('flow_id')!);
   return Object.fromEntries(
     SCOPE_KEYS.filter((key) => params.get(key)).map((key) => [
       key,

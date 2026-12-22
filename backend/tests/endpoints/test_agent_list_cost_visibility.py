@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+from preloop.models import models
 from preloop.models.crud import (
     crud_account,
     crud_api_usage,
@@ -267,3 +268,104 @@ def test_register_and_merge_preview_withhold_spend(
     for key in ("survivor", "duplicate"):
         assert response.json()[key]["cost_withheld"] is True
         assert response.json()[key]["estimated_cost"] is None
+
+
+@pytest.fixture
+def ranked_agents(client: Any, db_session: Any, test_user: Any) -> dict[str, str]:
+    """Three agents whose requests, tokens and spend rank differently."""
+    names: dict[str, str] = {}
+    for name, requests, tokens, cost in (
+        ("busy", 3, 10, 0.02),
+        ("large", 1, 900, 12.5),
+        ("unpriced", 2, 200, None),
+    ):
+        agent = crud_managed_agent.create_custom_agent(
+            db_session, account_id=test_user.account_id, display_name=name, commit=False
+        )
+        agent.owner_user_id = test_user.id
+        db_session.flush()
+        names[str(agent.id)] = name
+        for _ in range(requests):
+            crud_api_usage.log_gateway_request(
+                db_session,
+                endpoint="/openai/v1/responses",
+                method="POST",
+                status_code=200,
+                duration=0.1,
+                user_id=str(test_user.id),
+                account_id=str(test_user.account_id),
+                model_alias="example-model",
+                prompt_tokens=tokens,
+                completion_tokens=0,
+                total_tokens=tokens,
+                estimated_cost=cost,
+                runtime_principal_type=agent.session_source_type,
+                runtime_principal_id=agent.session_source_id,
+                runtime_principal_name=name,
+            )
+    state = db_session.get(models.AgentUsageBackfill, "agents")
+    if state is None:
+        state = models.AgentUsageBackfill(id="agents")
+        db_session.add(state)
+    state.ready = True
+    db_session.commit()
+    return names
+
+
+def _order(client: Any, names: dict[str, str], sort: str) -> list[str]:
+    """Read every page of two rows, so the cursor is part of the check."""
+    found: list[str] = []
+    cursor = None
+    while True:
+        params = {"sort": sort, "limit": 2, **({"cursor": cursor} if cursor else {})}
+        page = client.get("/api/v1/agents/directory", params=params)
+        assert page.status_code == 200, page.text
+        body = page.json()
+        found += [names[r["id"]] for r in body["items"] if r["id"] in names]
+        cursor = body["nextCursor"]
+        if not cursor:
+            return found
+
+
+def test_directory_orders_by_the_usage_it_prints(
+    client: Any, ranked_agents: dict[str, str]
+) -> None:
+    """Each usage column sorts both ways, and unknown spend stays last."""
+    path = "/api/v1/agents/directory?count=true"
+    assert client.get(path).json()["usage_sort"] == [
+        "requests",
+        "tokens",
+        "spend",
+        "unsubscribed",
+    ]
+    assert _order(client, ranked_agents, "-requests") == ["busy", "unpriced", "large"]
+    assert _order(client, ranked_agents, "requests") == ["large", "unpriced", "busy"]
+    assert _order(client, ranked_agents, "-tokens") == ["large", "unpriced", "busy"]
+    assert _order(client, ranked_agents, "-spend") == ["large", "busy", "unpriced"]
+    assert _order(client, ranked_agents, "spend") == ["busy", "large", "unpriced"]
+    assert _order(client, ranked_agents, "-unsubscribed")[0] == "large"
+
+
+def test_order_never_reveals_withheld_spend(
+    client: Any, ranked_agents: dict[str, str], restricted_authorizer: None
+) -> None:
+    """Without view_cost the list refuses to rank by an amount."""
+    path = "/api/v1/agents/directory"
+    assert client.get(path + "?count=true").json()["usage_sort"] == [
+        "requests",
+        "tokens",
+    ]
+    for sort in ("spend", "-spend", "-unsubscribed"):
+        assert client.get(path, params={"sort": sort}).status_code == 400
+    assert _order(client, ranked_agents, "-requests")[0] == "busy"
+
+
+def test_usage_order_waits_for_complete_totals(
+    client: Any, db_session: Any, ranked_agents: dict[str, str]
+) -> None:
+    """Partial totals are never ranked, and the list says no order is offered."""
+    db_session.get(models.AgentUsageBackfill, "agents").ready = False
+    db_session.commit()
+    path = "/api/v1/agents/directory"
+    assert client.get(path + "?count=true").json()["usage_sort"] == []
+    assert client.get(path, params={"sort": "-tokens"}).status_code == 400

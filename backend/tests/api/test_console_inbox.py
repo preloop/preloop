@@ -384,6 +384,33 @@ def test_ask_user_carries_its_options(
     assert page(db_session, test_user, kind="approvals") == []
 
 
+def test_decided_all_time_reaches_older_rows_in_pages(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """``all`` lifts the lower bound, stays paged and is never the default."""
+    flow = workflow(db_session, test_user)
+    old = request(
+        db_session,
+        test_user,
+        flow,
+        status="approved",
+        requested_ago=timedelta(days=500),
+        expires_in=None,
+        resolved_at=utcnow() - timedelta(days=499),
+    )
+    for _ in range(50):
+        request(db_session, test_user, flow, status="approved", resolved_at=utcnow())
+    query = {"state": "decided", "kind": "approvals"}
+    assert client.get(COUNT, params=query).json()["decided"] == 50
+    assert client.get(COUNT, params={**query, "range": "1y"}).json()["decided"] == 50
+    query["range"] = "all"
+    assert client.get(COUNT, params=query).json()["decided"] == 51
+    first = client.get(INBOX, params=query).json()
+    assert len(first["items"]) == 50
+    last = client.get(INBOX, params={**query, "cursor": first["next_cursor"]}).json()
+    assert ids(last["items"]) == [str(old.id)]
+
+
 def test_decided_filters_cover_history_and_bind_cursor(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
