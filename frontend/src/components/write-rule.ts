@@ -1,4 +1,4 @@
-import './rule-caller';
+import { approvalChoice, approvalLabels } from './rule-caller';
 import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
@@ -427,6 +427,7 @@ export class WriteRule extends LitElement {
         is_enabled: op === 'toggle' ? !rule.is_enabled : rule.is_enabled,
         remove: op === 'delete',
         action: rule.action,
+        approval_behavior: rule.approval_behavior,
         condition_expression: rule.condition_expression || 'true',
         workflow_id: rule.approval_workflow_id || undefined,
       };
@@ -534,6 +535,8 @@ export class WriteRule extends LitElement {
       ...d,
       description: d.description.trim() || this.suggestion(),
       condition_expression: this.expression,
+      approval_behavior:
+        d.action === 'require_approval' ? d.approval_behavior : undefined,
       workflow_id: d.action === 'require_approval' ? d.workflow_id : undefined,
       samples,
     };
@@ -639,7 +642,12 @@ export class WriteRule extends LitElement {
         ? 'Rule deleted.'
         : 'Rule saved. Verification pending.';
       this.dispatchEvent(new CustomEvent('rule-saved'));
-      if (!draft.remove && !draft.agent_only && !draft.client_id) {
+      if (
+        !draft.remove &&
+        !draft.agent_only &&
+        !draft.client_id &&
+        !draft.member_only
+      ) {
         const saved = await request<Detail>(
           root + '/detail?rule_id=' + encodeURIComponent(this.savedId),
           { signal }
@@ -660,7 +668,9 @@ export class WriteRule extends LitElement {
               : 'Rule saved and verified.') +
             (saved.case ? '' : ' Waiting for a real call.');
         }
-      } else if (draft.client_id)
+      } else if (draft.member_only)
+        this.receipt = 'Member override saved. Waiting for a real call.';
+      else if (draft.client_id)
         this.receipt = 'Client override saved. Waiting for a real call.';
       else if (draft.agent_only)
         this.receipt = 'Agent override saved. Waiting for a real call.';
@@ -746,6 +756,7 @@ export class WriteRule extends LitElement {
       d.agent_id ||
       d.agent_only ||
       d.client_id ||
+      d.member_only ||
       d.pattern ||
       d.exclude.length ||
       d.ids.length !== 1 ||
@@ -888,7 +899,8 @@ export class WriteRule extends LitElement {
                   agent_only: caller?.kind === 'agent',
                   agent_id: caller?.kind === 'agent' ? caller.id : undefined,
                   client_id: caller?.kind === 'client' ? caller.id : undefined,
-                  member_id: undefined,
+                  member_only: caller?.kind === 'member',
+                  member_id: caller?.kind === 'member' ? caller.id : undefined,
                   position: undefined,
                   action:
                     caller && d.action === 'allow'
@@ -1006,7 +1018,7 @@ export class WriteRule extends LitElement {
         d.action === 'require_approval'
           ? !hasPermission(this.session.permissions, 'view_approvals')
             ? html`<p>You need approval access to choose a workflow.</p>`
-            : html`<rule-picker
+            : html`${approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior }))}<rule-picker
                   kind="workflows"
                   label="Approval workflow"
                   placeholder="Choose who will be asked"
@@ -1128,7 +1140,7 @@ export class WriteRule extends LitElement {
                 <small
                   >${this.caller ? 'Only ' + this.caller.label + ' · Before general rules' : this.data.agent_id ? 'All callers · Testing as the selected agent' : this.data.member_id ? 'All callers · Testing as ' + this.memberName : 'All callers · Testing as you'}
                   ·
-                  ${actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
+                  ${this.data.approval_behavior && this.data.action === 'require_approval' ? approvalLabels[this.data.approval_behavior] : actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
                 >
                 ${review.route ? html`<small>${review.route.name} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches

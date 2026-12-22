@@ -332,6 +332,7 @@ def stage_rule(
                     "condition_expression",
                     "condition_type",
                     "approval_workflow_id",
+                    "approval_behavior",
                     "is_enabled",
                 ):
                     setattr(existing, key, getattr(draft, key))

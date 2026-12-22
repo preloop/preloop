@@ -3140,6 +3140,7 @@ export type ApprovalRuleContextSource =
  * this call, an expression simply evaluated true.
  */
 export interface ApprovalRuleContext {
+  approval_behavior?: 'every_call' | 'attended_only';
   upstream_identity?: {
     mode: string;
     credential_kind?: string;

@@ -906,3 +906,69 @@ def test_console_rule_destination(
     [updated] = [t for t in policy.tools or [] if t.name == "update"]
     assert updated.approval_workflow is None
     assert updated.conditions and updated.conditions[0].approval_workflow == "Review"
+
+
+def test_member_proposal_requires_owner(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+) -> None:
+    """A reader may propose only for themselves and cannot apply the proposal."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    reader = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="reader",
+            email="reader@example.com",
+            is_active=True,
+        ),
+    )
+    role = crud_role.get_by_name(db_session, name="viewer")
+    assert role
+    crud_user_role.assign_role(db_session, user_id=reader.id, role_id=role.id)
+    vars(reader)["_auth_session_digest"] = "reader-session"
+    app.dependency_overrides[get_current_active_user] = lambda: reader
+    draft = dict(
+        ids=["agent/Bash"], action="deny", member_only=True, member_id=str(reader.id)
+    )
+    for override in (
+        dict(member_id=str(test_user.id)),
+        dict(member_only=False),
+        dict(member_id=None),
+    ):
+        assert (
+            client.post(ROOT, json={"member_rule": {**draft, **override}}).status_code
+            == 403
+        )
+    response = client.post(ROOT, json={"member_rule": draft})
+    assert response.status_code == 201, response.text
+    url = f"{ROOT}/{response.json()['id']}/apply"
+    assert client.post(url).status_code == 403
+
+    def outcome(member: models.User) -> str:
+        """Read the scoped policy for this caller without recording a call."""
+        return evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member.id,
+            account_id=member.account_id,
+            record=False,
+            subject_context={"managed_agent_id": str(uuid4())},
+        ).action
+
+    assert outcome(reader) != "deny"
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    vars(test_user)["_auth_session_digest"] = "review-session"
+    review = client.get(ROOT).json()[0]
+    assert review["diff"]["changes"][0]["new_value"]["member_id"] == str(reader.id)
+    response = client.post(url)
+    assert response.status_code == 200, response.text
+    assert outcome(reader) == "deny"
+    assert outcome(test_user) != "deny"
+    assert client.post(url).status_code == 409

@@ -55,7 +55,16 @@ rules by the pair of membership and registration IDs used by tool sets.
 Token rotation and label changes preserve that identity. Both rule editors
 validate the caller and lock the account on apply. Preview and live
 evaluation use the same ordering. A matching scoped rule decides first.
-New restrictions carry `inherit_on_miss` so a miss continues to general rules.
+New restrictions carry `inherit_on_miss` so a miss continues to the
+authenticated member's rules, general rules and account defaults. The
+member key comes from the authenticated user ID. A member can propose a
+restriction for themselves. Owner approval rechecks the member, tools and
+workflow under lock before saving the decision and rule together.
+
+A tool rule's optional `approval_behavior` can be `every_call`, which
+prevents issuing and consuming scope grants, or `attended_only`, which
+denies unattended calls during evaluation. Both are stored on scoped rules
+and round-trip with general rules in the policy document.
 
 The account column `prefix_builtin_tools` defaults to false. DynamicFastMCP
 projects names from the caller's filtered catalogue for listing and discovery.

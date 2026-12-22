@@ -8712,7 +8712,9 @@ export async function updateToolApprovalCondition(
 }
 
 // Access Rules API
+export type ApprovalBehavior = 'every_call' | 'attended_only';
 export interface AccessRule {
+  approval_behavior?: ApprovalBehavior | null;
   id: string;
   account_id: string;
   tool_configuration_id: string;
@@ -8726,6 +8728,7 @@ export interface AccessRule {
 }
 
 export interface AccessRuleCreate {
+  approval_behavior?: ApprovalBehavior | null;
   action: 'allow' | 'deny' | 'require_approval';
   condition_expression?: string | null;
   condition_type?: 'simple' | 'cel';
@@ -8738,6 +8741,7 @@ export interface AccessRuleCreate {
 }
 
 export interface AccessRuleUpdate {
+  approval_behavior?: ApprovalBehavior | null;
   action?: 'allow' | 'deny' | 'require_approval';
   condition_expression?: string | null;
   condition_type?: 'simple' | 'cel';

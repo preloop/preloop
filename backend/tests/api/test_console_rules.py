@@ -1464,3 +1464,87 @@ def test_builtin_prefix_default(client: TestClient) -> None:
         ]
         is True
     )
+
+
+def test_member_scope_and_preview_are_independent(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """A test caller does not itself scope a new rule."""
+    path = "/api/v1/scoped-rules"
+    assert {"name": "Me", "id": str(test_user.id)} in editor.get(
+        path + "/members"
+    ).json()
+    data = dict(ids=["agent/Bash"], action="deny", member_id=str(test_user.id))
+    assert editor.post(path + "/review", json=data).status_code == 422
+    assert (
+        editor.post(
+            path + "/review", json=dict(data, member_only=True, member_id=None)
+        ).status_code
+        == 422
+    )
+    data["member_only"] = True
+    receipt = editor.post(path + "/review", json=data)
+    assert receipt.status_code == 200, receipt.text
+    assert (
+        editor.post(
+            path + "/apply", json=dict(data, revision=receipt.json()["revision"])
+        ).status_code
+        == 200
+    )
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    for member, decision in ((test_user.id, "deny"), (uuid4(), "allow")):
+        result = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member,
+            account_id=test_user.account_id,
+            record=False,
+        )
+        assert result.action == decision
+
+
+@pytest.mark.parametrize("behavior", ["every_call", "attended_only"])
+def test_save_approval_behavior(
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    behavior: str,
+) -> None:
+    """The reviewed choice survives save, evaluation and policy export."""
+    from preloop.services.policy import export_current_policy
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    draft = dict(
+        ids=["agent/Bash"],
+        action="require_approval",
+        workflow_id=str(route.id),
+        approval_behavior=behavior,
+    )
+    response = editor.post(ROOT + "/review", json=draft)
+    assert response.status_code == 200, response.text
+    save = dict(draft, revision=response.json()["revision"])
+    assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    policy = export_current_policy(
+        db_session, account_id=test_user.account_id, include_credentials=False
+    )
+    tool = next(t for t in policy.tools or [] if t.name == "Bash")
+    assert tool.conditions[0].approval_behavior == behavior
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        execution_id=uuid4(),
+        tool_args={},
+        record=False,
+    )
+    if behavior == "attended_only":
+        assert result.action == "deny"
+    else:
+        assert result.action == "require_approval"
+        assert result.rule_context["approval_behavior"] == "every_call"

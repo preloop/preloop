@@ -18908,6 +18908,34 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/scoped-rules/members:
+    get:
+      tags:
+      - Tools
+      summary: Scoped Members
+      description: Offer the requester and only those peers they may manage.
+      operationId: scoped_members_api_v1_scoped_rules_members_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties:
+                    type: string
+                  type: object
+                type: array
+                title: Response Scoped Members Api V1 Scoped Rules Members Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/scoped-rules/agents:
     get:
       tags:
@@ -46516,6 +46544,7 @@ paths:
               anyOf:
               - $ref: '#/components/schemas/ToolEdits'
               - $ref: '#/components/schemas/ModelEdit'
+              - $ref: '#/components/schemas/MemberEdit'
               title: Body
       responses:
         '201':
@@ -56456,6 +56485,14 @@ components:
           title: Is Enabled
           description: Whether the rule is active
           default: true
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -56587,6 +56624,14 @@ components:
         is_enabled:
           type: boolean
           title: Is Enabled
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -56637,6 +56682,14 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Enabled
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -70809,6 +70862,18 @@ components:
           - type: 'null'
           title: Client Id
           description: Connected client as <member UUID>:<OAuth registration ID>
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
+        member_only:
+          type: boolean
+          title: Member Only
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -91435,6 +91500,16 @@ components:
       - enabled
       title: MemberAssignment
       description: Public description of one source of the signed-in member's ceiling.
+    MemberEdit:
+      properties:
+        member_rule:
+          $ref: '#/components/schemas/RuleChange'
+      additionalProperties: false
+      type: object
+      required:
+      - member_rule
+      title: MemberEdit
+      description: Request a restriction for the signed-in member only.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -100732,6 +100807,14 @@ components:
             format: uuid
           - type: 'null'
           title: Approval Workflow Id
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         description:
           anyOf:
           - type: string
@@ -101353,6 +101436,18 @@ components:
           - type: 'null'
           title: Client Id
           description: Connected client as <member UUID>:<OAuth registration ID>
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
+        member_only:
+          type: boolean
+          title: Member Only
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -113223,6 +113318,14 @@ components:
       description: A successful governed MCP call of one tool.
     ToolCondition:
       properties:
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow:
           anyOf:
           - type: string

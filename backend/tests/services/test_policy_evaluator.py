@@ -840,3 +840,80 @@ async def test_client_scope_before_general_rules(
             },
         )
         assert decision.action == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_approval_behavior_across_member_calls(
+    monkeypatch: pytest.MonkeyPatch,
+    scoped: bool,
+) -> None:
+    """Both saved and scoped rules deny flow runs or carry the single-use flag."""
+    from preloop.services.subject_governance import set_subject_governance
+
+    user = uuid4()
+    config = MagicMock(id=uuid4(), approval_workflow_id=None, tool_source="builtin")
+    rule = dict(
+        id=str(uuid4()),
+        condition_expression="true",
+        condition_type="simple",
+        action="require_approval",
+        approval_workflow_id=str(uuid4()),
+        is_enabled=True,
+        inherit_on_miss=True,
+        description="Ask",
+        priority=0,
+    )
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = config
+    db = MagicMock(execute=AsyncMock(return_value=result))
+    for behavior in ("every_call", "attended_only"):
+        rule["approval_behavior"] = behavior
+        metadata = (
+            set_subject_governance(
+                {},
+                subject_type="members",
+                subject_id=str(user),
+                config={"tool_rules": {"search": [rule]}},
+            )
+            if scoped
+            else {}
+        )
+        monkeypatch.setattr(
+            "preloop.services.policy_evaluator.get_meta_data_async",
+            AsyncMock(return_value=metadata),
+        )
+        result.scalars.return_value.all.return_value = (
+            [] if scoped else [MagicMock(**rule)]
+        )
+        for caller in (
+            {"runtime_principal_type": "mcp_oauth", "runtime_principal_id": "first"},
+            {"managed_agent_id": str(uuid4())},
+            {"flow_id": str(uuid4())},
+            {"unattended": True},
+            {},
+        ):
+            execution = uuid4() if not caller else None
+            decision = await evaluate_policy_async(
+                db=db,
+                tool_name="search",
+                tool_args={},
+                tool_source="builtin",
+                account_id=uuid4(),
+                user_id=user,
+                subject_context=caller,
+                execution_id=execution,
+                record=False,
+            )
+            if behavior == "attended_only" and (
+                execution or "flow_id" in caller or "unattended" in caller
+            ):
+                assert decision.action == "deny"
+                assert (
+                    decision.approval_workflow_id is None
+                    and decision.rule_context is None
+                )
+            else:
+                assert decision.action == "require_approval"
+                if behavior == "every_call":
+                    assert decision.rule_context["approval_behavior"] == "every_call"

@@ -2,7 +2,7 @@ import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
 import '../../components/write-rule';
-import '../../components/rule-caller';
+import { approvalChoice, approvalLabels } from '../../components/rule-caller';
 import { request } from '../../components/tool-directory';
 import { canReviewToolRule } from '../../utils/rule-authority';
 import {
@@ -1132,8 +1132,7 @@ export class ToolRulePage extends LitElement {
       if (d.caller) {
         if (!d.caller.id) return 'Choose a caller.';
         if (
-          !this.canScope ||
-          this.proposing ||
+          (this.proposing ? d.caller.kind !== 'member' : !this.canScope) ||
           this.editing ||
           (d.caller.kind === 'agent' && !this.canScopeAgent)
         )
@@ -1587,6 +1586,32 @@ export class ToolRulePage extends LitElement {
     return this.current(version);
   }
 
+  private scopedChange(description?: string | null): Record<string, unknown> {
+    const d = this.draft;
+    if (!d.caller?.id) throw new ReviewChanged('Choose a caller.');
+    return {
+      ids: this.tools.map(
+        (tool) =>
+          (tool.source_id || tool.source) +
+          '/' +
+          (tool.upstream_name || tool.name)
+      ),
+      agent_only: d.caller.kind === 'agent',
+      agent_id: d.caller.kind === 'agent' ? d.caller.id : undefined,
+      client_id: d.caller.kind === 'client' ? d.caller.id : undefined,
+      action: d.action,
+      condition_expression: this.expression,
+      description,
+      approval_behavior:
+        d.action === 'require_approval' ? d.approval_behavior : undefined,
+      member_id: d.caller.kind === 'member' ? d.caller.id : undefined,
+      member_only: d.caller.kind === 'member',
+      workflow_id:
+        d.action === 'require_approval' ? this.workflow?.id : undefined,
+      is_enabled: d.enabled,
+    };
+  }
+
   private async submitProposal(
     version: number,
     remove: boolean,
@@ -1601,48 +1626,55 @@ export class ToolRulePage extends LitElement {
     const workflowId =
       !remove && this.needsWorkflow ? this.workflow?.id : undefined;
     const target = this.editing ?? this.anchor;
-    const body = this.model
-      ? {
-          op,
-          expected_rule: this.storedModel,
-          workflow_id: workflowId,
-          model_id: this.storedModel?.id ?? this.modelRule.id,
-          rule: remove ? undefined : this.modelRule,
-        }
-      : {
-          workflow_id: workflowId,
-          expected_targets: this.tools.map((tool) => ({
-            server_id: tool.source === 'mcp' ? tool.source_id : null,
-            config_id: tool.config_id,
-            rule: target,
-          })),
-          operations: this.tools.map((tool) => {
-            const index = reviewedIndex(tool, target);
-            const expression = remove ? '' : this.expression || 'true';
-            return {
+    const body =
+      d.caller && !remove
+        ? { member_rule: this.scopedChange(description) }
+        : this.model
+          ? {
               op,
-              tool: tool.name,
-              server: tool.source === 'agent' ? 'agent' : apiServer(tool),
-              index,
-              rule: remove
-                ? undefined
-                : {
-                    action: d.action,
-                    expression,
-                    enabled: d.enabled,
-                    description,
-                    condition_type:
-                      (this.editing?.condition_expression === expression &&
-                        this.editing.condition_type) ||
-                      conditionTypeFor(expression),
-                    approval_workflow:
-                      d.action === 'require_approval'
-                        ? this.workflow?.name
-                        : null,
-                  },
+              expected_rule: this.storedModel,
+              workflow_id: workflowId,
+              model_id: this.storedModel?.id ?? this.modelRule.id,
+              rule: remove ? undefined : this.modelRule,
+            }
+          : {
+              workflow_id: workflowId,
+              expected_targets: this.tools.map((tool) => ({
+                server_id: tool.source === 'mcp' ? tool.source_id : null,
+                config_id: tool.config_id,
+                rule: target,
+              })),
+              operations: this.tools.map((tool) => {
+                const index = reviewedIndex(tool, target);
+                const expression = remove ? '' : this.expression || 'true';
+                return {
+                  op,
+                  tool: tool.name,
+                  server: tool.source === 'agent' ? 'agent' : apiServer(tool),
+                  index,
+                  rule: remove
+                    ? undefined
+                    : {
+                        action: d.action,
+                        approval_behavior:
+                          d.action === 'require_approval'
+                            ? d.approval_behavior || undefined
+                            : undefined,
+                        expression,
+                        enabled: d.enabled,
+                        description,
+                        condition_type:
+                          (this.editing?.condition_expression === expression &&
+                            this.editing.condition_type) ||
+                          conditionTypeFor(expression),
+                        approval_workflow:
+                          d.action === 'require_approval'
+                            ? this.workflow?.name
+                            : null,
+                      },
+                };
+              }),
             };
-          }),
-        };
     const unconfirmed =
       'Could not confirm submission. Check with a policy manager before trying again.';
     const response = await fetchWithAuth(
@@ -1718,22 +1750,7 @@ export class ToolRulePage extends LitElement {
           );
         else await createModelIORule(this.modelRule, reviewedWrite);
       } else if (d.caller) {
-        const change = {
-          ids: this.tools.map(
-            (tool) =>
-              (tool.source_id || tool.source) +
-              '/' +
-              (tool.upstream_name || tool.name)
-          ),
-          agent_only: d.caller.kind === 'agent',
-          agent_id: d.caller.kind === 'agent' ? d.caller.id : undefined,
-          client_id: d.caller.kind === 'client' ? d.caller.id : undefined,
-          action: d.action,
-          condition_expression: expression,
-          description,
-          workflow_id: workflow?.id,
-          is_enabled: d.enabled,
-        };
+        const change = this.scopedChange(description);
         const { revision } = await request<{ revision: string }>(
           '/scoped-rules/review',
           { method: 'POST', body: JSON.stringify(change) }
@@ -1770,6 +1787,7 @@ export class ToolRulePage extends LitElement {
                 : conditionTypeFor(expression || ''),
             description,
             is_enabled: d.enabled,
+            approval_behavior: workflow ? d.approval_behavior : null,
             approval_workflow_id: workflow?.id || null,
           };
           if (this.scoped) {
@@ -1875,7 +1893,9 @@ export class ToolRulePage extends LitElement {
   }
   private get decisionLabel(): string {
     return this.draft.action === 'require_approval'
-      ? 'Ask ' + (this.workflow?.name || 'for approval')
+      ? (this.draft.approval_behavior
+          ? approvalLabels[this.draft.approval_behavior] + ' · '
+          : 'Ask ') + (this.workflow?.name || 'for approval')
       : ruleActionLabel(this.draft.action);
   }
 
@@ -1915,12 +1935,12 @@ export class ToolRulePage extends LitElement {
       this.scoped ||
       this.model ||
       this.editing ||
-      this.proposing ||
-      !this.canScope
+      (!this.proposing && !this.canScope)
     )
       return nothing;
     return html`<rule-caller
-      .agents=${this.canScopeAgent}
+      .agents=${!this.proposing && this.canScopeAgent}
+      .proposing=${this.proposing}
       .caller=${this.draft.caller}
       @caller-change=${(e: CustomEvent<CallerScope | undefined>) => this.patch({ caller: e.detail || undefined, action: e.detail && this.draft.action === 'allow' ? 'require_approval' : this.draft.action })}
     ></rule-caller>`;
@@ -2471,7 +2491,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       }
       ${
         d.action === 'require_approval'
-          ? html`<label
+          ? html`${!this.model ? approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior })) : nothing}<label
                 >Who decides?<select
                   @change=${(e: Event) => this.patch({ workflow: valueOf(e) })}
                 >

@@ -1387,7 +1387,38 @@ describe('Shared rule page', () => {
       'Draft and check'
     );
   });
-  for (const kind of ['client', 'agent']) {
+  it('lets a reader propose a member rule for owner review', async () => {
+    reader();
+    overrides['scoped-rules/members'] = [{ id: 'reader', name: 'Me' }];
+    const page = await mount(url + '&step=scope');
+    const root = page.shadowRoot!;
+    const field = root.querySelector('rule-caller')!.shadowRoot!;
+    expect(field.querySelector('option[value="client"]')).to.equal(null);
+    const select = field.querySelector('select')!;
+    select.value = 'member';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() => !!field.querySelector('option[value="reader"]'));
+    const target = field.querySelectorAll('select')[1];
+    target.value = 'reader';
+    target.dispatchEvent(new Event('change'));
+    await page.updateComplete;
+    enter(page, url + '&step=decision');
+    await waitUntil(() => !!root.querySelector('button.deny'));
+    click(page, 'Deny');
+    enter(page, url + '&step=check');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    expect(root.textContent).to.contain('Only Me');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody().member_rule).to.deep.include({
+      member_id: 'reader',
+      member_only: true,
+      action: 'deny',
+    });
+  });
+
+  for (const kind of ['client', 'agent', 'member']) {
     it(
       'saves only the selected ' + kind + ' after the Classic check',
       async () => {
@@ -1412,6 +1443,7 @@ describe('Shared rule page', () => {
             user_name: 'Member',
           })
         );
+        overrides['scoped-rules/members'] = [{ id: 'one', name: 'Me' }];
         overrides['scoped-rules/agents'] = [{ id: 'one', name: 'Runner' }];
         overrides['scoped-rules/review'] = { revision: 'reviewed' };
         const page = await mount(url + '&step=scope');
@@ -1434,7 +1466,11 @@ describe('Shared rule page', () => {
         enter(page, url + '&step=check');
         await waitUntil(() => !!root.querySelector('.summary'));
         expect(root.textContent).to.contain(
-          kind === 'client' ? 'Only Desktop · Member · second' : 'Only Runner'
+          kind === 'client'
+            ? 'Only Desktop · Member · second'
+            : kind === 'member'
+              ? 'Only Me'
+              : 'Only Runner'
         );
         click(page, 'Save rule');
         const body = await saved('/scoped-rules/apply');

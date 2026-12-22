@@ -355,9 +355,15 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 
 When adding a tool rule, open **Scope → Applies to** in Classic or
 **Applies to** in the new rule editor. Leave **All callers** selected for
-a general rule. To add a restriction, pick **A specific agent** or
-**A specific connected MCP client**, then select the caller. Only agents
-can use native tools.
+a general rule. To add a restriction, pick **A specific member**, **A specific agent** or
+**A specific connected MCP client**, then select the caller. Connected clients
+can select MCP tools. Member rules also apply to native calls by agents
+acting for that member. The member follows the signed-in account user
+across clients and agents. **Test as** changes only the preview.
+
+With proposal-only access, choose **A specific member → Me** and
+**Propose change**. An account owner must approve the proposal in the
+policy inbox before it takes effect.
 
 For clients with the same name, check the signed-in member and the last
 eight characters of the registration ID. The rule follows that member and
@@ -368,6 +374,14 @@ Choose **Deny** or require approval. Verify the **Only** label before
 saving. Existing rules for this caller run first, followed by the new
 restriction, then general rules if no scoped rule matches. A scoped rule
 cannot grant access to a tool outside the caller's tool sets.
+
+For an approval rule, choose a workflow and an **Approval behavior**.
+
+- **Use workflow defaults** keeps the existing approval settings.
+- **Ask on every call** ignores saved session and always grants and prevents
+  saving a new grant from the request.
+- **Ask, never from unattended runs** denies flow and unattended calls
+  without sending an approval request. Interactive calls use the workflow.
 
 ### Option 2: Via Policy-as-Code (YAML)
 

@@ -124,6 +124,8 @@ describe('Write a rule · inspection and account settings', () => {
             user_name: 'Member',
           }))
         );
+      if (path.endsWith('/members'))
+        return Response.json([{ id: 'self', name: 'Me' }]);
       if (path.endsWith('/agents'))
         return Response.json([{ id: 'first', name: 'Runner' }]);
       if (path.endsWith('/review'))
@@ -459,6 +461,21 @@ describe('Write a rule · inspection and account settings', () => {
       }
     );
 
+  for (const behavior of ['every_call', 'attended_only']) {
+    it('sends ' + behavior + ' with the approval rule', async () => {
+      const node = await mount();
+      await waitUntil(() => !!node.shadowRoot?.querySelector('rule-caller'));
+      choose(node, tool);
+      const select = node.shadowRoot!.querySelector<HTMLSelectElement>(
+        'label > select:has(option[value="every_call"])'
+      )!;
+      select.value = behavior;
+      select.dispatchEvent(new Event('change'));
+      await node.updateComplete;
+      expect(node['data'].approval_behavior).to.equal(behavior);
+    });
+  }
+
   it('reviews a specific registration and clears both identifiers on All callers', async () => {
     session.permissions!.push('manage_own_agents', 'view_agents');
     const node = await mount();
@@ -470,11 +487,16 @@ describe('Write a rule · inspection and account settings', () => {
       select.dispatchEvent(new Event('change'));
     };
     const scope = field.querySelector('select')!;
-    for (const kind of ['agent', 'client', 'all']) {
+    for (const kind of ['agent', 'client', 'member', 'all']) {
       set(scope, kind);
       await node.updateComplete;
       if (kind !== 'all') {
-        const id = kind === 'agent' ? 'first' : 'member:second';
+        const id =
+          kind === 'agent'
+            ? 'first'
+            : kind === 'member'
+              ? 'self'
+              : 'member:second';
         await waitUntil(
           () => !!field.querySelector('option[value="' + id + '"]')
         );
@@ -499,6 +521,8 @@ describe('Write a rule · inspection and account settings', () => {
       );
       expect(body.agent_id).to.equal(kind === 'agent' ? 'first' : undefined);
       expect(body.agent_only).to.equal(kind === 'agent');
+      expect(body.member_only).to.equal(kind === 'member');
+      expect(body.member_id).to.equal(kind === 'member' ? 'self' : undefined);
       await waitUntil(() => !!node.shadowRoot!.querySelector('rule-matches'));
       if (kind === 'client')
         expect(node.shadowRoot!.textContent).to.contain(

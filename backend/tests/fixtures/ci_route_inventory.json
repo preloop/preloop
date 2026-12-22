@@ -504,6 +504,7 @@
   "GET /api/v1/runtime-sessions/{session_id}/tree": "deny",
   "GET /api/v1/search": "deny",
   "GET /api/v1/scoped-rules/agents": "deny",
+  "GET /api/v1/scoped-rules/members": "deny",
   "GET /api/v1/security-maintenance/items": "deny",
   "GET /api/v1/security-maintenance/items/{item_id}": "deny",
   "GET /api/v1/security-maintenance/items/{item_id}/decisions": "deny",

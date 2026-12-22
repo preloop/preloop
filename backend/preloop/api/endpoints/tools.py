@@ -907,6 +907,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 "priority": rule.priority,
                 "description": rule.description,
                 "is_enabled": rule.is_enabled,
+                "approval_behavior": rule.approval_behavior,
                 "approval_workflow_id": str(rule.approval_workflow_id)
                 if rule.approval_workflow_id
                 else None,
@@ -2722,6 +2723,7 @@ class AccessRuleCreate(BaseModel):
         None, description="Description or denial message"
     )
     is_enabled: bool = Field(True, description="Whether the rule is active")
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = Field(
         None, description="Approval workflow ID (for 'require_approval' action)"
     )
@@ -2736,6 +2738,7 @@ class AccessRuleUpdate(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
     is_enabled: Optional[bool] = None
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
 
@@ -2765,6 +2768,7 @@ class AccessRuleResponse(BaseModel):
     priority: int
     description: Optional[str]
     is_enabled: bool
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -2806,6 +2810,7 @@ def list_access_rules(
             priority=r.priority,
             description=r.description,
             is_enabled=r.is_enabled,
+            approval_behavior=r.approval_behavior,
             approval_workflow_id=str(r.approval_workflow_id)
             if r.approval_workflow_id
             else None,
@@ -2983,6 +2988,7 @@ async def create_access_rule(
                 "priority": priority,
                 "description": rule_in.description,
                 "is_enabled": rule_in.is_enabled,
+                "approval_behavior": rule_in.approval_behavior,
                 "approval_workflow_id": rule_in.approval_workflow_id,
             },
         )
@@ -3015,6 +3021,7 @@ async def create_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,
@@ -3143,6 +3150,7 @@ async def update_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,

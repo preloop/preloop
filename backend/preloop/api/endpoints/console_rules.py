@@ -549,6 +549,10 @@ def check_client(db: Session, user: models.User, client_id: str) -> None:
 
 def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> None:
     """Keep caller previews within the same authorized account."""
+    if change.member_only and (
+        not change.member_id or change.agent_only or change.agent_id or change.client_id
+    ):
+        raise HTTPException(422, "Choose a single member.")
     if change.client_id:
         if change.agent_id or change.agent_only or change.member_id:
             raise HTTPException(422, "Choose a single caller.")
@@ -567,10 +571,33 @@ def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> No
 
 
 def review(
-    db: Session, user: models.User, change: rules.RuleChange, *, lock: bool = False
+    db: Session,
+    user: models.User,
+    change: rules.RuleChange,
+    *,
+    lock: bool = False,
+    proposal: bool = False,
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
-    require_rule_write(db, user)
+    if proposal:
+        require(db, user, "view_policies")
+        require(db, user, "view_tools")
+        if (
+            not change.member_only
+            or change.member_id != user.id
+            or not change.ids
+            or change.pattern
+            or change.case_id
+            or change.before
+            or change.rule_id
+            or change.remove
+            or change.exclude
+        ):
+            raise HTTPException(403, "Propose a new rule for yourself only.")
+        if change.workflow_id:
+            require(db, user, "view_approvals")
+    else:
+        require_rule_write(db, user)
     account = account_for(db, user, lock)
     check_caller(db, user, change)
     if change.agent_only:
@@ -799,6 +826,36 @@ def verify_rule(
     return dict(results=results)
 
 
+def stage_scoped(
+    db: Session,
+    account: models.Account,
+    target: dict[str, Any],
+    change: rules.RuleChange,
+    draft: models.ToolAccessRule,
+) -> None:
+    """Stage an override alongside the caller's other atomic changes."""
+    kind, key = change.subject
+    config = get_subject_governance(
+        account.meta_data,
+        subject_type=kind,
+        subject_id=key,
+    ).copy()
+    config["tool_rules"] = {
+        **config.get("tool_rules", {}),
+        target["name"]: rules.scoped_rules(account, target, change, draft),
+    }
+    crud_account.save_metadata(
+        db,
+        account=account,
+        meta_data=set_subject_governance(
+            account.meta_data,
+            subject_type=kind,
+            subject_id=key,
+            config=config,
+        ),
+    )
+
+
 @router.post("/apply")
 def apply_rules(
     change: rules.Confirm, db: Database, current_user: User
@@ -815,26 +872,7 @@ def apply_rules(
         for target in chosen:
             ordered, draft, existing = rules.ordered(target, change, current_user)
             if change.scoped:
-                kind, key = change.subject
-                config = get_subject_governance(
-                    account.meta_data,
-                    subject_type=kind,
-                    subject_id=key,
-                ).copy()
-                config["tool_rules"] = {
-                    **config.get("tool_rules", {}),
-                    target["name"]: rules.scoped_rules(account, target, change, draft),
-                }
-                crud_account.save_metadata(
-                    db,
-                    account=account,
-                    meta_data=set_subject_governance(
-                        account.meta_data,
-                        subject_type=kind,
-                        subject_id=key,
-                        config=config,
-                    ),
-                )
+                stage_scoped(db, account, target, change, draft)
                 ids.append(draft.id)
             else:
                 ids.append(
@@ -872,6 +910,28 @@ def apply_rules(
         },
     )
     return dict(ids=ids, revision=revision)
+
+
+@scoped_router.get("/members")
+def scoped_members(db: Database, current_user: User) -> list[dict[str, str]]:
+    """Offer the requester and only those peers they may manage."""
+    require(db, current_user, "view_policies")
+    require(db, current_user, "view_tools")
+    choices = [{"id": str(current_user.id), "name": "Me"}]
+    if (
+        may_write_rules(db, current_user)
+        and may(db, current_user, "view_users")
+        and tool_sets.can_manage(db, current_user)
+        and can_view_others_work(db, current_user)
+    ):
+        choices.extend(
+            {"id": str(member.id), "name": member.full_name or member.username}
+            for member in approval_readiness.members(
+                db, account_id=current_user.account_id
+            )
+            if member.id != current_user.id and member.is_active
+        )
+    return choices
 
 
 @scoped_router.get("/agents")

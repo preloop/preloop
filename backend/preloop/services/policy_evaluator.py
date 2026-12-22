@@ -708,6 +708,22 @@ def _native_check_audit_fields(
     return "allow", details
 
 
+def _approval_action(action: str, behavior: Any, context: dict[str, Any]) -> str:
+    """Refuse an attended-only approval before creating a request for a run."""
+    if (
+        action == "require_approval"
+        and behavior == "attended_only"
+        and (
+            context.get("execution_id")
+            or context.get("flow_id")
+            or context.get("unattended") is True
+            or context.get("runtime_principal_type") in ("flow_execution", "flow")
+        )
+    ):
+        return "deny"
+    return action
+
+
 def _evaluate_rule_candidates(
     *,
     rules: list[Any],
@@ -756,6 +772,14 @@ def _evaluate_rule_candidates(
                 tool_args=tool_args,
                 context=context,
             )
+            behavior = (
+                rule.get("approval_behavior")
+                if isinstance(rule, dict)
+                else getattr(rule, "approval_behavior", None)
+            )
+            action = _approval_action(str(action), behavior, context)
+            if action != "require_approval":
+                approval_workflow_id = None
             if trace is not None:
                 trace.append(
                     {
@@ -816,6 +840,8 @@ def _evaluate_rule_candidates(
                         else getattr(rule, "priority", None)
                     ),
                 )
+            if rule_context is not None and behavior == "every_call":
+                rule_context["approval_behavior"] = behavior
             decision = PolicyDecision(
                 action,
                 approval_workflow_id,
@@ -968,12 +994,14 @@ def _evaluate_loaded_access_rules(
                 tool_args=tool_args,
                 context=context,
             )
+            behavior = getattr(rule, "approval_behavior", None)
+            action = _approval_action(rule.action, behavior, context)
             if trace is not None:
                 trace.append(
                     {
                         "id": str(rule.id),
                         "expression": rule.condition_expression,
-                        "action": rule.action,
+                        "action": action,
                         "workflow_id": rule.approval_workflow_id
                         or tool_config.approval_workflow_id
                         or default_workflow_id_for_account,
@@ -984,10 +1012,10 @@ def _evaluate_loaded_access_rules(
             logger.info(f"Rule {rule.id} evaluated: matches={matches}")
 
             if matches:
-                logger.info("Rule matched: id=%s action=%s", rule.id, rule.action)
+                logger.info("Rule matched: id=%s action=%s", rule.id, action)
 
                 approval_workflow_id = None
-                if rule.action == "require_approval":
+                if action == "require_approval":
                     approval_workflow_id = (
                         rule.approval_workflow_id
                         or tool_config.approval_workflow_id
@@ -1002,7 +1030,7 @@ def _evaluate_loaded_access_rules(
                     _log_policy_decision_async(
                         account_id=account_id,
                         tool_name=tool_name,
-                        action=rule.action,
+                        action=action,
                         rule_description=rule_desc,
                         condition_matched=rule.condition_expression,
                         tool_args=tool_args,
@@ -1024,8 +1052,12 @@ def _evaluate_loaded_access_rules(
                     context=context,
                 )
 
+                if action != "require_approval":
+                    rule_context = None
+                elif rule_context is not None and behavior == "every_call":
+                    rule_context["approval_behavior"] = behavior
                 decision = PolicyDecision(
-                    rule.action,
+                    action,
                     approval_workflow_id,
                     rule_desc,
                     rule_context,
@@ -1345,15 +1377,11 @@ def evaluate_policy(
                 "deny", None, "Tool disabled by agent or API key configuration"
             )
 
-        if (
-            user_id
-            and (subject_context or {}).get("runtime_principal_type") == "mcp_oauth"
-        ):
-            subject_context = {
-                **(subject_context or {}),
-                "user_id": str(user_id),
-                "tool_source": tool_source,
-            }
+        subject_context = {
+            **(subject_context or {}),
+            "user_id": str(user_id) if user_id else None,
+            "tool_source": tool_source or (subject_context or {}).get("tool_source"),
+        }
         scoped_rules = get_scoped_tool_rules(
             account_meta,
             tool_name=tool_name,
@@ -1428,6 +1456,7 @@ def evaluate_policy(
             "api_key_id": (subject_context or {}).get("api_key_id"),
             "managed_agent_id": (subject_context or {}).get("managed_agent_id"),
             "flow_id": (subject_context or {}).get("flow_id"),
+            "unattended": (subject_context or {}).get("unattended") is True,
             "runtime_session_id": (subject_context or {}).get("runtime_session_id"),
             "runtime_principal_type": (subject_context or {}).get(
                 "runtime_principal_type"
@@ -2137,15 +2166,11 @@ async def evaluate_policy_async(
         ):
             return PolicyDecision("allow", None, None)
 
-        if (
-            user_id
-            and (subject_context or {}).get("runtime_principal_type") == "mcp_oauth"
-        ):
-            subject_context = {
-                **(subject_context or {}),
-                "user_id": str(user_id),
-                "tool_source": tool_source,
-            }
+        subject_context = {
+            **(subject_context or {}),
+            "user_id": str(user_id) if user_id else None,
+            "tool_source": tool_source or (subject_context or {}).get("tool_source"),
+        }
         scoped_rules = get_scoped_tool_rules(
             account_meta_data,
             tool_name=tool_name,
@@ -2214,6 +2239,7 @@ async def evaluate_policy_async(
             "api_key_id": (subject_context or {}).get("api_key_id"),
             "managed_agent_id": (subject_context or {}).get("managed_agent_id"),
             "flow_id": (subject_context or {}).get("flow_id"),
+            "unattended": (subject_context or {}).get("unattended") is True,
             "runtime_session_id": (subject_context or {}).get("runtime_session_id"),
             "runtime_principal_type": (subject_context or {}).get(
                 "runtime_principal_type"

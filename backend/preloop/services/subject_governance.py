@@ -13,6 +13,7 @@ from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 SUBJECT_GOVERNANCE_KEY = "subject_governance"
 SUBJECT_TYPE_MANAGED_AGENTS = "managed_agents"
+SUBJECT_TYPE_MEMBERS = "members"
 SUBJECT_TYPE_MCP_CLIENTS = "mcp_clients"
 SUBJECT_TYPE_API_KEYS = "api_keys"
 # Per-flow overrides: govern the traffic of every execution of one flow.
@@ -20,6 +21,7 @@ SUBJECT_TYPE_FLOWS = "flows"
 # Developers behind a trusted upstream gateway key (``gateway_subject`` rows).
 SUBJECT_TYPE_GATEWAY_SUBJECTS = "gateway_subjects"
 SUBJECT_TYPES = (
+    SUBJECT_TYPE_MEMBERS,
     SUBJECT_TYPE_MCP_CLIENTS,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_API_KEYS,
@@ -36,6 +38,7 @@ ACCOUNT_DEFAULTS_KEY = "account_defaults"
 def empty_subject_governance_store() -> dict[str, Any]:
     return {
         SUBJECT_TYPE_MANAGED_AGENTS: {},
+        SUBJECT_TYPE_MEMBERS: {},
         SUBJECT_TYPE_MCP_CLIENTS: {},
         SUBJECT_TYPE_API_KEYS: {},
         SUBJECT_TYPE_GATEWAY_SUBJECTS: {},
@@ -218,16 +221,18 @@ def build_subject_context_from_api_key(api_key: Any) -> dict[str, Optional[str]]
 
 
 def oauth_subject(context: Any) -> dict[str, str]:
-    """Carry the verified OAuth pair into auxiliary tool policy checks."""
+    """Carry the authenticated member and OAuth pair into auxiliary checks."""
+    user_id = getattr(context, "user_id", None)
+    member = {"user_id": str(user_id)} if user_id else {}
     if getattr(context, "runtime_principal_type", None) != "mcp_oauth":
-        return {}
+        return member
     registration = getattr(context, "oauth_client_id", None)
-    if not registration or not context.user_id:
-        return {}
+    if not registration or not user_id:
+        return member
     return {
         "runtime_principal_type": "mcp_oauth",
         "runtime_principal_id": registration,
-        "user_id": str(context.user_id),
+        **member,
     }
 
 
@@ -260,6 +265,8 @@ def subject_scope_chain(
         scopes.append((SUBJECT_TYPE_FLOWS, str(flow_id)))
     if managed_agent_id:
         scopes.append((SUBJECT_TYPE_MANAGED_AGENTS, managed_agent_id))
+    if member_id := subject_context.get("user_id"):
+        scopes.append((SUBJECT_TYPE_MEMBERS, str(member_id)))
     return scopes
 
 
@@ -270,7 +277,12 @@ def get_scoped_tool_rules(
     subject_context: dict[str, Optional[str]],
 ) -> list[dict[str, Any]]:
     matched_rules: list[dict[str, Any]] = []
+    replaced = False
     for subject_type, subject_id in subject_scope_chain(subject_context):
+        # Legacy overrides replace less specific machine rules. A member
+        # restriction still applies on a miss before the legacy default.
+        if replaced and subject_type != SUBJECT_TYPE_MEMBERS:
+            continue
         config = get_subject_governance(
             meta_data, subject_type=subject_type, subject_id=subject_id
         )
@@ -287,7 +299,8 @@ def get_scoped_tool_rules(
                     for rule in copied
                     if rule.get("source") in (None, "", wanted_source)
                 ]
-            return copied
+            matched_rules.extend(copied)
+            replaced = any(not rule.get("inherit_on_miss") for rule in copied)
     return matched_rules
 
 

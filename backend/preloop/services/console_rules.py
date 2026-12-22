@@ -1,7 +1,7 @@
 """Resolve a rule draft and its routing without executing the sample."""
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import ConfigDict, Field
@@ -29,6 +29,7 @@ from preloop.services.subject_governance import (
     get_subject_governance,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_MCP_CLIENTS,
+    SUBJECT_TYPE_MEMBERS,
 )
 from preloop.tools.native_defs import NATIVE_TOOLS
 from preloop.utils.permissions import user_holds_permission
@@ -53,6 +54,8 @@ class RuleChange(DraftToolRule):
         max_length=292,
         description="Connected client as <member UUID>:<OAuth registration ID>",
     )
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
+    member_only: bool = False
     member_id: UUID | None = None
     case_id: UUID | None = None
     proposal_id: UUID | None = None
@@ -66,11 +69,13 @@ class RuleChange(DraftToolRule):
     @property
     def scoped(self) -> bool:
         """Whether the change belongs to a single caller."""
-        return self.agent_only or self.client_id is not None
+        return self.agent_only or self.member_only or self.client_id is not None
 
     @property
     def subject(self) -> tuple[str, str]:
         """Resolve the validated caller to a subject governance bucket."""
+        if self.member_only and self.member_id:
+            return SUBJECT_TYPE_MEMBERS, str(self.member_id)
         if self.client_id:
             return SUBJECT_TYPE_MCP_CLIENTS, self.client_id
         if self.agent_only and self.agent_id:
@@ -491,6 +496,7 @@ def serialize(rule: models.ToolAccessRule) -> dict[str, Any]:
             "condition_expression",
             "condition_type",
             "approval_workflow_id",
+            "approval_behavior",
         )
     }
 
@@ -527,6 +533,9 @@ def ordered(
         if existing and existing.condition_expression == expression
         else _detect_condition_type(expression),
         action=change.action,
+        approval_behavior=change.approval_behavior
+        if change.action == "require_approval"
+        else None,
         approval_workflow_id=change.workflow_id
         if change.action == "require_approval"
         else None,

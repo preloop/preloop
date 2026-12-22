@@ -2074,3 +2074,13 @@
   remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
 - H POST /api/v1/console/rules/routing
   review_routing_api_v1_console_rules_routing_post
+- H GET /api/v1/scoped-rules/members
+  scoped_members_api_v1_scoped_rules_members_get
+- H GET /api/v1/scoped-rules/agents
+  scoped_agents_api_v1_scoped_rules_agents_get
+- H POST /api/v1/scoped-rules/review
+  review_scoped_api_v1_scoped_rules_review_post
+- H POST /api/v1/scoped-rules/apply
+  apply_scoped_api_v1_scoped_rules_apply_post
+- H DELETE /api/v1/scoped-rules/clients/{rule_id}
+  delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete

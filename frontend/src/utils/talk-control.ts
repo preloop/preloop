@@ -356,11 +356,13 @@ export function approvalScopes(
 export function askedByArgumentRule(request: {
   rule_context?: {
     expression?: string;
+    approval_behavior?: string;
     referenced_args?: string[];
   } | null;
 }): boolean {
   const context = request.rule_context;
   if (!context) return false;
+  if (context.approval_behavior === 'every_call') return true;
   if ((context.referenced_args ?? []).length > 0) return true;
   const expression = (context.expression ?? '').trim().toLowerCase();
   // Older approvals can lack referenced_args. Keep inspection decisions
@@ -392,6 +394,7 @@ export function scopesForRequest(
     runtime_session_id?: string | null;
     rule_context?: {
       expression?: string;
+      approval_behavior?: string;
       referenced_args?: string[];
     } | null;
   },

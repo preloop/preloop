@@ -1,6 +1,6 @@
 """Human review of management-tool policy proposals."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -9,17 +9,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_rules as editor
 from preloop.api.endpoints.policies import (
     _record_applied_version,
     handle_policy_contention,
 )
 from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
-from preloop.models.crud import tool_sets
+from preloop.models.crud import crud_user, crud_user_role, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
-from preloop.services.policy_changes import base_digest, canonical, prepare
+from preloop.services.policy_changes import base_digest, canonical, digest, prepare
 from preloop.services.policy.loader import PolicyExportOrigins
 from preloop.services.policy.schema import (
     ModelIORule,
@@ -79,6 +80,7 @@ class ReviewedRule(BaseModel, extra="forbid", from_attributes=True):
     condition_type: str
     is_enabled: bool
     approval_workflow_id: UUID | None = None
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     description: str | None = None
 
 
@@ -96,6 +98,12 @@ class ToolEdits(BaseModel, extra="forbid"):
     operations: list[RuleOperation] = Field(min_length=1, max_length=100)
     expected_targets: list[ReviewedTarget] | None = Field(None, max_length=100)
     workflow_id: UUID | None = None
+
+
+class MemberEdit(BaseModel, extra="forbid"):
+    """Request a restriction for the signed-in member only."""
+
+    member_rule: editor.rules.RuleChange
 
 
 class ModelEdit(BaseModel, extra="forbid"):
@@ -165,10 +173,14 @@ def _check_workflow(
 
 @router.post("", status_code=201)
 @require_permission("view_policies")
-def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[str, str]:
+def propose(
+    body: ToolEdits | ModelEdit | MemberEdit, db: Db, current_user: Human
+) -> dict[str, str]:
     """Queue an editor change without giving the submitter audit replay data."""
     ensure_permission_in_oss(db, current_user, "view_policies")
     account = current_user.account_id
+    if isinstance(body, MemberEdit):
+        return _propose_member(db, current_user, body.member_rule)
     if isinstance(body, ToolEdits):
         if not user_holds_permission(db, current_user, "view_tools"):
             raise HTTPException(403, "Permission to view tools required")
@@ -281,6 +293,8 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
     row = locked(db, current_user, pid)
     account = current_user.account_id
     actor = current_user.id
+    if "member_rule" in row.patch:
+        return _apply_member(db, current_user, row)
     if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(403, "Permission to manage tool sets required")
@@ -320,4 +334,128 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
         raise HTTPException(422, "Policy import failed. Review the current policy.")
     queue.finish(db, row, "applied", actor)
     _record_applied_version(db, str(account), actor, patch.metadata.name, result)
+    return display(row)
+
+
+def _propose_member(
+    db: Session,
+    user: models.User,
+    change: editor.rules.RuleChange,
+) -> dict[str, str]:
+    """Freeze the authenticated scope and the reviewed tool and workflow revisions."""
+    from preloop.services.policy_proposal_delivery import notify
+
+    _, targets, routing, revision = editor.review(db, user, change, proposal=True)
+    proposer = {"user_id": str(user.id), "source": "console"}
+    chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
+    changes = [
+        {
+            "operation": "add",
+            "path": f"Only requesting member · {target['id']}",
+            "new_value": {
+                "member_id": str(user.id),
+                "condition": change.condition_expression or "true",
+                "action": change.action,
+                "enabled": change.is_enabled,
+                "approval_behavior": change.approval_behavior,
+                "description": change.description,
+                "workflow": routing.flows[change.workflow_id].name
+                if change.workflow_id
+                else None,
+            },
+        }
+        for target in chosen
+    ]
+    row = queue.create(
+        db,
+        account_id=user.account_id,
+        proposer=proposer,
+        author=digest(proposer),
+        base_digest=revision,
+        patch={"member_rule": change.model_dump(mode="json")},
+        review={
+            "diff": {"changes": changes, "has_changes": True},
+            "summary": {
+                "added": len(changes),
+                "removed": 0,
+                "changed": 0,
+                "loosens": change.action == "require_approval",
+            },
+            "checks": {
+                "schema": "passed",
+                "examples": [],
+                "warnings": [
+                    "Only the account owner can approve this member rule. Historical calls were not replayed."
+                ],
+            },
+            "simulation": {
+                "days": 0,
+                "compared": 0,
+                "sampled": 0,
+                "changed": 0,
+                "changes": [],
+            },
+        },
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+    )
+    notify(db, row, display(row)["console_url"])
+    return {"id": str(row.id), "status": row.status}
+
+
+def _apply_member(
+    db: Session,
+    owner: models.User,
+    row: models.PolicyProposal,
+) -> dict[str, Any]:
+    """Recheck membership and authority and commit the exact proposal once."""
+    editor.require_rule_write(db, owner)
+    account = editor.account_for(db, owner, lock=True)
+    change = editor.rules.RuleChange.model_validate(row.patch["member_rule"])
+    is_owner = owner.id == account.primary_user_id or any(
+        role.is_system_role
+        and role.name == "owner"
+        and role.account_id in (None, account.id)
+        for role in crud_user_role.get_user_roles(db, user_id=owner.id)
+    )
+    if not is_owner or owner.id == change.member_id:
+        queue.record_attempt(db, account.id, owner.id, row.id)
+        raise HTTPException(
+            403, "A different account owner must approve this proposal."
+        )
+    member = crud_user.get(db, id=UUID(row.proposer["user_id"]))
+    if not member or not member.is_active or member.account_id != account.id:
+        raise HTTPException(409, "The requesting member is unavailable.")
+    try:
+        _, targets, _, revision = editor.review(
+            db, member, change, lock=True, proposal=True
+        )
+    except HTTPException as exc:
+        queue.finish(db, row, "conflict", owner.id)
+        raise HTTPException(409, "Review the member and current rules again.") from exc
+    if row.base_digest != revision:
+        queue.finish(db, row, "conflict", owner.id)
+        raise HTTPException(409, "The member rule or its destination changed.")
+    if row.expires_at <= datetime.now(UTC):
+        queue.finish(db, row, "expired", None)
+        raise HTTPException(409, "Proposal expired")
+    ids = []
+    for target in targets:
+        if editor.rules.match(target, change) == "Matched":
+            _, draft, _ = editor.rules.ordered(target, change, member)
+            editor.stage_scoped(db, account, target, change, draft)
+            ids.append(str(draft.id))
+    queue.finish(db, row, "applied", owner.id)
+    editor.invalidate_account_governance_cache(str(account.id))
+    editor.log_config_change(
+        db,
+        user=owner,
+        config_type="tool_rule",
+        action="created",
+        new_value={
+            "ids": ids,
+            "subject_type": "members",
+            "subject_id": str(member.id),
+            "proposal_id": str(row.id),
+        },
+    )
     return display(row)

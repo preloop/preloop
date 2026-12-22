@@ -445,6 +445,7 @@ class ToolCondition(BaseModel):
         description: Optional human-readable description.
     """
 
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow: Optional[str] = None
     enabled: bool = True
     expression: str = Field(..., description="Expression to evaluate against tool args")

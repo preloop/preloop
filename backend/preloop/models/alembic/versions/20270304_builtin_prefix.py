@@ -1,4 +1,4 @@
-"""Allow accounts to prefix MCP built-in tool names."""
+"""Add optional MCP built-in prefixes and rule approval behavior."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -12,6 +12,10 @@ depends_on = None
 def upgrade() -> None:
     """Preserve existing account tool names by default."""
     op.add_column(
+        "tool_access_rules",
+        sa.Column("approval_behavior", sa.String(24), nullable=True),
+    )
+    op.add_column(
         "account",
         sa.Column(
             "prefix_builtin_tools",
@@ -24,4 +28,5 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Remove the optional naming preference."""
+    op.drop_column("tool_access_rules", "approval_behavior")
     op.drop_column("account", "prefix_builtin_tools")

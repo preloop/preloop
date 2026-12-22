@@ -1,6 +1,6 @@
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { listConnectedMcpClients } from '../api';
+import { listConnectedMcpClients, type ApprovalBehavior } from '../api';
 import type { CallerScope } from '../utils/rule-journey';
 import { request } from './tool-directory';
 
@@ -10,6 +10,7 @@ type Choice = { id: string; name: string };
 @customElement('rule-caller')
 export class RuleCaller extends LitElement {
   @property({ attribute: false }) caller?: CallerScope;
+  @property({ type: Boolean }) proposing = false;
   @property({ type: Boolean }) agents = false;
   @state() private choices?: Choice[];
   @state() private failed = false;
@@ -66,8 +67,8 @@ export class RuleCaller extends LitElement {
     if (!this.caller) return;
     try {
       const rows =
-        this.caller.kind === 'agent'
-          ? await request<Choice[]>('/scoped-rules/agents')
+        this.caller.kind !== 'client'
+          ? await request<Choice[]>('/scoped-rules/' + this.caller.kind + 's')
           : (await listConnectedMcpClients()).map((c) => ({
               id: c.user_id + ':' + c.client_id,
               name: [
@@ -94,7 +95,12 @@ export class RuleCaller extends LitElement {
 
   render(): unknown {
     const scope = this.caller;
-    const label = scope?.kind === 'agent' ? 'Agent' : 'Connected MCP client';
+    const label =
+      scope?.kind === 'agent'
+        ? 'Agent'
+        : scope?.kind === 'member'
+          ? 'Member'
+          : 'Connected MCP client';
     return html`<div class="fields">
         <label
           >Applies to
@@ -103,15 +109,27 @@ export class RuleCaller extends LitElement {
             @change=${(event: Event) => {
               const kind = (event.target as HTMLSelectElement).value;
               this.choose(
-                kind === 'agent' || kind === 'client' ? kind : undefined
+                kind === 'agent' || kind === 'client' || kind === 'member'
+                  ? kind
+                  : undefined
               );
             }}
           >
             <option value="all" ?selected=${!scope}>All callers</option>
             ${this.agents || scope?.kind === 'agent' ? html`<option value="agent" ?selected=${scope?.kind === 'agent'}>A specific agent</option>` : nothing}
-            <option value="client" ?selected=${scope?.kind === 'client'}>
-              A specific connected MCP client
+            <option value="member" ?selected=${scope?.kind === 'member'}>
+              A specific member
             </option>
+            ${
+              !this.proposing
+                ? html`<option
+                    value="client"
+                    ?selected=${scope?.kind === 'client'}
+                  >
+                    A specific connected MCP client
+                  </option>`
+                : nothing
+            }
           </select>
         </label>
         ${
@@ -140,6 +158,28 @@ export class RuleCaller extends LitElement {
         }
       </div>
       ${this.failed ? html`<small role="alert">Could not load callers. <button @click=${this.load}>Retry</button></small>` : nothing}
+      ${scope?.kind === 'member' ? html`<small>Applies across clients and agents acting for this member. ${this.proposing ? 'The account owner must approve your proposal.' : ''}</small>` : nothing}
       ${scope ? html`<small>Scoped rules run before general rules. If this rule doesn’t match, checks continue.</small>` : nothing}`;
   }
+}
+
+export const approvalLabels: Record<ApprovalBehavior, string> = {
+  every_call: 'Ask on every call',
+  attended_only: 'Ask, never from unattended runs',
+};
+
+/** Use identical approval choices in both rule editors. */
+export function approvalChoice(
+  behavior: ApprovalBehavior | null | undefined,
+  change: (next: ApprovalBehavior | null) => void
+): unknown {
+  return html`<label
+      >Approval behavior<select
+        @change=${(event: Event) => change(((event.target as HTMLSelectElement).value as ApprovalBehavior) || null)}
+      >
+        <option value="" ?selected=${!behavior}>Use workflow defaults</option>
+        ${Object.entries(approvalLabels).map(([id, label]) => html`<option value=${id} ?selected=${id === behavior}>${label}</option>`)}
+      </select></label
+    >
+    ${behavior ? html`<small>${behavior === 'every_call' ? 'Ignore remembered approvals and allow only a single call.' : 'Deny calls from flows and unattended runs without sending an approval request.'}</small>` : nothing}`;
 }
