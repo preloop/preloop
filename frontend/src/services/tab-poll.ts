@@ -1,3 +1,5 @@
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
+
 /**
  * Share simultaneous background reads, never interactive refreshes or writes.
  * A slow, frozen or closed leader cannot hold other tabs indefinitely. No
@@ -7,9 +9,9 @@ export async function tabPoll<T>(
   kind: 'runner-notices' | 'bypass' | 'kill-switch',
   read: () => Promise<T>
 ): Promise<T> {
-  const token = localStorage.getItem('accessToken');
+  const reader = getConsoleReaderIdentity();
   if (
-    !token ||
+    !reader ||
     !navigator.locks ||
     !globalThis.BroadcastChannel ||
     !globalThis.crypto?.subtle
@@ -17,11 +19,11 @@ export async function tabPoll<T>(
     return read();
   const scope = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(token)
+    new TextEncoder().encode(reader)
   );
   const key =
     'preloop:poll:' + kind + ':' + Array.from(new Uint8Array(scope)).join('.');
-  const current = () => token === localStorage.getItem('accessToken');
+  const current = () => reader === getConsoleReaderIdentity();
   if (!current()) throw new Error('Session changed before poll');
   let channel: BroadcastChannel;
   try {
@@ -48,7 +50,8 @@ export async function tabPoll<T>(
         }
         if (!current()) throw new Error('Session changed before read');
         const value = await read();
-        if (lock && current()) channel.postMessage({ value });
+        if (!current()) throw new Error('Session changed during read');
+        if (lock) channel.postMessage({ value });
         return value;
       }
     );

@@ -1,3 +1,4 @@
+import { HomeVisibility } from '../../controllers/home-visibility';
 import {
   ClassicPrices,
   priceAdviceStyles,
@@ -1997,8 +1998,13 @@ export class DashboardView extends AuthedElement {
     return this.briefing && this.stepsOnly;
   }
 
-  connectedCallback() {
-    super.connectedCallback();
+  private homeVisibility = new HomeVisibility(this, () => this.startHome());
+
+  protected shouldUpdate(): boolean {
+    return !this.homeVisibility.waiting;
+  }
+
+  private startHome(): void {
     if (this.briefing && this.stepsOnly && this.planShown) {
       // The launcher needs the profile. A saved plan replaces the checklist
       // and requires no Overview requests or realtime subscription.
