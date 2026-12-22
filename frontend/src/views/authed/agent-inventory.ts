@@ -273,6 +273,12 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     super.refresh();
     if (this.live) void this.loadSummary();
   }
+  override async revalidate(totals = true): Promise<void> {
+    await Promise.all([
+      super.revalidate(totals),
+      totals ? this.loadSummary() : undefined,
+    ]);
+  }
   private async loadSummary(): Promise<void> {
     if (!this.live || !this.can('manage_agents')) return;
     const ticket = ++this.summaryTicket;

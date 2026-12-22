@@ -662,7 +662,7 @@ describe('Runs grouped behind the personal switch', () => {
     expect(root.querySelector('button.toggle')).to.equal(null);
   });
 
-  it('shows closed groups by flow with counts from the count call', async () => {
+  it('shows closed groups by flow and adds up the runs itself', async () => {
     const view = await mount(true);
     await waitUntil(
       () => page(view)?.shadowRoot?.querySelector('.group .name'),
@@ -685,9 +685,60 @@ describe('Runs grouped behind the personal switch', () => {
     expect(getComputedStyle(groupsList[1]).borderTopStyle).to.equal('solid');
     const groups = calls.find((url) => url.pathname.endsWith('/runs/groups'))!;
     expect(groups.searchParams.get('by')).to.equal('flow');
+    // Every group is on the page, so the page adds them up itself.
+    expect(root.textContent).to.contain('412 of 412 runs');
     expect(calls.some((url) => url.pathname.endsWith('/runs/count'))).to.equal(
-      true
+      false
     );
+  });
+
+  for (const [why, search, next] of [
+    ['more groups follow', '', '2'],
+    ['a filter hides some runs', '?status=failed', null],
+  ] as const) {
+    it('asks the server for the total when ' + why, async () => {
+      history.replaceState(null, '', location.pathname + search);
+      const stub = window.fetch as sinon.SinonStub;
+      stub.callsFake(async (input: string) => {
+        const url = new URL(input, location.origin);
+        calls.push(url);
+        if (url.pathname.endsWith('/runs/count'))
+          return json({ matched: 9, total: 412, groups: { flow: 60 } });
+        if (url.pathname.endsWith('/runs/groups'))
+          return json({
+            as_of: AS_OF,
+            items: url.searchParams.has('cursor')
+              ? []
+              : [group('flow-a', 'Review every pull request', 9, 1)],
+            next_cursor: url.searchParams.has('cursor') ? null : next,
+          });
+        return json([]);
+      });
+      const view = await mount(true);
+      await waitUntil(() =>
+        page(view)?.shadowRoot?.textContent?.includes('9 of 412 runs')
+      );
+      const counts = calls.filter((url) =>
+        url.pathname.endsWith('/runs/count')
+      );
+      expect(counts).to.have.length(1);
+      expect(counts[0].searchParams.get('as_of')).to.equal(AS_OF);
+    });
+  }
+
+  it('keeps the count of one grouping apart from another', async () => {
+    const view = await mount(true);
+    const runs = () => page(view) as any;
+    await waitUntil(() => runs()?.count?.groups.flow === 2);
+    const read = sinon.spy(cache, 'read');
+    runs().state = { ...runs().state, by: 'outcome', asOf: undefined };
+    runs().start();
+    await waitUntil(() => runs().count?.groups.outcome === 2);
+    // The count held for the first grouping knows nothing of the second.
+    for (const [i, [query]] of read.args.entries())
+      if (query.resource === 'runs.count')
+        expect((read.returnValues[i].hit as any)?.value).to.equal(undefined);
+    read.restore();
   });
 
   it('lists range options shortest first, with all dates last', async () => {
@@ -1190,6 +1241,7 @@ describe('Runs grouped behind the personal switch', () => {
   });
 
   it('keeps the previous snapshot on refresh failure and retries counts separately', async () => {
+    history.replaceState(null, '', location.pathname + '?q=review');
     const view = await mount(true);
     await waitUntil(() =>
       page(view)?.shadowRoot?.querySelector('button.toggle')

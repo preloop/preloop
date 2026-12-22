@@ -35,7 +35,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { returningToOverview } from '../../utils/console-preferences';
 import { pageTitle } from '../../utils/page-title';
-import { outputWords } from '../../utils/briefing-format';
+import { outputWords, rangeOption } from '../../utils/briefing-format';
 import { mountReports, reportStyles } from './reports-page';
 
 const title = 'What counts as delivery?';
@@ -830,7 +830,7 @@ export class DeliveryDefinitionView extends LitElement {
             else void this.load();
           }}
         >
-          ${BRIEFING_RANGES.map((r) => html`<option ?selected=${this.range === r}>${r}</option>`)}
+          ${BRIEFING_RANGES.map((r) => html`<option value=${r} ?selected=${this.range === r}>${rangeOption(r)}</option>`)}
         </select>
       </div>
       ${

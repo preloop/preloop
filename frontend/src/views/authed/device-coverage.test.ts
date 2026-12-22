@@ -462,6 +462,17 @@ describe('Devices coverage (new console)', () => {
     expect(skeletonText(root)).to.contain('31 of 31 machines');
   });
 
+  it('asks for the page and one account count when nothing is filtered', async () => {
+    api = mockApi({ routes: routes() });
+    const root = await mount();
+    await waitUntil(() => skeletonText(root).includes('31 machines'));
+    const reads = api
+      .callsTo(progress)
+      .map((c) => new URLSearchParams(c.search).get('count') === 'true');
+    expect(reads.filter(Boolean)).to.have.length(1);
+    expect(reads).to.have.length(2);
+  });
+
   it('writes filters to the address and asks the server again', async () => {
     api = mockApi({ routes: routes() });
     const root = await mount();

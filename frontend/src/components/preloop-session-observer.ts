@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../utils/activity-refresh';
 import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
 import { sessionSearchPath } from '../utils/session-search-context';
@@ -829,7 +830,9 @@ export class PreloopSessionObserver extends LitElement {
   /** Last socket state the manager reported, or null before it reports one. */
   @state()
   private realtimeState: ConnectionState | null = null;
-  private refreshTimer: number | null = null;
+  private readonly activity = new ActivityRefresh(
+    () => void this.loadSessions({ preserveSelection: true, soft: true })
+  );
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -1366,7 +1369,7 @@ export class PreloopSessionObserver extends LitElement {
       this.handleInspectRequests
     );
     this.removeEventListener('session-create-budget', this.handleCreateBudget);
-    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+    this.activity.reset();
     this.clearSidebarAnimationTimer();
     for (const sessionId of Object.keys(this.optimizationJobPollTimers)) {
       this.clearOptimizationJobPollTimer(sessionId);
@@ -1731,16 +1734,19 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   private scheduleScopeRefresh(): void {
-    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.loadSessions({ preserveSelection: true, soft: true });
-    }, 500);
+    this.activity.prompt();
   }
 
-  private async loadSessions(
+  private loadSessions(
     options: { preserveSelection?: boolean; soft?: boolean } = {}
   ): Promise<void> {
+    return this.activity.run(() => this.readSessions(options));
+  }
+
+  private async readSessions(options: {
+    preserveSelection?: boolean;
+    soft?: boolean;
+  }): Promise<void> {
     const request = ++this.listRequest;
     // Parent views often pass `.sessions`: reuse them and skip a second list
     // fetch (events still load on selection).

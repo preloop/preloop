@@ -392,6 +392,18 @@ export function readInboxCounts(
   ).refresh;
 }
 
+/** The header and the Inbox hear the same event. The second one reuses this. */
+export async function renewInboxCounts(
+  filters: Partial<InboxFilters> = {},
+  signal?: AbortSignal,
+  cache = currentConsoleSession()?.cache
+): Promise<InboxCounts> {
+  return (
+    cache?.fresh<InboxCounts>(inboxCountKey(filters), 30_000) ??
+    readInboxCounts(filters, signal, cache)
+  );
+}
+
 /** Advisory rows hidden by a dismissal that still matches their evidence. */
 export async function readDismissed(
   signal?: AbortSignal

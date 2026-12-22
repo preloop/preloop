@@ -283,6 +283,13 @@ describe('Reports in the new frame', () => {
     const root = (await fixture(html`<compliance-view></compliance-view>`))
       .shadowRoot!;
     await waitUntil(() => root.textContent?.includes('Run a check to see'));
+    // What Classic showed on this page is named, not behind a vague link.
+    const link = (words: string) =>
+      [...root.querySelectorAll('a')]
+        .find((item) => item.textContent?.includes(words))
+        ?.getAttribute('href');
+    expect(link('Agent types')).to.contain('#agent-types');
+    expect(link('Decision history and its CSV')).to.contain('#decisions');
     button(root, 'Run check').click();
     await waitUntil(() => root.querySelector('dialog[open]'));
     button(root, 'Review check').click();

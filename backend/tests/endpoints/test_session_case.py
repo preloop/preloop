@@ -94,6 +94,44 @@ def test_session_case_names_asked_by_rules_result_cost_and_record(
     assert record["events"][0]["action"] == "runtime_session_ended"
 
 
+def test_a_run_session_links_back_to_the_run_that_started_it(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    thread: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run is named only to a caller who may read runs, and only its own."""
+    run = models.FlowExecution(
+        flow_id=thread.flow_id,
+        status="SUCCEEDED",
+        start_time=datetime.now(UTC),
+    )
+    db_session.add(run)
+    db_session.flush()
+    runtime = _session(db_session, test_user)
+    runtime.session_source_type = "flow_execution"
+    runtime.session_source_id = str(run.id)
+    db_session.commit()
+
+    result = client.get(CASE + str(runtime.id)).json()["result"]
+    assert result["run_href"] == f"/console/runs/{run.id}"
+    assert result["run_status"] == "SUCCEEDED"
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            f"{CASES}._may", lambda db, user, permission: permission != "view_flows"
+        )
+        result = client.get(CASE + str(runtime.id)).json()["result"]
+        assert result["run_href"] is None and result["run_status"] is None
+
+    runtime.session_source_id = str(uuid.uuid4())
+    db_session.commit()
+    response = client.get(CASE + str(runtime.id))
+    assert response.status_code == 200
+    assert response.json()["result"]["run_href"] is None
+
+
 def test_session_case_masks_what_the_caller_may_not_read(
     client: TestClient,
     db_session: Session,

@@ -1,3 +1,4 @@
+import '../../components/browser-alerts';
 import '../../components/pin-view';
 import {
   InboxPriceReview,
@@ -76,6 +77,7 @@ import {
   readDismissed,
   cachedInboxCounts,
   readInboxCounts,
+  renewInboxCounts,
   readInboxPage,
   refreshInboxCount,
   type DismissedRow,
@@ -110,6 +112,7 @@ import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -333,7 +336,7 @@ export class InboxView extends LitElement {
   private ownCache = false;
   private cleanup: Array<() => void> = [];
   private countAbort?: AbortController;
-  private liveTimer?: number;
+  private readonly activity = new ActivityRefresh(() => void this.revalidate());
   private searchTimer?: number;
   private openedFor = '';
   private lastLinked: string | null = null;
@@ -1104,7 +1107,12 @@ export class InboxView extends LitElement {
     );
     for (const topic of LIVE_TOPICS) {
       this.cleanup.push(
-        unifiedWebSocketManager.subscribe(topic, () => this.scheduleLive())
+        unifiedWebSocketManager.subscribe(topic, () => {
+          this.cache?.expire('console.inbox.count');
+          // A new request has somebody waiting. The rest only adds notices.
+          if (topic === 'approvals') this.activity.prompt();
+          else this.activity.request();
+        })
       );
     }
   }
@@ -1117,7 +1125,7 @@ export class InboxView extends LitElement {
     this.pager = undefined;
     this.dismissedRead?.abort();
     this.countAbort?.abort();
-    clearTimeout(this.liveTimer);
+    this.activity.reset();
     clearTimeout(this.searchTimer);
     this.setFinding(undefined);
     this.permissions = undefined;
@@ -1401,8 +1409,7 @@ export class InboxView extends LitElement {
       rowSource(next, this.cache!),
       () => this.onPage()
     );
-    void this.pager.refresh(this.returning);
-    void this.loadCounts();
+    this.refreshPage(this.returning);
     if (next.state === 'waiting') void this.loadDismissed();
   }
 
@@ -1552,12 +1559,38 @@ export class InboxView extends LitElement {
     this.tick++;
   }
 
-  private async loadCounts(): Promise<void> {
+  private refreshPage(keepSnapshot = false): void {
+    const { pager } = this;
+    if (!pager) return;
+    void this.activity.run(() =>
+      Promise.all([pager.refresh(keepSnapshot), this.loadCounts()])
+    );
+  }
+
+  /**
+   * Live activity re-reads the queue, never the read already under way. The
+   * counts follow only when the rows moved or more rows exist than are shown.
+   */
+  private async revalidate(): Promise<void> {
+    const { pager } = this;
+    if (!pager || !this.isConnected || this.cache?.disposed) return;
+    const revision = (): string =>
+      pager.rows.map((row) => row.id + ':' + row.revision).join();
+    await this.activity.run(async () => {
+      const before = revision();
+      await pager.revalidate();
+      if (pager !== this.pager || this.cache?.disposed) return;
+      if (pager.hasMore || this.countFailed || before !== revision())
+        await this.loadCounts(true);
+    });
+  }
+
+  private async loadCounts(passive = false): Promise<void> {
     this.countAbort?.abort();
     const controller = new AbortController();
     this.countAbort = controller;
     try {
-      const counts = await readInboxCounts(
+      const counts = await (passive ? renewInboxCounts : readInboxCounts)(
         this.filters,
         controller.signal,
         this.cache
@@ -1582,21 +1615,12 @@ export class InboxView extends LitElement {
     }
   }
 
-  private scheduleLive(): void {
-    if (this.liveTimer !== undefined) return;
-    this.liveTimer = window.setTimeout(() => {
-      this.liveTimer = undefined;
-      this.onChanged();
-    }, 1000);
-  }
-
   private onChanged(): void {
     resetInboxStats();
     if (!this.isConnected || this.cache?.disposed) return;
     this.cache?.invalidate('console.inbox', 'console.inbox.count');
-    void this.pager?.refresh();
+    this.refreshPage();
     this.setFinding(this.findingId, true);
-    void this.loadCounts();
     if (this.filters.state === 'waiting') void this.loadDismissed();
     if (
       this.filters.q ||
@@ -2908,6 +2932,7 @@ export class InboxView extends LitElement {
             ></inbox-summary>`
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
+      ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
       ${
         this.showPolicyReviews &&
         this.permissions !== undefined &&

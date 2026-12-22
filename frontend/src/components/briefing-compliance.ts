@@ -16,7 +16,8 @@ import {
   CHECK_NAME,
   checkLine,
   COVERAGE_WORDS,
-  RANGE_LABEL,
+  inRange,
+  sentenceCase,
 } from '../utils/briefing-format';
 import { briefingBodyStyles } from './briefing-trend';
 
@@ -212,7 +213,7 @@ export class BriefingCompliance extends LitElement {
     const now = read.items.filter((i) => i.scope === 'now');
     const period = read.items.filter((i) => i.scope === 'period');
     return html`${this.group('Now', now, read)}
-      ${this.group('In ' + RANGE_LABEL[read.range], period, read)}
+      ${this.group(sentenceCase(inRange(read.range)), period, read)}
       <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
         <span class="meta">
           ${

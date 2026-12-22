@@ -28,6 +28,7 @@ from preloop.services.authentication_policy import (
     authorize_session_record,
     authorize_authentication,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.jwt import user_auth_generation
 from fastapi import HTTPException
 
@@ -564,7 +565,8 @@ class PreloopOAuthProvider(OAuthProvider):
 
             return None
         finally:
-            db.close()
+            # Closing the auth transaction can issue a deferred API key update.
+            await run_db_off_loop(db.close, releasing_connection=True)
 
     # -------------------------------------------------------------------------
     # Token Revocation
