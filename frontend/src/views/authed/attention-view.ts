@@ -191,7 +191,6 @@ export class AttentionView extends AuthedElement {
   @state() private rowOverrides: Record<string, boolean> = {};
 
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
   private highlightTimer: number | null = null;
   private handledHash: string | null = null;
 
@@ -802,21 +801,23 @@ export class AttentionView extends AuthedElement {
     this.permissionsError = null;
     this.refreshQueued = false;
     this.activity.reset();
+    this.heldSummary = undefined;
     this.unsubscribeRealtime?.();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     if (this.highlightTimer !== null) {
       window.clearTimeout(this.highlightTimer);
       this.highlightTimer = null;
     }
   }
 
-  private activity = new ActivityRefresh(() => void this.fetchAll());
+  private activity = new ActivityRefresh(() => void this.fetchAll(true));
+  /** The last spend summary, which live activity does not renew each time. */
+  private heldSummary?: {
+    source: unknown;
+    value: AccountGatewayUsageSummaryResponse;
+  };
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const scheduleRefresh = this.activity.prompt;
     const onDecision = (): void => {
       if (currentConsoleSession()?.enabled) scheduleRefresh();
     };
@@ -847,33 +848,14 @@ export class AttentionView extends AuthedElement {
   private refreshQueued = false;
   private refreshGeneration = 0;
 
-  /** Bursts collapse into one refresh after the current wave completes. */
-  private scheduleRefresh(): void {
-    if (this.refreshInFlight) {
-      this.refreshQueued = true;
-      return;
-    }
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.fetchAll();
-    }, 1500);
-  }
-
-  private async fetchAll(): Promise<void> {
+  private async fetchAll(passive = false): Promise<void> {
     if (this.refreshInFlight) {
       this.refreshQueued = true;
       return this.refreshInFlight;
     }
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
     this.refreshQueued = false;
     const finish = this.activity.begin();
-    const pending = this.performFetchAll(++this.refreshGeneration);
+    const pending = this.performFetchAll(++this.refreshGeneration, passive);
     this.refreshInFlight = pending;
     try {
       await pending;
@@ -882,7 +864,7 @@ export class AttentionView extends AuthedElement {
       if (this.refreshInFlight === pending) this.refreshInFlight = null;
       if (this.refreshQueued && this.isConnected) {
         this.refreshQueued = false;
-        this.scheduleRefresh();
+        this.activity.prompt();
       }
     }
   }
@@ -916,14 +898,23 @@ export class AttentionView extends AuthedElement {
     return request;
   }
 
-  private async performFetchAll(generation: number): Promise<void> {
+  private async performFetchAll(
+    generation: number,
+    passive: boolean
+  ): Promise<void> {
     const source = (await consoleSessionReady())?.cache;
     if (generation !== this.refreshGeneration || !this.isConnected) return;
     const priceScope = this.prices.watch();
+    const held =
+      this.heldSummary?.source === source ? this.heldSummary?.value : undefined;
+    const usageSummary = this.activity.totals(passive && !!held)
+      ? undefined
+      : held;
     // Exactly the same loader the Overview uses, so the hero count and this
     // page can never be computed from differently shaped data.
     const [inputs, features] = await Promise.all([
       loadAttentionInputs({
+        prefetched: { usageSummary },
         includeMCPFindings: this.focusedItemId?.startsWith('mcp:'),
         onAnswersLoaded: (answers, dismissals) => {
           // Subsequent refreshes must keep the existing, interactive lane
@@ -966,6 +957,9 @@ export class AttentionView extends AuthedElement {
     this.executions = (inputs.executions || []) as AttentionFlowExecution[];
     this.gatewayFailures = inputs.gatewayFailures || [];
     this.budgetPolicies = inputs.budgetPolicies || [];
+    this.heldSummary = inputs.usageSummary
+      ? { source, value: inputs.usageSummary }
+      : undefined;
     const summary =
       priceScope() && hasPermission(this.permissions, 'view_cost')
         ? (inputs.usageSummary ?? null)

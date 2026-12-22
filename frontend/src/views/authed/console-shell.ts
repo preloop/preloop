@@ -30,6 +30,7 @@ import { InboxCountEvent } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
 import '../../components/usage-nudge-banner';
+import '../../components/console-reload-notice';
 import '../../components/capability-extension';
 import {
   ciAdministration,
@@ -123,6 +124,7 @@ import {
   searchSessions,
   type ObjectSearch,
 } from '../../components/console-launchers';
+import { whenQuiet } from '../../utils/when-quiet';
 import {
   getConsolePreferences,
   getNavigation,
@@ -136,6 +138,7 @@ import {
   isNewHomePage,
   subscribeConsolePreferences,
   type PreferenceChange,
+  openNewForVisit,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -284,6 +287,9 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _ciSetupAvailable = false;
+  private _cancelCiSetup?: () => void;
+  private _cancelActions?: () => void;
+  @state() private _labelPending?: Promise<unknown>;
 
   @state()
   private _permissions: UserPermissions = undefined;
@@ -542,6 +548,12 @@ export class ConsoleShell extends LitElement {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+      /* The switcher takes the same space when its accounts arrive. */
+      @media (min-width: 768px) {
+        account-switcher[new-frame] {
+          width: 240px;
+        }
       }
       @media (max-width: 767px) {
         .frame-account {
@@ -1138,6 +1150,21 @@ export class ConsoleShell extends LitElement {
       : !!preparedConsoleFrame()?.profile;
   }
 
+  @state() private _openingNew = false;
+  @state() private _openNewFailed = false;
+
+  /** The saved choice could not be read, and the person picked New. */
+  private _openNew = async (): Promise<void> => {
+    if (this._openingNew) return;
+    this._openingNew = true;
+    this._openNewFailed = false;
+    const opened = await openNewForVisit();
+    this._openingNew = false;
+    if (!this.isConnected) return;
+    if (opened) this._retryProfile();
+    else this._openNewFailed = true;
+  };
+
   private _retryProfile = (): void => {
     if (
       !this.isConnected ||
@@ -1199,17 +1226,23 @@ export class ConsoleShell extends LitElement {
       settleConsoleSession();
       return;
     }
-    void ciAdministration
-      .capabilities()
-      .then((capabilities) => {
-        if (current())
-          this._ciSetupAvailable =
-            completeCiCapabilities(capabilities) &&
-            capabilities.can_view === true;
-      })
-      .catch(() => {
-        if (current()) this._ciSetupAvailable = false;
-      });
+    const readCiSetup = (): void => {
+      void ciAdministration
+        .capabilities()
+        .then((capabilities) => {
+          if (current())
+            this._ciSetupAvailable =
+              completeCiCapabilities(capabilities) &&
+              capabilities.can_view === true;
+        })
+        .catch(() => {
+          if (current()) this._ciSetupAvailable = false;
+        });
+    };
+    // Only the Settings pages show its entry.
+    this._cancelCiSetup?.();
+    if (/^\/console\/settings(\/|$)/.test(location.pathname)) readCiSetup();
+    else this._cancelCiSetup = whenQuiet(readCiSetup);
     const membership = JSON.stringify([
       profile.id,
       profile.account_id,
@@ -1224,6 +1257,15 @@ export class ConsoleShell extends LitElement {
     this.serverVersion = features?.server_version ?? '';
     this._accountName = accountName;
     this._memberships = data.memberships;
+    const { label } = data;
+    this._labelPending = label;
+    void label?.then((account) => {
+      if (this._labelPending !== label) return;
+      this._labelPending = undefined;
+      if (!current()) return;
+      this._accountName = account.accountName;
+      this._memberships = account.memberships;
+    });
     this._startPlanChoiceCheck(profile);
     this._featuresLoaded = this._permissionsLoaded = true;
     this._newFrame = isNewConsole();
@@ -1321,6 +1363,7 @@ export class ConsoleShell extends LitElement {
     this._form = undefined;
     this._findTarget = undefined;
     this._operatorHome = this._activityOpen = false;
+    this._cancelActions?.();
     this._actions.clear();
     this._actionCache = undefined;
     this._loadingActions = false;
@@ -1356,7 +1399,11 @@ export class ConsoleShell extends LitElement {
       this._actionCache = cache;
       this._unsubscribeLaunchers = cache.onDispose(this._clearLaunchers);
       this._loadingActions = true;
-      void this._refreshActions();
+      // Find and Add ask at once when they open. Until then the page's own
+      // reads go first.
+      this._cancelActions = whenQuiet(() => {
+        if (!this._actions.current) void this._refreshActions();
+      });
     }
     if (!nav) return;
     this._scope = key;
@@ -1731,7 +1778,7 @@ export class ConsoleShell extends LitElement {
   private _loadNavigation(): void {
     const cache = currentConsoleSession()?.cache;
     // A Classic boot did not need the new frame's account label.
-    if (cache && !this._accountName && this._profile) {
+    if (cache && !this._accountName && !this._labelPending && this._profile) {
       this._accountName = 'Account';
       this._memberships = null;
       void readFrameAccount(
@@ -2871,6 +2918,7 @@ export class ConsoleShell extends LitElement {
     this._phoneMap.removeEventListener('change', this._mapWidthChanged);
     this._identityVersion++;
     this._stopProfileReads();
+    this._cancelCiSetup?.();
     window.removeEventListener('auth-change', this._identityChanged);
     this._unsubscribePreferences?.();
     this._cancelOutletMotion?.();
@@ -2895,8 +2943,17 @@ export class ConsoleShell extends LitElement {
           standalone
           focus-heading
           title="Console preference unavailable"
-          message="We couldn’t load your console choice. Try again or open Classic for this visit."
+          .message=${
+            this._openNewFailed
+              ? 'The new console could not load either. Try again or open the classic console.'
+              : 'We couldn’t load your console choice. Try again, or open either console for this visit. Your saved choice stays as it is.'
+          }
           .retry=${this._retryProfile}
+          ><sl-button
+            slot="recovery"
+            ?loading=${this._openingNew}
+            @click=${this._openNew}
+            >Open the new console</sl-button
           ><a href=${classic.href} slot="recovery" router-ignore
             >Open the classic console</a
           ></permission-denied
@@ -3498,6 +3555,7 @@ export class ConsoleShell extends LitElement {
                     ${
                       this._newFrame &&
                       (!hasCapability(this.features, 'multi_account') ||
+                        !!this._labelPending ||
                         this._memberships === null)
                         ? html`<div
                             class="frame-account"
@@ -3522,7 +3580,9 @@ export class ConsoleShell extends LitElement {
                             .context=${this._accountContext()}
                           ></account-switcher>`
                         : hasCapability(this.features, 'multi_account') &&
-                            (!this._newFrame || this._memberships !== null)
+                            (!this._newFrame ||
+                              (!this._labelPending &&
+                                this._memberships !== null))
                           ? html`<capability-extension
                               slot="account-switcher"
                               name="account-switcher"
@@ -3543,7 +3603,8 @@ export class ConsoleShell extends LitElement {
                   <!-- Usage sits under both governance banners: it is
                        information, not a fault, and it renders nothing at
                        all on OSS, where the endpoint does not exist. -->
-                  <usage-nudge-banner></usage-nudge-banner>`
+                  <usage-nudge-banner></usage-nudge-banner>
+                  <console-reload-notice></console-reload-notice>`
           }
           <!-- The skip-link target. Not a <main>: lit-app's router outlet
                is already the document's <main>, and this shell renders

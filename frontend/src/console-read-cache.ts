@@ -31,6 +31,8 @@ interface Entry {
   pending?: Promise<unknown>;
   controller?: AbortController;
   observers: number;
+  /** Something changed after the read in flight had started. */
+  outdated?: boolean;
 }
 
 export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
@@ -121,6 +123,29 @@ export class ConsoleReadCache {
       if (entry.pending) entry.saved = undefined;
       else this.entries.delete(key);
     }
+  }
+
+  /**
+   * Something changed elsewhere: forget the saved values, but let a read in
+   * flight finish. Use `invalidate` only for a change made here.
+   */
+  expire(...resources: string[]): void {
+    for (const [key, entry] of this.entries)
+      if (resources.includes(entry.resource)) {
+        if (entry.pending) {
+          entry.saved = undefined;
+          entry.outdated = true;
+        } else this.entries.delete(key);
+      }
+  }
+
+  /** A value read since the last `expire`, for a passive reader to reuse. */
+  fresh<T>(query: ConsoleQuery, maxAge: number): T | undefined {
+    const saved = this.peek<T>(query);
+    const entry = this.entries.get(this.key(query));
+    return saved && !entry?.outdated && Date.now() - saved.savedAt < maxAge
+      ? saved.value
+      : undefined;
   }
 
   /** A direct shortcut starts with new pages and counts in this resource family. */
@@ -218,6 +243,7 @@ export class ConsoleReadCache {
     this.entries.set(key, entry);
     const controller = new AbortController();
     entry.controller = controller;
+    entry.outdated = false;
     entry.observers = 0;
     this.observe(entry, observer);
     const refresh = (async (): Promise<T> => {

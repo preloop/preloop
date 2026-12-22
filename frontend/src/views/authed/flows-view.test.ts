@@ -1,3 +1,4 @@
+import { skipTime } from '../../test-helpers/skip-time';
 import {
   setNewConsoleForTest,
   resetConsolePreferencesForTest,
@@ -2911,6 +2912,7 @@ describe('FlowsView', () => {
       // Stopped from somewhere else: no websocket update ever arrives for a
       // run that was never dispatched.
       active = [];
+      skipTime();
       document.dispatchEvent(new Event('visibilitychange'));
 
       await waitUntil(

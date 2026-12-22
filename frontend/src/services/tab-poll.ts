@@ -6,7 +6,7 @@ import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
  * token or result is persisted. Each participating tab closes its channel.
  */
 export async function tabPoll<T>(
-  kind: 'runner-notices' | 'bypass' | 'kill-switch',
+  kind: 'runner-notices' | 'bypass' | 'kill-switch' | 'release',
   read: () => Promise<T>
 ): Promise<T> {
   const reader = getConsoleReaderIdentity();

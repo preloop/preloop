@@ -31,6 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Console pages finish loading on busy accounts. A live update no longer
+  restarts a list that is still loading, and totals and statistics are read
+  again at most every 30 seconds. Your own changes still refresh at once.
+
+- The new console no longer opens as Classic when the API is slow. This
+  browser remembers a confirmed choice for the signed-in person and account.
+  If the choice cannot be read, you can open either console for the visit.
+
+- Console pages start their own reads sooner and no longer repeat counts. A
+  tab left open across a release now offers a reload, and never reloads by
+  itself.
+
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a
   tool setting changes, and call wrappers are built when a tool is called.
