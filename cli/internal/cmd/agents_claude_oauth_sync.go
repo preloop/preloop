@@ -268,9 +268,6 @@ func runClaudeOAuthHook(mode claudeOAuthSyncMode) (notice string) {
 			return errClaudeRecoveryIdentity.Error()
 		}
 	}
-	if mode == claudeOAuthSyncHook {
-		syncClaudeReleasePins(agent, state)
-	}
 	if state.ClaudeRecoveryFailed && mode != claudeOAuthSyncToolHook && mode != claudeOAuthSyncAfterToolHook {
 		return errClaudeRecovery.Error()
 	}

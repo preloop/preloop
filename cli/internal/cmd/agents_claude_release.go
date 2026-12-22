@@ -2,29 +2,31 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
 // Check the exact route with the managed credential. Counting a synthetic
 // message runs registration and policy without requesting a generation.
-func gatewayAdmitsClaudeRelease(base, token, model string) bool {
+func gatewayAdmitsClaudeRelease(ctx context.Context, base, token, model string) bool {
 	payload := buildAnthropicMessagesLiveValidationPayload(model, "ping")
 	delete(payload, "max_tokens")
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return false
 	}
-	req, err := http.NewRequest(http.MethodPost, base+"/v1/messages/count_tokens", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/messages/count_tokens", bytes.NewReader(body))
 	if err != nil {
 		return false
 	}
 	req.Header.Set("x-api-key", token)
 	req.Header.Set("anthropic-version", anthropicAPIVersion)
 	req.Header.Set("content-type", "application/json")
-	client := http.Client{Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := client.Do(req)
 	if err != nil {
 		return false
@@ -86,7 +88,15 @@ func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModel
 // syncClaudeReleasePins runs inside the existing SessionStart time budget.
 // A native selector needs no lookup. The gateway registers the release on
 // first use, including requests made before this hook has run.
-func syncClaudeReleasePins(agent AgentConfig, state *localEnrollmentState) {
+func syncClaudeReleasePins(ctx context.Context, agent AgentConfig, state *localEnrollmentState) {
+	// All network work shares the time left after credential sync. Reserve
+	// time for the atomic settings write and enrollment snapshot.
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) <= 300*time.Millisecond {
+		return
+	}
+	probes, cancel := context.WithDeadline(ctx, deadline.Add(-300*time.Millisecond))
+	defer cancel()
 	if state.ModelRoutingDisabled || state.RestoredAt != nil || state.OffboardArchived {
 		return
 	}
@@ -110,10 +120,15 @@ func syncClaudeReleasePins(agent AgentConfig, state *localEnrollmentState) {
 	if !pinned {
 		return
 	}
-	live := fetchClaudeLiveModelList()
-	if !live.Obtained {
+	access := claudeLiveAccessToken()
+	if access == "" || probes.Err() != nil {
 		return
 	}
+	ids, err := fetchAnthropicModelIDsWithContext(probes, access)
+	if err != nil || probes.Err() != nil {
+		return
+	}
+	live := claudeLiveModelList{Attempted: true, Obtained: true, IDs: ids}
 	if strings.TrimSuffix(base, "/anthropic")+"/mcp/v1" != strings.TrimRight(state.ManagedServerURL, "/") {
 		return
 	}
@@ -130,20 +145,36 @@ func syncClaudeReleasePins(agent AgentConfig, state *localEnrollmentState) {
 	if token == "" || strings.TrimRight(lookupString(current, "ANTHROPIC_BASE_URL"), "/") != base {
 		return
 	}
-	checked := map[string]bool{}
-	admitted := func(model string) bool {
-		if _, ok := checked[model]; !ok {
-			checked[model] = gatewayAdmitsClaudeRelease(base, token, model)
+	// Collect only newer managed targets without changing either document.
+	// Probe each distinct spelling once, then apply successful results in one write.
+	targets := map[string]bool{}
+	advanceClaudePins(doc, managed, live, func(model string) bool {
+		targets[model] = true
+		return false
+	})
+	var group sync.WaitGroup
+	var mu sync.Mutex
+	admitted := map[string]bool{}
+	for model := range targets {
+		if probes.Err() != nil {
+			break
 		}
-		return checked[model]
+		group.Go(func() {
+			if gatewayAdmitsClaudeRelease(probes, base, token, model) {
+				mu.Lock()
+				admitted[model] = true
+				mu.Unlock()
+			}
+		})
 	}
-	if !advanceClaudePins(doc, managed, live, admitted) {
+	group.Wait()
+	if ctx.Err() != nil || !advanceClaudePins(doc, managed, live, func(model string) bool { return admitted[model] }) {
 		return
 	}
 	if changes, err := snapshot.writes(); err != nil || len(changes) != 0 {
 		return
 	}
-	if writeAgentConfigDocument(agent, doc) != nil {
+	if ctx.Err() != nil || writeAgentConfigDocument(agent, doc) != nil {
 		return
 	}
 	if err := updateLocalEnrollmentManagedSnapshot(agent, managed, state.PinModelFamilies, snapshot); err != nil {

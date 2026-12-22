@@ -1140,7 +1140,7 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 		f.mu.Lock()
 		f.rejectRelease = i == 1
 		f.mu.Unlock()
-		maybeSyncClaudeOAuthFromHook(prompt)
+		runSessionSubscriptionSync(permissionSourceClaudeCode, time.Now(), prompt)
 		doc, err := loadAgentConfigDocument(f.agent)
 		if err != nil {
 			t.Fatal(err)
@@ -1158,6 +1158,90 @@ func TestClaudeSessionStartUpdatesEnrolledPins(t *testing.T) {
 			if check["model"] != "opus" || env["ANTHROPIC_DEFAULT_OPUS_MODEL"] != want {
 				t.Errorf("expected managed pin %s with native selector", want)
 			}
+		}
+	}
+}
+
+func TestSessionStartSharesProbeDeadlineAcrossClaudePins(t *testing.T) {
+	f := newClaudeSyncFixture(t)
+	slowStarted := make(chan struct{})
+	slowCancelled := make(chan struct{})
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(`{"data":[{"id":"claude-opus-5-6"},{"id":"claude-sonnet-5-6"},{"id":"claude-haiku-5-6"}]}`))
+			return
+		}
+		var body struct {
+			Model string `json:"model"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		switch body.Model {
+		case "anthropic/claude-opus-5-6":
+			close(slowStarted)
+			select {
+			case <-r.Context().Done():
+				close(slowCancelled)
+			case <-time.After(4 * time.Second):
+				t.Error("probe was not cancelled")
+			}
+		case "anthropic/claude-sonnet-5-6":
+			select {
+			case <-slowStarted:
+				_, _ = w.Write([]byte(`{"input_tokens":1}`))
+			case <-r.Context().Done():
+				t.Error("successful probe starved")
+			}
+		default:
+			w.WriteHeader(http.StatusForbidden)
+		}
+	}))
+	defer gateway.Close()
+	state := f.state()
+	state.ManagedServerURL = gateway.URL + "/mcp/v1"
+	state.ManagedConfig = map[string]interface{}{"env": map[string]interface{}{
+		"ANTHROPIC_BASE_URL":             gateway.URL + "/anthropic",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL":   "anthropic/claude-opus-5-5",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": "anthropic/claude-sonnet-5-5",
+		"ANTHROPIC_CUSTOM_MODEL_OPTION":  "anthropic/claude-sonnet-5-5",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL":  "anthropic/claude-haiku-5-5",
+	}}
+	if err := saveLocalEnrollmentState(state); err != nil {
+		t.Fatal(err)
+	}
+	state.ManagedConfig["env"].(map[string]interface{})["ANTHROPIC_API_KEY"] = "synthetic"
+	if err := writeAgentConfigDocument(f.agent, state.ManagedConfig); err != nil {
+		t.Fatal(err)
+	}
+	oldURL, oldToken, oldSync := anthropicModelsURL, claudeLiveAccessToken, syncClaudeOAuthFromHook
+	defer func() { anthropicModelsURL, claudeLiveAccessToken, syncClaudeOAuthFromHook = oldURL, oldToken, oldSync }()
+	anthropicModelsURL = gateway.URL
+	claudeLiveAccessToken = func() string { return "synthetic" }
+	syncClaudeOAuthFromHook = func(bool) string { return "" }
+	started := time.Now()
+	remaining := 1500 * time.Millisecond
+	runSessionSubscriptionSync(permissionSourceClaudeCode, started.Add(remaining-sessionSubscriptionSyncBudget), false)
+	if elapsed := time.Since(started); elapsed > remaining+150*time.Millisecond {
+		t.Fatalf("hook exceeded budget: %s", elapsed)
+	}
+	select {
+	case <-slowCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("slow probe outlived hook")
+	}
+	doc, err := loadAgentConfigDocument(f.agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range []map[string]interface{}{doc, f.state().ManagedConfig} {
+		env, _ := asObjectMap(check["env"])
+		if env["ANTHROPIC_DEFAULT_OPUS_MODEL"] != "anthropic/claude-opus-5-5" ||
+			env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "anthropic/claude-haiku-5-5" ||
+			env["ANTHROPIC_DEFAULT_SONNET_MODEL"] != "anthropic/claude-sonnet-5-6" ||
+			env["ANTHROPIC_CUSTOM_MODEL_OPTION"] != "anthropic/claude-sonnet-5-6" {
+			t.Error("only confirmed pins should advance together")
 		}
 	}
 }
