@@ -564,9 +564,9 @@ func runSessionSubscriptionSync(source string, started time.Time, prompt bool) s
 	done := make(chan string, 1)
 	go func() {
 		notice := maybeSyncSubscriptionOAuthFromHook(source, prompt)
-		if source == permissionSourceClaudeCode && !prompt && notice == "" && ctx.Err() == nil &&
+		if source == permissionSourceClaudeCode && !prompt && ctx.Err() == nil &&
 			os.Getenv("PRELOOP_FLOW_CREDENTIAL_REQUIRED") != "1" && os.Getenv("PRELOOP_CLAUDE_RECOVERY_ACTIVE") == "" {
-			if agent, state, ok := claudeEnrollmentForHook(); ok {
+			if agent, state, ok := claudeEnrollmentForHook(); ok && claudePinSyncAllowed(state, notice, time.Now()) {
 				syncClaudeReleasePins(ctx, agent, state)
 			}
 		}
