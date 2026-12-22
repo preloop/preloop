@@ -2748,7 +2748,7 @@ def _governance_defaults_response(
     response_model=AccountGovernanceDefaultsResponse,
 )
 @require_permission("view_policies")
-async def get_account_governance_defaults_endpoint(
+def get_account_governance_defaults_endpoint(
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -2985,7 +2985,7 @@ def _agent_tool_limit(
     response_model=SubjectGovernanceResponse,
 )
 @require_permission("view_agents")
-async def get_account_managed_agent_governance(
+def get_account_managed_agent_governance(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -3167,7 +3167,7 @@ async def create_account_managed_agent(
     response_model=list[ManagedAgentCredentialSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_credentials(
+def list_account_managed_agent_credentials(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),
@@ -3395,7 +3395,7 @@ async def revoke_account_managed_agent_credential(
     response_model=list[ManagedAgentEnrollmentSummary],
 )
 @require_permission("view_agents")
-async def list_account_managed_agent_enrollments(
+def list_account_managed_agent_enrollments(
     agent_id: str,
     account: Annotated[Account, Depends(get_account_for_user)],
     current_user: UserModel = Depends(get_current_active_user),

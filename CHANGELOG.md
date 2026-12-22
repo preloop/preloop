@@ -86,6 +86,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connecting a server at a private address says that private addresses are not
   allowed and names the setting. The check itself is unchanged.
 
+- The API keeps answering when its database connections run out. Permission
+  checks read access rules off the event loop on their reserved connections,
+  and signed-in dashboard reads beyond what the pool can finish get a quick
+  `503` with `Retry-After` instead of blocking every request. The console asks
+  again for such a read a few times before it shows a failure. Runner
+  connections, MCP sign-in, and issue lookup and search no longer block other
+  requests while they query the database.
+  `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
+
 - The new console shows what the classic one did, without opening anything: a
   run's full error and published pull requests, spend by model and the starting
   run on a session, model counts and spend with one note about unpriced

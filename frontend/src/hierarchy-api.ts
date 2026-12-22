@@ -146,7 +146,10 @@ export interface Membership {
 
 export async function getMemberships(): Promise<Membership[]> {
   return items<Membership>(
-    await request(REST_API_PREFIX + '/me/memberships', { passive: true })
+    await request(REST_API_PREFIX + '/me/memberships', {
+      passive: true,
+      outlivesPage: true,
+    })
   );
 }
 

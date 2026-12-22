@@ -427,7 +427,7 @@ class TestExportPolicy:
             return_value=mock_policy,
         )
 
-        result = await policies.export_policy(
+        result = policies.export_policy(
             format="yaml",
             policy_name="My Export",
             account=mock_account,
@@ -458,7 +458,7 @@ class TestExportPolicy:
             return_value=mock_policy,
         )
 
-        result = await policies.export_policy(
+        result = policies.export_policy(
             format="json",
             policy_name="My Export",
             account=mock_account,

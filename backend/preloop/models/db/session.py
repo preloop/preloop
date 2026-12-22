@@ -33,6 +33,7 @@ from .pool_diagnostics import (
     install_pool_hold_diagnostics,
     install_pool_saturation_metric,
 )
+from .request_pool import RequestQueuePool
 from .vector_types import check_pgvector_extension, install_pgvector_extension
 
 # Global engine instance to be reused across the application
@@ -164,12 +165,28 @@ def _permission_pool_kwargs(kind: str) -> dict[str, Any]:
 def _request_pool_kwargs(kind: str) -> dict[str, Any]:
     """Partition API capacity between general requests and hook decisions."""
     pool = _database_pool_kwargs()
-    if os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"api", "all"}:
+    if permission_pool_is_reserved():
         # Keep at least one steady general slot. Very small configurations
         # must account for both minima in their connection budget.
         if pool["pool_size"] > 0:
             pool["pool_size"] = max(1, pool["pool_size"] - _permission_pool_size(kind))
     return pool
+
+
+def request_pool_ceiling() -> int | None:
+    """Return how many connections general requests may hold, None if unbounded."""
+    pool = _request_pool_kwargs("SYNC")
+    if pool["pool_size"] <= 0 or pool["max_overflow"] < 0:
+        return None
+    return int(pool["pool_size"] + pool["max_overflow"])
+
+
+def permission_pool_is_reserved() -> bool:
+    """Whether this process set request capacity aside for permission checks.
+
+    Other roles would have to open extra connections to get such a pool.
+    """
+    return os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"api", "all"}
 
 
 def _get_permission_sync_factory() -> sessionmaker:
@@ -483,6 +500,7 @@ def get_engine(database_url: Optional[str] = None):
         # Configure connection pool with proper limits, recycling, and timeouts
         engine = create_engine(
             url,
+            poolclass=RequestQueuePool,
             **_request_pool_kwargs("SYNC"),
             connect_args={
                 "connect_timeout": 10,  # Timeout for establishing new connections
