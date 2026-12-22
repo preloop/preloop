@@ -354,7 +354,7 @@ def test_h3_mcp_tool_discovery_uses_the_visible_servers(
     db_session: Session,
 ) -> None:
     """A shared server's tools are listed while shared, never another's."""
-    from preloop.models.crud import crud_mcp_tool, crud_tool_configuration
+    from preloop.models.crud import crud_mcp_tool
     from preloop.services import mcp_tool_discovery
 
     mine = _account(db_session, "Mine")
@@ -383,15 +383,14 @@ def test_h3_mcp_tool_discovery_uses_the_visible_servers(
                 }
             ],
         )
-        crud_tool_configuration.create(
-            db_session,
-            obj_in={
-                "tool_name": f"{name}_tool",
-                "tool_source": "mcp",
-                "mcp_server_id": server.id,
-                "account_id": mine.id,
-                "is_enabled": True,
-            },
+        db_session.add(
+            models.ToolConfiguration(
+                tool_name=f"{name}_tool",
+                tool_source="mcp",
+                mcp_server_id=server.id,
+                account_id=mine.id,
+                is_enabled=True,
+            )
         )
         servers[name] = server
     db_session.flush()
