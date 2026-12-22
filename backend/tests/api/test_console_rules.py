@@ -1729,6 +1729,8 @@ def test_rule_coverage_includes_visible_restrictions(
     editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
 ) -> None:
     """The server Rules tab counts visible enabled restrictions with no config."""
+    from preloop.api.endpoints.tools import _list_tools
+
     server = seed(db_session, test_user, 1, 2)
     change = dict(
         ids=[f"{server.id}/lookup_000"],
@@ -1739,6 +1741,8 @@ def test_rule_coverage_includes_visible_restrictions(
     revision = editor.post(ROOT + "/review", json=change).json()["revision"]
     saved = editor.post(ROOT + "/apply", json=dict(change, revision=revision))
     key = saved.json()["ids"][0]
+    catalog = _list_tools(test_user.account, db_session)
+    assert all(not tool.get("caller_rules") for tool in catalog)
     path = "/api/v1/mcp-servers/inventory"
     filters = dict(tools=True, server_id=str(server.id), coverage="with_rules")
     assert [

@@ -842,7 +842,9 @@ def list_tool_rules(
     ]
 
 
-def _list_tools(account: Account, db: Session, current_user: User) -> List[Dict]:
+def _list_tools(
+    account: Account, db: Session, current_user: User | None = None
+) -> List[Dict]:
     """List all available tools (builtin + external) with their configuration status.
 
     Returns a comprehensive list of:
@@ -1192,6 +1194,8 @@ def _list_tools(account: Account, db: Session, current_user: User) -> List[Dict]
         f"{native_count} native)"
     )
 
+    if current_user is None:
+        return tools
     overrides = console_rules.caller_rules(db, current_user, account)
     shared_ids = {
         str(server.id)
