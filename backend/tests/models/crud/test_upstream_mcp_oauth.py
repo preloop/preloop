@@ -1465,3 +1465,40 @@ def test_policy_header_preserves_grants_and_pending_sign_in(storage: tuple) -> N
         assert store.consume(
             db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
         )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_lose_the_rotated_token(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old refresh token is spent once the provider answers, so store the new."""
+    import asyncio
+
+    from preloop.services import upstream_mcp_oauth as oauth
+
+    factory, (_, _, server_id) = storage
+    grant(storage, access_token="old", refresh_token="spent", expires_at=1)
+    answering, answer = asyncio.Event(), asyncio.Event()
+
+    async def rotate(config: dict, _: object) -> dict:
+        answering.set()
+        await answer.wait()
+        return {
+            **config,
+            "access_token": "new",
+            "refresh_token": "next",
+            "expires_at": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(oauth, "request_tokens", rotate)
+    service = oauth.UpstreamMCPOAuthService(session_factory=factory)
+    caller = asyncio.create_task(service.credentials(server_id))
+    await answering.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    answer.set()
+    await asyncio.gather(*oauth._refreshes)
+    current = await service.credentials(server_id)
+    assert current.config["access_token"] == "new"
+    assert current.config["refresh_token"] == "next"

@@ -58,6 +58,17 @@ DEFAULT_AUTHORIZATION_PARAMS = {
 }
 
 
+#: Credential reads in progress. The event loop alone keeps weak references.
+_refreshes: set[asyncio.Task[Any]] = set()
+
+
+def _finish_refresh(task: asyncio.Task[Any]) -> None:
+    """Forget a finished read and mark an error nobody waited for as handled."""
+    _refreshes.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
 class OAuthError(ValueError):
     """A fixed, credential-free error safe for API responses and logs."""
 
@@ -1008,7 +1019,32 @@ class UpstreamMCPOAuthService:
         force_version: int | None = None,
         connection_id: Any = None,
     ) -> Any:
-        """Read before every session; serialize refresh without caching grants."""
+        """Read before every session; serialize refresh without caching grants.
+
+        A refresh runs to its end even if the caller is cancelled. A provider
+        that rotates refresh tokens has already retired the old one when it
+        answers, so stopping before the new one is stored would sign the member
+        out.
+
+        Args:
+            server_id: Upstream MCP server.
+            force_version: Refresh if this version is still current.
+            connection_id: Member or machine connection; None for the server's.
+
+        Returns:
+            The current credential snapshot.
+        """
+        work = asyncio.create_task(
+            self._credentials(server_id, force_version, connection_id)
+        )
+        _refreshes.add(work)
+        work.add_done_callback(_finish_refresh)
+        return await asyncio.shield(work)
+
+    async def _credentials(
+        self, server_id: Any, force_version: int | None, connection_id: Any
+    ) -> Any:
+        """Read the credential, refreshing it first when it is due."""
         from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
 
         deadline = time.monotonic() + 17
