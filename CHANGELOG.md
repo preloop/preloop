@@ -31,6 +31,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The API no longer freezes when its database connections run out. Permission
+  checks read access rules off the event loop on their reserved connections,
+  and signed-in dashboard reads beyond what the pool can finish get a quick
+  `503` with `Retry-After` instead of blocking every request.
+  `DASHBOARD_READ_CONCURRENCY` and `DASHBOARD_READ_WAIT_SECONDS` tune the limit.
+
 - GitHub reviewers with custom review criteria keep Preloop-managed reactions
   and the limited PR update fields when the preset reaction steps are intact.
   Standalone review placeholders no longer count as reviews or repair requests.

@@ -184,7 +184,6 @@ class TestTokenExchangeRedirectUri:
             ) as mock_crud,
             patch(
                 "preloop.api.endpoints.oauth_server._issue_jwt_tokens",
-                new_callable=AsyncMock,
                 return_value={"access_token": "t", "token_type": "bearer"},
             ),
         ):
@@ -344,7 +343,7 @@ async def test_issue_jwt_tokens_uses_long_lived_cli_refresh_tokens():
         patch("preloop.api.auth.jwt.create_access_token", side_effect=_capture_token),
         patch("preloop.api.auth.jwt.ACCESS_TOKEN_EXPIRE_MINUTES", 60),
     ):
-        response = await _issue_jwt_tokens(MagicMock(), db_code)
+        response = _issue_jwt_tokens(MagicMock(), db_code)
 
     assert response.status_code == 200
     assert captured[0]["expires_delta"] == timedelta(minutes=60)
@@ -392,7 +391,7 @@ async def test_oauth_jwt_refresh_rejects_stale_generation():
     )
 
     with _jwt_refresh_patches(user):
-        response = await _handle_refresh_token(token, "cli")
+        response = _handle_refresh_token(token, "cli")
 
     assert response.status_code == 400
     body = json.loads(response.body)
@@ -416,7 +415,7 @@ async def test_oauth_jwt_refresh_rejects_inactive_user():
     )
 
     with _jwt_refresh_patches(user):
-        response = await _handle_refresh_token(token, "cli")
+        response = _handle_refresh_token(token, "cli")
 
     assert response.status_code == 400
     body = json.loads(response.body)
@@ -446,7 +445,7 @@ async def test_oauth_jwt_refresh_rejects_missing_gen_after_bump():
     )
 
     with _jwt_refresh_patches(user):
-        response = await _handle_refresh_token(token, "cli")
+        response = _handle_refresh_token(token, "cli")
 
     assert response.status_code == 400
     body = json.loads(response.body)
@@ -470,7 +469,7 @@ async def test_oauth_jwt_refresh_remints_with_current_generation():
     )
 
     with _jwt_refresh_patches(user):
-        response = await _handle_refresh_token(token, "cli")
+        response = _handle_refresh_token(token, "cli")
 
     assert response.status_code == 200
     body = json.loads(response.body)

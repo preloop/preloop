@@ -490,7 +490,17 @@ class PreloopOAuthProvider(OAuthProvider):
 
     async def load_access_token(self, token: str) -> Optional[AccessToken]:
         """Verify an access token — checks OAuth tokens first, then falls back
-        to legacy API key / JWT validation for backward compatibility."""
+        to legacy API key / JWT validation for backward compatibility.
+
+        Every MCP request comes through here, so the lookup runs off the event
+        loop, on one worker that also opens and closes the session.
+        """
+        from preloop.api.loop_safety import run_db_off_loop
+
+        return await run_db_off_loop(lambda: self._load_access_token(token))
+
+    def _load_access_token(self, token: str) -> Optional[AccessToken]:
+        """Verify an access token in a session of its own."""
         db = _get_db()
         try:
             # 1. Try OAuth token store
@@ -520,13 +530,17 @@ class PreloopOAuthProvider(OAuthProvider):
                 return access_token
 
             # 2. Fall back to legacy Bearer token (API key / JWT)
-            from preloop.api.auth.jwt import get_user_from_token_if_valid
+            from preloop.api.auth.jwt import get_user_from_token_if_valid_sync
             from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
 
-            user = await get_user_from_token_if_valid(
+            user = get_user_from_token_if_valid_sync(
                 token, db, allow_managed_agent=True
             )
             if user:
+                # Last-used commits expire the row; load what callers read
+                # after this session has closed.
+                _ = user.id, user.account_id, user.username, user.email
+                _ = user.is_active
                 from preloop.api.auth.key_scopes import is_single_purpose_api_key
 
                 api_key_obj = None

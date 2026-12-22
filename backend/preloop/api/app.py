@@ -36,6 +36,10 @@ from starlette.websockets import WebSocketState
 
 from preloop import __version__
 from preloop.api.middleware.cli_checkin import CliCheckinReleaseMiddleware
+from preloop.api.middleware.read_admission import (
+    ReadAdmissionMiddleware,
+    read_admission_limit,
+)
 from preloop.api.middleware.server_version import ServerVersionMiddleware
 from preloop.api.permission_check_monitor import PermissionCheckMiddleware
 from preloop.config import settings
@@ -43,6 +47,7 @@ from preloop.utils.integrity_errors import (
     FOREIGN_KEY_VIOLATION,
     integrity_error_diagnostics,
 )
+from preloop.models.db.request_pool import refuse_checkout_waits_on_this_loop
 from preloop.models.db.session import async_db_pool_scope, get_db_session
 from preloop.models.db.setup import setup_database
 from preloop.models.sentry import init_sentry
@@ -322,8 +327,9 @@ class ApiUsageMiddleware(BaseHTTPMiddleware):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Manage application resources on the loop that serves requests."""
-    async with async_db_pool_scope(), _app_lifespan(app):
-        yield
+    with refuse_checkout_waits_on_this_loop():
+        async with async_db_pool_scope(), _app_lifespan(app):
+            yield
 
 
 @asynccontextmanager
@@ -2158,6 +2164,13 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
                         if isinstance(value, datetime):
                             item[key] = value.isoformat()
         return encoded
+
+    # Added first, so innermost: refusals still get CORS headers and are counted,
+    # and credential classification keeps its own reserved pool.
+    if os.getenv("PRELOOP_SERVICE_ROLE", "all").lower() in {"all", "api"}:
+        read_limit = read_admission_limit()
+        if read_limit is not None:
+            app.add_middleware(ReadAdmissionMiddleware, limit=read_limit)
 
     # Normalize the small tracker response before outer middleware encodes it.
     app.add_middleware(CliCheckinReleaseMiddleware)

@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ValidationError
 
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.services.rate_limit import (
     OAUTH_AUTHORIZE,
     OAUTH_REGISTER,
@@ -194,23 +195,27 @@ async def token_exchange(
 
     user_agent = request.headers.get("user-agent") if request is not None else None
     if grant_type == "authorization_code":
-        return await _handle_authorization_code(
-            code=code,
-            redirect_uri=redirect_uri,
+        return await run_db_off_loop(
+            lambda: _handle_authorization_code(
+                code=code,
+                redirect_uri=redirect_uri,
+                client_id=client_id,
+                code_verifier=code_verifier,
+                user_agent=user_agent,
+                hostname=device_name or None,
+            )
+        )
+    return await run_db_off_loop(
+        lambda: _handle_refresh_token(
+            refresh_token_str=refresh_token,
             client_id=client_id,
-            code_verifier=code_verifier,
             user_agent=user_agent,
             hostname=device_name or None,
         )
-    return await _handle_refresh_token(
-        refresh_token_str=refresh_token,
-        client_id=client_id,
-        user_agent=user_agent,
-        hostname=device_name or None,
     )
 
 
-async def _handle_authorization_code(
+def _handle_authorization_code(
     code: str,
     redirect_uri: str,
     client_id: str,
@@ -330,10 +335,10 @@ async def _handle_authorization_code(
                 )
 
             # MCP flow: issue opaque OAuth tokens
-            return await _issue_opaque_tokens(db, db_code)
+            return _issue_opaque_tokens(db, db_code)
         else:
             # No PKCE (CLI flow): issue JWT tokens
-            return await _issue_jwt_tokens(
+            return _issue_jwt_tokens(
                 db, db_code, user_agent=user_agent, hostname=hostname
             )
 
@@ -394,7 +399,7 @@ def _cli_token_response(
     )
 
 
-async def _issue_jwt_tokens(
+def _issue_jwt_tokens(
     db: Any,
     db_code: Any,
     *,
@@ -441,7 +446,7 @@ async def _issue_jwt_tokens(
     )
 
 
-async def _issue_opaque_tokens(db, db_code):
+def _issue_opaque_tokens(db, db_code):
     """Issue opaque OAuth tokens for MCP clients."""
     from preloop.models.crud.oauth_mcp_token import (
         crud_oauth_mcp_access_token,
@@ -497,7 +502,7 @@ async def _issue_opaque_tokens(db, db_code):
     )
 
 
-async def _handle_refresh_token(
+def _handle_refresh_token(
     refresh_token_str: str,
     client_id: str,
     user_agent: Optional[str] = None,

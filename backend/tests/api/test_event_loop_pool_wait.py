@@ -98,7 +98,7 @@ OFFLOAD_MARKERS = ("run_db_off_loop", "run_in_threadpool", "run_db_async")
 # safe in practice (single cheap query, rarely called), but every one of them
 # is a latent liveness risk, so the count is ratcheted: it may shrink, never
 # grow. Lower this number when you convert more handlers.
-ASYNC_SYNC_SESSION_ROUTE_BUDGET = 128
+ASYNC_SYNC_SESSION_ROUTE_BUDGET = 112
 
 # Sockets that already take a synchronous session. Included routers wrap
 # them so the effective context has no endpoint or dependant; the original

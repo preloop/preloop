@@ -60,6 +60,26 @@ larger than each reserve to preserve the existing connection budget and at
 least one general connection per driver. `DATABASE_PERMISSION_POOL_TIMEOUT`
 defaults to three seconds for a reserved checkout.
 
+The access rules behind a decision are read through the same reserve, from a
+worker thread. An authorizer that fails or times out makes the check
+unavailable; it never allows the call.
+
+### Refuse dashboard reads before they deadlock the request pool
+
+A signed-in read holds a pooled connection from authentication until its
+response is built, and needs a worker thread for each step in between. A burst
+can therefore leave every thread waiting for a connection and every connection
+waiting for a thread. `ReadAdmissionMiddleware` admits fewer signed-in `GET`
+requests than the pool has connections, so an admitted read can always finish.
+Others wait up to `DASHBOARD_READ_WAIT_SECONDS`, then receive `503` with
+`Retry-After` without having used a thread or a connection. Requests made with
+API keys, writes, health probes, permission checks, MCP and gateway traffic
+are not gated.
+
+Releasing the connection after authentication was measured as an alternative.
+Alone it did not end the deadlock, and with admission it added nothing, so
+authentication keeps its session and its freshness rules unchanged.
+
 The pool-full event increments `preloop.db.pool.saturation` by engine and logs
 `DB pool reached capacity`. The API separately increments
 `preloop.permission_check.errors` by HTTP status and logs

@@ -4565,8 +4565,10 @@ async def get_flow_execution_logs(
     from preloop.agents import create_agent_executor
 
     # Verify execution exists and user has access
-    execution = crud_flow_execution.get_without_workspace(
-        db=db, id=execution_id, account_id=current_user.account_id
+    execution = await run_db_off_loop(
+        lambda: crud_flow_execution.get_without_workspace(
+            db=db, id=execution_id, account_id=current_user.account_id
+        )
     )
     if not execution:
         raise HTTPException(status_code=404, detail="Flow execution not found")
@@ -4630,8 +4632,10 @@ async def get_flow_execution_logs(
         agent = None
         try:
             # Get the flow to determine agent type
-            flow = crud_flow.get(
-                db=db, id=execution.flow_id, account_id=current_user.account_id
+            flow = await run_db_off_loop(
+                lambda: crud_flow.get(
+                    db=db, id=execution.flow_id, account_id=current_user.account_id
+                )
             )
             if not flow:
                 raise HTTPException(status_code=404, detail="Flow not found")
@@ -4680,64 +4684,69 @@ async def get_flow_execution_logs(
             if agent is not None:
                 await agent.cleanup()
 
-    # For finished executions or if container logs failed, return database logs.
-    # Prefer the normalized flow_execution_log table; fall back to legacy JSONB column.
+    def read_stored_logs() -> Dict[str, Any]:
+        # For finished executions or if container logs failed, return database logs.
+        # Prefer the normalized flow_execution_log table; fall back to legacy JSONB column.
 
-    # If using pagination, default to ascending order
-    # If neither tail nor limit is provided, use limit=5000 to prevent massive payloads
-    actual_limit = limit if limit is not None else (tail if tail is not None else 5000)
+        # If using pagination, default to ascending order
+        # If neither tail nor limit is provided, use limit=5000 to prevent massive payloads
+        actual_limit = (
+            limit if limit is not None else (tail if tail is not None else 5000)
+        )
 
-    # Fetch one extra row to determine if there are more
-    query_limit = actual_limit + 1 if actual_limit else None
+        # Fetch one extra row to determine if there are more
+        query_limit = actual_limit + 1 if actual_limit else None
 
-    log_rows = crud_flow_execution_log.get_by_execution_id(
-        db,
-        execution_id,
-        tail=query_limit
-        if getattr(execution, "status", "") != "RUNNING" and tail is not None
-        else (tail if getattr(execution, "status", "") == "RUNNING" else None),
-        desc=tail is not None,  # If tail is used, query descending
-        skip=skip,
-        limit=query_limit if tail is None else None,
-        exclude_log_types=[MODEL_GATEWAY_CALL_LOG_TYPE]
-        if exclude_model_calls
-        else None,
-    )
+        log_rows = crud_flow_execution_log.get_by_execution_id(
+            db,
+            execution_id,
+            tail=query_limit
+            if getattr(execution, "status", "") != "RUNNING" and tail is not None
+            else (tail if getattr(execution, "status", "") == "RUNNING" else None),
+            desc=tail is not None,  # If tail is used, query descending
+            skip=skip,
+            limit=query_limit if tail is None else None,
+            exclude_log_types=[MODEL_GATEWAY_CALL_LOG_TYPE]
+            if exclude_model_calls
+            else None,
+        )
 
-    has_more = False
-    if query_limit is not None and len(log_rows) > actual_limit:
-        has_more = True
-        if tail is not None:
-            # If tail is used, the extra row is the oldest (at the start of the reversed list)
-            log_rows = log_rows[1:]
+        has_more = False
+        if query_limit is not None and len(log_rows) > actual_limit:
+            has_more = True
+            if tail is not None:
+                # If tail is used, the extra row is the oldest (at the start of the reversed list)
+                log_rows = log_rows[1:]
+            else:
+                # If limit is used, the extra row is the newest (at the end of the list)
+                log_rows = log_rows[:actual_limit]
+
+        if log_rows:
+            # DB returns logs chronologically (oldest first).
+            # Crud layer already handles reversing if tail+desc was used.
+            logs = [
+                {
+                    "execution_id": str(row.execution_id),
+                    "log_id": str(row.id),
+                    "timestamp": row.timestamp.isoformat() if row.timestamp else None,
+                    "type": row.log_type or "log",
+                    "payload": _log_payload(row.metadata_, row.message),
+                }
+                for row in log_rows
+            ]
+        elif execution.execution_logs and isinstance(execution.execution_logs, list):
+            # Legacy fallback for executions logged before the migration
+            logs = execution.execution_logs
         else:
-            # If limit is used, the extra row is the newest (at the end of the list)
-            log_rows = log_rows[:actual_limit]
+            logs = []
+        if logs and not work_selection.holds_permission(db, current_user, "view_cost"):
+            logs = [
+                without_event_usage(entry) if isinstance(entry, dict) else entry
+                for entry in logs
+            ]
+        return {"logs": logs, "source": "database", "has_more": has_more}
 
-    if log_rows:
-        # DB returns logs chronologically (oldest first).
-        # Crud layer already handles reversing if tail+desc was used.
-        logs = [
-            {
-                "execution_id": str(row.execution_id),
-                "log_id": str(row.id),
-                "timestamp": row.timestamp.isoformat() if row.timestamp else None,
-                "type": row.log_type or "log",
-                "payload": _log_payload(row.metadata_, row.message),
-            }
-            for row in log_rows
-        ]
-    elif execution.execution_logs and isinstance(execution.execution_logs, list):
-        # Legacy fallback for executions logged before the migration
-        logs = execution.execution_logs
-    else:
-        logs = []
-    if logs and not work_selection.holds_permission(db, current_user, "view_cost"):
-        logs = [
-            without_event_usage(entry) if isinstance(entry, dict) else entry
-            for entry in logs
-        ]
-    return {"logs": logs, "source": "database", "has_more": has_more}
+    return await run_db_off_loop(read_stored_logs)
 
 
 # The row type the gateway writes for each model request of an execution.
