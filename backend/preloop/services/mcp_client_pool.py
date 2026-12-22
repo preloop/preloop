@@ -93,6 +93,15 @@ class MCPAuthenticationError(PermissionError):
         )
 
 
+class MCPGrantDeniedError(PermissionError):
+    """Fixed guidance for a grant rejected by introspection."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "OAuth grant is inactive or lacks the required scope. Reconnect the account."
+        )
+
+
 class MCPDiscoveryError(RuntimeError):
     """Sanitized failure while establishing a session or loading tools."""
 
@@ -113,6 +122,7 @@ def describe_mcp_connection_error(exc: BaseException) -> str:
             OAuthError,
             OAuthContextError,
             MCPAuthenticationError,
+            MCPGrantDeniedError,
             MCPDiscoveryError,
             MCPDiscoveryUnavailableError,
             MCPToolNotAdvertisedError,
@@ -279,6 +289,8 @@ def _oauth_discovery_error(cause: Exception) -> Exception:
     from preloop.models.crud.upstream_mcp_oauth import OAuthContextError
     from preloop.services.upstream_mcp_oauth import OAuthError
 
+    if isinstance(cause, MCPGrantDeniedError):
+        return MCPGrantDeniedError()
     message = describe_mcp_connection_error(cause)
     if isinstance(cause, (OAuthError, OAuthContextError, PermissionError)):
         return PermissionError(message)
@@ -548,9 +560,7 @@ class MCPClient:
                 server_id=str(self.oauth_server_id),
             )
             if result.deny_reason:
-                raise PermissionError(
-                    "OAuth grant is inactive or lacks the required scope. Reconnect the account."
-                )
+                raise MCPGrantDeniedError()
 
     async def _mark_rejected(self, version: int | None) -> None:
         """Invalidate only this exact member credential after a provider 401."""

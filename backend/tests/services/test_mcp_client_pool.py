@@ -1158,3 +1158,51 @@ async def test_oauth_inventory_classification(
         assert "HTTP 503" in diagnostic
     elif failure == "denied":
         assert "HTTP 403" in diagnostic
+
+
+async def test_oauth_grant_denial_preserves_only_fixed_guidance() -> None:
+    """Introspection may return sensitive details. Only show our own guidance."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from preloop.services.mcp_client_pool import describe_mcp_connection_error
+
+    client = MCPClient("https://example.com/mcp", auth_type="oauth")
+    client.oauth_server_id = uuid4()
+    client._connected = True
+    snapshot = SimpleNamespace(
+        url=client.url,
+        transport=client.transport,
+        version=1,
+        config={
+            "access_token": "private-token",
+            "introspection": {
+                "endpoint": "https://example.com/introspect",
+                "client_id": "test-client",
+                "client_secret": "private-secret",
+            },
+        },
+    )
+    with (
+        patch("preloop.services.upstream_mcp_oauth.UpstreamMCPOAuthService") as service,
+        patch(
+            "preloop.services.grant_introspection.grant_introspector.evaluate",
+            new_callable=AsyncMock,
+        ) as evaluate,
+        patch.object(client, "_raw_session_context") as session,
+    ):
+        service.return_value.credentials = AsyncMock(
+            side_effect=[snapshot, PermissionError("private-path")]
+        )
+        evaluate.return_value = SimpleNamespace(deny_reason="private-reason")
+        with pytest.raises(PermissionError) as denied:
+            await client.list_tools()
+        message = describe_mcp_connection_error(denied.value)
+        assert "Reconnect the account" in message
+        assert "private" not in message + str(denied.value)
+        with pytest.raises(PermissionError) as other:
+            await client.list_tools()
+        assert "private" not in str(other.value) + describe_mcp_connection_error(
+            other.value
+        )
+        session.assert_not_called()
