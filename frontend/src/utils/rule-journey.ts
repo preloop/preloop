@@ -18,7 +18,15 @@ export type Target = 'tool' | ModelIORule['target'];
 export type Mode = 'every' | 'conditions' | 'words' | 'call' | 'expression';
 export type Decision = ModelIORule['conditions'][number]['action'];
 
+export interface CallerScope {
+  kind: 'agent' | 'client' | 'member';
+  id: string;
+  label: string;
+}
+
 export interface RuleDraft {
+  caller?: CallerScope;
+  approval_behavior?: AccessRule['approval_behavior'];
   target: Target;
   keys: string[];
   mode: Mode;
@@ -103,6 +111,7 @@ export function initialDraft(tool?: Tool, rule?: AccessRule): RuleDraft {
     words: '',
     fields: [],
     action: rule?.action || 'require_approval',
+    approval_behavior: rule?.approval_behavior,
     workflow: rule?.approval_workflow_id || tool?.approval_workflow_id || '',
     enabled: rule?.is_enabled ?? true,
     description: rule?.description || '',

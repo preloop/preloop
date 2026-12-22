@@ -63,6 +63,7 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
         condition_type="cel",
         priority=1,
         description="Review large calls",
+        approval_behavior="every_call",
         is_enabled=True,
         approval_workflow_id=workflow_id,
     )
@@ -108,6 +109,7 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     external = next(row for row in summary if row.name == "external_0")
     assert external.is_enabled is False
     assert external.has_approval_condition is True
+    assert external.access_rules[0]["approval_behavior"] == "every_call"
     assert external.justification_mode == "required"
     assert external.access_rules[0]["condition_expression"] == "amount > 10"
     assert external.schema_tokens_estimate > 100

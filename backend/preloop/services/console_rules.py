@@ -1,7 +1,7 @@
 """Resolve a rule draft and its routing without executing the sample."""
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import ConfigDict, Field
@@ -16,11 +16,21 @@ from preloop.services.approval_window import (
     can_approve_on_timeout,
     resolve_approval_window,
 )
-from preloop.services.effective_access import open_policy_stage, preview_access
+from preloop.services.effective_access import (
+    open_policy_stage,
+    parse_client_id,
+    preview_access,
+)
 from preloop.services.member_scope import can_view_others_work
 from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_simulation import DraftToolRule
-from preloop.services.subject_governance import get_account_governance_defaults
+from preloop.services.subject_governance import (
+    get_account_governance_defaults,
+    get_subject_governance,
+    SUBJECT_TYPE_MANAGED_AGENTS,
+    SUBJECT_TYPE_MCP_CLIENTS,
+    SUBJECT_TYPE_MEMBERS,
+)
 from preloop.tools.native_defs import NATIVE_TOOLS
 from preloop.utils.permissions import user_holds_permission
 
@@ -38,6 +48,14 @@ class RuleChange(DraftToolRule):
     workflow_id: UUID | None = None
     agent_id: UUID | None = None
     agent_only: bool = False
+    client_id: str | None = Field(
+        None,
+        min_length=1,
+        max_length=292,
+        description="Connected client as <member UUID>:<OAuth registration ID>",
+    )
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
+    member_only: bool = False
     member_id: UUID | None = None
     case_id: UUID | None = None
     proposal_id: UUID | None = None
@@ -47,6 +65,22 @@ class RuleChange(DraftToolRule):
     remove: bool = False
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     sample_id: str | None = None
+
+    @property
+    def scoped(self) -> bool:
+        """Whether the change belongs to a single caller."""
+        return self.agent_only or self.member_only or self.client_id is not None
+
+    @property
+    def subject(self) -> tuple[str, str]:
+        """Resolve the validated caller to a subject governance bucket."""
+        if self.member_only and self.member_id:
+            return SUBJECT_TYPE_MEMBERS, str(self.member_id)
+        if self.client_id:
+            return SUBJECT_TYPE_MCP_CLIENTS, self.client_id
+        if self.agent_only and self.agent_id:
+            return SUBJECT_TYPE_MANAGED_AGENTS, str(self.agent_id)
+        raise ValueError("Choose a caller for this override.")
 
 
 class Confirm(RuleChange):
@@ -462,6 +496,7 @@ def serialize(rule: models.ToolAccessRule) -> dict[str, Any]:
             "condition_expression",
             "condition_type",
             "approval_workflow_id",
+            "approval_behavior",
         )
     }
 
@@ -477,12 +512,7 @@ def ordered(
     if change.rule_id and not existing:
         raise ValueError("The original rule is no longer available on this tool.")
     position = rules.index(existing) if existing else len(rules)
-    if (
-        change.before
-        and not change.widen
-        and not change.agent_only
-        and not change.rule_id
-    ):
+    if change.before and not change.widen and not change.scoped and not change.rule_id:
         position = next(
             (i for i, r in enumerate(rules) if r.id == change.before and r.is_enabled),
             -1,
@@ -503,6 +533,9 @@ def ordered(
         if existing and existing.condition_expression == expression
         else _detect_condition_type(expression),
         action=change.action,
+        approval_behavior=change.approval_behavior
+        if change.action == "require_approval"
+        else None,
         approval_workflow_id=change.workflow_id
         if change.action == "require_approval"
         else None,
@@ -570,10 +603,12 @@ def compare(
         is_enabled=target["default_enabled"],
     )
     actor = change.member_id or user.id
-    subject = str(change.agent_id or actor)
+    if change.client_id:
+        actor, _ = parse_client_id(change.client_id)
+    subject = change.client_id or str(change.agent_id or actor)
     scoped = (
-        agent_rules(account, target, change, draft)
-        if change.agent_only and not saved_only
+        scoped_rules(account, target, change, draft)
+        if change.scoped and not saved_only
         else None
     )
 
@@ -622,7 +657,11 @@ def compare(
         preview = preview_access(
             db,
             account_id=account.id,
-            subject_kind="agent" if change.agent_id else "member",
+            subject_kind="client"
+            if change.client_id
+            else "agent"
+            if change.agent_id
+            else "member",
             subject_id=subject,
             tool_id=target["id"],
             arguments=args,
@@ -676,35 +715,26 @@ def compare(
     ]
 
 
-def agent_rules(
+def scoped_rules(
     account: models.Account,
     target: dict[str, Any],
     change: RuleChange,
     draft: models.ToolAccessRule,
 ) -> list[dict[str, Any]]:
-    """Append to existing overrides without replacing a stricter agent rule."""
-    from preloop.services.subject_governance import (
-        get_subject_governance,
-        SUBJECT_TYPE_MANAGED_AGENTS,
-    )
-
-    if (
-        not change.agent_id
-        or change.rule_id
-        or change.action == "allow"
-        or change.remove
-    ):
-        raise ValueError("Choose an agent and a hold or refusal for a new override.")
+    """Append a restriction without replacing existing caller rules."""
+    if change.client_id and target["source"] == "agent":
+        raise ValueError("Connected MCP clients cannot call native tools.")
+    if not change.scoped or change.rule_id or change.action == "allow" or change.remove:
+        raise ValueError("Choose a caller and a hold or refusal for a new override.")
+    kind, key = change.subject
     config = get_subject_governance(
         account.meta_data,
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=str(change.agent_id),
+        subject_type=kind,
+        subject_id=key,
     )
     rules = list((config.get("tool_rules") or {}).get(target["name"], []))
-    if (
-        not rules
-        and draft.action == "require_approval"
-        and any(r.action == "deny" and r.is_enabled for r in target["rules"])
+    if draft.action == "require_approval" and any(
+        r.action == "deny" and r.is_enabled for r in target["rules"]
     ):
         raise ValueError(
             "An account refusal takes priority. Review that rule before adding a hold."

@@ -783,7 +783,10 @@ def _require_scopable(approval_request: Any, scope: str) -> None:
             status_code=400,
             detail="scope needs a request raised by a managed agent",
         )
-    if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+    context = getattr(approval_request, "rule_context", None)
+    if isinstance(context, dict) and context.get("approval_behavior") == "every_call":
+        raise HTTPException(400, "This rule requires approval on every call.")
+    if asked_by_argument_rule(context):
         raise HTTPException(
             status_code=400,
             detail=(

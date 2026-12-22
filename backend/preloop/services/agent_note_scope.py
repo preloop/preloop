@@ -376,6 +376,7 @@ def caller_subject_context(
     context: Dict[str, Any] = {}
     if subject_context:
         for key in (
+            "user_id",
             "api_key_id",
             "flow_id",
             "managed_agent_id",

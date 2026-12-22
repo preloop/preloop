@@ -1335,3 +1335,257 @@ def test_direct_changes_recheck_both_grants(
             assert editor.post(ROOT + path, json=data).status_code == 403
             saved = dict(data, revision=review.json()["revision"])
             assert editor.post(ROOT + apply_path, json=saved).status_code == 403
+
+
+def test_client_override(
+    editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
+) -> None:
+    """Review, save and replay against exactly one membership and registration."""
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+
+    server = _server(db_session, test_user.account_id)
+    for registration in ("first", "second"):
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            client_id=registration,
+            scopes=[],
+            token=str(uuid4()),
+        )
+    tool = f"{server.id}/lookup"
+    data = dict(
+        ids=[tool],
+        action="deny",
+        condition_expression="args.quantity > 1",
+        client_id=f"{test_user.id}:first",
+        samples=[{"quantity": 2}, {"quantity": 1}],
+    )
+    response = editor.post(ROOT + "/review", json=data)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert [r["proposed"]["outcome"] for r in preview["comparison"]] == [
+        "blocked",
+        "allowed",
+    ]
+    save = dict(data, revision=preview["revision"])
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(save, client_id=f"{test_user.id}:second")
+        ).status_code
+        == 409
+    )
+    veto.add("manage_policies")
+    with _no_writes(db_session):
+        assert editor.post(ROOT + "/apply", json=save).status_code == 403
+    veto.clear()
+    with patch("preloop.api.endpoints.console_rules.log_config_change") as audit:
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+        details = audit.call_args.kwargs["new_value"]
+        assert details["subject_id"] == data["client_id"]
+        assert details["subject_type"] == "mcp_clients"
+    for registration, expected in (("first", "blocked"), ("second", "allowed")):
+        result = editor.post(
+            ROOT + "/verify",
+            json=dict(data, sample_id=tool, client_id=f"{test_user.id}:{registration}"),
+        )
+        assert [r["outcome"] for r in result.json()["results"]] == [expected, "allowed"]
+    rows = editor.get("/api/v1/connected-mcp-clients").json()
+    restrictions = {r["client_id"]: r["scoped_rules"] for r in rows}
+    assert restrictions["second"] == []
+    saved = restrictions["first"][0]
+    assert saved["action"] == "deny"
+    route = "/api/v1/scoped-rules/clients/" + saved["id"]
+    veto.add("manage_tools")
+    assert all(
+        row["scoped_rules"] is None
+        for row in editor.get("/api/v1/connected-mcp-clients").json()
+    )
+    assert (
+        editor.delete(route, params={"client_id": data["client_id"]}).status_code == 403
+    )
+    veto.clear()
+    assert (
+        editor.delete(route, params={"client_id": f"{test_user.id}:second"}).status_code
+        == 404
+    )
+    assert (
+        editor.delete(route, params={"client_id": data["client_id"]}).status_code == 200
+    )
+    assert all(
+        not row["scoped_rules"]
+        for row in editor.get("/api/v1/connected-mcp-clients").json()
+    )
+    for invalid in (
+        {"client_id": f"{uuid4()}:first"},
+        {"client_id": f"{test_user.id}:gone"},
+        {"member_id": str(test_user.id)},
+        {"agent_only": True},
+        {"ids": ["agent/Bash"]},
+    ):
+        assert editor.post(ROOT + "/review", json={**data, **invalid}).status_code in (
+            404,
+            409,
+            422,
+        )
+
+
+def test_classic_override(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Classic can create scoped restrictions without enabling new-console routes."""
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    data = dict(
+        ids=["agent/Bash"], action="deny", agent_id=str(agent.id), agent_only=True
+    )
+    path = "/api/v1/scoped-rules"
+    assert str(agent.id) in [a["id"] for a in client.get(path + "/agents").json()]
+    assert (
+        client.post(path + "/review", json=dict(data, agent_only=False)).status_code
+        == 422
+    )
+    receipt = client.post(path + "/review", json=data).json()
+    assert (
+        client.post(
+            path + "/apply", json=dict(data, revision=receipt["revision"])
+        ).status_code
+        == 200
+    )
+
+
+def test_builtin_prefix_default(client: TestClient) -> None:
+    """The account setting is opt-in and survives unrelated partial updates."""
+    path = "/api/v1/account/governance-defaults"
+    assert client.get(path).json()["defaults"]["prefix_builtin_tools"] is False
+    assert client.put(path, json={"prefix_builtin_tools": True}).status_code == 200
+    assert (
+        client.put(path, json={"justification_mode": "optional"}).json()["defaults"][
+            "prefix_builtin_tools"
+        ]
+        is True
+    )
+
+
+def test_member_scope_and_preview_are_independent(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """A test caller does not itself scope a new rule."""
+    path = "/api/v1/scoped-rules"
+    assert {"name": "Me", "id": str(test_user.id)} in editor.get(
+        path + "/members"
+    ).json()
+    data = dict(ids=["agent/Bash"], action="deny", member_id=str(test_user.id))
+    assert editor.post(path + "/review", json=data).status_code == 422
+    assert (
+        editor.post(
+            path + "/review", json=dict(data, member_only=True, member_id=None)
+        ).status_code
+        == 422
+    )
+    data["member_only"] = True
+    receipt = editor.post(path + "/review", json=data)
+    assert receipt.status_code == 200, receipt.text
+    assert (
+        editor.post(
+            path + "/apply", json=dict(data, revision=receipt.json()["revision"])
+        ).status_code
+        == 200
+    )
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    for member, decision in ((test_user.id, "deny"), (uuid4(), "allow")):
+        result = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member,
+            account_id=test_user.account_id,
+            record=False,
+        )
+        assert result.action == decision
+
+
+@pytest.mark.parametrize("behavior", ["every_call", "attended_only"])
+def test_save_approval_behavior(
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    behavior: str,
+) -> None:
+    """The reviewed choice survives save, evaluation and policy export."""
+    from preloop.services.policy import export_current_policy
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    draft = dict(
+        ids=["agent/Bash"],
+        action="require_approval",
+        workflow_id=str(route.id),
+        approval_behavior=behavior,
+    )
+    response = editor.post(ROOT + "/review", json=draft)
+    assert response.status_code == 200, response.text
+    save = dict(draft, revision=response.json()["revision"])
+    assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    policy = export_current_policy(
+        db_session, account_id=test_user.account_id, include_credentials=False
+    )
+    tool = next(t for t in policy.tools or [] if t.name == "Bash")
+    assert tool.conditions[0].approval_behavior == behavior
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        execution_id=uuid4(),
+        tool_args={},
+        record=False,
+    )
+    if behavior == "attended_only":
+        assert result.action == "deny"
+    else:
+        assert result.action == "require_approval"
+        assert result.rule_context["approval_behavior"] == "every_call"
+
+
+def test_account_refusal_after_member_hold(
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+) -> None:
+    """A later refusal governs preview and saved calls and prevents another hold."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    hold = dict(
+        ids=["agent/Bash"],
+        member_id=str(test_user.id),
+        member_only=True,
+        action="require_approval",
+        workflow_id=str(route.id),
+    )
+    refusal = dict(ids=["agent/Bash"], action="deny", samples=[{"value": 1}])
+    for draft in (hold, refusal):
+        response = editor.post(ROOT + "/review", json=draft)
+        assert response.status_code == 200, response.text
+        if draft == refusal:
+            assert "deny" in response.json()["comparison"][0]["proposed"]["reason"]
+        save = dict(draft, revision=response.json()["revision"])
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        tool_args={},
+        record=False,
+    )
+    assert result.action == "deny"
+    second = editor.post(
+        ROOT + "/review", json=dict(hold, condition_expression="args.value > 1")
+    )
+    assert second.status_code == 409
+    assert "refusal" in second.json()["detail"]

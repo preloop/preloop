@@ -1246,8 +1246,31 @@ class TestMCPCallTool:
             ]
             assert [set(properties) for properties in schemas] == [{"issue"}]
             policy.return_value = ("allow", None, None)
+            unknown = await dynamic_mcp.call_tool("preloop_" + name, {"issue": "ABC-1"})
+            assert unknown.is_error
+            policy.assert_not_awaited()
             result = await dynamic_mcp.call_tool(name, {"issue": "ABC-1"})
             assert result.content[0].text == "Built-in: ABC-1"
+            from preloop.models.crud.tool_sets import ToolSurface
+
+            user_context.tool_surface = ToolSurface(
+                True, False, frozenset({(None, name)})
+            )
+            user_context.prefix_builtin_tools = True
+            assert [t.name for t in await dynamic_mcp.list_tools()] == [
+                "preloop_" + name
+            ]
+            for spelling in (name, "preloop_" + name):
+                result = await dynamic_mcp.call_tool(spelling, {"issue": "ABC-1"})
+                assert result.content[0].text == "Built-in: ABC-1"
+                assert policy.await_args.kwargs["tool_name"] == name
+            user_context.discovery_mode = True
+            result = await dynamic_mcp.call_tool(
+                "call_tool",
+                {"name": "preloop_" + name, "arguments": {"issue": "ABC-1"}},
+            )
+            assert result.content[0].text == "Built-in: ABC-1"
+            assert policy.await_args.kwargs["tool_name"] == name
             assert policy.await_args.kwargs["tool_source"] == "builtin"
             assert policy.await_args.kwargs["mcp_server_id"] is None
             approve.assert_not_awaited()

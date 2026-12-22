@@ -184,6 +184,7 @@ class UserContext:
         self.oauth_token_id: UUID | None = None
         self.tool_set_slug: str | None = None
         self.tool_set_unavailable = False
+        self.prefix_builtin_tools = False
         self.discovery_mode = False
         self.user_id = user_id
         self.account_id = account_id

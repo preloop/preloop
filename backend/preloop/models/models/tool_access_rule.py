@@ -1,7 +1,7 @@
 """Tool access rule model for flexible tool access control with multiple rules per tool."""
 
 import uuid
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 
 from sqlalchemy import ForeignKey, String, Text, Integer
 from sqlalchemy.dialects.postgresql import UUID
@@ -110,6 +110,10 @@ class ToolAccessRule(Base):
         default=True,
         index=True,
         comment="Whether the rule is currently active",
+    )
+
+    approval_behavior: Mapped[Literal["every_call", "attended_only"] | None] = (
+        mapped_column(String(24), nullable=True)
     )
 
     # Approval workflow reference (only used when action='require_approval')

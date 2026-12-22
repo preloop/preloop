@@ -2520,7 +2520,13 @@ class ApprovalService:
         Returns:
             The approved request, or None when no grant covers it.
         """
-        if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+        context = getattr(approval_request, "rule_context", None)
+        if (
+            isinstance(context, dict)
+            and context.get("approval_behavior") == "every_call"
+        ):
+            return None
+        if asked_by_argument_rule(context):
             # The rule decided on these arguments; a tool-wide grant must not
             # wave through a call the rule singled out.
             return None

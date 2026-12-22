@@ -47,6 +47,34 @@ and its caller-specific server names. Dispatch unwraps the target once before
 the normal checks. Internal lookups for authorization and approval replay
 still use the filtered catalogue.
 
+## Caller scope and built-in tool names
+
+OAuth authentication supplies the registered client ID as the `mcp_oauth`
+runtime principal ID. The account's subject governance store keys client
+rules by the pair of membership and registration IDs used by tool sets.
+Token rotation and label changes preserve that identity. Both rule editors
+validate the caller and lock the account on apply. Preview and live
+evaluation use the same ordering. A matching scoped rule runs first.
+Before requesting approval, the evaluator checks whether the ordered
+general rules would deny the call. A denial wins and only the final
+decision is audited.
+New restrictions carry `inherit_on_miss` so a miss continues to the
+authenticated member's rules, general rules and account defaults. The
+member key comes from the authenticated user ID. A member can propose a
+restriction for themselves. Owner approval rechecks the member, tools and
+workflow under lock before saving the decision and rule together.
+
+A tool rule's optional `approval_behavior` can be `every_call`, which
+prevents issuing and consuming scope grants, or `attended_only`, which
+denies unattended calls during evaluation. Both are stored on scoped rules
+and round-trip with general rules in the policy document.
+
+The account column `prefix_builtin_tools` defaults to false. DynamicFastMCP
+projects names from the caller's filtered catalogue for listing and discovery.
+Only a visible built-in can supply a prefixed alias. The gateway resolves that
+alias before tool set, justification and policy checks. The cache, approval
+records and tool configurations retain canonical names.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.

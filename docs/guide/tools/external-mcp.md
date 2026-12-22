@@ -351,6 +351,39 @@ Once tools are discovered, you control access using **access rules**. Each rule 
    **Alt + Up** or **Alt + Down**.
 
 
+### Choose who a rule applies to
+
+When adding a tool rule, open **Scope → Applies to** in Classic or
+**Applies to** in the new rule editor. Leave **All callers** selected for
+a general rule. To add a restriction, pick **A specific member**, **A specific agent** or
+**A specific connected MCP client**, then select the caller. Connected clients
+can select MCP tools. Member rules also apply to native calls by agents
+acting for that member. The member follows the signed-in account user
+across clients and agents. **Test as** changes only the preview.
+
+With proposal-only access, choose **A specific member → Me** and
+**Propose change**. An account owner must approve the proposal in the
+policy inbox before it takes effect.
+
+For clients with the same name, check the signed-in member and the last
+eight characters of the registration ID. The rule follows that member and
+the full registration ID, even after a token refresh or a rename. A new
+registration needs its own rule.
+
+Choose **Deny** or require approval. Verify the **Only** label before
+saving. Existing rules for this caller run first, followed by the new
+restriction. A miss continues to general rules. When a scoped rule asks for
+approval, a general rule that would deny the call still blocks it. A scoped
+rule cannot grant access to a tool outside the caller's tool sets.
+
+For an approval rule, choose a workflow and an **Approval behavior**.
+
+- **Use workflow defaults** keeps the existing approval settings.
+- **Ask on every call** ignores saved session and always grants and prevents
+  saving a new grant from the request.
+- **Ask, never from unattended runs** denies flow and unattended calls
+  without sending an approval request. Interactive calls use the workflow.
+
 ### Option 2: Via Policy-as-Code (YAML)
 
 Define rules declaratively in a YAML policy file:
@@ -429,6 +462,20 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
 ```
 
 ---
+
+## Prefix built-in tools
+
+In Classic, open **Tools → MCP tools**. In the new console, open
+**Tools → Preloop tools**. Turn on **Prefix built-in MCP tools with
+`preloop_`** and refresh the tool list in your clients. The setting is off
+by default and applies to the whole account, including tool set endpoints.
+
+When enabled, listings and `search_tools` show `preloop_search` in place
+of `search`. Direct calls and `call_tool` accept either spelling. Keep
+using `search` in rules and tool sets. Already prefixed built-ins keep
+their names. Upstream prefixes are independent. If an upstream tool has
+the same public name as a visible built-in, change the upstream prefix to
+expose both. Turning the setting off removes the extra built-in aliases.
 
 ## Tool Discovery
 
@@ -882,6 +929,7 @@ For self-hosted callback, network, and migration settings, see the
 
 Open **Tools → Connected clients** to see inbound MCP
 sign-ins, the associated users, first and last observed use, and tool-call
-counts. Usage starts when the instance begins recording it. Existing grants
+counts. Policy managers can expand the scoped rule count to review the tool,
+condition and decision or remove a rule. Usage starts when the instance begins recording it. Existing grants
 may show no observed use yet. **Revoke** ends that client's authorization for
 the displayed user. It can connect again by signing in.

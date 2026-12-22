@@ -200,6 +200,18 @@ describe('scopesForRequest', () => {
     expect(scopesForRequest(base, both)).to.deep.equal(both);
   });
 
+  it('offers no grants for an every-call rule even without arguments', () => {
+    expect(
+      scopesForRequest(
+        {
+          ...base,
+          rule_context: { expression: 'true', approval_behavior: 'every_call' },
+        },
+        both
+      )
+    ).to.deep.equal([]);
+  });
+
   it('offers nothing for tools decided one call at a time', () => {
     for (const tool of [
       'ask_user',

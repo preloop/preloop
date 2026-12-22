@@ -62,6 +62,7 @@ def flow_may_use_approval_status(
         return False
 
     subject = {
+        "user_id": context.user_id,
         "api_key_id": context.api_key_id,
         "flow_id": context.flow_id,
         "managed_agent_id": context.managed_agent_id,

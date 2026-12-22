@@ -54,6 +54,7 @@ export interface Tool {
   unavailable: boolean;
 }
 export interface Rule {
+  approval_behavior?: import('../api').ApprovalBehavior | null;
   id: string;
   description: string;
   condition_expression: string;
@@ -67,6 +68,7 @@ export interface Detail {
   case?: { id: string; time: string };
 }
 export interface Draft {
+  approval_behavior?: import('../api').ApprovalBehavior | null;
   ids: string[];
   pattern: string;
   source: string;
@@ -80,7 +82,9 @@ export interface Draft {
   case_id?: string;
   agent_id?: string;
   member_id?: string;
+  member_only?: boolean;
   agent_only: boolean;
+  client_id?: string;
   widen: boolean;
   description: string;
   remove: boolean;

@@ -144,6 +144,7 @@ def _tool_config(**overrides: Any) -> MagicMock:
     rule = MagicMock()
     rule.condition_type = "simple"
     rule.approval_workflow_id = None
+    rule.approval_behavior = None
     rule.priority = 0
     rule.is_enabled = True
     rule.condition_expression = "   "

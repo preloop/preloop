@@ -581,6 +581,7 @@ class TestExport:
         [tool] = policy.tools or []
         [condition] = tool.conditions or []
         assert (condition.expression, str(condition.action)) == ("true", "allow")
+        assert condition.approval_behavior is None
 
 
 # ---------------------------------------------------------------------------

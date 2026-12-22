@@ -1178,6 +1178,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     author_execution_id=caller.execution_id,
                     prepare_only=True,
                     subject_context={
+                        "user_id": getattr(user_context, "user_id", None),
                         "api_key_id": getattr(user_context, "api_key_id", None),
                         "flow_id": getattr(user_context, "flow_id", None),
                         "managed_agent_id": getattr(
@@ -1321,6 +1322,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                         subject_context={
                             key: getattr(user_context, key, None)
                             for key in (
+                                "user_id",
                                 "api_key_id",
                                 "flow_id",
                                 "managed_agent_id",

@@ -1296,6 +1296,15 @@ describe('ToolsView (approvals + conditions)', () => {
                 client_name: 'Sample client',
                 user_name: 'Test member',
                 client_id: 'sample client',
+                scoped_rules: [
+                  {
+                    id: 'one',
+                    tool: 'search',
+                    action: 'deny',
+                    condition: 'true',
+                    enabled: true,
+                  },
+                ],
                 user_id: 'member',
                 tool_calls: 3,
                 tool_set_id: 'set-1',
@@ -1322,6 +1331,12 @@ describe('ToolsView (approvals + conditions)', () => {
         'connected-mcp-clients'
       )!.shadowRoot!;
       expect(location.search).to.include('tab=clients');
+      expect(
+        panel.querySelector('summary')?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain('1 scoped rule');
+      expect(
+        panel.querySelector('details')?.textContent?.replace(/\s+/g, ' ')
+      ).to.contain('Deny · search');
       expect(el.shadowRoot!.querySelector('sl-tab[panel="sets"]')).to.be.null;
       expect(el.shadowRoot!.querySelectorAll('tool-sets-panel')).to.have.length(
         1

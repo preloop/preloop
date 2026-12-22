@@ -401,3 +401,58 @@ async def test_member_catalogue_intersects_own_inventory(
         assert [t["name"] for t in json.loads(result.content[0].text)["tools"]] == [
             f"records_{allowed}"
         ]
+
+
+@pytest.mark.asyncio
+async def test_prefix_is_a_caller_local_projection() -> None:
+    """Search and list retain upstream routes and never modify the cached tools."""
+    caller = UserContext(str(uuid4()), str(uuid4()), "member")
+    caller.mcp_tools_cache = [
+        Tool(name=name, parameters={})
+        for name in ("get_issue", "preloop_example", "remote", "preloop_remote")
+    ]
+    caller.mcp_proxy_server_names = {"remote": "Remote", "preloop_remote": "Remote"}
+    gateway = dynamic_fastmcp.DynamicFastMCP("example")
+    gateway.set_user_context_provider(lambda: caller)
+    caller.prefix_builtin_tools = True
+    listed = [t.name for t in await gateway.list_tools()]
+    assert listed == [
+        "preloop_get_issue",
+        "preloop_example",
+        "remote",
+        "preloop_remote",
+    ]
+    caller.discovery_mode = True
+    result = await gateway.call_tool("search_tools", {"query": "preloop_get_issue"})
+    assert json.loads(result.content[0].text)["tools"][0]["name"] == listed[0]
+    caller.discovery_mode = caller.prefix_builtin_tools = False
+    assert (await gateway.list_tools())[0].name == "get_issue"
+
+
+@pytest.mark.asyncio
+async def test_prefix_header_check_uses_builtin_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Check the selected built-in even when an upstream shares its alias."""
+    caller = UserContext(str(uuid4()), str(uuid4()), "member")
+    caller.prefix_builtin_tools = True
+    gateway = dynamic_fastmcp.DynamicFastMCP("example")
+    gateway.set_user_context_provider(lambda: caller)
+    public = "preloop_get_issue"
+    builtin = Tool(name="get_issue", parameters={"type": "object"})
+    caller.mcp_proxy_server_names = {public: "Remote"}
+    caller.mcp_proxied_tools = {public: MagicMock()}
+    visible = [builtin, Tool(name=public, parameters={})]
+    monkeypatch.setattr(gateway, "_invocation_tools", AsyncMock(return_value=visible))
+    headers = AsyncMock(side_effect=[False, True])
+    monkeypatch.setattr(gateway, "_may_declare_param_headers", headers)
+    monkeypatch.setattr(dynamic_fastmcp, "_member_listed", lambda _: True)
+    inventory = AsyncMock(return_value=set())
+    monkeypatch.setattr(dynamic_fastmcp, "_member_inventory", inventory)
+
+    checked = await gateway._header_check_tools(public)
+    headers.assert_awaited_with(caller.account_id, builtin.name)
+    assert [(tool.name, tool.parameters) for tool in checked] == [
+        (public, builtin.parameters)
+    ]
+    inventory.assert_not_awaited()

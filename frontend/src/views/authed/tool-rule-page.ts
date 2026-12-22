@@ -2,6 +2,9 @@ import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
 import '../../components/write-rule';
+import { approvalChoice, approvalLabels } from '../../components/rule-caller';
+import { request } from '../../components/tool-directory';
+import { canReviewToolRule } from '../../utils/rule-authority';
 import {
   consoleSessionReady,
   currentConsoleSession,
@@ -117,6 +120,7 @@ import {
   type Mode,
   type Target,
   type RuleDraft,
+  type CallerScope,
   type Decision,
 } from '../../utils/rule-journey';
 import {
@@ -190,6 +194,8 @@ export class ToolRulePage extends LitElement {
   @state() private features: Record<string, boolean | string[]> = {};
   @state() private catalog = new Map<string, CatalogServer | null>();
   private scoped = false;
+  private canScope = false;
+  private canScopeAgent = false;
   private identity = '';
   private review?: EditorSession;
   private scopedReader?: string | null;
@@ -606,6 +612,10 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac
       );
       this.identity = editorIdentity(profile);
+      this.canScope = canReviewToolRule(profile.permissions);
+      this.canScopeAgent =
+        hasPermission(profile.permissions, 'view_agents') &&
+        hasPermission(profile.permissions, 'manage_own_agents');
       this.canSimulate =
         features?.features?.policy_simulation === true &&
         hasPermission(profile.permissions, 'view_policies');
@@ -1083,6 +1093,7 @@ export class ToolRulePage extends LitElement {
       this.groupPage = 0;
       this.expandedTool = '';
     }
+    if (change.target && change.target !== 'tool') change.caller = undefined;
     if (change.target === 'tool' && !isToolDecision(this.draft.action))
       change.action = 'deny';
     if (
@@ -1118,6 +1129,20 @@ export class ToolRulePage extends LitElement {
         return this.canModels && !this.editing && !this.pinned
           ? ''
           : 'Model rules are unavailable.';
+      if (d.caller) {
+        if (!d.caller.id) return 'Choose a caller.';
+        if (
+          (this.proposing ? d.caller.kind !== 'member' : !this.canScope) ||
+          this.editing ||
+          (d.caller.kind === 'agent' && !this.canScopeAgent)
+        )
+          return 'Caller scope is unavailable.';
+        if (
+          d.caller.kind === 'client' &&
+          this.tools.some((tool) => tool.source === 'agent')
+        )
+          return 'Connected MCP clients cannot call native tools.';
+      }
       if (!this.canTools || !d.keys.length) return 'Choose at least one tool.';
       if (this.tools.length !== d.keys.length)
         return 'A selected tool is unavailable. Clear the selection and choose again.';
@@ -1173,6 +1198,8 @@ export class ToolRulePage extends LitElement {
       }
     }
     if (step === 'decision') {
+      if (d.caller && d.action === 'allow')
+        return 'Choose Ask or Deny for a scoped rule.';
       if (!this.model && !isToolDecision(d.action))
         return 'Choose a decision for tool calls.';
       if (
@@ -1559,6 +1586,32 @@ export class ToolRulePage extends LitElement {
     return this.current(version);
   }
 
+  private scopedChange(description?: string | null): Record<string, unknown> {
+    const d = this.draft;
+    if (!d.caller?.id) throw new ReviewChanged('Choose a caller.');
+    return {
+      ids: this.tools.map(
+        (tool) =>
+          (tool.source_id || tool.source) +
+          '/' +
+          (tool.upstream_name || tool.name)
+      ),
+      agent_only: d.caller.kind === 'agent',
+      agent_id: d.caller.kind === 'agent' ? d.caller.id : undefined,
+      client_id: d.caller.kind === 'client' ? d.caller.id : undefined,
+      action: d.action,
+      condition_expression: this.expression,
+      description,
+      approval_behavior:
+        d.action === 'require_approval' ? d.approval_behavior : undefined,
+      member_id: d.caller.kind === 'member' ? d.caller.id : undefined,
+      member_only: d.caller.kind === 'member',
+      workflow_id:
+        d.action === 'require_approval' ? this.workflow?.id : undefined,
+      is_enabled: d.enabled,
+    };
+  }
+
   private async submitProposal(
     version: number,
     remove: boolean,
@@ -1573,48 +1626,55 @@ export class ToolRulePage extends LitElement {
     const workflowId =
       !remove && this.needsWorkflow ? this.workflow?.id : undefined;
     const target = this.editing ?? this.anchor;
-    const body = this.model
-      ? {
-          op,
-          expected_rule: this.storedModel,
-          workflow_id: workflowId,
-          model_id: this.storedModel?.id ?? this.modelRule.id,
-          rule: remove ? undefined : this.modelRule,
-        }
-      : {
-          workflow_id: workflowId,
-          expected_targets: this.tools.map((tool) => ({
-            server_id: tool.source === 'mcp' ? tool.source_id : null,
-            config_id: tool.config_id,
-            rule: target,
-          })),
-          operations: this.tools.map((tool) => {
-            const index = reviewedIndex(tool, target);
-            const expression = remove ? '' : this.expression || 'true';
-            return {
+    const body =
+      d.caller && !remove
+        ? { member_rule: this.scopedChange(description) }
+        : this.model
+          ? {
               op,
-              tool: tool.name,
-              server: tool.source === 'agent' ? 'agent' : apiServer(tool),
-              index,
-              rule: remove
-                ? undefined
-                : {
-                    action: d.action,
-                    expression,
-                    enabled: d.enabled,
-                    description,
-                    condition_type:
-                      (this.editing?.condition_expression === expression &&
-                        this.editing.condition_type) ||
-                      conditionTypeFor(expression),
-                    approval_workflow:
-                      d.action === 'require_approval'
-                        ? this.workflow?.name
-                        : null,
-                  },
+              expected_rule: this.storedModel,
+              workflow_id: workflowId,
+              model_id: this.storedModel?.id ?? this.modelRule.id,
+              rule: remove ? undefined : this.modelRule,
+            }
+          : {
+              workflow_id: workflowId,
+              expected_targets: this.tools.map((tool) => ({
+                server_id: tool.source === 'mcp' ? tool.source_id : null,
+                config_id: tool.config_id,
+                rule: target,
+              })),
+              operations: this.tools.map((tool) => {
+                const index = reviewedIndex(tool, target);
+                const expression = remove ? '' : this.expression || 'true';
+                return {
+                  op,
+                  tool: tool.name,
+                  server: tool.source === 'agent' ? 'agent' : apiServer(tool),
+                  index,
+                  rule: remove
+                    ? undefined
+                    : {
+                        action: d.action,
+                        approval_behavior:
+                          d.action === 'require_approval'
+                            ? d.approval_behavior || undefined
+                            : undefined,
+                        expression,
+                        enabled: d.enabled,
+                        description,
+                        condition_type:
+                          (this.editing?.condition_expression === expression &&
+                            this.editing.condition_type) ||
+                          conditionTypeFor(expression),
+                        approval_workflow:
+                          d.action === 'require_approval'
+                            ? this.workflow?.name
+                            : null,
+                      },
+                };
+              }),
             };
-          }),
-        };
     const unconfirmed =
       'Could not confirm submission. Check with a policy manager before trying again.';
     const response = await fetchWithAuth(
@@ -1689,6 +1749,19 @@ export class ToolRulePage extends LitElement {
             reviewedWrite
           );
         else await createModelIORule(this.modelRule, reviewedWrite);
+      } else if (d.caller) {
+        const change = this.scopedChange(description);
+        const { revision } = await request<{ revision: string }>(
+          '/scoped-rules/review',
+          { method: 'POST', body: JSON.stringify(change) }
+        );
+        if (!(await this.verified(version))) return;
+        await request('/scoped-rules/apply', {
+          method: 'POST',
+          noReplay: true,
+          body: JSON.stringify({ ...change, revision }),
+        });
+        for (const tool of this.tools) completed.add(toolKey(tool));
       } else if (isToolDecision(d.action)) {
         for (const tool of this.tools) {
           if (!(await this.verified(version))) return;
@@ -1714,6 +1787,7 @@ export class ToolRulePage extends LitElement {
                 : conditionTypeFor(expression || ''),
             description,
             is_enabled: d.enabled,
+            approval_behavior: workflow ? d.approval_behavior : null,
             approval_workflow_id: workflow?.id || null,
           };
           if (this.scoped) {
@@ -1819,7 +1893,9 @@ export class ToolRulePage extends LitElement {
   }
   private get decisionLabel(): string {
     return this.draft.action === 'require_approval'
-      ? 'Ask ' + (this.workflow?.name || 'for approval')
+      ? (this.draft.approval_behavior
+          ? approvalLabels[this.draft.approval_behavior] + ' · '
+          : 'Ask ') + (this.workflow?.name || 'for approval')
       : ruleActionLabel(this.draft.action);
   }
 
@@ -1854,6 +1930,21 @@ export class ToolRulePage extends LitElement {
     </nav>`;
   }
 
+  private callerPicker(): unknown {
+    if (
+      this.scoped ||
+      this.model ||
+      this.editing ||
+      (!this.proposing && !this.canScope)
+    )
+      return nothing;
+    return html`<rule-caller
+      .agents=${!this.proposing && this.canScopeAgent}
+      .proposing=${this.proposing}
+      .caller=${this.draft.caller}
+      @caller-change=${(e: CustomEvent<CallerScope | undefined>) => this.patch({ caller: e.detail || undefined, action: e.detail && this.draft.action === 'allow' ? 'require_approval' : this.draft.action })}
+    ></rule-caller>`;
+  }
   private scope(): TemplateResult {
     const d = this.draft;
     if (this.storedModel)
@@ -1866,7 +1957,8 @@ export class ToolRulePage extends LitElement {
           This
           ${this.scoped ? 'override' : this.editing ? 'saved rule' : 'call'}
           belongs to one tool.
-        </p>`;
+        </p>
+        ${this.callerPicker()}`;
     const servers = new Map(
       this.inventory
         .filter((t) => t.source === 'mcp' && t.source_id)
@@ -1903,7 +1995,8 @@ export class ToolRulePage extends LitElement {
               ${d.target === 'model.request' ? 'prompts sent to' : 'responses from'}
               all models in this account.
             </p>`
-          : html` <div class="filters">
+          : html` ${this.callerPicker()}
+              <div class="filters">
                 <label
                   >Find tools<input
                     type="search"
@@ -2238,6 +2331,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 !this.editing &&
                 !this.proposing &&
                 !this.scoped &&
+                !d.caller &&
                 this.tools.length === 1
                   ? html`<h3>Inspection presets</h3>
                       <code-rule-presets
@@ -2363,7 +2457,9 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
   }
   private decision(): TemplateResult {
     const d = this.draft;
-    const actions: Decision[] = ['allow', 'require_approval', 'deny'];
+    const actions: Decision[] = d.caller
+      ? ['require_approval', 'deny']
+      : ['allow', 'require_approval', 'deny'];
     if (this.model) actions.push('notify', 'redact');
     const facts = this.workflow && this.workflowFacts(this.workflow);
     return html`<div class="options decisions">
@@ -2395,7 +2491,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       }
       ${
         d.action === 'require_approval'
-          ? html`<label
+          ? html`${!this.model ? approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior })) : nothing}<label
                 >Who decides?<select
                   @change=${(e: Event) => this.patch({ workflow: valueOf(e) })}
                 >
@@ -2425,7 +2521,8 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
   }
   private check(): TemplateResult {
     const d = this.draft;
-    return html`<div class="summary">
+    return html`${d.caller ? html`<p><b>Only ${d.caller.label}</b> · Before general rules</p>` : nothing}
+      <div class="summary">
         ${(['scope', 'when', 'decision'] as const).map(
           (s, i) =>
             html` <button @click=${() => this.navigate(s)}>
@@ -2488,6 +2585,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
 
   private effect(tool: Tool): TemplateResult {
     const d = this.draft;
+    if (d.caller)
+      return html`<p>
+        Only ${d.caller.label} · ${tool.name}. Existing scoped rules run first.
+        General rules still apply if no scoped rule matches.
+      </p>`;
     if (!isToolDecision(d.action)) return html``;
     const expression = this.expression;
     const rule = {
