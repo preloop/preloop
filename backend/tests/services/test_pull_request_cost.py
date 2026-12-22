@@ -149,11 +149,12 @@ def test_split(db_session: Session, test_user: models.User) -> None:
         page = cost.rows(*args, period_total=4)
         summary = cost.summary(*args, basis="spend")
     assert result and [r["amount"] for r in result] == [2, 2]
-    assert [r["requests"] for r in result] == [2, 2]
+    # Money is divided; a request is not.
+    assert [r["requests"] for r in result] == [4, 4]
     assert page["total"] == 2
     for row in page["rows"]:
-        assert row["unpriced_requests"] == 0.5
-        assert row["covered"] == {"requests": 0.5, "api_equivalent": 1}
+        assert row["unpriced_requests"] == 1
+        assert row["covered"] == {"requests": 1, "api_equivalent": 1}
     assert summary["covered"] == {"requests": 1, "api_equivalent": 2}
 
 

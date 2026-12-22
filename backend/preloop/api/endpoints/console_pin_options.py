@@ -85,19 +85,19 @@ DEFAULTS = {
 
 OPTIONS = {
     "activity": {
-        "range": "24h 7d 30d 1y",
+        "range": "24h 7d 30d 1y today this-month",
         "kind": "tool approval session run audit",
         "filter": "errors work",
         "agent_id": "@activity_agent",
     },
     "delivery": {
-        "range": "24h 7d 30d 1y",
+        "range": "24h 7d 30d 1y today this-month",
         "kind": "pull_request merge_request review artifact issue outcome tool session approval",
         "measure": "recorded definition",
         "outcome_id": "@outcome",
     },
     "objects": {
-        "range": "24h 7d 30d 1y",
+        "range": "24h 7d 30d 1y today this-month",
         "tab": "agents flows models tools people devices",
         "sort": (
             "name last-active requests spend last-run runs failures "

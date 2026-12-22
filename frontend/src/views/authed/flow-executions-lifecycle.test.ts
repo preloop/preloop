@@ -1,3 +1,4 @@
+import { skipTime } from '../../test-helpers/skip-time';
 import { aTimeout, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import './flow-executions-view';
@@ -114,6 +115,9 @@ describe('execution request lifecycle', () => {
           payload: { id: `new-${i}` },
         });
     };
+    await aTimeout(300);
+    expect(reads.length).to.equal(1);
+    skipTime();
     burst();
     await waitUntil(() => reads.length >= 2);
     expect(reads.length).to.equal(2);
@@ -121,6 +125,10 @@ describe('execution request lifecycle', () => {
     await aTimeout(250);
     expect(reads.length).to.equal(2);
     reads[1].finish(json([row('first-refresh')]));
+    await aTimeout(300);
+    expect(reads.length).to.equal(2);
+    skipTime();
+    (el as any).activity.returned();
     await waitUntil(() => reads.length === 3);
     reads[2].finish(json([row('trailing-refresh')]));
     await waitUntil(() => el.filteredExecutions[0]?.id === 'trailing-refresh');
@@ -134,6 +142,7 @@ describe('execution request lifecycle', () => {
     await waitUntil(() => reads.length === 2);
     reads[1].finish(json([row('running', 'RUNNING')]));
     await waitUntil(() => el.filteredExecutions[0]?.id === 'running');
+    skipTime();
     el.handleWebSocketMessage({
       type: 'status_update',
       execution_id: 'running',
@@ -147,6 +156,7 @@ describe('execution request lifecycle', () => {
 
   it('refreshes after reconnect and cancels a scheduled refresh on navigation', async () => {
     await loaded();
+    skipTime();
     for (const listener of listeners) listener(ConnectionState.DISCONNECTED);
     for (const listener of listeners) listener(ConnectionState.CONNECTED);
     await waitUntil(() => reads.length === 2);

@@ -12,6 +12,10 @@ import './kill-switch-banner.ts';
 import type { KillSwitchBanner } from './kill-switch-banner.ts';
 import type { KillSwitchStatus } from '../types';
 import { resetKillSwitchStore } from '../services/kill-switch-store';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
+import { setNewConsoleForTest } from '../utils/console-preferences';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 
 const INACTIVE: KillSwitchStatus = { active: false, scopes: [] };
 
@@ -336,5 +340,103 @@ describe('kill-switch-banner', () => {
     const text = el.shadowRoot!.textContent ?? '';
     expect(text).to.include('Insufficient permissions');
     expect(text).to.include('Agent requests are halted');
+  });
+
+  describe('in the new console', () => {
+    const signIn = (permissions: string[] | null) =>
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          person: 'member',
+          effectivePerson: 'member',
+          account: 'account',
+          scope: 'account',
+          accessRevision: 'one',
+        }),
+      });
+    const buttons = () =>
+      [...el.shadowRoot!.querySelectorAll('button')].map((b) =>
+        b.textContent!.trim()
+      );
+    const press = (name: string) =>
+      [...el.shadowRoot!.querySelectorAll('button')]
+        .find((b) => b.textContent!.trim() === name)!
+        .click();
+    const dialog = async () => {
+      await waitUntil(
+        () =>
+          document.body
+            .querySelector('confirm-dialog')
+            ?.shadowRoot?.querySelector('sl-dialog[open]'),
+        'no confirmation'
+      );
+      return document.body.querySelector('confirm-dialog')!.shadowRoot!;
+    };
+    const answer = (root: ShadowRoot, name: string) =>
+      [...root.querySelectorAll<HTMLElement>('sl-button')]
+        .find((b) => b.textContent!.trim() === name)!
+        .click();
+
+    beforeEach(() => setNewConsoleForTest(true));
+    afterEach(() => {
+      setNewConsoleForTest(false);
+      setConsoleSession(null);
+      resetConfirmDialogForTests();
+    });
+
+    it('offers no resume to a person who may not manage the stop', async () => {
+      signIn(['view_agents']);
+      await mount([FULL_HALT]);
+      expect(el.shadowRoot!.textContent).to.contain('halted');
+      expect(buttons()).to.deep.equal([]);
+      expect(el.shadowRoot!.querySelector('a')).to.equal(null);
+    });
+
+    it('says what was not checked, then resumes only the stop it showed', async () => {
+      signIn(['manage_kill_switch']);
+      await mount([PARTIAL_HALT]);
+      press('Resume flow executions');
+      const root = await dialog();
+      expect(root.textContent!.replace(/\s+/g, ' ')).to.contain(
+        'Not checked: example requests were not compared'
+      );
+      expect(deactivateRequests()).to.have.length(0);
+      answerPollWith(INACTIVE);
+      answer(root, 'Resume');
+      await waitUntil(() => el.shadowRoot!.textContent!.trim() === '');
+      expect(JSON.parse(deactivateRequests()[0]!)).to.deep.include({
+        scopes: ['flows'],
+        expected_account_id: 'account',
+        expected_activation: { flows: '2026-09-06T13:30:00Z' },
+      });
+    });
+
+    it('resumes nothing when cancelled or when the stop changed meanwhile', async () => {
+      signIn(['manage_kill_switch']);
+      await mount([PARTIAL_HALT]);
+      press('Resume flow executions');
+      answer(await dialog(), 'Cancel');
+      await waitUntil(
+        () =>
+          !document.body
+            .querySelector('confirm-dialog')
+            ?.shadowRoot?.querySelector('sl-dialog[open]')
+      );
+      press('Resume flow executions');
+      const root = await dialog();
+      answerPollWith({
+        active: true,
+        scopes: [
+          { ...PARTIAL_HALT.scopes[0]!, activated_at: '2026-09-06T15:00:00Z' },
+        ],
+      });
+      await (el as any).refresh();
+      answer(root, 'Resume');
+      await waitUntil(() =>
+        el.shadowRoot!.textContent!.includes('Review it again')
+      );
+      expect(deactivateRequests()).to.have.length(0);
+    });
   });
 });

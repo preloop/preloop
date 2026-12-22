@@ -98,7 +98,7 @@ def test_directory_viewer(
                 client.get(PATH, params=filters).content, strict=True
             )
             assert result.cost_withheld and result.items[0].cost_withheld
-            assert result.items[0].cost is None
+            assert result.items[0].cost is result.items[0].known_cost is None
             assert result.items[0].price == "model_config" and result.items[0].quote
             count = DirectoryCount.model_validate_json(
                 client.get(PATH, params={**filters, "count_only": True}).content,
@@ -107,6 +107,7 @@ def test_directory_viewer(
             assert count.matched == count.total == 1
             assert (count.requests, count.tokens) == (1, 55)
             assert count.cost_withheld and count.cost is count.prior_cost is None
+            assert count.known_cost is None
         for sort in ("cost", "-cost"):
             for count_only in (True, False):
                 params = {"sort": sort, "count_only": count_only}
@@ -119,6 +120,19 @@ def test_directory_viewer(
         )
     empty = client.get(PATH + "?count_only=true&q=no-match").json()
     assert empty["matched"] == 0 and empty["cost"] is None
+
+
+def test_directory_states_the_priced_part_of_an_unknown_cost(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One request without a price hides the total, not what is known."""
+    model = register(db_session, test_user, "mixed")
+    _receipt(db_session, model, 16.78)
+    _receipt(db_session, model, None)
+    row = client.get(PATH).json()["items"][0]
+    assert row["cost"] is None and row["known_cost"] == 16.78
+    count = client.get(PATH + "?count_only=true").json()
+    assert count["cost"] is None and count["known_cost"] == 16.78
 
 
 def test_directory_account_veto(

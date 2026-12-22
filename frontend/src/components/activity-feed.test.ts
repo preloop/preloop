@@ -849,6 +849,38 @@ describe('activity-feed', () => {
       localStorage.removeItem('accessToken');
     });
 
+    it('paints during a slow host lookup and respects an empty answer', async () => {
+      localStorage.setItem('accessToken', 'test-token');
+      const { restore, urls } = stubFetch([
+        [auditGroup('api_key_created', { id: 'slow' }, 'success')],
+      ]);
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const el = document.createElement('activity-feed') as ActivityFeed;
+        el.usersFromHost = true;
+        document.body.append(el);
+        try {
+          await clock.tickAsync(2100);
+          expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
+            .empty;
+          expect(rowText(el)).to.have.length(1);
+          el.users = [];
+          await el.updateComplete;
+          await clock.tickAsync(1);
+          expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
+            .empty;
+        } finally {
+          el.remove();
+        }
+      } finally {
+        clock.restore();
+        restore();
+        localStorage.removeItem('accessToken');
+      }
+    });
+
     it('uses the people list the host already fetched', async () => {
       localStorage.setItem('accessToken', 'test-token');
       const { restore, urls } = stubFetch([

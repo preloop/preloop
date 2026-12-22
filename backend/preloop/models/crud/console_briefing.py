@@ -3,7 +3,7 @@
 import base64
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
 from uuid import UUID
@@ -21,6 +21,30 @@ from preloop.models.crud.spend_visibility import ordinary_sessions
 from preloop.plugins import account_hooks
 
 RANGES = {"24h": 1, "7d": 7, "30d": 30, "1y": 365}
+# Calendar periods to date, in UTC like the budget counters they sit beside.
+CALENDAR_RANGES = ("today", "this-month")
+
+
+def calendar_periods(period: str, end: datetime) -> tuple[datetime, datetime, datetime]:
+    """Bound a UTC period to date and the same elapsed part of the one before.
+
+    Args:
+        period: One of ``CALENDAR_RANGES``.
+        end: Exclusive end of the reading window.
+
+    Returns:
+        The period's start, the previous period's start and the previous end.
+        At the instant a period begins, the period that just closed is read,
+        so the window is never empty.
+    """
+    last = end.astimezone(UTC) - timedelta(microseconds=1)
+    start = last.replace(hour=0, minute=0, second=0, microsecond=0)
+    if period == "this-month":
+        start = start.replace(day=1)
+        prior = (start - timedelta(days=1)).replace(day=1)
+    else:
+        prior = start - timedelta(days=1)
+    return start, prior, min(prior + (end - start), start)
 
 
 class StalePageError(ValueError):
@@ -100,16 +124,21 @@ class Read:
                 self.anchor, self.position = anchor, position
             except (TypeError, ValueError, OverflowError) as exc:
                 raise StalePageError from exc
-        span = timedelta(days=RANGES[self.period])
         grain: pulse.Granularity = (
             "hour"
-            if self.period == "24h"
+            if self.period in ("24h", "today")
             else "month"
             if self.period == "1y"
             else "day"
         )
-        self.window = pulse.resolve_window(end - span, end, grain)
-        self.previous = pulse.resolve_window(end - span * 2, end - span, grain)
+        if self.period in CALENDAR_RANGES:
+            start, prior, prior_end = calendar_periods(self.period, end)
+        else:
+            span = timedelta(days=RANGES[self.period])
+            start = prior_end = end - span
+            prior = start - span
+        self.window = pulse.resolve_window(start, end, grain)
+        self.previous = pulse.resolve_window(prior, prior_end, grain)
 
     @property
     def account(self) -> UUID:

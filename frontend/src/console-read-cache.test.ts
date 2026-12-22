@@ -259,4 +259,30 @@ describe('ConsoleReadCache', () => {
     await next.refresh;
     expect(cache.peek(key)?.value).to.equal(2);
   });
+
+  it('expires saved values without aborting the read in flight', async () => {
+    const key = { resource: 'rows' };
+    await cache.read(key, async () => 'saved').refresh;
+    expect(cache.fresh(key, 30_000)).to.equal('saved');
+    const held = Promise.withResolvers<string>();
+    let signal!: AbortSignal;
+    const { refresh } = cache.read(key, (s) => {
+      signal = s;
+      return held.promise;
+    });
+    await Promise.resolve();
+    cache.expire('rows');
+    expect(signal.aborted).to.equal(false);
+    expect(cache.peek(key)).to.equal(undefined);
+    held.resolve('late');
+    expect(await refresh).to.equal('late');
+    // The read began before the change, so nobody may take it as current.
+    expect(cache.peek(key)?.value).to.equal('late');
+    expect(cache.fresh(key, 30_000)).to.equal(undefined);
+    await cache.read(key, async () => 'new').refresh;
+    expect(cache.fresh(key, 30_000)).to.equal('new');
+    expect(cache.fresh(key, 0)).to.equal(undefined);
+    cache.expire('rows');
+    expect(cache.peek(key)).to.equal(undefined);
+  });
 });

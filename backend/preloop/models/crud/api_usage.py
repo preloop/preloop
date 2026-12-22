@@ -2348,7 +2348,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
             require_complete_cost: Return null for a model total if any receipt
-                is unpriced. Otherwise keep the priced subtotal and report
+                is unpriced, and the priced subtotal as ``priced_cost``.
+                Otherwise keep the priced subtotal and report
                 whether the group had any recorded price.
             limit: Maximum number of grouped rows, ordered by request count
                 descending. Pass ``None`` to return every group — required by
@@ -2422,6 +2423,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             _gateway_cost(complete=True)
             if require_complete_cost
             else func.sum(ApiUsage.estimated_cost).label("estimated_cost"),
+            func.coalesce(func.sum(ApiUsage.estimated_cost), 0.0).label("priced_cost"),
             func.coalesce(func.sum(case((unpriced_condition, 1), else_=0)), 0).label(
                 "unpriced_request_count"
             ),
@@ -2568,6 +2570,12 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "estimated_cost": float(row.estimated_cost)
                 if row.estimated_cost is not None
                 else (None if require_complete_cost else 0.0),
+                # A complete cost hides its subtotal; name the priced part apart.
+                **(
+                    {"priced_cost": float(row.priced_cost)}
+                    if require_complete_cost
+                    else {}
+                ),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
                 "failed_request_count": int(row.failed_request_count or 0),

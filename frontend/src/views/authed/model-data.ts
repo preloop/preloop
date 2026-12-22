@@ -38,6 +38,8 @@ export type ModelRow = {
   requests: number | null;
   tokens: number | null;
   cost: number | null;
+  /** The priced part of a cost that is not fully known. */
+  known_cost?: number | null;
   cost_withheld?: boolean;
   last_request: string | null;
   last_failure: string | null;
@@ -102,6 +104,7 @@ export interface ModelCount extends ConsoleCount {
   providers: string[];
   requests: number | null;
   cost: number | null;
+  known_cost?: number | null;
   prior_cost: number | null;
   cost_withheld?: boolean;
 }
@@ -110,7 +113,7 @@ export interface ModelCount extends ConsoleCount {
 export interface ModelSpend {
   amounts: WeakMap<
     ModelRow | ModelCount,
-    { cost: number | null; prior?: number | null }
+    { cost: number | null; known?: number | null; prior?: number | null }
   >;
   refusedSort: () => void;
 }
@@ -206,17 +209,28 @@ export async function readPrice(
   return price;
 }
 
+/** Reads this close together belong to one refresh. */
+const WINDOW_REUSE_MS = 15_000;
+
 export function modelSource(
   filters: Record<string, string>,
   range: string,
   sort: string,
   spend?: ModelSpend
 ): CursorSource<ModelRow> {
-  const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
-  const params = new URLSearchParams({ ...filters, sort });
-  if (startDate) params.set('start_date', startDate);
-  if (endDate) params.set('end_date', endDate);
-  const path = '/directory?' + params;
+  // The pages and their count share one window. A new first page or count
+  // moves it, so a list that stays open keeps up with new traffic.
+  let path = '';
+  let resolved = 0;
+  function renew(): void {
+    if (path && Date.now() - resolved < WINDOW_REUSE_MS) return;
+    resolved = Date.now();
+    const { startDate, endDate } = resolveTimeRange(range, ceilToMinute());
+    const params = new URLSearchParams({ ...filters, sort });
+    if (startDate) params.set('start_date', startDate);
+    if (endDate) params.set('end_date', endDate);
+    path = '/directory?' + params;
+  }
   const byCost = sort === 'cost' || sort === '-cost';
   function checkSort(withheld?: boolean): void {
     if (byCost && withheld !== false && spend) {
@@ -239,6 +253,7 @@ export function modelSource(
   }
   return {
     async page(cursor, limit, signal) {
+      if (cursor === null) renew();
       const response = await read<
         ModelPeriod & {
           items: ModelRow[];
@@ -256,8 +271,9 @@ export function modelSource(
         : response.cost_withheld;
       checkSort(withheld);
       for (const row of response.items) {
-        if (withheld === false) spend?.amounts.set(row, { cost: row.cost });
-        row.cost = null;
+        if (withheld === false)
+          spend?.amounts.set(row, { cost: row.cost, known: row.known_cost });
+        row.cost = row.known_cost = null;
       }
       return {
         items: response.items,
@@ -268,14 +284,16 @@ export function modelSource(
       };
     },
     async count(signal) {
+      renew();
       const count = await read<ModelCount>('&count_only=true', signal);
       checkSort(count.cost_withheld);
       if (count.cost_withheld === false)
         spend?.amounts.set(count, {
           cost: count.cost,
+          known: count.known_cost,
           prior: count.prior_cost,
         });
-      count.cost = count.prior_cost = null;
+      count.cost = count.known_cost = count.prior_cost = null;
       return count;
     },
   };

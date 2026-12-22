@@ -15,7 +15,12 @@ import {
 import { readStatus } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
-import { RANGE_LABEL, statusWord, TAB_WORDS } from '../utils/briefing-format';
+import {
+  RANGE_LABEL,
+  rollingRange,
+  statusWord,
+  TAB_WORDS,
+} from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
 import { formatUsd } from '../utils/money';
 import { relativeTime } from '../utils/relative-time';
@@ -155,7 +160,7 @@ export function viewAllHref(
   const params = new URLSearchParams();
   if (sort) params.set('sort', sort);
   if (direction) params.set('direction', direction);
-  params.set('range', range);
+  params.set('range', rollingRange(range));
   return `${TAB_PATH[tab]}?${params}`;
 }
 
@@ -754,7 +759,7 @@ export class BriefingInventory extends LitElement {
       >`;
     if (column.label === 'Runs' && row.runs != null)
       return html`<a
-        href=${'/console/runs?' + new URLSearchParams({ flow_id: row.id, range: this.range })}
+        href=${'/console/runs?' + new URLSearchParams({ flow_id: row.id, range: rollingRange(this.range) })}
         >${value}</a
       >`;
     return value;

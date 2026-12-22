@@ -67,6 +67,8 @@ export interface PullDetail extends PullRow {
 export const usd = (v?: number | null) => (v == null ? '—' : formatUsd(v));
 export const estimated = (v?: number | null) =>
   v == null ? 'Unpriced' : usd(v) + ' est.';
+/** The estimate as the end of a sentence: "est." already carries the stop. */
+const estimatedStop = (v?: number | null) => estimated(v).replace(/\.?$/, '.');
 export function partCost(p: Part) {
   return !p.count
     ? '—'
@@ -86,7 +88,7 @@ export function exclusions(a: Average) {
 }
 export function subtotal(a: Average, unit: string) {
   if (!a.of) return `No ${unit} with agent work in this period.`;
-  return `No average${a.reason === 'too_few' ? ' yet' : ''}: ${a.counted} of ${a.of} ${unit} are priced.${a.reason === 'low_coverage' ? ' At least 80% must be priced.' : a.reason === 'too_few' ? ' At least five must be priced.' : ''}${a.subtotal == null ? '' : ' Known total ' + estimated(a.subtotal) + '.'}`;
+  return `No average${a.reason === 'too_few' ? ' yet' : ''}: ${a.counted} of ${a.of} ${unit} are priced.${a.reason === 'low_coverage' ? ' At least 80% must be priced.' : a.reason === 'too_few' ? ' At least five must be priced.' : ''}${a.subtotal == null ? '' : ' Known total ' + estimatedStop(a.subtotal)}`;
 }
 export function caveats(v: Coverage) {
   return html`${v.sessions === 'left_out' ? html`<p>Agent sessions are not in these figures. Choose a shorter period.</p>` : nothing}
@@ -107,9 +109,10 @@ export function caseLines(d: PullDetail) {
   const { review, runs, sessions } = d.parts;
   return html`${d.is_review ? html`<div>Review of ${d.repository} #${d.number}: <b>${partCost(review)}</b> over ${review.count} ${review.count === 1 ? 'attempt' : 'attempts'}.</div>` : nothing}
     <div>
-      All work on #${d.number}:
-      ${d.status === 'Partial' ? 'at least ' : ''}<b>${estimated(d.amount)}</b>.
-      ${d.unpriced_requests ? d.unpriced_requests + ' requests had no price. ' : ''}
+      All work on #${d.number}: ${d.status === 'Partial' ? 'at least ' : ''}<b
+        >${estimatedStop(d.amount)}</b
+      >
+      ${d.unpriced_requests ? d.unpriced_requests + (d.unpriced_requests === 1 ? ' request' : ' requests') + ' had no price. ' : ''}
       <span class="meta"
         >Review ${usd(review.amount)} · Other runs ${usd(runs.amount)} ·
         ${d.sessions === 'left_out' ? 'Sessions not counted.' : 'Sessions ' + usd(sessions.amount)}

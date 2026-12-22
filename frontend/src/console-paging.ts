@@ -42,6 +42,13 @@ export interface CursorSource<Row> {
     signal: AbortSignal
   ): Promise<CursorPage<Row>>;
   count(signal: AbortSignal): Promise<ConsoleCount>;
+  /**
+   * The count, when the loaded pages already state it. The pager then waits
+   * for the first page and asks for a count only if this returns nothing.
+   */
+  counted?(pages: readonly CursorPage<Row>[]): ConsoleCount | undefined;
+  /** The page cannot wait for its rows to learn the count on a first read. */
+  countFirst?: boolean;
 }
 
 interface Block<Row> extends CursorPage<Row> {
@@ -61,6 +68,9 @@ export class ConsolePager<Row extends { id: string }> {
   count?: ConsoleCount;
   private loadingKind?: 'refresh' | 'append';
   private inflight?: Promise<void>;
+  /** Bumped by every requested read, so a passive one never lands on top. */
+  private passive = 0;
+  private revalidating?: Promise<void>;
   pageFailed = false;
   pageTimedOut = false;
   countFailed = false;
@@ -130,27 +140,32 @@ export class ConsolePager<Row extends { id: string }> {
     this.changed();
   }
 
-  private loadCount(generation: number): Promise<void> {
-    const countKey = {
-      ...this.query,
-      resource: this.query.resource + '.count',
-    };
+  private get countKey(): Omit<ConsoleQuery, 'cursor'> {
+    return { ...this.query, resource: this.query.resource + '.count' };
+  }
+
+  private loadCount(
+    generation: number,
+    known?: ConsoleCount,
+    quiet = false
+  ): Promise<void> {
     const count = this.cache.read(
-      countKey,
-      (signal) => this.source.count(signal),
+      this.countKey,
+      (signal) => (known ? Promise.resolve(known) : this.source.count(signal)),
       this.lifetime.signal
     );
     if (count.hit) {
       this.count = count.hit.value;
       this.countTime = count.hit.savedAt;
     }
-    this.countFailed = false;
-    this.countConfirmed = false;
+    // A passive renewal keeps the confirmed total up until the next arrives.
+    if (!quiet) this.countFailed = this.countConfirmed = false;
     return count.refresh.then(
       (value) => {
         if (generation !== this.generation) return;
         this.count = value;
         this.countConfirmed = true;
+        this.countFailed = false;
         this.countTime = Date.now();
         this.changed();
       },
@@ -167,7 +182,17 @@ export class ConsolePager<Row extends { id: string }> {
     if (this.cache.disposed || this.lifetime.signal.aborted)
       return Promise.resolve();
     const generation = ++this.generation;
-    void this.loadCount(generation);
+    const { counted } = this.source;
+    const first = !counted || !!this.source.countFirst;
+    if (first) void this.loadCount(generation);
+    else {
+      const saved = this.cache.peek<ConsoleCount>(this.countKey);
+      if (saved) {
+        this.count = saved.value;
+        this.countTime = saved.savedAt;
+      }
+      this.countFailed = this.countConfirmed = false;
+    }
     if (!this.ready) {
       let cursor: string | null = null;
       do {
@@ -182,10 +207,96 @@ export class ConsolePager<Row extends { id: string }> {
     }
     // A fresh first page can mint a new snapshot cursor. On Back keep the
     // existing chain and revalidate its last page against the original snapshot.
-    return this.load(
+    const run = this.load(
       keepSnapshot ? Math.max(0, this.blocks.length - 1) : 0,
       generation
     );
+    if (counted && !first)
+      void run.then(() => {
+        if (generation !== this.generation || this.cache.disposed) return;
+        void this.loadCount(
+          generation,
+          this.pageFailed ? undefined : counted.call(this.source, this.blocks)
+        );
+      });
+    return run;
+  }
+
+  /**
+   * Re-read the loaded pages because something changed elsewhere. This never
+   * aborts or repeats a read in flight and leaves the count alone. The rows
+   * stay on screen until all of it has arrived, and a read the person asks
+   * for meanwhile (a filter, Load more, Retry) wins.
+   *
+   * @param totals Also renew the count, without hiding the one on screen.
+   */
+  revalidate(totals = false): Promise<void> {
+    if (this.cache.disposed || this.lifetime.signal.aborted)
+      return Promise.resolve();
+    if (this.revalidating) return this.revalidating;
+    if (this.loading) return this.settled();
+    if (!this.ready) return this.refresh();
+    const run = this.reread(totals).finally(() => {
+      if (this.revalidating === run) this.revalidating = undefined;
+    });
+    this.revalidating = run;
+    return run;
+  }
+
+  private async reread(totals: boolean): Promise<void> {
+    const token = ++this.passive;
+    const { generation } = this;
+    const current = (): boolean =>
+      token === this.passive && generation === this.generation;
+    const blocks: Block<Row>[] = [];
+    try {
+      // Follow the new cursors: rows can have moved between the pages.
+      let cursor: string | null = null;
+      do {
+        const page: CursorPage<Row> = await this.cache.read(
+          { ...this.query, cursor },
+          (signal) => this.source.page(cursor, CONSOLE_PAGE_SIZE, signal),
+          this.lifetime.signal
+        ).refresh;
+        if (!current()) return;
+        if (
+          blocks.some(
+            (block) =>
+              block.cursor === page.nextCursor && page.nextCursor !== null
+          )
+        )
+          throw new Error('Repeated page cursor');
+        blocks.push({ ...page, cursor, savedAt: Date.now() });
+        cursor = page.nextCursor;
+      } while (cursor !== null && blocks.length < this.blocks.length);
+      this.blocks = blocks;
+      this.pageFailed = this.pageTimedOut = false;
+      const known = this.source.counted?.(blocks);
+      // A source that can state its count says when it needs a new one.
+      if (known || totals || this.source.counted)
+        void this.loadCount(generation, known, true);
+      this.publish();
+    } catch (error) {
+      if (!current()) return;
+      this.pageTimedOut = (error as { status?: number } | null)?.status === 504;
+      this.pageFailed = true;
+      this.failedStart = 0;
+      this.changed();
+    }
+  }
+
+  /** Show a change a live message already describes. */
+  patch(id: string, change: (row: Row) => void): boolean {
+    const rows = this.blocks
+      .flatMap((block) => block.items)
+      .filter((row) => row.id === id);
+    rows.forEach(change);
+    if (rows.length) {
+      // A new list for the table. The rows keep their identity.
+      this.rows = [...this.rows];
+      this.changed();
+    }
+    return rows.length > 0;
   }
 
   retry(): Promise<void> {
@@ -209,6 +320,7 @@ export class ConsolePager<Row extends { id: string }> {
   }
 
   private load(start: number, generation: number): Promise<void> {
+    this.passive++;
     const run = this.read(start, generation).finally(() => {
       if (this.inflight === run) this.inflight = undefined;
     });

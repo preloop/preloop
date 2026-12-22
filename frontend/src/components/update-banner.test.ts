@@ -1,3 +1,4 @@
+import { quiet } from '../utils/when-quiet';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
@@ -34,11 +35,13 @@ describe('update-banner', () => {
   }
 
   beforeEach(() => {
+    quiet.ms = 0;
     localStorage.setItem('accessToken', 'test-access-token');
     invalidateUserProfileCache();
   });
 
   afterEach(() => {
+    quiet.ms = 2_500;
     fetchStub.restore();
     localStorage.clear();
     invalidateUserProfileCache();

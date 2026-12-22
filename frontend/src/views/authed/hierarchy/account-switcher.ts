@@ -53,7 +53,7 @@ export class AccountSwitcher extends LitElement {
     }
     :host([new-frame]) .trigger-name {
       display: inline-block;
-      max-width: 22vw;
+      max-width: min(22vw, 150px);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;

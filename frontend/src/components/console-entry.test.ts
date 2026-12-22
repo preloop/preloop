@@ -1,3 +1,4 @@
+import { quiet } from '../utils/when-quiet';
 import {
   expect,
   fixture,
@@ -111,6 +112,7 @@ describe('console entry with the prerendered landing page', () => {
   });
 
   afterEach(() => {
+    quiet.ms = 2_500;
     fixtureCleanup();
     router.setOutlet(null);
     router.unsubscribe();
@@ -314,6 +316,7 @@ describe('console entry with the prerendered landing page', () => {
 
     async function enterVerifiedHome(): Promise<void> {
       modern = enabled;
+      quiet.ms = 0;
       await enter();
       // The shell's banner reads usage after the overview manifest. On an
       // empty classic account the welcome wizard also reads the cached profile.

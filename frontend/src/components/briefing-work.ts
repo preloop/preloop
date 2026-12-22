@@ -32,6 +32,7 @@ import {
   outputWords,
   plural,
   priorDelta,
+  inRange,
   RANGE_LABEL,
 } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
@@ -50,7 +51,8 @@ export function visibleRows(width: number): number {
 }
 
 function granularity(range: BriefingRange): 'hour' | 'day' | 'month' {
-  return range === '24h' ? 'hour' : range === '1y' ? 'month' : 'day';
+  if (range === '24h' || range === 'today') return 'hour';
+  return range === '1y' ? 'month' : 'day';
 }
 
 function values(
@@ -934,7 +936,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
               : this.loading
                 ? html`<p class="note" role="status">Loading activity…</p>`
                 : html`<p class="note">
-                    Nothing matches these filters in ${RANGE_LABEL[read.range]}.
+                    Nothing matches these filters ${inRange(read.range)}.
                     ${
                       this.filtering
                         ? html`<button
@@ -1282,7 +1284,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                   })}
                 </ul>`
               : html`<p class="note">
-                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs in ${RANGE_LABEL[read.range]}.` : 'Choose Recorded outputs to see other work in this period.'}
+                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs ${inRange(read.range)}.` : 'Choose Recorded outputs to see other work in this period.'}
                 </p>`
         }
       </div>
