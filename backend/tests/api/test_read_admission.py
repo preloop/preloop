@@ -31,6 +31,14 @@ from preloop.api.middleware.read_admission import (
 SESSION = {"Authorization": f"Bearer {create_access_token({'sub': 'jane'})}"}
 KEY = {"Authorization": "Bearer an-api-key-without-periods"}
 DOTTED_KEY = {"Authorization": "Bearer synthetic.dotted.credential"}
+
+
+def _signed(**claims: Any) -> dict[str, str]:
+    """A token this server signed that is not a console session."""
+    token = create_access_token({"sub": "jane", **claims})
+    return {"Authorization": f"Bearer {token}"}
+
+
 THREADS = 4
 CONNECTIONS = 2
 
@@ -93,6 +101,9 @@ async def test_a_read_that_cannot_start_is_refused_and_never_runs() -> None:
         ("POST", "/mcp/v1", SESSION),
         ("GET", "/api/v1/approval-requests", KEY),
         ("GET", "/api/v1/approval-requests", DOTTED_KEY),
+        ("GET", "/api/v1/ai-models", _signed(purpose="channel_action")),
+        ("GET", "/api/v1/ai-models", _signed(refresh=True)),
+        ("GET", "/api/v1/ai-models", _signed(sid="cli-login")),
         ("POST", "/api/v1/approval-requests/1/approve", SESSION),
         ("GET", "/api/v1/features", {}),
     ],

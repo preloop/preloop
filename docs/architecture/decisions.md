@@ -74,9 +74,10 @@ requests than the pool has connections, so an admitted read can always finish.
 Others wait up to `DASHBOARD_READ_WAIT_SECONDS`, then receive `503` with
 `Retry-After` without having used a thread or a connection. A
 `Preloop-Refusal: dashboard-read` header marks this refusal, and the console
-[asks again](frontend.md#reads-refused-by-a-busy-server). Only a token this server
-signed counts as a session. Requests made with API keys, writes, health probes, permission checks, MCP and gateway traffic
-are not gated.
+[asks again](frontend.md#reads-refused-by-a-busy-server). Only a console login
+token this server signed counts as a session. Requests made with API keys, CLI
+logins, writes, health probes, permission checks, MCP and gateway traffic are not
+gated.
 
 Releasing the connection after authentication was measured as an alternative.
 Alone it did not end the deadlock, and with admission it added nothing, so

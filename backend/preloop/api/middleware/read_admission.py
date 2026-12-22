@@ -119,9 +119,9 @@ def current_slot() -> ReadSlot | None:
 
 
 def _is_dashboard_read(scope: Scope) -> bool:
-    """Whether this is a read made with a user session rather than a key.
+    """Whether this is a read made with a console session.
 
-    Only a token this server signed counts as a session. Some older keys
+    Only a login token this server signed counts as a session. Some older keys
     contain a period, so the shape of a credential is not enough. This decides
     who may be asked to wait, nothing else: whatever is not a session goes on
     to the unchanged authentication.
@@ -138,14 +138,18 @@ def _is_dashboard_read(scope: Scope) -> bool:
 
 
 def _is_session(token: bytes) -> bool:
-    """Whether this server signed the token, checked without the database."""
+    """Whether this is a console login, checked without the database.
+
+    The server also signs refresh tokens, tokens for one purpose, such as an
+    action from a paired chat, and CLI logins, which carry a session id.
+    """
     if b"." not in token:
         return False
     try:
-        decode_token(token.decode("latin-1").strip())
+        claims = decode_token(token.decode("latin-1").strip())
     except HTTPException:
         return False
-    return True
+    return not (claims.refresh or claims.sid or claims.claims.get("purpose"))
 
 
 def refusal() -> HTTPException:
