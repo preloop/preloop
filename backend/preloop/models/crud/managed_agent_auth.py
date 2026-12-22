@@ -96,7 +96,7 @@ def authenticate(
     if touch:
         from preloop.models.crud import crud_api_key
 
-        crud_api_key.record_usage(db, key)
+        crud_api_key.record_usage(db, key, require_commit=True)
     return ManagedAgentPrincipal(
         account_id=account_id,
         principal_id=agent.id,

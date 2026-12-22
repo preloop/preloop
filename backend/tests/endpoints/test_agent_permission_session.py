@@ -280,3 +280,56 @@ def test_stale_auth_snapshots_touch_once_after_release(
         second.close()
         first.expire_all()
         assert first.get(models.ApiKey, key_id).last_used_at == stamp
+
+
+def test_managed_auth_does_not_consume_setup_key_on_close(
+    db_engine: Engine, permission_credential: dict
+) -> None:
+    """MCP listing and refused operations close the auth session without commit."""
+    from preloop.models.crud import crud_managed_agent_credential, managed_agent_auth
+
+    account_id = permission_credential["account_id"]
+    agent_id = permission_credential["agent_id"]
+    user_id = permission_credential["user_id"]
+    with Session(db_engine) as db:
+        key, _ = crud_api_key.create_runtime_key(
+            db,
+            name="Setup",
+            account_id=account_id,
+            user_id=user_id,
+            scopes=["mcp:read", "mcp:write"],
+            context_data={
+                "managed_agent_id": str(agent_id),
+                "credential_kind": "managed_agent_durable",
+            },
+        )
+        key_id = key.id
+        crud_managed_agent_credential.create_for_agent(
+            db,
+            account_id=account_id,
+            agent_id=agent_id,
+            api_key_id=key_id,
+            created_by_user_id=user_id,
+            name="Setup",
+            scopes=key.scopes,
+        )
+        db.commit()
+
+    with Session(db_engine) as db:
+        assert (
+            managed_agent_auth.authenticate(
+                db, account_id=account_id, key_id=key_id, agent_id=agent_id
+            )
+            is not None
+        )
+
+    with Session(db_engine) as db:
+        assert db.get(models.ApiKey, key_id).last_used_at is None
+        assert (
+            managed_agent_auth.authenticate(
+                db, account_id=account_id, key_id=key_id, agent_id=agent_id
+            )
+            is not None
+        )
+        db.commit()
+        assert db.get(models.ApiKey, key_id).last_used_at is not None

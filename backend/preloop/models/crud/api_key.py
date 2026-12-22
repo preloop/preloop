@@ -359,8 +359,15 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             .execution_options(synchronize_session=False)
         )
 
-    def record_usage(self, db: Session, key: ApiKey) -> None:
-        """Best-effort usage without committing, flushing or locking caller work."""
+    def record_usage(
+        self, db: Session, key: ApiKey, *, require_commit: bool = False
+    ) -> None:
+        """Record usage without committing or flushing caller work.
+
+        With require_commit, closing the session without a commit must
+        discard this observation. Managed credentials depend on that
+        distinction to keep pending setup available.
+        """
         last = key.last_used_at
         if isinstance(last, datetime):
             if last.tzinfo is not None:
@@ -371,7 +378,7 @@ class CRUDApiKey(CRUDBase[ApiKey]):
             ):
                 return
 
-        bind = db.get_bind()
+        bind = db.connection() if require_commit else db.get_bind()
         if isinstance(bind, Connection):
             # External transactions retain their connection. Join them with
             # a savepoint so a failed observation cannot abort caller work.
@@ -409,7 +416,7 @@ class CRUDApiKey(CRUDBase[ApiKey]):
         """Record use of an already authenticated key identified by ID."""
         key_obj = db.get(ApiKey, key_id)
         if key_obj:
-            self.record_usage(db, key_obj)
+            self.record_usage(db, key_obj, require_commit=True)
         return key_obj
 
     def deactivate(self, db: Session, *, key_id: Any) -> Optional[ApiKey]:
