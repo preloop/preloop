@@ -68,8 +68,14 @@ export function canDecide(
 // ---------------------------------------------------------------------------
 
 export type InboxState = 'waiting' | 'decided';
-export type InboxRange = '24h' | '7d' | '30d' | '1y';
-export const INBOX_RANGES: readonly InboxRange[] = ['24h', '7d', '30d', '1y'];
+export type InboxRange = '24h' | '7d' | '30d' | '1y' | 'all';
+export const INBOX_RANGES: readonly InboxRange[] = [
+  '24h',
+  '7d',
+  '30d',
+  '1y',
+  'all',
+];
 
 /** Kinds in the order of the kind filter, with their words on screen. */
 export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
@@ -241,7 +247,11 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
           ? 'approvals'
           : null,
     q: inboxSearch(params.get('q') ?? ''),
-    range: range && INBOX_RANGES.includes(range) ? range : '30d',
+    // Only the decided history offers all time.
+    range:
+      range && INBOX_RANGES.includes(range) && (decided || range !== 'all')
+        ? range
+        : '30d',
     ...(!decided && params.get('routed') === 'me' && { routed: true }),
   };
 }

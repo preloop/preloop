@@ -19,6 +19,7 @@ from sqlalchemy.dialects.postgresql import aggregate_order_by, array
 from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models import models
+from preloop.models.crud.api_usage import unpriced_execution_condition
 from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
@@ -27,6 +28,7 @@ from preloop.models.crud.briefing_traffic import (
     tool_status,
 )
 from preloop.models.crud.console_briefing import Read, Result, StalePageError
+from preloop.models.crud.managed_agent import crud_managed_agent
 from preloop.models.crud.spend_visibility import (
     _direct,
     ordinary_usage,
@@ -323,8 +325,11 @@ def _metrics() -> tuple[Any, ...]:
     return (
         func.count().label("requests"),
         func.sum(tokens()).label("tokens"),
-        case((func.bool_and(priced()), func.sum(U.estimated_cost))).label("spend"),
-        func.count().filter(~priced()).label("unpriced"),
+        # The Agents page's rule: the priced sum, with the token-bearing requests
+        # it leaves out counted beside it. A failed call without tokens costs
+        # nothing and is not a missing price.
+        func.sum(U.estimated_cost).filter(priced()).label("spend"),
+        func.count().filter(unpriced_execution_condition()).label("unpriced"),
     )
 
 
@@ -363,7 +368,7 @@ def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
         g.key,
         func.sum(g.requests).cast(BigInteger).label("requests"),
         func.sum(g.tokens).cast(BigInteger).label("tokens"),
-        case((func.sum(g.unpriced) == 0, func.sum(g.spend))).label("spend"),
+        func.sum(g.spend).label("spend"),
         func.sum(g.unpriced).cast(BigInteger).label("unpriced"),
     ).where(or_(g.runtime_session_id.is_(None), g.runtime_session_id.in_(visible)))
     if "models" in read.rights:
@@ -498,6 +503,20 @@ def _rows(read: Read, tab: str, selected: Any = None) -> Any:
     return query.subquery()
 
 
+def _activity(read: Read, items: list[dict[str, Any]]) -> None:
+    """Give active agents the activity state the Agents page shows for them."""
+    active = [item["id"] for item in items if item["state"] == "active"]
+    if not active:
+        return
+    listed = crud_managed_agent.list_for_account(
+        read.db, account_id=str(read.account), page_ids=active, limit=None
+    )
+    states = {row["id"]: row["activity_status"] for row in listed["items"]}
+    for item in items:
+        # A shared agent has no activity here and keeps its lifecycle state.
+        item["state"] = states.get(item["id"]) or item["state"]
+
+
 def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Result:
     """Page by metric and immutable id, with missing measurements last."""
     if tab not in read.rights:
@@ -549,6 +568,8 @@ def page(read: Read, tab: str, sort: str | None, direction: str | None) -> Resul
         result.items.append(
             {key: value for key, value in row.items() if not key.startswith("_")}
         )
+    if tab == "agents":
+        _activity(read, result.items)
     if len(rows) > read.limit:
         last = rows[read.limit - 1]
         result.next_cursor = read.after(last["id"], last[col.key])

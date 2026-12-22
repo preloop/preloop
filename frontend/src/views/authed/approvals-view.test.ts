@@ -765,6 +765,10 @@ describe('ApprovalsView', () => {
         .undefined;
 
       const dialog = document.querySelector('confirm-dialog') as HTMLElement;
+      // One denial can be one vote of several, and the list cannot tell.
+      expect(dialog.shadowRoot!.textContent).to.contain(
+        'unless this request needs several approvals'
+      );
       (
         dialog.shadowRoot?.querySelector(
           '[data-testid="confirm-dialog-confirm"]'

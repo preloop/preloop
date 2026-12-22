@@ -687,6 +687,55 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
     return managed.union_all(discovered).subquery()
 
 
+#: Orders over stored all-time totals. The last two reveal spend.
+USAGE_SORTS = ("requests", "tokens", "spend", "unsubscribed")
+_SPEND_SORTS = USAGE_SORTS[2:]
+
+
+def _usage_sorts(db: Session, cost_access: Any) -> list[str]:
+    """Name the usage orders this reader can have now.
+
+    None while the stored totals are still being counted: ranking agents would
+    then mean adding up the account's whole request history on every page.
+    """
+    if not crud.crud_managed_agent.stored_usage_ready(db):
+        return []
+    allowed = cost_access is not None and cost_access.cost
+    return [name for name in USAGE_SORTS if allowed or name not in _SPEND_SORTS]
+
+
+def _usage_key(
+    db: Session,
+    actor: models.User,
+    row_id: ColumnElement[Any],
+    measure: str,
+    sort: str,
+    cost_access: Any,
+) -> ColumnElement[Any]:
+    """Order rows by the same figure the list prints for each agent.
+
+    Agents without a figure stay last in both directions. That covers shared
+    agents, discovery reports, unpriced use and spend the reader may not see.
+    """
+    figures = {
+        usage.agent_id: getattr(usage, measure)
+        for usage in crud.crud_managed_agent.stored_usage_figures(
+            db, account_id=str(actor.account_id)
+        )
+        if measure not in _SPEND_SORTS or cost_access.in_scope(usage.owner_id)
+    }
+    last = "" if sort.startswith("-") else "z"
+    # Pages compare text keys, so equal widths keep numeric order.
+    known = {
+        agent_id: f"{figure:024.6f}"
+        for agent_id, figure in figures.items()
+        if figure is not None
+    }
+    if not known:
+        return literal(last)
+    return case(known, value=row_id, else_=last)
+
+
 def agents(
     db: Session,
     actor: models.User,
@@ -706,8 +755,13 @@ def agents(
     identify: str,
     manage_all: bool,
     admin: bool,
+    cost_access: Any = None,
 ) -> dict[str, Any]:
-    """Page stable row ids before enriching managed summaries and credentials."""
+    """Page stable row ids before enriching managed summaries and credentials.
+
+    ``cost_access`` tells whose spend the reader may see. Without it the list
+    cannot be ordered by an amount, because the order alone would reveal it.
+    """
     # Optional authorizers inspect every candidate. Reuse this exact predicate
     # for the key previews, only within the same request and database session.
     agent_scope = _agent_scope(db, actor)
@@ -760,20 +814,29 @@ def agents(
         # Keep the filter choices unfiltered, and the per-kind counts filtered.
         # All three come from a single scan of the same visible rows.
         totals = db.execute(
-            select(c.agent_kind, c.source, func.count().filter(*filters), func.count())
+            select(
+                c.agent_kind,
+                c.source,
+                func.count().filter(*filters).label("matches"),
+                func.count().label("size"),
+                func.count(c.agent_id).label("managed"),
+            )
             .select_from(rows)
             .group_by(c.agent_kind, c.source)
             .order_by(c.agent_kind, c.source)
         ).all()
         page: dict[str, Any] = {
-            "matched": sum(matches for _, _, matches, _ in totals),
-            "total": sum(size for _, _, _, size in totals),
+            "matched": sum(row.matches for row in totals),
+            "total": sum(row.size for row in totals),
+            # The rest of the total is discovered and not onboarded.
+            "managed": sum(row.managed for row in totals),
             "kinds": list(dict.fromkeys(row.agent_kind for row in totals)),
             "sources": sorted({row.source for row in totals}),
+            "usage_sort": _usage_sorts(db, cost_access),
         }
         if group:
             groups: dict[str, int] = {}
-            for agent_kind, _, matches, _ in totals:
+            for agent_kind, _, matches, _, _ in totals:
                 if matches:
                     groups[agent_kind] = groups.get(agent_kind, 0) + matches
             page["groups"] = groups
@@ -786,6 +849,11 @@ def agents(
         "source": c.source,
         "device": c.device,
     }.get(sort.lstrip("-"), c.seen)
+    measure = sort.lstrip("-")
+    if measure in USAGE_SORTS:
+        if measure not in _usage_sorts(db, cost_access):
+            raise ValueError("Usage order is not available")
+        key = _usage_key(db, actor, c.id, measure, sort, cost_access)
     if group:
         key = func.concat(c.agent_kind, "/", cast(key, String))
     page = _page(db, rows, filters, key, sort, False, cursor, limit)

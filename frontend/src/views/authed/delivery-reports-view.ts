@@ -708,6 +708,10 @@ interface ScheduleStatus {
     schedule_id: string;
   }[];
   failing: DeliveryReportFailingFlow[];
+  /** Other people have a schedule this reader is not part of. */
+  others?: boolean;
+  /** A report flow that runs on its own schedule. */
+  flow?: { id: string; name: string } | null;
 }
 interface Preview {
   review: string;
@@ -1170,11 +1174,15 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
     const pricedColumn = this.mayReadCost && this.pageConfirmed;
     const status = s
       ? 'Weekly on ' + DAYS[s.weekday] + 's at ' + s.at + ' ' + s.zone + '.'
-      : data?.failing.length
-        ? // A failed week below came from a schedule that is gone now (#3357).
-          'No weekly report is scheduled now. Weeks from an earlier schedule are listed below.'
-        : // The empty table carries the pitch; the header states the fact.
-          'No weekly report is scheduled.';
+      : data?.flow
+        ? `Scheduled by the flow ${data.flow.name}.`
+        : data?.others
+          ? 'A weekly report is scheduled for other people.'
+          : data?.failing.length
+            ? // A failed week below came from a schedule that is gone now (#3357).
+              'No weekly report is scheduled now. Weeks from an earlier schedule are listed below.'
+            : // The empty table carries the pitch; the header states the fact.
+              'No weekly report is scheduled.';
     const filters = html`${pinControl('reports', { days: this.range, state: this.filters.state, restricted: !!this.filters.project })}${selectField('Delivery', String(this.filters.state ?? ''), { '': 'Any state', Delivered: 'Delivered', SUCCEEDED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timeout', TIMED_OUT: 'Timed out' }, (v) => this.filter('state', v))}
       <details class="advanced">
         <summary>Filters</summary>
@@ -1201,7 +1209,7 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
       this.can('edit_flows')
         ? this.primary('Schedule report', this.schedule, !data)
         : nothing,
-      html`${this.access.notice}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
+      html`${this.access.notice}${data?.flow && !s ? html`<p><a data-report-flow href=${'/console/flows/' + data.flow.id}>Open the scheduled flow</a></p>` : nothing}${data?.failing.map((f) => html`<p role="alert">${f.reason} <a href=${'/console/reports/delivery/' + f.latest_execution_id}>Open failed week</a></p>`)}
       ${this.liveCard(newest)}
       ${this.table(
         'Weekly reports',

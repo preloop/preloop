@@ -125,6 +125,8 @@ export function inboxPin(filters: Partial<InboxFilters>): PinnedView | null {
   const statusLabel = INBOX_STATUSES.find(([value]) => status === value)?.[1];
   if (
     !['waiting', 'decided'].includes(state) ||
+    // All time is a one-off look back, not a view the server keeps pinned.
+    range === 'all' ||
     !INBOX_RANGES.includes(range) ||
     (kind != null && !kindLabel) ||
     (status != null && !statusLabel) ||

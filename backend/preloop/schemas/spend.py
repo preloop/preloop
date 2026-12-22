@@ -15,7 +15,7 @@ GroupState = Literal["Actual", "Estimated", "Partial", "Unpriced", "Free"]
 class SpendWindow(BaseModel):
     """The selected window and the equal prior window it is compared with."""
 
-    range: SpendRange
+    range: SpendRange | Literal["custom"]
     start: datetime
     end: datetime
     prior_start: datetime

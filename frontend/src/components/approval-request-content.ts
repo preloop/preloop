@@ -26,6 +26,8 @@ export function requestOutline(inspection: Inspection) {
 @customElement('approval-request-content')
 export class ApprovalRequestContent extends LitElement {
   @property({ type: Boolean }) outline = false;
+  /** Render every value whole: the host bounds it and says what it hides. */
+  @property({ type: Boolean }) full = false;
   @property({ attribute: false }) inspection?: Inspection;
   @property({ attribute: false }) args?: Record<string, unknown>;
   @property({ attribute: false }) segments?: HeldSegment[];
@@ -91,7 +93,8 @@ export class ApprovalRequestContent extends LitElement {
   }
 
   private text(text: string, spans: [number, number][] = []) {
-    if (text.length <= PREVIEW_LENGTH) return this.highlight(text, spans);
+    if (this.full || text.length <= PREVIEW_LENGTH)
+      return this.highlight(text, spans);
     const preview = Array.from(text).slice(0, PREVIEW_LENGTH).join('');
     return html`<details>
         <summary>
@@ -122,6 +125,7 @@ export class ApprovalRequestContent extends LitElement {
       const language = argumentLanguage(text, path, this.inspection);
       if (language !== 'text' || text.length > PREVIEW_LENGTH)
         return html`<approval-code
+          ?full=${this.full}
           .source=${text}
           .language=${language}
         ></approval-code>`;

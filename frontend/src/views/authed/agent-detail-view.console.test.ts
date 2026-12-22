@@ -378,6 +378,33 @@ describe('AgentDetailView in the new console', () => {
     ).to.deep.equal(['Activity', 'Access', 'Rules', 'Cost', 'Extensions']);
   });
 
+  it('offers sharing in the header, read only for an agent shared with you', async () => {
+    type Mount = HTMLElement & { context: Json };
+    const sharing = (el: AgentDetailView) =>
+      $<Mount>(
+        el,
+        '.ap-head-actions capability-extension[name="resource-access"]'
+      )!;
+    const own = await mount();
+    expect(sharing(own).context).to.deep.equal({
+      kind: 'managed_agent',
+      resourceId: 'agent-1',
+      sharedFrom: undefined,
+      readOnly: undefined,
+    });
+    // Without the capability the slot stays empty.
+    expect(sharing(own).querySelector('resource-access-panel')).to.equal(null);
+    own.remove();
+    world.agent = agent({
+      is_shared: true,
+      read_only: true,
+      owner_name: 'Example parent',
+    });
+    const shared = await mount();
+    expect(sharing(shared).context.readOnly).to.equal(true);
+    expect(sharing(shared).context.sharedFrom).to.equal('Example parent');
+  });
+
   it('links All sessions with the agent, range and state and filters only the five', async () => {
     const el = await mount('?range=last-7');
     await waitUntil(() => $(el, '[data-testid="agent-all-sessions"]'));

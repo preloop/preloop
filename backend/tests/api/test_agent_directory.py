@@ -80,7 +80,14 @@ def test_grouped_and_flat_union(
     """Grouping retains all distinct agents, even across a tied cursor."""
     inventory(db_session, test_user)
     path = "/api/v1/agents/directory"
-    assert client.get(path + "?count=true").json()["total"] == 40
+    totals = client.get(path + "?count=true").json()
+    assert totals["total"] == 40
+    # Home counts the managed ones; discovered agents are only on this page.
+    assert totals["managed"] == (
+        db_session.query(models.ManagedAgent)
+        .filter(models.ManagedAgent.account_id == test_user.account_id)
+        .count()
+    )
     assert (
         client.get(path + "?count=true&source=cli&query=tags:team=build").json()[
             "matched"

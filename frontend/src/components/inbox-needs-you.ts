@@ -865,6 +865,15 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
+  /** What a deferred strip holds, for the control that reveals it. */
+  get waitingLabel(): string {
+    const reviews = this.policies.preview;
+    const waiting = (this.failed ? 0 : this.total) + (reviews?.count ?? 0);
+    if (!waiting) return 'Show waiting items';
+    const least = this.partial || reviews?.partial || this.failed;
+    return `Show ${least ? 'at least ' : ''}${waiting.toLocaleString()} waiting ${waiting === 1 ? 'item' : 'items'}`;
+  }
+
   /** Expand in response to a deliberate action, keeping focus in the queue. */
   reveal = async (): Promise<void> => {
     const policy =

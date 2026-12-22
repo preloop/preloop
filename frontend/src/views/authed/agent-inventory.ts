@@ -17,10 +17,26 @@ import {
 import { confirmDialog } from '../../components/confirm-dialog';
 import { confirmAgentOffboard } from '../../components/agent-offboard-dialog';
 import type { ResourceAction } from '../../components/resource-actions';
-import type { ConsoleRow } from '../../components/console-windowed-list';
+import type {
+  ConsoleColumn,
+  ConsoleRow,
+} from '../../components/console-windowed-list';
+import '../../components/token-figures';
+import '../../table/column-picker';
+import {
+  clearTablePreferences,
+  readTablePreferences,
+  writeTablePreferences,
+} from '../../table/table-preferences';
+import { formatCount } from '../../utils/count-format';
+import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import { request } from '../../components/tool-directory';
 import { agentKindLabel } from '../../utils/agent-kinds';
-import { agentSpendOf, spendWords } from '../../utils/agent-spend';
+import {
+  agentSpendOf,
+  hasLegacyZero,
+  spendWords,
+} from '../../utils/agent-spend';
 import { formatUsd, formatUsdExact } from '../../utils/money';
 import type { ManagedAgentSummary } from '../../types';
 import {
@@ -84,8 +100,83 @@ interface Options {
   kinds: string[];
   sources: string[];
   groups?: Record<string, number>;
+  /** Agents in the total that Preloop manages. The rest are discovered. */
+  managed?: number;
   copilot_seat_activity?: boolean;
+  /** Usage columns the server can order by for this reader. */
+  usage_sort?: string[];
 }
+
+interface AgentColumn extends ConsoleColumn {
+  id: string;
+  /** Its share of a wide row. */
+  width: string;
+  /** Orders by stored usage, when the server offers it. */
+  usage?: boolean;
+  /** Shows an amount, so it needs `view_cost`. */
+  cost?: boolean;
+  /** Off until chosen; the row's details always carry the figure. */
+  optional?: boolean;
+}
+const [NAME, STATE, CONNECTION, OWNER, SEEN, REQUESTS, TOKENS, SPEND] =
+  agentsRoute.columns as ConsoleColumn[];
+const figure = { usage: true, descendingFirst: true, numeric: true };
+const COLUMNS: AgentColumn[] = [
+  { ...NAME, id: 'name', width: 'minmax(0, 1.6fr)' },
+  { ...STATE, id: 'state', width: 'minmax(7.5rem, 0.9fr)' },
+  { ...CONNECTION, id: 'connection', width: 'minmax(0, 1.1fr)' },
+  { ...OWNER, id: 'owner', width: 'minmax(0, 1.4fr)' },
+  { ...SEEN, id: 'seen', width: 'minmax(5.5rem, 0.8fr)' },
+  {
+    ...REQUESTS,
+    ...figure,
+    id: 'requests',
+    sort: 'requests',
+    width: 'minmax(5.5rem, 0.7fr)',
+  },
+  {
+    ...TOKENS,
+    ...figure,
+    id: 'tokens',
+    sort: 'tokens',
+    width: 'minmax(5rem, 0.7fr)',
+  },
+  {
+    ...SPEND,
+    ...figure,
+    id: 'spend',
+    sort: 'spend',
+    cost: true,
+    width: 'minmax(6.5rem, 0.9fr)',
+  },
+  {
+    label: 'Without subscriptions',
+    ...figure,
+    id: 'unsubscribed',
+    sort: 'unsubscribed',
+    cost: true,
+    optional: true,
+    width: 'minmax(9.5rem, 1fr)',
+  },
+];
+const COLUMN_LIST = 'agents-directory';
+
+/** What the agent goes through Preloop for, in words instead of a key name. */
+export function connectionWords(
+  a: ManagedAgentSummary,
+  active: number,
+  total: number
+): string {
+  if (total && !active) return 'No active key';
+  if (a.model_gateway_configured && a.mcp_proxy_configured)
+    return 'Models and tools';
+  if (a.mcp_proxy_configured) return 'Tools only';
+  if (a.model_gateway_configured) return 'Models only';
+  if (a.onboarding_state === 'waiting_for_local_config')
+    return 'Waiting for setup';
+  return active ? 'Key only' : 'Not connected';
+}
+
 const decisions = '/console/settings/compliance?tab=needs-decision';
 const connections = '/console/agents/connections';
 const typeReview = (kind: string): string =>
@@ -117,7 +208,55 @@ export class AgentInventory extends AgentCollection<AgentRow> {
   @state() private selecting = false;
   @state() private selected = new Set<string>();
   @state() private busy = new Set<string>();
+  @state() private shown: Record<string, boolean> =
+    readTablePreferences(COLUMN_LIST)?.columnVisibility ?? {};
   private summaryTicket = 0;
+
+  private get offered(): AgentColumn[] {
+    const sorts = (this.directory?.totals as unknown as Options | undefined)
+      ?.usage_sort;
+    return COLUMNS.filter((c) => !c.cost || this.can('view_cost')).map((c) =>
+      c.usage && !sorts?.includes(c.sort!) ? { ...c, sort: undefined } : c
+    );
+  }
+  private isShown = (c: AgentColumn): boolean =>
+    c.id === 'name' || (this.shown[c.id] ?? !c.optional);
+  private get columns(): AgentColumn[] {
+    return this.offered.filter(this.isShown);
+  }
+  private showColumn(id: string, visible: boolean): void {
+    this.shown = { ...this.shown, [id]: visible };
+    writeTablePreferences(COLUMN_LIST, { columnVisibility: this.shown });
+  }
+  private resetColumns = (): void => {
+    this.shown = {};
+    clearTablePreferences(COLUMN_LIST);
+  };
+
+  protected override permit(
+    next: Record<string, string>
+  ): Record<string, string> {
+    const by = COLUMNS.find((c) => c.sort === next.sort.replace(/^-/, ''));
+    return by?.cost && !this.can('view_cost')
+      ? { ...next, sort: this.defaults.sort }
+      : next;
+  }
+
+  protected override updated(): void {
+    super.updated();
+    // A linked usage order the server cannot give yet must not end the list.
+    const totals = this.directory?.totals as unknown as Options | undefined;
+    const by = this.filters.sort?.replace(/^-/, '');
+    if (
+      totals &&
+      COLUMNS.some((c) => c.usage && c.sort === by) &&
+      !totals.usage_sort?.includes(by)
+    ) {
+      this.notice =
+        'Usage totals are still being counted. Agents are shown by last seen.';
+      this.change('sort', this.defaults.sort);
+    }
+  }
 
   protected resetDraft(): void {
     this.summaryTicket++;
@@ -162,6 +301,15 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         this.summary = undefined;
       } else this.summaryFailed = true;
     }
+  }
+  /** Managed agents are the set Home counts; discovered ones only show here. */
+  protected includes(): string {
+    const counts = this.directory?.totals as unknown as Options | undefined;
+    if (!counts || counts.managed === undefined) return '';
+    const found = (this.directory?.totals?.total ?? 0) - counts.managed;
+    return found
+      ? ` · ${counts.managed.toLocaleString()} managed, ${found.toLocaleString()} discovered`
+      : ' · all managed';
   }
   private review(): unknown {
     const s = this.summary,
@@ -224,7 +372,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       >
         ${this.can('manage_agents') ? html`<sl-menu-item value="onboard">Onboard agents</sl-menu-item>` : nothing}
         ${this.can('manage_own_agents') ? html`<sl-menu-item value="deploy">Deploy a new agent</sl-menu-item><sl-menu-item value="select">${this.selecting ? 'Cancel selection' : 'Select agents'}</sl-menu-item>` : nothing}
-        <sl-menu-item value="metrics">Usage and cost table</sl-menu-item>
+        <sl-menu-item value="metrics">Agents and flows together</sl-menu-item>
         <sl-menu-item value="cards">Cards</sl-menu-item>
         <sl-menu-item value="canvas">Canvas</sl-menu-item>
         <sl-menu-item value="map">Map</sl-menu-item>
@@ -381,7 +529,6 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       spend.kind === 'amount' && spend.value === 0 && spend.unpriced === null;
     const groups = (this.directory?.totals as unknown as Options)?.groups;
     const active = r.connections.filter((key) => key.state === 'active');
-    const linked = active[0];
     const counts = r.connection_counts;
     const current = counts?.active ?? active.length;
     const total = counts
@@ -394,12 +541,46 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       : '/console/agents?identify=' + encodeURIComponent(r.id);
     const busy = this.busy.has(r.id) || this.pending === r.id;
     const info = a
-      ? linked
-        ? linked.name + (current > 1 ? ' +' + (current - 1) : '')
-        : total
-          ? 'No active key'
-          : a.tool_set_name || 'No bound key'
+      ? a.is_shared
+        ? '—'
+        : html`<span title=${active.map((key) => key.name).join(', ')}
+            >${connectionWords(a, current, total)}${current > 1 ? ` · ${current} keys` : ''}</span
+          >`
       : 'No verified link';
+    const count = (value?: number | null): unknown =>
+      value == null
+        ? '—'
+        : html`<span title=${value.toLocaleString()}
+            >${formatCount(value)}</span
+          >`;
+    const estimate =
+      usage &&
+      spend.kind === 'amount' &&
+      spend.unpriced === 0 &&
+      !hasLegacyZero(usage) &&
+      usage.subscription_usage_computed === true &&
+      usage.subscription_usage !== undefined
+        ? subscriptionEstimate(spend.value, usage.subscription_usage)
+        : undefined;
+    const facts: Record<string, unknown> = {
+      state: busy
+        ? statusChip('pending')
+        : statusChip(r.state === 'active' && a ? a.activity_status : r.state),
+      connection: info,
+      owner: html`${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}
+      · ${r.device || 'Unknown device'}`,
+      seen: when(r.seen),
+      requests: count(usage?.total_requests),
+      tokens: count(usage?.token_usage?.total_tokens),
+      spend: a
+        ? html`<span title=${cost.title} style="white-space: normal"
+            >${cost.text}${spend.kind === 'amount' && !uncertain ? ' est.' : ''}</span
+          >`
+        : '—',
+      unsubscribed: estimate
+        ? html`<span title=${estimate.title}>${estimate.text}</span>`
+        : '—',
+    };
     return {
       id: r.id,
       name: r.name,
@@ -430,20 +611,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
             >${cost.text}</span
           >`
         : nothing,
-      facts: [
-        busy
-          ? statusChip('pending')
-          : statusChip(r.state === 'active' && a ? a.activity_status : r.state),
-        info,
-        html`${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''} ·
-        ${r.device || 'Unknown device'}`,
-        when(r.seen),
-        a
-          ? html`<span title=${cost.title} style="white-space: normal"
-              >${cost.text}${spend.kind === 'amount' && !uncertain ? ' est.' : ''}</span
-            >`
-          : '—',
-      ],
+      facts: this.columns.slice(1).map((c) => facts[c.id]),
       actions: html`<section>
         <span class="full"
           >${agentKindLabel(r.agent_kind)} ${r.agent_version} ·
@@ -482,6 +650,8 @@ export class AgentInventory extends AgentCollection<AgentRow> {
                     ? nothing
                     : html`<span class="full"
                         >${usage ? html`All time · ${usage.total_requests ?? '—'} requests · ${usage.token_usage?.total_tokens ?? '—'} tokens · ` : nothing}
+                        ${estimate ? html`<span title=${estimate.title}>${estimate.text} without subscriptions</span> ·` : nothing}
+                        ${a.tool_set_name ? html`Tool set ${a.tool_set_name} ·` : nothing}
                         ${a.latest_model_alias || 'No model recorded'} ·
                         ${Object.entries(a.tags || {})
                           .map(([k, v]) => k + '=' + v)
@@ -511,7 +681,11 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     const d = this.directory,
       f = this.filters,
       opts = d.totals as unknown as Options | undefined;
-    return html`<div class="page inventory">
+    const columns = this.columns;
+    return html`<div
+      class="page inventory"
+      style=${`--agent-columns: ${columns.map((c) => c.width).join(' ')} 5rem`}
+    >
       <view-header
         directory
         headerText="Agents"
@@ -543,6 +717,18 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         </div>
         ${pinControl('agents', { ...f, query: undefined, kind: undefined, kinds: f.kind })}
         ${this.count('agents', 'agent')}
+        <column-picker
+          compact
+          .columns=${this.offered.map((c) => ({
+            id: c.id,
+            label: c.label,
+            visible: this.isShown(c),
+            hideable: c.id !== 'name',
+          }))}
+          ?can-reset=${Object.keys(this.shown).length > 0}
+          @column-toggle=${(e: CustomEvent) => this.showColumn(e.detail.id, e.detail.visible)}
+          @columns-reset=${this.resetColumns}
+        ></column-picker>
         ${
           this.filtersOpen
             ? html`<div class="extra">
@@ -569,7 +755,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
                   ['reported', 'Reported in 7 days'],
                   ['missing', 'No recent report'],
                 ])}
-                ${this.phoneSort(agentsRoute.columns)}
+                ${this.phoneSort(this.offered)}
                 <small class="help"
                   >Search by name, tags:team=build or owner:username.</small
                 >
@@ -578,7 +764,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         }
       </div>
       ${this.bulk()}${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
-      ${d.render('Agents', agentsRoute.columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}
+      ${d.render('Agents', columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}
       ${this.features.copilot_seat_activity === true && opts?.copilot_seat_activity === true && this.can('view_cost') ? html`<copilot-activity-panel enabled inventory></copilot-activity-panel>` : nothing}
     </div>`;
   }

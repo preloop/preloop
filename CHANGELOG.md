@@ -9,11 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console: **All runs** lists every run in order with sortable columns.
+  Home shows what agents are working on now. The Agents list has a column
+  chooser with usage, cost and last activity.
+- New console: end a session, or stop its runner, from the **Live** page.
+- Inbox: `A` approves and `D` denies the selected request. Decided requests
+  can be listed for all time.
+
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
 
 ### Changed
+
+- New console: an approval page shows the whole held call next to the decision,
+  and an agent's question opens as its form. **Deny** asks for confirmation.
+- New console: after an emergency stop, areas can be resumed while the example
+  comparison is slow or down. The page says what was not checked, and
+  **Resume all** covers every stopped area.
+- New console: Inbox puts requests before grouped notices. Spend links keep
+  their dates and scope. The Audit log says when its range leaves events out.
 
 - Slack approvals now show the requester in eligible direct messages and
   offer full review of long arguments. For existing users with Quiet duplicate
@@ -57,6 +72,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A session that worked on several pull requests no longer shows a fraction of a
   request ("1.5 requests had no price"). Only its cost is divided between them.
+
+- A failing weekly report shows as needing attention in Start, and a flow whose
+  schedule was cleared no longer counts as scheduled.
+- Home shows the same state and priced cost for an agent as the Agents page.
 
 - Listing or searching tools no longer stalls the API process on accounts with
   many external MCP tools. Tool definitions are reused until the inventory or a

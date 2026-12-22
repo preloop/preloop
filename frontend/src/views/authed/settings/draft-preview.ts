@@ -116,6 +116,13 @@ export class DraftPreview implements ReactiveController {
     return !!this.result && this.key === draftKey(this.draft());
   }
 
+  /** Whether the comparison for this draft finished, failed or is running. */
+  get state(): 'none' | 'checking' | 'failed' | 'ready' {
+    if (this.ready) return 'ready';
+    if (!this.key) return 'none';
+    return this.failed ? 'failed' : 'checking';
+  }
+
   hostUpdate(): void {
     const draft = this.draft();
     if (!draft || !this.host.isConnected) {

@@ -5,7 +5,7 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, Sequence
+from typing import Any, NamedTuple, Optional, Sequence
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -689,6 +689,31 @@ class _AgentSessionOwnership:
     #: one of these is that agent's wherever it ran, so the session pass
     #: never counts it a second time.
     known_principals: list[tuple[str, str]] = field(default_factory=list)
+
+
+class AgentUsageFigures(NamedTuple):
+    """The all-time figures of one agent, as the agent list prints them."""
+
+    agent_id: str
+    owner_id: Any
+    requests: int
+    tokens: int
+    spend: Optional[float]
+    unsubscribed: Optional[float]
+
+
+def _without_subscriptions(
+    spend: Optional[float], usage: dict[str, Any]
+) -> Optional[float]:
+    """Add the API price of subscription requests, or None without a full basis."""
+    if spend is None or usage["unpriced_requests"] != 0:
+        return None
+    block = usage["subscription_usage"]
+    if not block or not block["request_count"]:
+        return spend
+    if not block["covered_requests"]:
+        return None
+    return spend + float(block["api_equivalent_cost"])
 
 
 def _agent_session_ownership(
@@ -2843,6 +2868,60 @@ class CRUDManagedAgent(CRUDBase[ManagedAgent]):
             items.append(summary)
 
         return {"total": total, "items": items}
+
+    def stored_usage_ready(self, db: Session) -> bool:
+        """Return whether all-time totals can be read without raw requests."""
+        return _stored_totals_ready(db)
+
+    def stored_usage_figures(
+        self, db: Session, *, account_id: str
+    ) -> list[AgentUsageFigures]:
+        """Return the all-time figures the agent list prints, for ordering it.
+
+        Reads only the stored counters, with the ownership rules of the list.
+
+        Args:
+            db: Active database session.
+            account_id: Account that owns the agents.
+
+        Returns:
+            One entry per agent of the account.
+        """
+        a = self.model
+        rows = db.execute(
+            select(a.id, a.owner_user_id, a.session_source_type, a.session_source_id)
+            .where(a.account_id == account_id)
+            .order_by(a.id)
+        ).all()
+        aggregates = _usage_aggregates_for_principals(
+            db,
+            account_id=account_id,
+            principals=[(r.session_source_type, r.session_source_id) for r in rows],
+            include_subscription_usage=False,
+            use_stored_totals=True,
+        )
+        activity = _mcp_usage(db, account_id, [str(row.id) for row in rows])
+        figures = []
+        for row in rows:
+            usage = _with_mcp_usage(
+                aggregates.get(
+                    (row.session_source_type, row.session_source_id),
+                    _empty_usage_aggregate(),
+                ),
+                activity.get(str(row.id)),
+            )
+            spend = priced_cost(usage)
+            figures.append(
+                AgentUsageFigures(
+                    agent_id=str(row.id),
+                    owner_id=row.owner_user_id,
+                    requests=usage["total_requests"],
+                    tokens=usage["total_tokens"],
+                    spend=spend,
+                    unsubscribed=_without_subscriptions(spend, usage),
+                )
+            )
+        return figures
 
     def session_ownership(
         self, db: Session, *, account_id: str, agent: ManagedAgent
