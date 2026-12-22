@@ -3508,11 +3508,16 @@ class TestProxiedTransportFailureUsageOutcome:
         ],
     )
     async def test_client_call_tool_raise_records_failed(
-        self, dynamic_mcp, user_context, monkeypatch, error
+        self, dynamic_mcp, user_context, monkeypatch, error, caplog
     ):
         """The wrapper's except path stamps failed, not a success string."""
         from fastmcp.tools import ToolResult
 
+        audit = MagicMock()
+        monkeypatch.setattr(
+            "preloop.plugins.base.get_plugin_manager",
+            lambda: MagicMock(get_service=lambda name: audit),
+        )
         user_context.runtime_session_id = str(uuid4())
         dynamic_mcp.set_user_context_provider(lambda: user_context)
         persist = MagicMock()
@@ -3612,6 +3617,22 @@ class TestProxiedTransportFailureUsageOutcome:
         if isinstance(error, MCPAuthenticationError):
             record_error.assert_called_once()
             assert f"http_{error.status_code}" in record_error.call_args.args[1]
+            assert f"status={error.status_code}" in caplog.text
+            assert (
+                f"correlation_id={client.call_tool.await_args.kwargs['correlation_id']}"
+                in caplog.text
+            )
+            assert "dispatched=False" in caplog.text
+            assert not any(
+                record.name == "preloop.services.dynamic_fastmcp"
+                and record.levelname == "ERROR"
+                for record in caplog.records
+            )
+        else:
+            assert any(
+                record.levelname == "ERROR" and "RuntimeError" in record.message
+                for record in caplog.records
+            )
         assert len(failed_calls) == 1
         assert failed_calls[0].kwargs["client_tool_name"] == "users.read-keys"
         assert str(error) in (failed_calls[0].kwargs.get("summary") or "")
