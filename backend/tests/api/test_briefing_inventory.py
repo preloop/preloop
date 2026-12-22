@@ -84,7 +84,8 @@ def test_six_tabs(
         assert data["details"]["sort"] == sort and "counts" not in data["details"]
         row = data["items"][0]
         if tab == "models":
-            assert all(item["spend"] is None for item in data["items"])
+            # The used alias shows its priced part; the unused model has none.
+            assert [item["spend"] for item in data["items"]] == [0.001, None]
         if tab in ("agents", "people"):
             # One of the two is priced: its cost shows, the other is counted.
             assert row["spend"] == 0.001
