@@ -94,7 +94,7 @@ async def test_fresh_account_shows_search_issues_and_not_search():
 
     patches = _list_tools_patches(offered)
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        result = await mcp.list_tools()
+        result = await mcp.list_tools(run_middleware=False)
 
     tool_names = {t.name for t in result}
     assert "search_issues" in tool_names
@@ -116,7 +116,7 @@ async def test_flow_naming_search_alias_retains_search_and_search_issues():
 
     patches = _list_tools_patches(offered)
     with patches[0], patches[1], patches[2], patches[3], patches[4]:
-        result = await mcp.list_tools()
+        result = await mcp.list_tools(run_middleware=False)
 
     tool_names = {t.name for t in result}
     assert "search" in tool_names

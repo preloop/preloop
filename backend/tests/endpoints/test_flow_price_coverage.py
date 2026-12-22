@@ -118,7 +118,7 @@ def test_flow_price_batch(db_session: Session, reader: models.User) -> None:
             rows = crud.crud_flow_execution.get_execution_stats_for_flows(
                 db, list(ids.values()), start_date=window
             )
-            assert len(statements) == (2 if window is None else 5)
+            assert len(statements) == (2 if window is None else 4)
             by_id[window] = {row.flow_id: row for row in rows}
     finally:
         event.remove(engine, "before_cursor_execute", record)

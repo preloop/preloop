@@ -1,7 +1,6 @@
 """Account-owned managed-agent identity, independent of creator membership."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from uuid import UUID
 
 from sqlalchemy import select
@@ -95,8 +94,9 @@ def authenticate(
     # Scopes remain credential-bound; runtime adapters apply their own route,
     # resource, tool and model policies after this identity check.
     if touch:
-        key.last_used_at = datetime.now(UTC)
-        db.flush()
+        from preloop.models.crud import crud_api_key
+
+        crud_api_key.record_usage(db, key, require_commit=True)
     return ManagedAgentPrincipal(
         account_id=account_id,
         principal_id=agent.id,

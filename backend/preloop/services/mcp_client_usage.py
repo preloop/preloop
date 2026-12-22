@@ -40,6 +40,7 @@ def record_agent_tool_use(key_id: str) -> None:
     try:
         with get_session_factory()() as db:
             crud_api_key.update_last_used(db, key_id=UUID(key_id))
+            db.commit()
     except (SQLAlchemyError, ValueError, OSError) as exc:
         logger.warning(
             "Could not record agent credential usage: %s", type(exc).__name__
@@ -62,5 +63,6 @@ def record_agent_connection(account_id: str, key_id: str) -> None:
             crud_api_key.mark_connected(
                 db, account_id=UUID(account_id), key_id=UUID(key_id)
             )
+            db.commit()
     except (SQLAlchemyError, ValueError, OSError) as exc:
         logger.warning("Could not record agent connection: %s", type(exc).__name__)

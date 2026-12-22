@@ -135,7 +135,7 @@ def _proxied_setup(monkeypatch, user_context, proxied_rows):
         input_schema={"properties": {"scope": {"type": "string"}}},
     )
     internal = f"account_{user_context.account_id.replace('-', '_')}_read_scope"
-    mcp.tool()(wrapper)
+    mcp._proxied_provider.tool()(wrapper)
     mcp._registered_proxied_tools.add(internal)
     mcp._proxied_tool_servers["read_scope"] = "old"
     return mcp, pool, wrapper
@@ -300,15 +300,14 @@ def test_resolver_includes_servers_shared_with_the_account(
 async def test_unregister_proxied_tools_removes_wrapper(monkeypatch, user_context):
     mcp, _, _ = _proxied_setup(monkeypatch, user_context, lambda: [])
     internal = f"account_{user_context.account_id.replace('-', '_')}_read_scope"
+    assert await mcp.get_tool(internal) is not None
     removed = mcp.unregister_proxied_tools(
         user_context.account_id, "old", ["read_scope", "never_registered"]
     )
     assert removed == 1
     assert internal not in mcp._registered_proxied_tools
     assert "read_scope" not in mcp._proxied_tool_servers
-    assert internal not in {
-        t.name for t in await DynamicFastMCP.__mro__[1].list_tools(mcp)
-    }
+    assert await mcp.get_tool(internal) is None
 
 
 # ---------------------------------------------------------------------------
