@@ -2183,8 +2183,37 @@ class GitHubTracker(BaseTracker):
                 or not row.get("state")
             ):
                 return None
-            reviews.append({"author": author["login"], "state": row["state"]})
+            reviews.append(
+                {
+                    "id": str(row.get("id") or ""),
+                    "author": author["login"],
+                    "state": row["state"],
+                }
+            )
         return reviews
+
+    async def approval_still_stands(
+        self, number: str, sha: str, review_id: str
+    ) -> bool:
+        """Check the exact prior review against GitHub's chronological history."""
+        if not number.isdigit() or not review_id:
+            return False
+        pr = await self.get_pull_request(number, metadata_only=True)
+        if pr.get("head_sha") != sha:
+            return False
+        owner = self.connection_details["owner"]
+        repo = self.connection_details["repo"]
+        rows = await self._head_reviews(f"/repos/{owner}/{repo}/pulls/{number}", sha)
+        if not rows:
+            return False
+        for index, row in enumerate(rows):
+            if row["id"] == review_id:
+                return row["state"] == "APPROVED" and not any(
+                    later["author"] == row["author"]
+                    and later["state"] in {"CHANGES_REQUESTED", "DISMISSED"}
+                    for later in rows[index + 1 :]
+                )
+        return False
 
     async def get_pull_request(
         self, pr_identifier: str, *, metadata_only: bool = False

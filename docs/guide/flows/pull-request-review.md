@@ -396,7 +396,9 @@ flow and verify receipt writing before enabling other flows.
 
 In the Pull Request Reviewer editor, choose **Require review delivery on
 save** and save the flow. A managed GitHub reviewer checks for a matching
-approval receipt before posting or editing its Approved summary.
+approval receipt before posting or editing its Approved summary. If a retry
+skips a duplicate review, Preloop checks that the prior receipt belongs to
+the same flow and that GitHub still shows that approval on the current head.
 
 **Keep a successful GitHub check while retrying the same PR commit** is
 optional and off by default. Enable it only if you want to keep the original

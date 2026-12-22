@@ -1294,14 +1294,15 @@ def _review_receipt_repository(
     return given or (f"{owner}/{repo}" if owner and repo else None) or slug
 
 
-def _check_github_approval_summary(
+async def _check_github_approval_summary(
     db: Session,
     user: Any,
     body: str | None,
     repository: str,
     number: Any,
+    tracker: Any,
 ) -> None:
-    """Require this run's approval before publishing the reviewer verdict."""
+    """Require a fresh approval or verify this flow's prior approval on GitHub."""
     if (
         not body
         or "<!-- preloop-review:" not in body
@@ -1342,9 +1343,34 @@ def _check_github_approval_summary(
         for row in receipts
     ):
         return
+    # A deliberate skip can reuse only this flow's still-standing approval.
+    # A differing receipt on this run must not fall back to an older review.
+    if marker and not receipts:
+        sha = marker[1].lower()
+        prior = crud_review_publication_receipt.find_for_target(
+            db,
+            account_id=user.account_id,
+            repository=repository,
+            pull_request=number,
+            head_sha=sha,
+        )
+        if (
+            prior is not None
+            and prior.provider == "github"
+            and prior.review_action == "approve"
+            and prior.provider_review_id
+        ):
+            previous = crud_flow_execution.get_without_workspace(
+                db, id=prior.execution_id, account_id=user.account_id
+            )
+            if previous is not None and previous.flow_id == execution.flow_id:
+                review_id = str(prior.provider_review_id)
+                db.close()
+                if await tracker.approval_still_stands(str(number), sha, review_id):
+                    return
     raise HTTPException(
         status_code=409,
-        detail="No confirmed GitHub approval for this run, PR and reviewed SHA. "
+        detail="No confirmed GitHub approval for this flow, PR and reviewed SHA. "
         "Check the current head and existing reviews. If your instructions permit approval, you omitted the review "
         "and the head is unchanged, submit it with update_pull_request and "
         "review_action='approve' before retrying the summary. Never duplicate "
@@ -2661,8 +2687,8 @@ async def add_comment(
             project_obj.organization_id, project_obj.id, db, current_user
         )
         if (tracker_client.tracker_type or "").lower() == "github":
-            _check_github_approval_summary(
-                db, current_user, comment, project_path, pr_mr_number
+            await _check_github_approval_summary(
+                db, current_user, comment, project_path, pr_mr_number, tracker_client
             )
         # Release the read transaction before the external tracker request.
         db.close()
@@ -4371,8 +4397,8 @@ async def update_comment(
         project_obj.organization_id, project_obj.id, db, current_user
     )
     if (tracker_client.tracker_type or "").lower() == "github":
-        _check_github_approval_summary(
-            db, current_user, body, project_path, pr_mr_number
+        await _check_github_approval_summary(
+            db, current_user, body, project_path, pr_mr_number, tracker_client
         )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()

@@ -31,14 +31,20 @@ def reviewer(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     )
     monkeypatch.setattr(crud_flow, "get", Mock(return_value=flow))
     monkeypatch.setattr(mcp, "_review_receipt_execution_id", lambda *_: "run")
+    monkeypatch.setattr(
+        crud_review_publication_receipt, "find_for_target", Mock(return_value=None)
+    )
     return flow
 
 
-def test_custom_review_instructions_are_not_reinterpreted(
+@pytest.mark.asyncio
+async def test_custom_review_instructions_are_not_reinterpreted(
     reviewer: SimpleNamespace,
 ) -> None:
     reviewer.prompt_customized = True
-    mcp._check_github_approval_summary(Mock(), Mock(), SUMMARY, "org/repo", 2)
+    await mcp._check_github_approval_summary(
+        Mock(), Mock(), SUMMARY, "org/repo", 2, Mock()
+    )
 
 
 @pytest.mark.parametrize(
@@ -52,7 +58,8 @@ def test_custom_review_instructions_are_not_reinterpreted(
         {"head_sha": "b" * 40},
     ],
 )
-def test_summary_requires_matching_approval(
+@pytest.mark.asyncio
+async def test_summary_requires_matching_approval(
     monkeypatch: pytest.MonkeyPatch,
     change: dict[str, str] | None,
     reviewer: SimpleNamespace,
@@ -71,17 +78,26 @@ def test_summary_requires_matching_approval(
     lookup = Mock(return_value=rows)
     monkeypatch.setattr(crud_review_publication_receipt, "list_for_execution", lookup)
     if change == {}:
-        mcp._check_github_approval_summary(db, user, SUMMARY, "Org/Repo", 2)
+        await mcp._check_github_approval_summary(
+            db, user, SUMMARY, "Org/Repo", 2, Mock()
+        )
     else:
         with pytest.raises(HTTPException, match="No confirmed GitHub approval"):
-            mcp._check_github_approval_summary(db, user, SUMMARY, "Org/Repo", 2)
+            await mcp._check_github_approval_summary(
+                db, user, SUMMARY, "Org/Repo", 2, Mock()
+            )
     lookup.assert_called_once_with(db, account_id="account", execution_id="run")
 
 
-def test_ordinary_comment_needs_no_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.asyncio
+async def test_ordinary_comment_needs_no_receipt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     lookup = Mock()
     monkeypatch.setattr(mcp, "_review_receipt_execution_id", lookup)
-    mcp._check_github_approval_summary(Mock(), Mock(), "Approved", "org/repo", 2)
+    await mcp._check_github_approval_summary(
+        Mock(), Mock(), "Approved", "org/repo", 2, Mock()
+    )
     lookup.assert_not_called()
 
 
@@ -94,13 +110,14 @@ def test_ordinary_comment_needs_no_receipt(monkeypatch: pytest.MonkeyPatch) -> N
         (
             [
                 {
+                    "id": 123,
                     "commit_id": HEAD,
                     "user": {"login": "reviewer[bot]"},
                     "state": "APPROVED",
                 }
             ],
             {},
-            [{"author": "reviewer[bot]", "state": "APPROVED"}],
+            [{"id": "123", "author": "reviewer[bot]", "state": "APPROVED"}],
         ),
         ([], {"Link": '<page2>; rel="next"'}, None),
         ([{}], {}, None),
@@ -152,3 +169,95 @@ async def test_missing_approval_blocks_summary_writes(
         else:
             await mcp.add_comment(target, SUMMARY)
     assert not tracker.method_calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "standing",
+        "dismissed",
+        "superseded",
+        "other_flow",
+        "moved",
+        "unknown",
+        "wrong_id",
+    ],
+)
+async def test_retry_edits_summary_only_for_standing_approval(
+    monkeypatch: pytest.MonkeyPatch, reviewer: SimpleNamespace, case: str
+) -> None:
+    from preloop.sync.trackers.github import GitHubTracker
+
+    db = Mock()
+    user = SimpleNamespace(account_id="account")
+    tracker = Mock(spec=GitHubTracker)
+    tracker.tracker_type = "github"
+    tracker.connection_details = {"owner": "org", "repo": "repo"}
+    tracker.approval_still_stands = GitHubTracker.approval_still_stands.__get__(tracker)
+    tracker.get_pull_request = AsyncMock(
+        return_value={"head_sha": "b" * 40 if case == "moved" else HEAD}
+    )
+    rows = [
+        {
+            "id": "100" if case == "wrong_id" else "99",
+            "state": "DISMISSED" if case == "dismissed" else "APPROVED",
+            "author": "reviewer[bot]",
+        }
+    ]
+    if case == "superseded":
+        rows.append(
+            {"id": "101", "author": "reviewer[bot]", "state": "CHANGES_REQUESTED"}
+        )
+    tracker._head_reviews = AsyncMock(return_value=None if case == "unknown" else rows)
+    tracker.update_issue_comment = AsyncMock(
+        return_value={"html_url": "https://github.com/org/repo/pull/2#issuecomment-123"}
+    )
+    monkeypatch.setattr(mcp, "get_http_request", Mock())
+    monkeypatch.setattr(
+        mcp, "_get_authenticated_user", AsyncMock(return_value=(db, user))
+    )
+    monkeypatch.setattr(mcp.crud_project, "get_by_slug_or_identifier", Mock())
+    monkeypatch.setattr(mcp, "get_tracker_client", AsyncMock(return_value=tracker))
+    monkeypatch.setattr(
+        crud_review_publication_receipt, "list_for_execution", Mock(return_value=[])
+    )
+    prior = SimpleNamespace(
+        execution_id="older",
+        provider="github",
+        review_action="approve",
+        provider_review_id="99",
+    )
+    lookup = Mock(return_value=prior)
+    monkeypatch.setattr(crud_review_publication_receipt, "find_for_target", lookup)
+    if case == "other_flow":
+        monkeypatch.setattr(
+            crud_flow_execution,
+            "get_without_workspace",
+            Mock(
+                side_effect=[
+                    SimpleNamespace(
+                        flow_id="flow", trigger_event_details={"source": "github"}
+                    ),
+                    SimpleNamespace(flow_id="unrelated"),
+                ]
+            ),
+        )
+    edit = mcp.update_comment(
+        "https://github.com/org/repo/pull/2",
+        "123",
+        body=SUMMARY,
+        comment_type="issue_comment",
+    )
+    if case == "standing":
+        await edit
+        tracker.update_issue_comment.assert_awaited_once_with(
+            comment_id="123", body=SUMMARY
+        )
+    else:
+        with pytest.raises(HTTPException, match="No confirmed GitHub approval"):
+            await edit
+        tracker.update_issue_comment.assert_not_awaited()
+    lookup.assert_called_once_with(
+        db, account_id="account", repository="org/repo", pull_request="2", head_sha=HEAD
+    )
