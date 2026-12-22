@@ -85,6 +85,17 @@ func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModel
 	return changed
 }
 
+// A setup-token reminder is advisory while the token is usable. Preserve
+// the notice for the user and defer pin discovery on credential errors.
+func claudePinSyncAllowed(state *localEnrollmentState, notice string, now time.Time) bool {
+	if state.ClaudeOAuthCredentialSource == claudeOAuthSourceSetupToken {
+		if expires := state.ClaudeOAuthSyncedServerExpiresMS; expires > 0 && expires <= now.UnixMilli() {
+			return false
+		}
+	}
+	return notice == "" || notice == claudeSetupTokenExpiryNotice(state, now)
+}
+
 // syncClaudeReleasePins runs inside the existing SessionStart time budget.
 // A native selector needs no lookup. The gateway registers the release on
 // first use, including requests made before this hook has run.

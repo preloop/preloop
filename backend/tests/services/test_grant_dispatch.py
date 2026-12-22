@@ -291,6 +291,53 @@ async def test_optional_reason_uses_the_same_owner_as_dispatch(
 
 
 @pytest.mark.asyncio
+async def test_rejected_personal_sign_in(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A rejected personal connection returns the member's reconnect link once."""
+    from preloop.services.mcp_client_pool import MCPAuthenticationError
+
+    mcp, user, _, _, _, wrapper = runtime
+    snapshot = gateway.GrantDispatchSnapshot(
+        account_id=user.account_id,
+        tool_name="first_read",
+        upstream_name="read",
+        server_name="Example",
+        client_config={"server_id": "server-a"},
+        identity={"mode": "member", "connection_id": "private-member-connection"},
+    )
+    client = MagicMock(
+        call_tool=AsyncMock(side_effect=MCPAuthenticationError(401, dispatched=True))
+    )
+    pool = MagicMock(get_client=AsyncMock(return_value=client))
+    monkeypatch.setitem(wrapper.__globals__, "get_mcp_client_pool", lambda: pool)
+    monkeypatch.setattr(mcp, "_grant_dispatch_denial", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "preloop.services.approval_helper.require_approval",
+        AsyncMock(return_value=(True, None)),
+    )
+    record_error = MagicMock()
+    monkeypatch.setattr(gateway, "_record_mcp_server_error", record_error)
+    token = gateway._grant_dispatch_var.set(snapshot)
+    try:
+        result = await wrapper()
+    finally:
+        gateway._grant_dispatch_var.reset(token)
+    client.call_tool.assert_awaited_once()
+    record_error.assert_not_called()
+    assert result.is_error
+    assert result.structured_content["code"] == "upstream_reconnect_required"
+    assert result.structured_content["connect_url"].endswith(
+        "/console/tools?connect=server-a"
+    )
+    assert "Reconnect" in result.content[0].text
+    assert "dispatched=True" in caplog.text
+    assert (
+        "private-member-connection" not in repr(result.structured_content) + caplog.text
+    )
+
+
+@pytest.mark.asyncio
 async def test_policy_and_approval_share_exact_prefix_owner_and_token_snapshot(
     runtime: Runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
