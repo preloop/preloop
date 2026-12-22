@@ -33,6 +33,7 @@ class ToolSummaryResponse(BaseModel):
     config_id: str | None
     has_approval_condition: bool
     access_rules: list[dict[str, Any]]
+    caller_rules: list[dict[str, Any]] = Field(default_factory=list)
     justification_mode: str | None
     enabled_for_agents: list[str]
     schema_tokens_estimate: int = Field(ge=0)
@@ -70,3 +71,4 @@ class ToolRuleIndexRow(BaseModel):
     config_id: str | None
     has_approval_condition: bool
     access_rules: list[dict[str, Any]]
+    caller_rules: list[dict[str, Any]] = Field(default_factory=list)

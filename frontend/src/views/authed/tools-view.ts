@@ -2926,7 +2926,7 @@ export class ToolsView extends LitElement {
       title: 'Delete this access rule?',
       message: `The ${ruleActionLabel(rule.action).toLowerCase()} rule${
         toolName ? ` on ${toolName}` : ''
-      } stops applying as soon as it is deleted. This cannot be undone.`,
+      }${rule.caller ? ' for ' + rule.caller.label : ''} stops applying as soon as it is deleted. This cannot be undone.`,
       detail:
         'Calls it matched fall through to the next rule, or to the default when no other rule matches.',
       confirmLabel: 'Delete rule',

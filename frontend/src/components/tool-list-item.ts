@@ -354,7 +354,10 @@ export class ToolListItem extends LitElement {
   ];
 
   private _getRuleSummary() {
-    const rules = this.accessRules.filter((r) => r.is_enabled);
+    const rules = [
+      ...(this.mode === 'global' ? this.tool.caller_rules || [] : []),
+      ...this.accessRules,
+    ].filter((r) => r.is_enabled);
     const deny = rules.filter((r) => r.action === 'deny').length;
     const approval = rules.filter(
       (r) => r.action === 'require_approval'

@@ -108,7 +108,12 @@ def _visible(db: Session, user: models.User) -> Any:
 
 
 def _routes(
-    db: Session, user: models.User, server_id: UUID | None, rules: bool
+    db: Session,
+    user: models.User,
+    server_id: UUID | None,
+    rules: bool,
+    caller_tools: Sequence[str] = (),
+    caller_holds: Sequence[str] = (),
 ) -> tuple[Any, Any]:
     """Count each upstream identity once, independently of its ordered rules."""
     s, t = models.MCPServer, models.MCPTool
@@ -176,6 +181,10 @@ def _routes(
         if rules
         else literal(False)
     )
+    if rules and caller_tools:
+        explicit = or_(explicit, name.in_(caller_tools))
+    if rules and caller_holds:
+        approval = or_(approval, and_(~server.shared, name.in_(caller_holds)))
     disabled = or_(server.status == "disabled", c.is_enabled.is_(False))
     unknown = or_(
         server.status != "active",
@@ -266,6 +275,7 @@ def inventory(
     coverages: Sequence[str] = (),
     statuses: Sequence[str] = (),
     workflows: Sequence[UUID] = (),
+    caller_rules: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Filter the page and its independent count from identical route predicates.
 
@@ -274,7 +284,16 @@ def inventory(
     """
     from preloop.services.code_call_profiles import EXECUTOR_NAMES
 
-    sources, inventory = _routes(db, user, server_id, rules)
+    visible = caller_rules or {}
+    active = [
+        name for name, rows in visible.items() if any(r["is_enabled"] for r in rows)
+    ]
+    holds = [
+        name
+        for name, rows in visible.items()
+        if any(r["is_enabled"] and r["action"] == "require_approval" for r in rows)
+    ]
+    sources, inventory = _routes(db, user, server_id, rules, active, holds)
     s, t = sources.c, inventory.c
     filters = []
     if state:
@@ -304,9 +323,16 @@ def inventory(
     flows = list(dict.fromkeys(workflows)) or ([workflow] if workflow else [])
     if flows and rules:
         rule = models.ToolAccessRule
+        selected = {str(flow) for flow in flows}
+        scoped = [
+            name
+            for name, rows in visible.items()
+            if any(r["approval_workflow_id"] in selected for r in rows)
+        ]
         filters.append(
             or_(
                 t.approval_workflow_id.in_(flows),
+                and_(~t.shared, t.name.in_(scoped)),
                 select(rule.id)
                 .where(
                     rule.account_id == user.account_id,

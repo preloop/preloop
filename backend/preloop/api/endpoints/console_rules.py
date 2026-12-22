@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -37,6 +37,9 @@ from preloop.services.account_governance_cache import (
 from preloop.services.member_scope import can_view_others_work, ensure_can_manage_agent
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_MCP_CLIENTS,
+    SUBJECT_TYPE_MEMBERS,
+    SUBJECT_TYPE_MANAGED_AGENTS,
+    normalize_subject_governance_store,
     get_account_governance_defaults,
     get_subject_governance,
     set_subject_governance,
@@ -372,6 +375,87 @@ def rule_directory(
         raise HTTPException(409, "Refresh to see the current list.") from exc
 
 
+def caller_rules(
+    db: Session, user: models.User, account: models.Account
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Index visible overrides once per catalogue, independently of config IDs."""
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    store_data = normalize_subject_governance_store(account.meta_data)
+    index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    if not any(
+        store_data.get(k)
+        for k in (
+            SUBJECT_TYPE_MCP_CLIENTS,
+            SUBJECT_TYPE_MANAGED_AGENTS,
+            SUBJECT_TYPE_MEMBERS,
+        )
+    ):
+        return index
+    if not may(db, user, "view_policies") or not may(db, user, "view_tools"):
+        return index
+    write = may_write_rules(db, user)
+    propose = not write and not may(db, user, "manage_policies")
+    approvals = write or may(db, user, "view_approvals")
+
+    def include(bucket: str, kind: str, key: str, label: str) -> None:
+        """Expose editable rule fields without other governance settings."""
+        config = store_data[bucket].get(key) or {}
+        for name, rows in config.get("tool_rules", {}).items():
+            for row in rows:
+                source = row.get("source")
+                if source not in ("mcp", "builtin", "agent") or not row.get("id"):
+                    continue
+                entry = {
+                    k: row.get(k)
+                    for k in (
+                        "id",
+                        "action",
+                        "condition_expression",
+                        "condition_type",
+                        "priority",
+                        "description",
+                        "is_enabled",
+                        "approval_behavior",
+                        "approval_workflow_id",
+                    )
+                }
+                entry["caller"] = dict(kind=kind, id=key, label=label)
+                entry["rule_revision"] = digest(row)
+                if not write:
+                    entry["proposal_only"] = propose
+                    if not approvals:
+                        entry["approval_workflow_id"] = None
+                index.setdefault((source, name), []).append(entry)
+
+    if write and store_data[SUBJECT_TYPE_MCP_CLIENTS]:
+        own = None if viewer_is_account_admin(db, user) else user.id
+        for client in oauth_mcp_connection.list_connections(
+            db, account_id=user.account_id, user_id=own
+        ):
+            key = f"{client['user_id']}:{client['client_id']}"
+            label = " · ".join(
+                (
+                    client["client_name"] or "MCP client",
+                    client["user_name"],
+                    client["client_id"][-8:],
+                )
+            )
+            include(SUBJECT_TYPE_MCP_CLIENTS, "client", key, label)
+    if (
+        write
+        and store_data[SUBJECT_TYPE_MANAGED_AGENTS]
+        and may(db, user, "view_agents")
+        and may(db, user, "manage_own_agents")
+    ):
+        for agent in scoped_agents(db, user):
+            include(SUBJECT_TYPE_MANAGED_AGENTS, "agent", agent["id"], agent["name"])
+    if store_data[SUBJECT_TYPE_MEMBERS]:
+        for member in scoped_members(db, user):
+            include(SUBJECT_TYPE_MEMBERS, "member", member["id"], member["name"])
+    return index
+
+
 @router.get("/detail")
 def rule_detail(
     db: Database,
@@ -382,9 +466,13 @@ def rule_detail(
 ) -> dict[str, Any]:
     """Resolve a saved rule against its source and show the actual first hold."""
     require(db, current_user, "manage_tools")
+    overrides = caller_rules(db, current_user, account_for(db, current_user))
     for t in inventory(db, current_user):
+        scoped = overrides.get((t["source"], t["name"]), [])
         if rule_id:
-            if not any(r.id == rule_id for r in t["rules"]):
+            if not any(r.id == rule_id for r in t["rules"]) and not any(
+                r["id"] == str(rule_id) for r in scoped
+            ):
                 continue
         elif t["id"] != tool and (
             t["name"] != tool or source != t["id"].partition("/")[0]
@@ -396,7 +484,7 @@ def rule_detail(
             if rule_id and approvals
             else {}
         )
-        entries = [rules.serialize(r) for r in t["rules"]]
+        entries = [rules.serialize(r) for r in t["rules"]] + scoped
         if not approvals:
             for entry in entries:
                 entry.pop("approval_workflow_id", None)
@@ -589,12 +677,11 @@ def review(
             or change.pattern
             or change.case_id
             or change.before
-            or change.rule_id
-            or change.remove
+            or (change.remove and not change.rule_id)
             or change.exclude
         ):
-            raise HTTPException(403, "Propose a new rule for yourself only.")
-        if change.workflow_id:
+            raise HTTPException(403, "Propose a rule change for yourself only.")
+        if change.workflow_id and not change.remove:
             require(db, user, "view_approvals")
     else:
         require_rule_write(db, user)
@@ -622,7 +709,11 @@ def review(
         raise HTTPException(
             409, "The tool or rule changed. Reopen the editor before saving."
         )
-    if change.workflow_id and change.workflow_id not in routing.flows:
+    if (
+        not change.remove
+        and change.workflow_id
+        and change.workflow_id not in routing.flows
+    ):
         raise HTTPException(409, "The selected workflow is no longer available.")
     if change.rule_id and len(chosen) != 1:
         raise HTTPException(409, "Edit a single rule on its original tool.")
@@ -840,10 +931,12 @@ def stage_scoped(
         subject_type=kind,
         subject_id=key,
     ).copy()
-    config["tool_rules"] = {
-        **config.get("tool_rules", {}),
-        target["name"]: rules.scoped_rules(account, target, change, draft),
-    }
+    tools = config.setdefault("tool_rules", {})
+    remaining = rules.scoped_rules(account, target, change, draft)
+    if remaining:
+        tools[target["name"]] = remaining
+    else:
+        tools.pop(target["name"], None)
     crud_account.save_metadata(
         db,
         account=account,
@@ -851,7 +944,7 @@ def stage_scoped(
             account.meta_data,
             subject_type=kind,
             subject_id=key,
-            config=config,
+            config=config if any(config.values()) else None,
         ),
     )
 
@@ -910,6 +1003,66 @@ def apply_rules(
         },
     )
     return dict(ids=ids, revision=revision)
+
+
+def change_caller_rule(
+    db: Session, user: models.User, rule_id: UUID, updates: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Route a direct PUT or DELETE through the same review and locked apply."""
+    require_rule_write(db, user)
+    account = account_for(db, user)
+    index = caller_rules(db, user, account)
+    matches = [
+        (target, row)
+        for target in inventory(db, user)
+        for row in index.get((target["source"], target["name"]), [])
+        if row["id"] == str(rule_id)
+    ]
+    if len(matches) != 1:
+        raise HTTPException(404, "Access rule not found")
+    target, row = matches[0]
+    caller = row["caller"]
+    values = {**row, **(updates or {})}
+    if values["priority"] != row["priority"]:
+        raise HTTPException(422, "Caller rules keep their original position.")
+    try:
+        change = rules.RuleChange(
+            ids=[target["id"]],
+            rule_id=rule_id,
+            rule_revision=row["rule_revision"],
+            member_only=caller["kind"] == "member",
+            member_id=caller["id"] if caller["kind"] == "member" else None,
+            agent_only=caller["kind"] == "agent",
+            agent_id=caller["id"] if caller["kind"] == "agent" else None,
+            client_id=caller["id"] if caller["kind"] == "client" else None,
+            remove=updates is None,
+            action=values["action"],
+            is_enabled=values["is_enabled"],
+            description=values["description"],
+            condition_expression=values["condition_expression"],
+            workflow_id=values["approval_workflow_id"]
+            if values["action"] == "require_approval" and updates is not None
+            else None,
+            approval_behavior=values["approval_behavior"],
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, "Check the caller rule fields.") from exc
+    revision = review(db, user, change)[3]
+    apply_rules(rules.Confirm(**change.model_dump(), revision=revision), db, user)
+    if change.remove:
+        return {}
+    kind, key = change.subject
+    saved = get_subject_governance(account.meta_data, subject_type=kind, subject_id=key)
+    updated = next(
+        r for r in saved["tool_rules"][target["name"]] if r.get("id") == str(rule_id)
+    )
+    config = target["config"]
+    return {
+        **updated,
+        "account_id": str(account.id),
+        "tool_configuration_id": str(config.id) if config else None,
+        "caller": caller,
+    }
 
 
 @scoped_router.get("/members")
@@ -998,7 +1151,7 @@ def delete_client_rule(
         account.meta_data,
         subject_type=SUBJECT_TYPE_MCP_CLIENTS,
         subject_id=client_id,
-        config=config if tools else None,
+        config=config if any(config.values()) else None,
     )
     crud_account.update(db, db_obj=account, obj_in={"meta_data": meta})
     invalidate_account_governance_cache(str(account.id))

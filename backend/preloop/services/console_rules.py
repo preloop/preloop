@@ -27,6 +27,7 @@ from preloop.services.policy_simulation import DraftToolRule
 from preloop.services.subject_governance import (
     get_account_governance_defaults,
     get_subject_governance,
+    get_scoped_tool_rules,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_MCP_CLIENTS,
     SUBJECT_TYPE_MEMBERS,
@@ -60,6 +61,7 @@ class RuleChange(DraftToolRule):
     case_id: UUID | None = None
     proposal_id: UUID | None = None
     original_revision: str | None = None
+    rule_revision: str | None = None
     before: UUID | None = None
     widen: bool = False
     remove: bool = False
@@ -507,9 +509,10 @@ def ordered(
     list[models.ToolAccessRule], models.ToolAccessRule, models.ToolAccessRule | None
 ]:
     """Build the same ordered list used for both simulation and apply."""
-    rules = list(target["rules"])
+    # Caller restrictions have their own order, independent of general rules.
+    rules = [] if change.scoped else list(target["rules"])
     existing = next((r for r in rules if r.id == change.rule_id), None)
-    if change.rule_id and not existing:
+    if change.rule_id and not change.scoped and not existing:
         raise ValueError("The original rule is no longer available on this tool.")
     position = rules.index(existing) if existing else len(rules)
     if change.before and not change.widen and not change.scoped and not change.rule_id:
@@ -521,7 +524,7 @@ def ordered(
             raise ValueError("The original approval rule changed. Reopen the case.")
     if existing:
         rules.remove(existing)
-    if change.remove and existing is None:
+    if change.remove and not change.rule_id:
         raise ValueError("Choose the rule to delete.")
     expression = change.condition_expression or "true"
     draft = models.ToolAccessRule(
@@ -571,6 +574,13 @@ def snapshot(
         account.id,
         user.id,
         account.updated_at,
+        get_subject_governance(
+            account.meta_data,
+            subject_type=change.subject[0],
+            subject_id=change.subject[1],
+        )
+        if change.scoped
+        else None,
         change.model_dump(exclude={"samples", "sample_id", "revision"}),
         route,
         [target_revision(t) for t in targets if match(t, change) == "Matched"],
@@ -611,6 +621,24 @@ def compare(
         if change.scoped and not saved_only
         else None
     )
+
+    if scoped is not None:
+        scoped = [
+            row for row in scoped if row.get("source") in (None, "", target["source"])
+        ]
+        # A client falls through to its signed-in member, including after
+        # deleting its last restriction. Native agent checks also pass an actor.
+        if change.client_id or (change.agent_only and target["source"] == "agent"):
+            scoped.extend(
+                get_scoped_tool_rules(
+                    account.meta_data,
+                    tool_name=target["name"],
+                    subject_context={
+                        "user_id": str(actor),
+                        "tool_source": target["source"],
+                    },
+                )
+            )
 
     def result(args: dict[str, Any], after: bool) -> dict[str, Any]:
         live = [r for r in proposed if r.is_enabled]
@@ -721,11 +749,11 @@ def scoped_rules(
     change: RuleChange,
     draft: models.ToolAccessRule,
 ) -> list[dict[str, Any]]:
-    """Append a restriction without replacing existing caller rules."""
+    """Apply one change within the original caller, source and tool order."""
     if change.client_id and target["source"] == "agent":
         raise ValueError("Connected MCP clients cannot call native tools.")
-    if not change.scoped or change.rule_id or change.action == "allow" or change.remove:
-        raise ValueError("Choose a caller and a hold or refusal for a new override.")
+    if not change.scoped or (change.action == "allow" and not change.remove):
+        raise ValueError("Choose a caller and a hold or refusal.")
     kind, key = change.subject
     config = get_subject_governance(
         account.meta_data,
@@ -733,18 +761,43 @@ def scoped_rules(
         subject_id=key,
     )
     rules = list((config.get("tool_rules") or {}).get(target["name"], []))
-    if draft.action == "require_approval" and any(
-        r.action == "deny" and r.is_enabled for r in target["rules"]
+    index = len(rules)
+    previous: dict[str, Any] = {}
+    if change.rule_id:
+        matches = [
+            i
+            for i, row in enumerate(rules)
+            if row.get("id") == str(change.rule_id)
+            and row.get("source") in (None, "", target["source"])
+        ]
+        if len(matches) != 1:
+            raise ValueError("The original rule is no longer available on this tool.")
+        index = matches[0]
+        previous = rules.pop(index)
+        if change.rule_revision and change.rule_revision != digest(previous):
+            raise ValueError("The caller rule changed. Reopen the editor.")
+        if change.remove:
+            return rules
+        if previous.get("condition_expression") == draft.condition_expression:
+            draft.condition_type = (
+                previous.get("condition_type") or draft.condition_type
+            )
+    if (
+        draft.action == "require_approval"
+        and draft.is_enabled
+        and any(r.action == "deny" and r.is_enabled for r in target["rules"])
     ):
         raise ValueError(
             "An account refusal takes priority. Review that rule before adding a hold."
         )
-    rule = serialize(draft)
+    rule = {**previous, **serialize(draft)}
     rule.update(
         id=str(draft.id),
-        inherit_on_miss=True,
-        source=target["source"],
-        priority=len(rules),
+        inherit_on_miss=previous.get("inherit_on_miss", not previous),
+        source=previous.get("source") if previous else target["source"],
+        priority=previous.get(
+            "priority", max((r.get("priority", 0) for r in rules), default=-1) + 1
+        ),
         approval_workflow_id=str(draft.approval_workflow_id)
         if draft.approval_workflow_id
         else None,
@@ -757,4 +810,5 @@ def scoped_rules(
         for r in rules
     ):
         raise ValueError("This override already exists.")
-    return [*rules, rule]
+    rules.insert(index, rule)
+    return rules

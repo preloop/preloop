@@ -32,6 +32,7 @@ export interface BuiltinTool {
   approval_workflow_id: string | null;
   has_approval_condition: boolean;
   access_rules: { is_enabled?: boolean; action?: string }[];
+  caller_rules?: { is_enabled?: boolean; action?: string }[];
   required_tracker_types: string[];
   in_tool_sets?: boolean | null;
   read_only_hint?: boolean | null;
@@ -53,8 +54,9 @@ const state_ = (t: BuiltinTool): string =>
 /** Rules that are switched on decide coverage; a workflow alone is a rule. */
 export function ruleCount(t: BuiltinTool): number {
   return (
-    t.access_rules.filter((r) => r.is_enabled !== false).length +
-    (t.approval_workflow_id ? 1 : 0)
+    [...(t.caller_rules || []), ...t.access_rules].filter(
+      (r) => r.is_enabled !== false
+    ).length + (t.approval_workflow_id ? 1 : 0)
   );
 }
 
@@ -182,7 +184,12 @@ export class BuiltinTools extends LitElement {
               : rule === 'with_rules'
                 ? ruleCount(t) > 0
                 : rule === 'require_approval'
-                  ? !!t.approval_workflow_id
+                  ? !!t.approval_workflow_id ||
+                    !!t.caller_rules?.some(
+                      (r) =>
+                        r.is_enabled !== false &&
+                        r.action === 'require_approval'
+                    )
                   : true
           ))
     );

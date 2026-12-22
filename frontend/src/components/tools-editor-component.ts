@@ -1038,7 +1038,9 @@ export class ToolsEditorComponent extends LitElement {
   private _effectiveRules(tool: ToolWithRules): AccessRuleSummary[] {
     return this.mode === 'scoped' && tool.name in this.scopedToolRules
       ? this.scopedToolRules[tool.name]
-      : tool.access_rules || [];
+      : this.mode === 'global' && tool.caller_rules?.length
+        ? [...tool.caller_rules, ...(tool.access_rules || [])]
+        : tool.access_rules || [];
   }
 
   /** Enabled rules over every tool in the section, by action. */

@@ -409,6 +409,7 @@ export class WriteRule extends LitElement {
     this.selected = detail.tool;
     const rule = detail.rules.find((r) => r.id === ruleId);
     const op = this.params.get('operation');
+    this.callerChoice = rule?.caller;
     this.mode = 'all';
     this.data = {
       ...blank(),
@@ -423,7 +424,13 @@ export class WriteRule extends LitElement {
         ...this.data,
         description: rule.description || '',
         rule_id: rule.id,
-        position: detail.rules.indexOf(rule),
+        rule_revision: rule.rule_revision,
+        position: rule.caller ? undefined : detail.rules.indexOf(rule),
+        agent_only: rule.caller?.kind === 'agent',
+        agent_id: rule.caller?.kind === 'agent' ? rule.caller.id : undefined,
+        member_only: rule.caller?.kind === 'member',
+        member_id: rule.caller?.kind === 'member' ? rule.caller.id : undefined,
+        client_id: rule.caller?.kind === 'client' ? rule.caller.id : undefined,
         is_enabled: op === 'toggle' ? !rule.is_enabled : rule.is_enabled,
         remove: op === 'delete',
         action: rule.action,
@@ -668,11 +675,11 @@ export class WriteRule extends LitElement {
               : 'Rule saved and verified.') +
             (saved.case ? '' : ' Waiting for a real call.');
         }
-      } else if (draft.member_only)
+      } else if (!draft.remove && draft.member_only)
         this.receipt = 'Member override saved. Waiting for a real call.';
-      else if (draft.client_id)
+      else if (!draft.remove && draft.client_id)
         this.receipt = 'Client override saved. Waiting for a real call.';
-      else if (draft.agent_only)
+      else if (!draft.remove && draft.agent_only)
         this.receipt = 'Agent override saved. Waiting for a real call.';
       const verified = await send<{ results: Result[] }>(
         '/verify',
@@ -805,6 +812,7 @@ export class WriteRule extends LitElement {
     const [hold, allow] = preset.rules.map((rule) =>
       saved.rules.findIndex(
         (r) =>
+          !r.caller &&
           r.is_enabled &&
           r.action === rule.action &&
           r.condition_expression === rule.expression
@@ -820,7 +828,28 @@ export class WriteRule extends LitElement {
     const d = this.data;
     const fields = this.selected?.fields || {};
     const type = fields[this.field] || 'string';
+    const scoped =
+      this.detail?.tool.id === this.selected?.id && !this.edit
+        ? this.detail?.rules.filter((r) => r.caller)
+        : undefined;
     return html`<div class="fields">
+      ${
+        scoped?.length
+          ? html`<section aria-label="Caller rules">
+              <h2>Caller rules</h2>
+              ${scoped.map((rule) => {
+                const href =
+                  '/console/rules/edit?' +
+                  new URLSearchParams({ rule: rule.id, back: this.back });
+                return html`<p>
+                  Only ${rule.caller!.label} · ${actions[rule.action]}
+                  <a href=${href}>Edit rule</a>
+                  <a href=${href + '&operation=delete'}>Delete</a>
+                </p>`;
+              })}
+            </section>`
+          : nothing
+      }
       ${
         !this.edit && (!this.source || d.widen)
           ? html`<rule-picker
@@ -909,7 +938,9 @@ export class WriteRule extends LitElement {
                 });
               }}
             ></rule-caller>`
-          : nothing
+          : this.caller
+            ? html`<p>Only ${this.caller.label}</p>`
+            : nothing
       }
       <label
         >When<select
@@ -1099,7 +1130,7 @@ export class WriteRule extends LitElement {
                     ${this.edit ? 'Keep current order' : 'After existing rules'}
                   </option>
                   <option value="0" ?selected=${d.position === 0}>First</option>
-                  ${this.detail?.rules.filter((r) => r.id !== d.rule_id).map((r, i) => html`<option value=${i + 1} ?selected=${d.position === i + 1}>After ${r.description || r.action}</option>`)}
+                  ${this.detail?.rules.filter((r) => !r.caller && r.id !== d.rule_id).map((r, i) => html`<option value=${i + 1} ?selected=${d.position === i + 1}>After ${r.description || r.action}</option>`)}
                 </select></label
               >`
             : nothing

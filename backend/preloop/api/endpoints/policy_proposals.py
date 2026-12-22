@@ -345,14 +345,38 @@ def _propose_member(
     """Freeze the authenticated scope and the reviewed tool and workflow revisions."""
     from preloop.services.policy_proposal_delivery import notify
 
-    _, targets, routing, revision = editor.review(db, user, change, proposal=True)
+    account, targets, routing, revision = editor.review(db, user, change, proposal=True)
     proposer = {"user_id": str(user.id), "source": "console"}
     chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
-    changes = [
-        {
-            "operation": "add",
+    operation = "remove" if change.remove else "replace" if change.rule_id else "add"
+    changes = []
+    for target in chosen:
+        item: dict[str, Any] = {
+            "operation": operation,
             "path": f"Only requesting member · {target['id']}",
-            "new_value": {
+        }
+        if change.rule_id:
+            config = editor.get_subject_governance(
+                account.meta_data,
+                subject_type=change.subject[0],
+                subject_id=change.subject[1],
+            )
+            previous = next(
+                r
+                for r in config["tool_rules"][target["name"]]
+                if r["id"] == str(change.rule_id)
+            )
+            item["old_value"] = {
+                "member_id": str(user.id),
+                "condition": previous.get("condition_expression"),
+                "action": previous["action"],
+                "enabled": previous.get("is_enabled", True),
+                "approval_behavior": previous.get("approval_behavior"),
+                "description": previous.get("description"),
+                "workflow": previous.get("approval_workflow_id"),
+            }
+        if not change.remove:
+            item["new_value"] = {
                 "member_id": str(user.id),
                 "condition": change.condition_expression or "true",
                 "action": change.action,
@@ -362,10 +386,8 @@ def _propose_member(
                 "workflow": routing.flows[change.workflow_id].name
                 if change.workflow_id
                 else None,
-            },
-        }
-        for target in chosen
-    ]
+            }
+        changes.append(item)
     row = queue.create(
         db,
         account_id=user.account_id,
@@ -376,10 +398,10 @@ def _propose_member(
         review={
             "diff": {"changes": changes, "has_changes": True},
             "summary": {
-                "added": len(changes),
-                "removed": 0,
-                "changed": 0,
-                "loosens": change.action == "require_approval",
+                "added": len(changes) if operation == "add" else 0,
+                "removed": int(change.remove),
+                "changed": int(operation == "replace"),
+                "loosens": bool(change.rule_id) or change.action == "require_approval",
             },
             "checks": {
                 "schema": "passed",
@@ -450,7 +472,11 @@ def _apply_member(
         db,
         user=owner,
         config_type="tool_rule",
-        action="created",
+        action="deleted"
+        if change.remove
+        else "updated"
+        if change.rule_id
+        else "created",
         new_value={
             "ids": ids,
             "subject_type": "members",

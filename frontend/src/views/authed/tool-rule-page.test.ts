@@ -1387,6 +1387,42 @@ describe('Shared rule page', () => {
       'Draft and check'
     );
   });
+  it('routes removal of a personal restriction to owner review', async () => {
+    reader();
+    overrides.tools = [
+      {
+        ...tool,
+        caller_rules: [
+          {
+            ...tool.access_rules[0],
+            id: 'personal',
+            action: 'deny',
+            caller: { kind: 'member', id: 'reader', label: 'Me' },
+            proposal_only: true,
+          },
+        ],
+      },
+    ];
+    const page = await mount(url + '&rule=personal&step=check&intent=propose');
+    click(page, 'Propose removal');
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    confirm()!.click();
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody().member_rule).to.deep.include({
+      member_only: true,
+      member_id: 'reader',
+      rule_id: 'personal',
+      remove: true,
+    });
+  });
+
   it('lets a reader propose a member rule for owner review', async () => {
     reader();
     overrides['scoped-rules/members'] = [{ id: 'reader', name: 'Me' }];
@@ -1419,6 +1455,48 @@ describe('Shared rule page', () => {
   });
 
   for (const kind of ['client', 'agent', 'member']) {
+    it(
+      'edits the existing Classic ' + kind + ' restriction in place',
+      async () => {
+        overrides['auth/users/me'] = {
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            'manage_policies',
+            'view_policies',
+            'view_approvals',
+            'view_agents',
+            'manage_own_agents',
+          ],
+        };
+        overrides.tools = [
+          {
+            ...tool,
+            caller_rules: [
+              {
+                ...tool.access_rules[0],
+                id: 'scoped',
+                action: 'deny',
+                rule_revision: 'original',
+                caller: { kind, id: 'one', label: 'Selected caller' },
+              },
+            ],
+          },
+        ];
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        const page = await mount(url + '&rule=scoped&step=check');
+        expect(page.shadowRoot!.textContent).to.contain('Only Selected caller');
+        click(page, 'Save rule');
+        const body = await saved('/scoped-rules/apply');
+        expect(body).to.deep.include({
+          rule_id: 'scoped',
+          rule_revision: 'original',
+          [kind + '_id']: 'one',
+        });
+      }
+    );
     it(
       'saves only the selected ' + kind + ' after the Classic check',
       async () => {

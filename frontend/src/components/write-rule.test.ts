@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
 import type { CodePreset } from '../api';
+import { resetConfirmDialogForTests } from './confirm-dialog';
 import './write-rule';
 import type { WriteRule } from './write-rule';
 
@@ -42,6 +43,7 @@ const presets: CodePreset[] = ['Standard', 'Strict'].map((name, i) => ({
 
 describe('Write a rule · inspection and account settings', () => {
   let session: ConsoleSession;
+  let savedCaller: { kind: string; id: string; label: string } | undefined;
   let mode: string | undefined;
   let failed: boolean;
   let mismatch: boolean;
@@ -89,6 +91,7 @@ describe('Write a rule · inspection and account settings', () => {
     setConsoleSession(session);
     localStorage.setItem('accessToken', 'test');
     calls = [];
+    savedCaller = undefined;
     offered = presets;
     ordered = [];
     unavailable = false;
@@ -128,6 +131,8 @@ describe('Write a rule · inspection and account settings', () => {
         return Response.json([{ id: 'self', name: 'Me' }]);
       if (path.endsWith('/agents'))
         return Response.json([{ id: 'first', name: 'Runner' }]);
+      if (path.endsWith('/apply')) return Response.json({ ids: ['scoped'] });
+      if (path.endsWith('/verify')) return Response.json({ results: [] });
       if (path.endsWith('/review'))
         return Response.json({
           revision: 'reviewed',
@@ -147,11 +152,22 @@ describe('Write a rule · inspection and account settings', () => {
         await detailPending;
         return Response.json({
           tool: ordered.length ? { ...tool, revision: 'two' } : tool,
-          rules: ordered.map((r) => ({
-            ...r,
-            condition_expression: r.expression,
-            is_enabled: true,
-          })),
+          rules: savedCaller
+            ? [
+                {
+                  id: 'scoped',
+                  caller: savedCaller,
+                  rule_revision: 'original',
+                  action: 'deny',
+                  condition_expression: 'true',
+                  is_enabled: true,
+                },
+              ]
+            : ordered.map((r) => ({
+                ...r,
+                condition_expression: r.expression,
+                is_enabled: true,
+              })),
         });
       }
       if (
@@ -187,6 +203,7 @@ describe('Write a rule · inspection and account settings', () => {
   });
 
   afterEach(() => {
+    resetConfirmDialogForTests();
     sinon.restore();
     setConsoleSession(null);
     localStorage.removeItem('accessToken');
@@ -474,6 +491,56 @@ describe('Write a rule · inspection and account settings', () => {
       await node.updateComplete;
       expect(node['data'].approval_behavior).to.equal(behavior);
     });
+  }
+
+  it('links to existing caller rules when opened from a tool', async () => {
+    savedCaller = { kind: 'member', id: 'one', label: 'Me' };
+    const node = await mount('?source=reports&tool=reports_run_query');
+    await waitUntil(
+      () => !!node.shadowRoot?.querySelector('[aria-label="Caller rules"]')
+    );
+    const list = node.shadowRoot!.querySelector('[aria-label="Caller rules"]')!;
+    expect(list.textContent).to.contain('Only Me');
+    const links = list.querySelectorAll('a');
+    expect(links[0].href).to.contain('rule=scoped');
+    expect(links[1].href).to.contain('operation=delete');
+  });
+
+  for (const kind of ['member', 'client', 'agent']) {
+    for (const remove of [false, true]) {
+      it(`reviews and applies the saved ${kind} scope (delete ${remove})`, async () => {
+        session.permissions!.push('manage_own_agents', 'view_agents');
+        savedCaller = { kind, id: 'one', label: 'Selected caller' };
+        const node = await mount(
+          '?rule=scoped' + (remove ? '&operation=delete' : '')
+        );
+        await waitUntil(() => !!node.shadowRoot!.querySelector('rule-matches'));
+        expect(node.shadowRoot!.textContent).to.include('Only Selected caller');
+        expect(node.shadowRoot!.querySelector('rule-caller')).to.equal(null);
+        click(node, remove ? 'Delete rule' : 'Save rule');
+        if (remove) {
+          const confirm = () =>
+            document
+              .querySelector('confirm-dialog')
+              ?.shadowRoot?.querySelector<HTMLElement>(
+                '[data-testid=confirm-dialog-confirm]'
+              );
+          await waitUntil(() => !!confirm());
+          confirm()!.click();
+        }
+        await waitUntil(() => changes().length > 0);
+        expect(changes()[0].body).to.include({
+          rule_id: 'scoped',
+          rule_revision: 'original',
+          [kind + '_id']: 'one',
+          remove,
+        });
+        if (remove)
+          await waitUntil(() =>
+            node.shadowRoot!.textContent!.includes('Rule deleted.')
+          );
+      });
+    }
   }
 
   it('reviews a specific registration and clears both identifiers on All callers', async () => {
