@@ -372,13 +372,31 @@ describe('Grouped extension decisions', () => {
       'extension-bulk-review'
     )!.shadowRoot!;
     // Everything is on the first page, the one left out included.
-    expect(review.querySelectorAll('section.hash')).to.have.length(3);
-    expect(review.textContent).to.contain('Mixed or unreadable content');
+    const items = [...review.querySelectorAll('extension-summary')];
+    expect(items).to.have.length(3);
+    await nextFrame();
+    expect(items.map((item) => item.shadowRoot!.textContent).join()).to.contain(
+      'Mixed or unreadable content'
+    );
+    expect(items[0].shadowRoot!.querySelector('short-hash')).to.exist;
+    // Nothing is decided for the person.
+    expect(review.querySelector('[aria-pressed=true]')).to.equal(null);
+    expect(review.querySelector('[data-undecided]')).to.exist;
+    expect(button(review, 'Select a decision').hasAttribute('disabled')).to.be
+      .true;
+    await click(review, 'Approve');
     expect(find(review, 'Next definition')).to.equal(undefined);
     await click(review, 'Review');
     expect(api.callsTo(approvals + '/bulk')).to.have.length(0);
-    await click(review, 'Save decision');
+    expect(review.querySelector('[data-total]')!.textContent).to.match(
+      /2\s+extensions will be\s+approved/
+    );
+    expect(review.textContent).to.contain('1 is not included');
+    await click(review, 'Approve 2');
     await waitUntil(() => !!find(review, 'Done'));
+    expect(review.querySelector('[data-total]')!.textContent).to.contain(
+      '2 approved'
+    );
     const { decisions } = api.callsTo(approvals + '/bulk')[0].body as {
       decisions: { extension_id: string; decision: Record<string, unknown> }[];
     };

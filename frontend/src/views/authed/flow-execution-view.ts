@@ -6908,7 +6908,10 @@ ${execution.resolved_input_prompt}</pre>
       automaticStopReason(execution) || isWaitingForRunnerOwner(execution)
         ? ''
         : (execution.error_message ?? '').trim();
-    const error = message === errorLine.trim() ? '' : message;
+    // The step already opens with the error's first line.
+    const [first, ...rest] = message.split('\n');
+    const error =
+      first.trim() === errorLine.trim() ? rest.join('\n').trimEnd() : message;
     const termination = containerTerminationNotice(execution.result);
     const answer = this.runAnswer(execution);
     const box = (id: string, text: string) =>

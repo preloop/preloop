@@ -2205,6 +2205,7 @@ export class ConsoleHeader extends LitElement {
    * phone has no room beside the menu, so there the links stand in the menu.
    */
   private renderPersonHelp() {
+    if (!hasBrandConfig()) return nothing;
     const brand = getBrandConfig();
     const links = personHelpLinks(this.serverVersion, this.cloudSupport);
     const version = html`<div

@@ -586,6 +586,22 @@ describe('console-header in the new frame', () => {
     expect(seen.filter((n) => n != null)).to.deep.equal([1250]);
   });
 
+  it('keeps the person menu when the page has no brand', async () => {
+    const brand = (window as any).BRAND_CONFIG;
+    delete (window as any).BRAND_CONFIG;
+    try {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header new-frame></console-header>`
+      );
+      await el.updateComplete;
+      const menu = el.shadowRoot!.querySelector('.person-menu')!;
+      expect(menu.textContent).to.contain('Sign out');
+      expect(menu.querySelector('[data-testid="person-help"]')).to.equal(null);
+    } finally {
+      (window as any).BRAND_CONFIG = brand;
+    }
+  });
+
   it('puts Help and the version in the menu itself on a phone', async () => {
     await setViewport({ width: 390, height: 844 });
     const open = sinon.stub(window, 'open');

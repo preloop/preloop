@@ -333,6 +333,36 @@ def forecast(
     return spend / fraction if fraction >= 0.1 else None
 
 
+_RANGE_PERIODS = {
+    "today": models.BudgetPeriod.daily,
+    "this-month": models.BudgetPeriod.monthly,
+}
+
+
+def _matches_range(
+    read: Read, period: models.BudgetPeriod, start: datetime, end: datetime
+) -> bool:
+    """Say whether a budget is measured over the range being read.
+
+    A calendar range matches a budget of its own period. Bounds alone would not
+    do: on 1 January the day, the month and the year all start together.
+
+    Args:
+        read: The reading window and its range.
+        period: The budget's period.
+        start: Start of the budget's current period.
+        end: End of the budget's current period.
+
+    Returns:
+        Whether the limit may stand beside the range's spend.
+    """
+    if start != read.window.since_utc:
+        return False
+    if read.period in _RANGE_PERIODS:
+        return _RANGE_PERIODS[read.period] == period
+    return end == read.window.until_utc
+
+
 def balances(read: Read, agents_only: bool = False) -> list[dict[str, Any]]:
     """Read current rollups in batches. Global and account share one bucket."""
     policy = models.BudgetPolicy
@@ -383,10 +413,9 @@ def balances(read: Read, agents_only: bool = False) -> list[dict[str, Any]]:
                     "hard": row.hard_limit_usd,
                     "spend": amount,
                     "forecast": forecast(amount, start, end, read.now),
-                    # A period to date shares the limit's start and has not
-                    # outrun it; a rolling range only does by coincidence.
-                    "matches_range": start == read.window.since_utc
-                    and read.window.until_utc <= end,
+                    "matches_range": _matches_range(
+                        read, models.BudgetPeriod(row.period), start, end
+                    ),
                 }
             )
     return facts

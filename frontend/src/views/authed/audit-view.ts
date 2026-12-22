@@ -903,30 +903,6 @@ export class AuditView extends AuthedElement {
         >
       </view-header>
       <div class="records-page">
-        ${
-          !event && (list.pager?.ready || list.pager?.pageFailed)
-            ? nothing
-            : html`<dl class="record-facts">
-                <div>
-                  <dt>
-                    ${event?.agent || event?.via_agent ? 'Agent' : 'Actor'}
-                  </dt>
-                  <dd>
-                    ${event ? event.agent || (event.via_agent ? 'Preloop agent' : this.actorFor(event)) : ''}
-                  </dd>
-                </div>
-                <div>
-                  <dt>${event?.decider ? 'Decision by' : 'Outcome'}</dt>
-                  <dd>
-                    ${event ? event.decider || this.eventBadge(event) : ''}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Record</dt>
-                  <dd>${event ? this._getPrimaryLabel(event) : ' '}</dd>
-                </div>
-              </dl>`
-        }
         <div class="record-grid">
           <div>
             ${this.renderSelected()}

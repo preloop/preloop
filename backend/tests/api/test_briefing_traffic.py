@@ -389,3 +389,44 @@ def test_this_month_is_measured_against_the_monthly_budget(
 
     assert matches("this-month")
     assert not matches("30d")
+
+
+@pytest.mark.parametrize(
+    ("period", "now", "expected"),
+    [
+        # Every calendar period starts on this day, so starts prove nothing.
+        ("this-month", datetime(2027, 1, 1, 9, tzinfo=UTC), {"monthly"}),
+        ("today", datetime(2027, 1, 1, 9, tzinfo=UTC), {"daily"}),
+        # A Monday: the week starts today as well.
+        ("today", datetime(2026, 12, 14, 9, tzinfo=UTC), {"daily"}),
+        ("30d", datetime(2027, 1, 1, 9, tzinfo=UTC), set()),
+    ],
+)
+def test_only_a_budget_of_the_same_period_matches_the_range(
+    db_session: Session,
+    test_user: models.User,
+    period: str,
+    now: datetime,
+    expected: set[str],
+) -> None:
+    """Another period's limit is never shown as the one for this range."""
+    from preloop.models.crud.briefing_traffic import balances
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    for kind in models.BudgetPeriod:
+        db_session.add(
+            models.BudgetPolicy(
+                account_id=test_user.account_id,
+                subject_type="global",
+                period=kind,
+                hard_limit_usd=10,
+            )
+        )
+    db_session.flush()
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), period, now
+    )
+    facts = balances(read)
+    assert len(facts) == len(models.BudgetPeriod)
+    assert {fact["period"] for fact in facts if fact["matches_range"]} == expected

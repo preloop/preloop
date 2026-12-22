@@ -231,7 +231,7 @@ export class RunInvestigation extends LitElement {
           bubbles: true,
           detail: {
             id: this.executionId,
-            count: this.offset + matches.length,
+            count: this.offset + this.rows.length,
             more: this.more,
           },
         })

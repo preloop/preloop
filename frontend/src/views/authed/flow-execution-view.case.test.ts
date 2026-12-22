@@ -570,6 +570,8 @@ describe('FlowExecutionView in the new console', () => {
       return text(found);
     };
     expect(open('[data-testid="run-error"]')).to.contain('unit: exit 1');
+    // The step opens with the first line; the box holds only the rest.
+    expect(text(root).split('checks did not pass')).to.have.length(2);
     expect(open('[data-testid="run-answer"]')).to.contain(
       'Changed the retry order'
     );

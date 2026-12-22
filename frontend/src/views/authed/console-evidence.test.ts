@@ -154,6 +154,8 @@ describe('Audit evidence in the new console', () => {
       for (let i = 0; i < 50 && !table(view)?.querySelector('.name a'); i++)
         await clock.tickAsync(20);
       expect(reads()).to.equal(1);
+      // No facts of an event nobody chose.
+      expect(view.shadowRoot!.querySelector('.record-facts')).to.equal(null);
       expect(line()).to.contain('Live.');
       const event = (id: string) => ({ payload: { audit_log_id: id } });
       announce(event('new-1'));
