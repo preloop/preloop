@@ -78,13 +78,21 @@ def _row(schema: dict[str, Any]) -> list[tuple[Any, Any]]:
     return [(server, tool)]
 
 
-async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
+async def _list(
+    mcp: DynamicFastMCP, schema: dict[str, Any], count: int = 1
+) -> list[Tool]:
     """Run ``list_tools`` with the DB returning *schema* for the tool.
 
     Args:
         mcp: Server under test.
         schema: Stored input schema the scan wrote.
+        count: Number of distinct tools returned from discovery.
     """
+    rows = _row(schema)
+    for i in range(1, count):
+        server, tool = _row(schema)[0]
+        tool.name = f"publish_release_{i}"
+        rows.append((server, tool))
     db = MagicMock()
 
     def _db() -> Iterator[MagicMock]:
@@ -96,7 +104,7 @@ async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
         patch("preloop.services.dynamic_fastmcp.get_db", side_effect=_db),
         patch(
             "preloop.services.mcp_tool_discovery._get_proxied_tools_sync",
-            return_value=_row(schema),
+            return_value=rows,
         ),
         patch(
             "preloop.services.dynamic_fastmcp.crud_tool_configuration."
@@ -108,7 +116,7 @@ async def _list(mcp: DynamicFastMCP, schema: dict[str, Any]) -> None:
             return_value=MagicMock(meta_data={}),
         ),
     ):
-        await mcp.list_tools()
+        return await mcp.list_tools()
 
 
 async def _registered_params(mcp: DynamicFastMCP) -> set[str]:
@@ -123,6 +131,38 @@ async def _registered_params(mcp: DynamicFastMCP) -> set[str]:
     tools = await FastMCP.list_tools(mcp, run_middleware=False)
     wrapper = next(t for t in tools if t.name == INTERNAL)
     return set(wrapper.parameters.get("properties", {})) - {"ctx"}
+
+
+async def test_catalogue_logging_is_bounded() -> None:
+    """Fresh and reused wrappers emit summaries independent of inventory size."""
+    mcp = DynamicFastMCP(name="test")
+    for count in (1, 24, 24):
+        with patch("preloop.services.dynamic_fastmcp.logger.info") as info:
+            tools = await _list(mcp, SCHEMA_V1, count)
+        assert [tool.name for tool in tools] == [
+            "publish_release",
+            *(f"publish_release_{i}" for i in range(1, count)),
+        ]
+        messages = [
+            call.args[0] % call.args[1:]
+            for call in info.call_args_list
+            if call.args[0] != "User context provider registered"
+        ]
+        assert len(messages) == 1
+        assert f"proxied={count}" in messages[0]
+        assert "publish_release" not in messages[0]
+
+
+async def test_missing_wrappers_emit_one_warning() -> None:
+    """A failed batch stays hidden and its failures are counted together."""
+    mcp = DynamicFastMCP(name="test")
+    with (
+        patch.object(mcp, "_create_proxied_tool_wrapper", side_effect=ValueError),
+        patch("preloop.services.dynamic_fastmcp.logger.warning") as warning,
+    ):
+        assert await _list(mcp, SCHEMA_V1, count=10) == []
+    warning.assert_called_once()
+    assert warning.call_args.args[1:] == (0, 10, 10)
 
 
 async def test_rescanned_schema_rebuilds_registered_wrapper() -> None:

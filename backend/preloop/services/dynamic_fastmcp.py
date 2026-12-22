@@ -2145,17 +2145,12 @@ class DynamicFastMCP(FastMCP):
             if discovery and not _invocation_catalogue.get() and visible:
                 return discovery_tools()
             return visible
-        logger.info("!!! list_tools called - ENTRY POINT !!!")
 
         logger.debug("User context available: %s", user_context is not None)
 
         if not user_context:
             logger.warning("No user context available, returning empty tool list")
             return []
-
-        logger.info(
-            f"Filtering tools for user {user_context.username}, has_tracker={user_context.has_tracker}"
-        )
 
         bridge_names: set[str] = set()
         if self.management_bridge is not None:
@@ -2210,23 +2205,17 @@ class DynamicFastMCP(FastMCP):
             requires_tracker = meta.get("requires_tracker", False)
 
             if requires_tracker and not user_context.has_tracker:
-                logger.info(
-                    f"Skipping tool '{tool.name}' (requires tracker but none configured)"
-                )
                 continue
 
             if required_types and not any(
                 t in user_context.tracker_types for t in required_types
             ):
-                logger.info(
-                    f"Skipping tool '{tool.name}' (requires tracker types {required_types}, have {user_context.tracker_types})"
-                )
                 continue
 
             filtered_tools.append(tool)
 
         available_tools.extend(filtered_tools)
-        logger.info(
+        logger.debug(
             f"Added {len(filtered_tools)} default tools after tracker-type filtering "
             f"(filtered out {len(builtin_tools) - len(filtered_tools)} tracker-specific tools, "
             f"{len(default_tools) - len(builtin_tools)} internal names)"
@@ -2244,7 +2233,7 @@ class DynamicFastMCP(FastMCP):
             and getattr(user_context, "credential_type", "legacy")
             != "restricted_runtime"
         ):
-            logger.info("Returning cached tools from UserContext")
+            logger.debug("Returning cached tools from UserContext")
             # The cache has no key, so the bridge hide rule (a per-request
             # header) is applied after reading it, never stored in it.
             return await self._hide_ask_user_for_bridge(
@@ -2377,7 +2366,7 @@ class DynamicFastMCP(FastMCP):
                 finally:
                     db.close()
 
-            logger.info("Fetching DB metadata for list_tools...")
+            logger.debug("Fetching DB metadata for list_tools...")
             loop = asyncio.get_event_loop()
             (
                 proxied_tools_data,
@@ -2389,7 +2378,7 @@ class DynamicFastMCP(FastMCP):
                 loop.run_in_executor(None, _fetch_list_tools_metadata),
                 timeout=30,
             )
-            logger.info(f"Fetched {len(proxied_tools_data)} proxied tools")
+            logger.debug(f"Fetched {len(proxied_tools_data)} proxied tools")
 
             if surface is not None:
                 proxied_tools_data = [
@@ -2431,6 +2420,8 @@ class DynamicFastMCP(FastMCP):
 
             # Dynamically register wrapper functions for proxied tools
             proxied_tool_map = {}  # Track original_name -> internal_name mapping
+            safe_account_id = user_context.account_id.replace("-", "_")
+            invalid_names = wrapper_failures = 0
 
             for mcp_server, mcp_tool in proxied_tools_data:
                 # The name agents see: ``<tool_prefix>_<tool>`` when the
@@ -2440,14 +2431,9 @@ class DynamicFastMCP(FastMCP):
                     getattr(mcp_server, "tool_prefix", None), mcp_tool.name
                 )
                 if not is_valid_mcp_tool_name(exposed_name):
-                    logger.warning(
-                        "Skipping proxied tool with unsupported name %r",
-                        exposed_name,
-                    )
+                    invalid_names += 1
                     continue
 
-                # Create internal name with namespace (sanitize account_id)
-                safe_account_id = user_context.account_id.replace("-", "_")
                 internal_name = f"account_{safe_account_id}_{exposed_name}"
                 proxied_tool_map[exposed_name] = (
                     internal_name,
@@ -2466,13 +2452,6 @@ class DynamicFastMCP(FastMCP):
                     != fingerprint
                 )
                 if internal_name not in self._registered_proxied_tools or stale:
-                    logger.info(
-                        "%s proxied tool: %s (internal: %s)",
-                        "Rebuilding stale" if stale else "Dynamically registering",
-                        exposed_name,
-                        internal_name,
-                    )
-
                     # Create wrapper function with approval and streaming
                     try:
                         wrapper = self._create_proxied_tool_wrapper(
@@ -2482,10 +2461,7 @@ class DynamicFastMCP(FastMCP):
                             input_schema=mcp_tool.input_schema,
                         )
                     except Exception:
-                        logger.warning(
-                            "Skipping proxied tool %r: wrapper creation failed",
-                            exposed_name,
-                        )
+                        wrapper_failures += 1
                         continue
                     if wrapper is None:
                         continue
@@ -2506,10 +2482,12 @@ class DynamicFastMCP(FastMCP):
                 self._proxied_tool_server_names[exposed_name] = mcp_server.name
 
             # Now get all registered tools and map back to original names
-            all_registered = await super().list_tools(run_middleware=run_middleware)
-            logger.info(
-                f"Total registered tools after dynamic registration: {len(all_registered)}"
-            )
+            # Index the registry once instead of scanning it for each candidate.
+            registered_names = {
+                tool.name
+                for tool in await super().list_tools(run_middleware=run_middleware)
+            }
+            missing = 0
 
             for original_name, (
                 internal_name,
@@ -2517,7 +2495,7 @@ class DynamicFastMCP(FastMCP):
                 mcp_server,
             ) in proxied_tool_map.items():
                 # Check if this tool was registered
-                if any(t.name == internal_name for t in all_registered):
+                if internal_name in registered_names:
                     # Add with original name for client visibility
                     tool = Tool(
                         name=original_name,  # Client sees original name
@@ -2527,19 +2505,16 @@ class DynamicFastMCP(FastMCP):
                     )
                     available_tools.append(tool)
                     proxy_server_names[original_name] = mcp_server.name
-                    logger.info(
-                        "Exposing proxied tool: tool=%s server_id=%s",
-                        original_name,
-                        mcp_server.id,
-                    )
                 else:
-                    logger.warning(
-                        f"Proxied tool {internal_name} was not found in registered tools!"
-                    )
+                    missing += 1
 
-            logger.info(
-                f"Added {len(proxied_tool_map)} proxied tools to available list"
-            )
+            if invalid_names or wrapper_failures or missing:
+                logger.warning(
+                    "Proxied tool registration: invalid_names=%d wrapper_failures=%d missing=%d",
+                    invalid_names,
+                    wrapper_failures,
+                    missing,
+                )
 
         except Exception as e:
             logger.error(f"Error loading proxied tools: {type(e).__name__}")
@@ -2581,7 +2556,7 @@ class DynamicFastMCP(FastMCP):
                     if explicit:
                         enabled_filtered.append(tool)
                     else:
-                        logger.info(
+                        logger.debug(
                             f"Skipping builtin tool '{tool.name}' "
                             "(disabled by tool configuration)"
                         )
@@ -2594,13 +2569,13 @@ class DynamicFastMCP(FastMCP):
                 ):
                     enabled_filtered.append(tool)
                 else:
-                    logger.info(
+                    logger.debug(
                         f"Skipping builtin tool '{tool.name}' "
                         "(default-disabled, no explicit enable configured)"
                     )
             available_tools = enabled_filtered
             if before_count != len(available_tools):
-                logger.info(
+                logger.debug(
                     f"Builtin enable/disable filter removed "
                     f"{before_count - len(available_tools)} tools"
                 )
@@ -2627,7 +2602,7 @@ class DynamicFastMCP(FastMCP):
                 ):
                     allowed.add(APPROVAL_STATUS_TOOL)
             available_tools = [tool for tool in available_tools if tool.name in allowed]
-            logger.info(
+            logger.debug(
                 f"Flow execution restriction: filtered {original_count} tools down to "
                 f"{len(available_tools)} allowed tools for flow execution "
                 f"{user_context.flow_execution_id}"
@@ -2674,10 +2649,6 @@ class DynamicFastMCP(FastMCP):
                 f"Error injecting justification parameters: {type(e).__name__}"
             )
 
-        logger.info(
-            f"Returning {len(available_tools)} total tools for user {user_context.username} before governance filter"
-        )
-
         # ── Apply subject governance to filter out disabled tools ─────────
         try:
             subject_context = {
@@ -2707,9 +2678,6 @@ class DynamicFastMCP(FastMCP):
         ):
             return []
 
-        for tool in available_tools:
-            logger.info(f"  - {tool.name}")
-
         available_tools = self._ask_user_variant(
             user_context, available_tools, account_meta, builtin_names
         )
@@ -2718,6 +2686,11 @@ class DynamicFastMCP(FastMCP):
             for tool in available_tools
             if tool.name not in builtin_names
         }
+        logger.info(
+            "Built MCP catalogue: total=%d proxied=%d",
+            len(available_tools),
+            len(user_context.mcp_proxy_server_names),
+        )
         user_context.mcp_catalogue_for_dispatch = (
             _invocation_catalogue.get() if member_routes else None
         )
@@ -2868,7 +2841,7 @@ class DynamicFastMCP(FastMCP):
             if param_name in _RESERVED_WRAPPER_LOCALS:
                 alias = _unused_wrapper_alias(param_name, taken_names)
                 taken_names.add(alias)
-                logger.info(
+                logger.debug(
                     "Aliasing wrapper-colliding parameter %r to %r on tool %r",
                     param_name,
                     alias,
@@ -3190,12 +3163,6 @@ async def proxied_tool_wrapper({params_str}):
         wrapper._account_id = account_id  # type: ignore
         original_to_alias = {original: alias for alias, original in param_names}
         self._proxied_param_aliases[internal_name] = original_to_alias
-
-        logger.info(
-            "Created wrapper function for %s with parameters: %s",
-            tool_name,
-            [original for _, original in param_names],
-        )
 
         return wrapper
 
