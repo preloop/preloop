@@ -41,7 +41,10 @@ from preloop.models.crud import (
 from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
-from preloop.services.agent_permission_service import request_agent_permission
+from preloop.services.agent_permission_service import (
+    PermissionConfigTimeoutError,
+    request_agent_permission,
+)
 from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
 from preloop.services.flow_approval_policy import (
     FlowApprovalGrant,
@@ -941,6 +944,13 @@ async def agent_permission_check(
     )
     try:
         result = await _agent_permission_check(payload, authorization)
+    except PermissionConfigTimeoutError:
+        logger.warning("Permission check tool configuration lookup timed out")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Permission check temporarily unavailable",
+            headers={"Retry-After": "1"},
+        ) from None
     except HTTPException as exc:
         if exc.status_code in {401, 403}:
             code = reason_for_detail(exc.detail, "permission_auth_denied")
