@@ -138,6 +138,38 @@ def _mcp_caller_session_ids(
     )
 
 
+async def _can_poll_flow_approval(
+    db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
+) -> bool:
+    """Check execution ownership before applying the Flow tool allow-list."""
+    from preloop.models.crud.approval_request import is_approval_continuation
+
+    execution = caller.flow_execution_id
+    if not execution:
+        return False
+    if str(request.execution_id) == str(execution):
+        return True
+
+    # A human park creates a new execution with a new runtime key. Only the
+    # linked continuation inherits this specific request.
+    if (
+        _mcp_caller_principal(caller) != ("flow_execution", str(execution))
+        or not caller.flow_id
+        or not caller.user_id
+        or not caller.api_key_id
+        or caller.allowed_flow_tools is None
+        or str(request.managed_agent_id) != str(caller.managed_agent_id)
+    ):
+        return False
+    return await is_approval_continuation(
+        db,
+        request=request,
+        flow_id=caller.flow_id,
+        execution_id=execution,
+        user_id=caller.user_id,
+    )
+
+
 async def _can_poll_approval(
     db: AsyncSession, caller: UserContext, request: models.ApprovalRequest
 ) -> bool:
@@ -186,8 +218,7 @@ async def _can_poll_approval(
     else:
         execution = getattr(caller, "flow_execution_id", None)
         if execution:
-            # Resumed flows may rotate credentials within the same execution.
-            if str(request.execution_id) != str(execution):
+            if not await _can_poll_flow_approval(db, caller, request):
                 return False
         elif (
             getattr(caller, "managed_agent_id", None)
