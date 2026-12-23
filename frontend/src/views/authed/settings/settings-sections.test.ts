@@ -104,6 +104,7 @@ describe('Settings in the new console', () => {
     ]);
     expect(page('personal').sections?.map((item) => item.label)).to.eql([
       'Profile',
+      'My access',
       'Security',
       'Appearance',
       'Notifications',
