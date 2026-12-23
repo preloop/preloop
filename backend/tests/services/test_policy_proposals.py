@@ -669,20 +669,22 @@ def test_console_native_condition(
     )
 
 
-@pytest.mark.parametrize("model_rule", [False, True])
-def test_review_requires_current_manager(
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["console", "management", "model"])
+async def test_review_requires_current_manager(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
     db_session: Session,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
-    model_rule: bool,
+    source: str,
 ) -> None:
-    """Losing review access after opening a diff leaves the proposal pending."""
+    """Tool proposals need a separate reviewer across console and MCP entry points."""
     from preloop.models.crud import crud_permission, crud_role, crud_user_role
     from preloop.utils import permissions
 
+    model_rule = source == "model"
     monkeypatch.setattr(permissions, "members_have_full_access", lambda: False)
     reviewer = crud_user.create(
         db_session,
@@ -739,9 +741,14 @@ def test_review_requires_current_manager(
         else {"operations": [ADD]}
     )
     app.dependency_overrides[get_current_active_user] = lambda: reader
-    result = client.post(ROOT, json=body)
-    assert result.status_code == 201
-    pid = result.json()["id"]
+    if source == "management":
+        caller.user_id = str(reader.id)
+        proposal = await mcp._read("propose_policy_change", body, None)
+        pid = proposal["id"]
+    else:
+        result = client.post(ROOT, json=body)
+        assert result.status_code == 201
+        pid = result.json()["id"]
     assert client.post(f"{ROOT}/{pid}/apply").status_code == 403
     vars(reviewer)["_auth_session_digest"] = "review-session"
     app.dependency_overrides[get_current_active_user] = lambda: reviewer
@@ -1156,3 +1163,70 @@ def test_scoped_rule_proposal(
         ("policy_proposal_" + outcome, manager.id),
         *([("policy_proposal_denied", proposer.id)] if decision == "apply" else []),
     }
+
+
+def test_personal_ask_proposal(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner approves the rule and the proposing member decides the calls."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.models.crud.approval_workflow import member_route_id
+    from tests.api.test_console_rules import _grant
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    account = test_user.account_id
+    member = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account,
+            username="reader",
+            email="reader@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(
+        db_session,
+        member,
+        "view_policies",
+        "view_tools",
+        "view_approvals",
+        "decide_approvals",
+        "manage_policies",
+    )
+    vars(member)["_auth_session_digest"] = "session"
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    data = dict(
+        ids=["builtin/search"],
+        action="require_approval",
+        member_only=True,
+        member_id=str(member.id),
+        member_decides=True,
+    )
+    response = client.post(ROOT, json={"member_rule": data})
+    assert response.status_code == 201, response.text
+    url = f"{ROOT}/{response.json()['id']}/apply"
+    assert client.post(url).status_code == 403
+    key = member_route_id(account, member.id)
+    assert (
+        crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+        is None
+    )
+    vars(test_user)["_auth_session_digest"] = "owner-session"
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    diff = client.get(ROOT).json()[0]["diff"]["changes"][0]["new_value"]
+    assert diff["workflow"] == "The member this rule applies to"
+    response = client.post(url)
+    assert response.status_code == 200, response.text
+    flow = crud_approval_workflow.get(
+        db_session, id=key, account_id=str(account), include_member=True
+    )
+    assert flow and flow.approver_user_ids == [member.id]

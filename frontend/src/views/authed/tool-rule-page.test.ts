@@ -399,6 +399,7 @@ describe('Shared rule page', () => {
     rule: { description?: string };
     operations: unknown[];
     scoped_rule: Record<string, unknown>;
+    member_rule: Record<string, unknown>;
     expected_targets: { rule: { id: string } }[];
   } {
     const post = fetch
@@ -1402,6 +1403,55 @@ describe('Shared rule page', () => {
       'Draft and check'
     );
   });
+  for (const propose of [false, true]) {
+    it(
+      'sends an Ask directly to the member when ' +
+        (propose ? 'proposing' : 'saving'),
+      async () => {
+        reader([
+          'manage_policies',
+          'view_approvals',
+          ...(propose ? [] : ['manage_tools']),
+        ]);
+        Object.assign(overrides['auth/users/me'] as object, {
+          full_name: 'Jane Doe',
+        });
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        overrides['approval-workflows'] = [];
+        const query = url + '&caller=me';
+        const page = await mount(query + '&step=decision');
+        const root = page.shadowRoot!;
+        const destination = root.querySelector<HTMLSelectElement>(
+          'select:has(option[value="member"])'
+        )!;
+        expect(destination.textContent).to.contain(
+          'The member this rule applies to'
+        );
+        destination.value = 'member';
+        destination.dispatchEvent(new Event('change'));
+        await page.updateComplete;
+        enter(page, query + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent).to.contain('Decided by Jane Doe');
+        expect(root.querySelector('.sentence')!.textContent).to.contain(
+          'Ask Jane Doe to approve'
+        );
+        click(page, propose ? 'Propose change' : 'Save rule');
+        if (propose) await settled(page);
+        const body = propose
+          ? proposalBody().member_rule
+          : await saved('/scoped-rules/apply');
+        expect(body).to.include({
+          action: 'require_approval',
+          member_only: true,
+          member_id: 'reader',
+          member_decides: true,
+        });
+        expect(body).not.to.have.property('workflow_id');
+      }
+    );
+  }
+
   it('routes removal of a personal restriction to owner review', async () => {
     reader();
     overrides.tools = [

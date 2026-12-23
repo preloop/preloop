@@ -54,7 +54,9 @@ def native_workflow(
             id = UUID(str(value))
         except ValueError:
             continue
-        workflow = crud_approval_workflow.get(db, id=id, account_id=str(account.id))
+        workflow = crud_approval_workflow.get(
+            db, id=id, account_id=str(account.id), include_member=True
+        )
         if workflow:
             return workflow
     default = crud_approval_workflow.get_default(db, account_id=str(account.id))
@@ -238,7 +240,9 @@ def native_delivery_warning(
 
     with get_session_factory()() as db:
         account = crud_account.get(db, id=account_id)
-        workflow = crud_approval_workflow.get(db, id=workflow_id, account_id=account_id)
+        workflow = crud_approval_workflow.get(
+            db, id=workflow_id, account_id=account_id, include_member=True
+        )
         if account is None or workflow is None:
             return None
         readiness = describe_readiness(

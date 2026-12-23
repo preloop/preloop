@@ -1914,3 +1914,91 @@ def test_agent_removal_previews_owner_restriction(
     actual = verified.json()["results"][0]
     assert actual["outcome"] == proposed["outcome"]
     assert actual["reason"] == proposed["reason"]
+
+
+def test_member_decides_without_a_managed_workflow(
+    editor: TestClient, test_user: models.User, db_session: Session, veto: set[str]
+) -> None:
+    """Only the chosen member can receive this route, even with no named workflow."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    key = member_route_id(account, test_user.id)
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=account,
+            tool_source="builtin",
+            tool_name="search",
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    data = dict(
+        ids=["builtin/search"],
+        action="require_approval",
+        member_only=True,
+        member_id=str(test_user.id),
+        member_decides=True,
+        samples=[{"query": "example"}],
+    )
+    veto.add("manage_approval_workflows")
+    for invalid in (
+        dict(member_only=False),
+        dict(action="allow"),
+        dict(action="deny"),
+        dict(workflow_id=str(uuid4())),
+        dict(agent_only=True, agent_id=str(uuid4())),
+    ):
+        assert (
+            editor.post(ROOT + "/review", json={**data, **invalid}).status_code == 422
+        )
+    veto.add("decide_approvals")
+    assert editor.post(ROOT + "/review", json=data).status_code == 409
+    veto.remove("decide_approvals")
+    with _no_writes(db_session):
+        review = editor.post(ROOT + "/review", json=data)
+        assert review.status_code == 200, review.text
+        check = review.json()
+        assert check["route"]["id"] == str(key)
+        assert check["comparison"][0]["proposed"]["workflow"]["id"] == str(key)
+        assert not crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+    result = editor.post(ROOT + "/apply", json=dict(data, revision=check["revision"]))
+    assert result.status_code == 200, result.text
+    decision = evaluate_policy(
+        db_session,
+        tool_name="search",
+        tool_args={},
+        tool_source="builtin",
+        user_id=test_user.id,
+        account_id=account,
+        record=False,
+    )
+    assert decision.action == "require_approval"
+    assert str(decision.approval_workflow_id) == str(key)
+    route = crud_approval_workflow.get(
+        db_session, id=key, account_id=str(account), include_member=True
+    )
+    assert (
+        crud_approval_workflow.get(db_session, id=key, account_id=str(account)) is None
+    )
+    assert route and route.approver_user_ids == [test_user.id]
+    assert not (route.is_default or route.channel_configs or route.approver_team_ids)
+    assert route.timeout_decision == "decline"
+    assert route not in crud_approval_workflow.get_multi_by_account(
+        db_session, account_id=str(account)
+    )
+    assert str(key) not in editor.get(ROOT + "/directory?kind=workflows").text
+    saved = editor.get(
+        ROOT + "/detail", params={"rule_id": result.json()["ids"][0]}
+    ).json()
+    assert saved["rules"][0]["member_decides"]
+    assert saved["rules"][0]["approval_workflow_id"] is None
+    veto.clear()
+    url = f"/api/v1/approval-workflows/{key}"
+    assert editor.get(url).status_code == 404
+    assert editor.put(url, json={"is_default": True}).status_code == 404
+    assert editor.delete(url).status_code == 404

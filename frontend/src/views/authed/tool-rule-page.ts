@@ -7,6 +7,7 @@ import {
   approvalChoice,
   approvalLabels,
   scopedPrecedence,
+  memberDestination,
 } from '../../components/rule-caller';
 import { request } from '../../components/tool-directory';
 import {
@@ -366,6 +367,7 @@ export class ToolRulePage extends LitElement {
   private proposeModels = false;
   private toolHelp = '';
   private intent?: CallerIntent;
+  private selfName = '';
   private get proposing(): boolean {
     return this.model ? this.proposeModels : this.proposeTools;
   }
@@ -639,6 +641,7 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac
       );
       this.identity = editorIdentity(profile);
+      this.selfName = profile.full_name || profile.username || 'you';
       this.canScope = canReviewToolRule(profile.permissions);
       this.canScopeAgent =
         hasPermission(profile.permissions, 'view_agents') &&
@@ -876,6 +879,7 @@ export class ToolRulePage extends LitElement {
         throw new Error('The rule is no longer available.');
       const draft = initialDraft(tool, this.editing);
       draft.caller = this.editing?.caller;
+      if (this.editing?.member_decides) draft.workflow = 'member';
       if (caller) {
         draft.caller =
           caller === 'me'
@@ -1236,6 +1240,12 @@ export class ToolRulePage extends LitElement {
       this.expandedTool = '';
     }
     if (change.target && change.target !== 'tool') change.caller = undefined;
+    if (
+      'caller' in change &&
+      change.caller?.kind !== 'member' &&
+      this.draft.workflow === 'member'
+    )
+      change.workflow = '';
     if (change.target === 'tool' && !isToolDecision(this.draft.action))
       change.action = 'deny';
     if (
@@ -1356,7 +1366,11 @@ export class ToolRulePage extends LitElement {
           this.workflow.name !== this.storedModel?.approval_workflow)
       )
         return 'This workflow also applies to other conditions. Keep the original workflow.';
-      if (d.action === 'require_approval' && !this.workflow)
+      if (
+        d.action === 'require_approval' &&
+        !this.memberDecides &&
+        !this.workflow
+      )
         return 'Choose an approval workflow.';
       if (
         this.model &&
@@ -1391,8 +1405,18 @@ export class ToolRulePage extends LitElement {
       .slice(1)
       .some((c) => c.action === 'require_approval');
   }
+  private get memberDecides(): boolean {
+    return (
+      this.draft.action === 'require_approval' &&
+      this.draft.caller?.kind === 'member' &&
+      this.draft.workflow === 'member'
+    );
+  }
   private get needsWorkflow(): boolean {
-    return this.draft.action === 'require_approval' || this.sharedWorkflow;
+    return (
+      (this.draft.action === 'require_approval' && !this.memberDecides) ||
+      this.sharedWorkflow
+    );
   }
   private get invalid(): Step | undefined {
     return steps.find((step) => this.problem(step));
@@ -1755,6 +1779,7 @@ export class ToolRulePage extends LitElement {
         d.action === 'require_approval' ? d.approval_behavior : undefined,
       member_id: d.caller.kind === 'member' ? d.caller.id : undefined,
       member_only: d.caller.kind === 'member',
+      member_decides: this.memberDecides || undefined,
       workflow_id:
         d.action === 'require_approval' ? this.workflow?.id : undefined,
       is_enabled: d.enabled,
@@ -2046,7 +2071,20 @@ export class ToolRulePage extends LitElement {
       ? ruleWords(this.expression).replace(/^If /, '')
       : 'Every call';
   }
+  private get memberName(): string {
+    const label = this.draft.caller?.label;
+    return label === 'Me' ? this.selfName : label || 'the member';
+  }
   private get decisionLabel(): string {
+    if (this.memberDecides) {
+      return (
+        (this.draft.approval_behavior
+          ? approvalLabels[this.draft.approval_behavior]
+          : 'Ask') +
+        ' · Decided by ' +
+        this.memberName
+      );
+    }
     return this.draft.action === 'require_approval'
       ? (this.draft.approval_behavior
           ? approvalLabels[this.draft.approval_behavior] + ' · '
@@ -2663,10 +2701,12 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                   @change=${(e: Event) => this.patch({ workflow: valueOf(e) })}
                 >
                   <option value="">Choose a workflow</option>
+                  ${d.caller?.kind === 'member' ? html`<option value="member" ?selected=${this.memberDecides}>${memberDestination}</option>` : nothing}
                   ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
                 </select></label
               >
-              ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
+              ${this.memberDecides ? html`<p class="help">Sent to this member’s Inbox and personal notifications according to their preferences.</p>` : nothing}
+              ${!this.memberDecides && !this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
               ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
               ${!this.model && !this.proposing && this.intentViewer !== undefined ? html`<approval-intent-setting .viewer=${this.intentViewer}></approval-intent-setting>` : nothing}
@@ -2950,7 +2990,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       <h3>Rule in words</h3>
       <p class="sentence">
         ${!d.enabled ? 'This rule is disabled. ' : nothing}<b class=${d.action}
-          >${this.decisionLabel}</b
+          >${this.memberDecides ? 'Ask ' + this.memberName : this.decisionLabel}</b
         >${d.action === 'require_approval' ? ' to approve ' : d.action === 'notify' ? ' policy owners about ' : ' '}${subject}${condition}.
       </p>
       ${

@@ -178,6 +178,8 @@ export class RuleCaller extends LitElement {
   }
 }
 
+export const memberDestination = 'The member this rule applies to';
+
 export const scopedPrecedence =
   'A matching general Deny still wins. Allow skips general approval rules and the tool’s default workflow for this caller only.';
 

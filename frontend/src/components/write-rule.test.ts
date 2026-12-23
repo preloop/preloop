@@ -543,6 +543,50 @@ describe('Write a rule · inspection and account settings', () => {
     }
   }
 
+  it('offers personal delivery for a member Ask without workflow management', async () => {
+    session.permissions = session.permissions!.filter(
+      (p) => p !== 'manage_approval_workflows'
+    );
+    const node = await mount();
+    const root = node.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('rule-caller'));
+    choose(node, tool);
+    const field = root.querySelector('rule-caller')!.shadowRoot!;
+    const set = (select: HTMLSelectElement, value: string): void => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    const destination = () =>
+      root.querySelector<HTMLSelectElement>(
+        'select:has(option[value="member"])'
+      );
+    expect(destination()).to.be.null;
+    set(field.querySelector('select')!, 'member');
+    await waitUntil(() => !!field.querySelector('option[value="self"]'));
+    set(field.querySelectorAll('select')[1], 'self');
+    await node.updateComplete;
+    set(
+      root.querySelector<HTMLSelectElement>(
+        'label > select:has(option[value="deny"])'
+      )!,
+      'require_approval'
+    );
+    await node.updateComplete;
+    set(destination()!, 'member');
+    await node.updateComplete;
+    expect(root.querySelector('rule-picker[kind="workflows"]')).to.be.null;
+    click(node, 'Review rule');
+    await waitUntil(() => !!root.querySelector('rule-matches'));
+    const body = calls.find((c) => c.path.endsWith('/review'))!.body;
+    expect(body).to.include({
+      action: 'require_approval',
+      member_id: 'self',
+      member_decides: true,
+    });
+    expect(body).not.to.have.property('workflow_id');
+    expect(root.textContent).to.contain('Decided by you');
+  });
+
   it('reviews a specific registration and clears both identifiers on All callers', async () => {
     session.permissions!.push('manage_own_agents', 'view_agents');
     const node = await mount();

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import access_request, console_inbox, tool_inventory
+from preloop.models.crud.approval_workflow import MEMBER_RULE
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
@@ -255,7 +256,11 @@ def workflows(
 ) -> list[models.ApprovalWorkflow]:
     """Resolve only workflows belonging to this account."""
     w = models.ApprovalWorkflow
-    query = select(w).where(w.account_id == account_id).order_by(w.id)
+    query = (
+        select(w)
+        .where(w.account_id == account_id, w.workflow_type != MEMBER_RULE)
+        .order_by(w.id)
+    )
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return list(db.scalars(query))

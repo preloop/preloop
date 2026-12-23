@@ -2937,14 +2937,19 @@ export class PoliciesView extends LitElement {
                       </div>
                       ${rule.toolRule?.accessRule?.description ? html`<div class="access-rule-source">${rule.toolRule.accessRule.description}</div>` : nothing}
                       ${
-                        this.canReadRouting
-                          ? this._renderRuleWorkflow(
-                              rule.key,
-                              rule.action,
-                              rule.toolRule?.workflowId,
-                              rule.modelRule?.approval_workflow
-                            )
-                          : nothing
+                        rule.toolRule?.accessRule?.member_decides
+                          ? html`<div>
+                              Decided by
+                              ${rule.toolRule.accessRule.caller?.label}
+                            </div>`
+                          : this.canReadRouting
+                            ? this._renderRuleWorkflow(
+                                rule.key,
+                                rule.action,
+                                rule.toolRule?.workflowId,
+                                rule.modelRule?.approval_workflow
+                              )
+                            : nothing
                       }
                       ${
                         rule.condition && rule.condition !== 'true'

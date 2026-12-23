@@ -1,6 +1,6 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import type { Role } from '../types';
-import { renderRoles } from './role-picker';
+import { permissionGroups, renderRoles } from './role-picker';
 
 function role(name: string, permissions: Role['permissions'] = []): Role {
   return {
@@ -13,6 +13,14 @@ function role(name: string, permissions: Role['permissions'] = []): Role {
 }
 
 describe('Role choices', () => {
+  it('groups workflow management with approval permissions', () => {
+    expect(permissionGroups.Approvals.manage_approval_workflows).to.equal(
+      'Change approval workflows'
+    );
+    expect(permissionGroups.Rules).not.to.have.property(
+      'manage_approval_workflows'
+    );
+  });
   it('recommends existing system IDs and keeps custom roles visible', async () => {
     const roles = [
       role('owner'),

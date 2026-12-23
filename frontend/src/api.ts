@@ -8769,6 +8769,7 @@ export interface AccessRule {
   caller?: import('./utils/rule-journey').CallerScope;
   rule_revision?: string;
   proposal_only?: boolean;
+  member_decides?: boolean;
   approval_behavior?: ApprovalBehavior | null;
   id: string;
   account_id: string;

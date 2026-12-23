@@ -57,6 +57,7 @@ export interface Tool {
 export interface Rule {
   caller?: import('../utils/rule-journey').CallerScope;
   rule_revision?: string;
+  member_decides?: boolean;
   approval_behavior?: import('../api').ApprovalBehavior | null;
   id: string;
   description: string;
@@ -71,6 +72,7 @@ export interface Detail {
   case?: { id: string; time: string };
 }
 export interface Draft {
+  member_decides?: boolean;
   approval_behavior?: import('../api').ApprovalBehavior | null;
   ids: string[];
   pattern: string;
