@@ -250,9 +250,8 @@ def approval_context_for_request(
 
     review = policy_review(request)
     if review:
-        caller = chat_requester(getattr(request, "managed_agent_name", None))
+        # A held-content question already starts with the recorded requester.
         return shorten(review.question, 500), [
-            *([("Asked by", caller)] if caller else []),
             ("Rule", shorten(review.rule, 200)),
             ("Reason", shorten(review.reason, 300)),
         ]

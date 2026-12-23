@@ -146,6 +146,8 @@ async def test_slack_only_edits_private_dms_with_held_content(
     message = send.await_args.kwargs
     blocks = message["blocks"]
     assert "Allow it?" in blocks[0]["text"]["text"]
+    assert blocks[0]["text"]["text"].startswith("Example agent wants to")
+    assert str(blocks).count("Example agent") == 1
     assert any(
         block.get("type") == "context"
         and {"type": "plain_text", "text": "Rule: Review sensitive text"}
@@ -307,7 +309,8 @@ async def test_push_excerpts_only_reach_decision_capable_devices(
         assert "Review sensitive text" in message["body"]
         assert REASON in message["body"]
         assert message["priority"] == ("high" if escalated else "normal")
-        assert (message["title"] == "Escalated Approval") is escalated
+        title = "Escalated Approval" if escalated else "New Approval Request"
+        assert message["title"] == f"{title} · Example agent"
         assert message["data"]["request_path"] == f"/console/approval/{request_row.id}"
 
 
