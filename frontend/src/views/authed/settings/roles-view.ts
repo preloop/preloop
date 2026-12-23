@@ -557,9 +557,18 @@ export class RolesView extends LitElement {
 
   private preview(grants: Set<string>): TemplateResult {
     const choices = [...this.groups.values()].flat();
+    const toolProposals =
+      grants.has('view_policies') &&
+      grants.has('view_tools') &&
+      !['manage_policies', 'manage_tools', 'view_approvals'].every((grant) =>
+        grants.has(grant)
+      );
     return html`<p>Other roles and team memberships can add permissions.</p>
       ${grants.has('manage_tools') && !grants.has('manage_policies') ? html`<p>This role also needs Change policies to edit tool configurations and rules directly.</p>` : nothing}
-      ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Live rules stay unchanged until a reviewer approves. ${grants.has('propose_rule_changes') ? 'You can choose any account caller for a proposal.' : 'Caller restrictions can only be proposed for yourself.'}</p>` : nothing}
+      ${grants.has('manage_policies') && !grants.has('manage_tools') ? html`<p>Change policies allows model edits. Direct tool edits also require Manage tools (manage_tools).</p>` : nothing}
+      ${grants.has('view_policies') && !grants.has('view_tools') ? html`<p>Tool proposals require View tools (view_tools).</p>` : nothing}
+      ${grants.has('view_policies') && grants.has('view_tools') && !grants.has('view_approvals') ? html`<p>View requests (view_approvals) is required to choose approval workflows and save tool rules directly.</p>` : nothing}
+      ${toolProposals ? html`<p>Tool proposals leave live rules unchanged until a reviewer approves. ${grants.has('propose_rule_changes') ? 'You can choose any account caller for a proposal.' : 'You can propose a caller rule for yourself. A different account owner must approve it.'}</p>` : nothing}
       ${[true, false].map(
         (can) =>
           html`<strong>${can ? 'Can' : 'Cannot'}</strong>

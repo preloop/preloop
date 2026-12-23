@@ -10067,7 +10067,7 @@ export async function getTeams(
     { isCurrent }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch teams');
+    throw new ApiError('Failed to fetch teams', response.status);
   }
   return response.json();
 }

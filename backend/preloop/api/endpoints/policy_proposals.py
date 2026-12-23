@@ -303,6 +303,16 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
     actor = current_user.id
     if "member_rule" in row.patch or "scoped_rule" in row.patch:
         return _apply_scoped(db, current_user, row)
+    if (
+        row.proposer.get("source") == "console"
+        and row.proposer.get("user_id") == str(actor)
+        and row.patch.get("tools")
+        and not editor.may_write_rules(db, current_user)
+    ):
+        queue.record_attempt(db, account, actor, pid)
+        raise HTTPException(
+            403, "A different policy manager must approve this tool proposal."
+        )
     if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(403, "Permission to manage tool sets required")
@@ -423,7 +433,7 @@ def _propose_scoped(
                 "added": len(changes) if operation == "add" else 0,
                 "removed": int(change.remove),
                 "changed": int(operation == "replace"),
-                "loosens": bool(change.rule_id) or change.action == "require_approval",
+                "loosens": bool(change.rule_id) or change.action != "deny",
             },
             "checks": {
                 "schema": "passed",

@@ -721,6 +721,9 @@ def test_review_requires_current_manager(
             db_session, role_id=read_role.id, permission_id=grant.id
         )
     crud_user_role.assign_role(db_session, user_id=reader.id, role_id=read_role.id)
+    if not model_rule:
+        # A policy manager without tool writes can submit but cannot self-apply.
+        crud_user_role.assign_role(db_session, user_id=reader.id, role_id=role.id)
     vars(reader)["_auth_session_digest"] = "proposal-session"
     body = (
         {
@@ -984,11 +987,17 @@ def test_member_proposal_requires_owner(
         tools = client.get("/api/v1/tools").json()
         bash = next(t for t in tools if t["name"] == "Bash")
         (row,) = bash["caller_rules"]
-        edit = dict(draft, rule_id=row["id"], remove=remove, description="Revised")
+        edit = dict(
+            draft,
+            rule_id=row["id"],
+            remove=remove,
+            description="Revised",
+            action="allow",
+        )
         assert client.delete("/api/v1/access-rules/" + row["id"]).status_code == 403
         submitted = client.post(ROOT, json={"member_rule": edit})
         assert submitted.status_code == 201, submitted.text
-        assert outcome(reader) == "deny"
+        assert outcome(reader) == ("allow" if remove else "deny")
         app.dependency_overrides[get_current_active_user] = lambda: test_user
         review = client.get(ROOT).json()[0]
         diff = review["diff"]["changes"][0]
@@ -1048,7 +1057,13 @@ def test_scoped_rule_proposal(
         vars(user)["_auth_session_digest"] = "console"
         return user
 
-    proposer = member("proposer", "view_tools", "view_policies", "propose_rule_changes")
+    proposer = member(
+        "proposer",
+        "view_tools",
+        "view_policies",
+        "propose_rule_changes",
+        *(["manage_policies"] if decision == "apply" else []),
+    )
     manager = member("reviewer", "manage_policies")
     scope: dict[str, Any]
     if kind == "client":
@@ -1074,7 +1089,11 @@ def test_scoped_rule_proposal(
     app.dependency_overrides[get_current_active_user] = lambda: proposer
     choices = client.get(f"/api/v1/scoped-rules/proposal-callers/{kind}")
     assert key in [row["id"] for row in choices.json()]
-    draft = dict(ids=["builtin/search"], action="deny", **scope)
+    draft = dict(
+        ids=["builtin/search"],
+        action="allow" if decision == "apply" else "deny",
+        **scope,
+    )
     invalid = {**draft, f"{kind}_id": str(uuid4())}
     assert client.post(ROOT, json={"scoped_rule": invalid}).status_code in (
         403,
@@ -1086,7 +1105,8 @@ def test_scoped_rule_proposal(
     pid = result.json()["id"]
     url = f"{ROOT}/{pid}"
     assert client.post(url + "/apply").status_code == 403
-    assert client.post(url + "/decline").status_code == 403
+    if decision != "apply":
+        assert client.post(url + "/decline").status_code == 403
     assert (
         client.post(
             "/api/v1/scoped-rules/apply", json={**draft, "revision": "a" * 64}
@@ -1109,6 +1129,7 @@ def test_scoped_rule_proposal(
     app.dependency_overrides[get_current_active_user] = lambda: manager
     diff = client.get(ROOT).json()[0]["diff"]["changes"][0]
     assert diff["new_value"][f"{kind}_id"] == key
+    assert diff["new_value"]["action"] == draft["action"]
     if decision == "revoke":
         role = crud_user_role.get_user_roles(db_session, user_id=proposer.id)[0]
         crud_user_role.remove_role(db_session, user_id=proposer.id, role_id=role.id)
@@ -1118,6 +1139,14 @@ def test_scoped_rule_proposal(
         assert client.post(url + "/" + decision).status_code == 200
         outcome = "applied" if decision == "apply" else "declined"
     assert live() == (decision == "apply")
+    if decision == "apply":
+        app.dependency_overrides[get_current_active_user] = lambda: proposer
+        search = next(
+            t for t in client.get("/api/v1/tools").json() if t["name"] == "search"
+        )
+        (visible,) = search["caller_rules"]
+        assert visible["proposal_only"] and visible["action"] == "allow"
+        app.dependency_overrides[get_current_active_user] = lambda: manager
     assert client.post(url + "/apply").status_code == 409
     audit = crud_audit_log.get_by_account(
         db_session, account_id=account, resource_id=pid
@@ -1125,4 +1154,5 @@ def test_scoped_rule_proposal(
     assert {(row.action, row.user_id) for row in audit} == {
         ("policy_proposal_proposed", proposer.id),
         ("policy_proposal_" + outcome, manager.id),
+        *([("policy_proposal_denied", proposer.id)] if decision == "apply" else []),
     }

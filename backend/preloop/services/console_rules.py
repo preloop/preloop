@@ -747,8 +747,8 @@ def scoped_rules(
     """Apply one change within the original caller, source and tool order."""
     if change.client_id and target["source"] == "agent":
         raise ValueError("Connected MCP clients cannot call native tools.")
-    if not change.scoped or (change.action == "allow" and not change.remove):
-        raise ValueError("Choose a caller and a hold or refusal.")
+    if not change.scoped:
+        raise ValueError("Choose a caller.")
     kind, key = change.subject
     config = get_subject_governance(
         account.meta_data,

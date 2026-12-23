@@ -87,11 +87,7 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import {
-  canWriteToolRules,
-  hasPermission,
-  type UserPermissions,
-} from '../../permissions';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -233,6 +229,14 @@ export class PoliciesView extends LitElement {
       this._features?.rbac === true &&
       this._canReadPolicies &&
       !this._canManagePolicies
+    );
+  }
+  private get proposeTools(): boolean {
+    return (
+      this._features?.rbac === true &&
+      this._canReadPolicies &&
+      this._canReadTools &&
+      !this._canManageTools
     );
   }
   @state() private _canManageWorkflows = false;
@@ -1085,7 +1089,7 @@ export class PoliciesView extends LitElement {
       permissions,
       'manage_approval_workflows'
     );
-    this._canManageTools = canWriteToolRules(permissions);
+    this._canManageTools = canReviewToolRule(permissions);
     this._canManagePolicies = hasPermission(permissions, 'manage_policies');
     this._canManageAccount = hasPermission(permissions, 'manage_account');
   }
@@ -1273,8 +1277,10 @@ export class PoliciesView extends LitElement {
     name?: string
   ): void {
     const toolTarget = !!(rule || name);
+    const proposing = toolTarget ? this.proposeTools : this.proposing;
+    const workflowOnly = !!rule && !rule.accessRuleId && !!rule.workflowId;
     if (
-      !this.proposing &&
+      !proposing &&
       !(toolTarget ? this._canManageTools : this._canManagePolicies)
     ) {
       showToast(
@@ -1295,11 +1301,13 @@ export class PoliciesView extends LitElement {
     back.searchParams.delete('rule');
     const session = this.coverageSession;
     const advanced =
-      session &&
-      (this.proposing || model || !canReviewToolRule(session.permissions));
+      workflowOnly ||
+      proposing ||
+      (session && (model || !canReviewToolRule(session.permissions)));
     openRuleEditor(origin, tool, rule?.accessRuleId || undefined, {
       model: model?.id,
-      editor: advanced ? (this.proposing ? 'proposal' : 'advanced') : undefined,
+      editor: advanced ? (proposing ? 'proposal' : 'advanced') : undefined,
+      caller: workflowOnly ? 'member' : undefined,
       back: back.pathname + back.search + back.hash,
     });
   }
@@ -1357,33 +1365,34 @@ export class PoliciesView extends LitElement {
           ...(tool.caller_rules || []),
           ...(tool.access_rules || []),
         ];
-        if (accessRules.length > 0) {
-          return accessRules.map((rule) => ({
-            toolName: tool.name,
-            missingTool: tool.missing_tool,
-            managedAgentName: tool.managed_agent_name,
-            toolValue: toolOptionValue(tool),
-            source: tool.source,
-            sourceId: tool.source_id,
-            sourceName: tool.source_name,
-            action: rule.action,
-            workflowId: rule.approval_workflow_id,
-            condition: rule.condition_expression,
-            isEnabled: rule.is_enabled,
-            configId: tool.config_id,
-            accessRuleId: rule.id,
-            accessRule: rule,
-          }));
-        }
+        const rows: ToolAccessRule[] = accessRules.map((rule) => ({
+          toolName: tool.name,
+          missingTool: tool.missing_tool,
+          managedAgentName: tool.managed_agent_name,
+          toolValue: toolOptionValue(tool),
+          source: tool.source,
+          sourceId: tool.source_id,
+          sourceName: tool.source_name,
+          action: rule.action,
+          workflowId: rule.approval_workflow_id,
+          condition: rule.condition_expression,
+          isEnabled: rule.is_enabled,
+          configId: tool.config_id,
+          accessRuleId: rule.id,
+          accessRule: rule,
+        }));
         if (
+          tool.access_rules?.length ||
+          (rows.length && !tool.approval_workflow_id) ||
           !tool.config_id ||
           (tool.source === 'mcp' &&
             tool.is_enabled &&
             !tool.approval_workflow_id)
         ) {
-          return [];
+          return rows;
         }
         return [
+          ...rows,
           {
             toolName: tool.name,
             missingTool: tool.missing_tool,
@@ -2520,7 +2529,11 @@ export class PoliciesView extends LitElement {
   }) {
     const isModel = Boolean(rule.modelRule);
     const isTool = Boolean(rule.toolRule?.accessRuleId);
-    if (this.proposing && (isModel || isTool)) {
+    const workflowOnly = !isTool && !!rule.toolRule?.workflowId;
+    if (
+      workflowOnly ||
+      (isModel ? this.proposing : isTool && this.proposeTools)
+    ) {
       return html`<sl-button
         size="small"
         @click=${(event: Event) => {
@@ -2531,7 +2544,9 @@ export class PoliciesView extends LitElement {
             rule.toolRule
           );
         }}
-        >Propose change</sl-button
+        ?disabled=${workflowOnly && !this._canManageTools && !this.proposeTools}
+        title=${workflowOnly && !this._canManageTools && !this.proposeTools ? 'Requires Change policies, Manage tools and View requests.' : ''}
+        >${workflowOnly ? (this.proposeTools ? 'Propose rule' : 'Add member rule') : 'Propose change'}</sl-button
       >`;
     }
     if (
@@ -2870,13 +2885,14 @@ export class PoliciesView extends LitElement {
                     <div
                       class="access-rule-card ${rule.enabled ? '' : 'is-disabled'}"
                       data-rule-id=${rule.id}
-                      @click=${this.proposing || (rule.modelRule ? this._canManagePolicies : this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
+                      @click=${(rule.modelRule ? this.proposing || this._canManagePolicies : this.proposeTools || this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
                     >
                       <div class="access-rule-header">
                         <div class="access-rule-info">
                           <div class="access-rule-name">${rule.id}</div>
                           <div class="access-rule-source">
                             ${rule.toolRule?.sourceName || rule.target}
+                            ${rule.toolRule?.workflowId && !rule.toolRule.accessRuleId ? ' · Tool default (workflow only)' : nothing}
                             ${rule.toolRule?.accessRule?.caller ? ' · Only ' + rule.toolRule.accessRule.caller.label : nothing}
                           </div>
                           ${

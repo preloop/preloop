@@ -573,7 +573,8 @@ describe('Write a rule · inspection and account settings', () => {
       const decision = node.shadowRoot!.querySelector<HTMLSelectElement>(
         'label > select:has(option[value="deny"])'
       )!;
-      set(decision, 'deny');
+      set(decision, 'allow');
+      expect(decision.value).to.equal('allow');
       const count = calls.length;
       await node.updateComplete;
       click(node, 'Review rule');
@@ -583,6 +584,7 @@ describe('Write a rule · inspection and account settings', () => {
       const body = calls
         .slice(count)
         .find((c) => c.path.endsWith('/review'))!.body;
+      expect(body.action).to.equal('allow');
       expect(body.client_id).to.equal(
         kind === 'client' ? 'member:second' : undefined
       );
@@ -591,6 +593,10 @@ describe('Write a rule · inspection and account settings', () => {
       expect(body.member_only).to.equal(kind === 'member');
       expect(body.member_id).to.equal(kind === 'member' ? 'self' : undefined);
       await waitUntil(() => !!node.shadowRoot!.querySelector('rule-matches'));
+      if (kind !== 'all')
+        expect(node.shadowRoot!.textContent).to.contain(
+          'general Deny still wins'
+        );
       if (kind === 'client')
         expect(node.shadowRoot!.textContent).to.contain(
           'Only Desktop · Member · second'

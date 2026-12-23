@@ -1,5 +1,9 @@
 import { toolLabel } from '../utils/tool-label';
-import { approvalChoice, approvalLabels } from './rule-caller';
+import {
+  approvalChoice,
+  approvalLabels,
+  scopedPrecedence,
+} from './rule-caller';
 import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
@@ -933,10 +937,6 @@ export class WriteRule extends LitElement {
                   member_only: caller?.kind === 'member',
                   member_id: caller?.kind === 'member' ? caller.id : undefined,
                   position: undefined,
-                  action:
-                    caller && d.action === 'allow'
-                      ? 'require_approval'
-                      : d.action,
                 });
               }}
             ></rule-caller>`
@@ -1037,14 +1037,12 @@ export class WriteRule extends LitElement {
         >Decision<select
           @change=${(e: Event) => this.patch({ action: value(e) as Action })}
         >
-          ${Object.entries(actions)
-            .filter(([id]) => !this.caller || id !== 'allow')
-            .map(
-              ([id, label]) =>
-                html`<option value=${id} ?selected=${d.action === id}>
-                  ${label}
-                </option>`
-            )}
+          ${Object.entries(actions).map(
+            ([id, label]) =>
+              html`<option value=${id} ?selected=${d.action === id}>
+                ${label}
+              </option>`
+          )}
         </select></label
       >
       ${
@@ -1176,6 +1174,7 @@ export class WriteRule extends LitElement {
                   ·
                   ${this.data.approval_behavior && this.data.action === 'require_approval' ? approvalLabels[this.data.approval_behavior] : actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
                 >
+                ${this.caller ? html`<small>${scopedPrecedence}</small>` : nothing}
                 ${review.route ? html`<small>${review.route.name} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches
                   .draft=${this.data}

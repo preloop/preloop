@@ -1,3 +1,5 @@
+import { callerIntent } from '../utils/caller-intent';
+import { openRuleEditor } from '../utils/rule-motion';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
@@ -604,6 +606,12 @@ export class PolicyGenerateDialog extends LitElement {
     this._invalidateEditedReview();
   }
 
+  private get _callerIntent() {
+    return this.scopeTool || this._activeTab === 'prompt'
+      ? callerIntent(this._prompt)
+      : undefined;
+  }
+
   private _renderPrompt() {
     return html`<div class="form-group">
       <sl-textarea
@@ -614,6 +622,7 @@ export class PolicyGenerateDialog extends LitElement {
         @sl-input=${(e: Event) => this._editText('_prompt', e)}
         ?disabled=${this._loading || this._saving}
       ></sl-textarea>
+      ${this._callerIntent ? html`<p role="status">Open a scoped rule to confirm the caller, tools and conditions. A general policy would apply to everyone.</p>` : ''}
     </div>`;
   }
 
@@ -916,7 +925,7 @@ export class PolicyGenerateDialog extends LitElement {
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
-                    Suggest a rule
+                    ${this._callerIntent ? 'Open scoped rule' : 'Suggest a rule'}
                   </sl-button>
                 `
           }
@@ -1278,6 +1287,16 @@ export class PolicyGenerateDialog extends LitElement {
     if (!this.isConnected || !this.open || this._loading || this._saving)
       return;
     this._discard();
+    const intent = this._callerIntent;
+    if (intent) {
+      openRuleEditor(this, undefined, undefined, {
+        editor: 'advanced',
+        caller: intent.caller,
+        intent: { ...intent, server: this.scopeServer, tool: this.scopeTool },
+      });
+      this._handleClose();
+      return;
+    }
     const review = this._review;
     this._inputs = this._reviewInputs();
     this._loading = true;

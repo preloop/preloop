@@ -467,7 +467,7 @@ def caller_rules(
     if not may(db, user, "view_policies") or not may(db, user, "view_tools"):
         return index
     write = may_write_rules(db, user)
-    propose = not write and not may(db, user, "manage_policies")
+    propose = not write
     approvals = write or may(db, user, "view_approvals")
 
     def include(bucket: str, kind: str, key: str, label: str) -> None:

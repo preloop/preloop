@@ -151,6 +151,20 @@ describe('Shared rule page', () => {
       }
     );
   }
+  it('explains the limits of unattended detection', async () => {
+    const page = await mount(url + '&step=decision');
+    const root = page.shadowRoot!;
+    const select = root.querySelector<HTMLSelectElement>(
+      'select:has(option[value=attended_only])'
+    )!;
+    select.value = 'attended_only';
+    select.dispatchEvent(new Event('change'));
+    await page.updateComplete;
+    expect(root.textContent)
+      .to.include('Preloop flows and executions')
+      .and.include('explicit unattended signal')
+      .and.include('scheduled tasks in external MCP clients');
+  });
   it('shows the account intent setting only on approval decisions', async () => {
     const page = await mount(url + '&step=decision');
     page
@@ -718,9 +732,9 @@ describe('Shared rule page', () => {
       id: textRule.id,
     });
     enter(page, url);
-    await waitUntil(() =>
-      page.shadowRoot!.textContent!.includes('permission to manage tools')
-    );
+    await waitUntil(() => page['ready'] && !page['model']);
+    expect(page['proposing']).to.be.true;
+    expect(page.shadowRoot!.textContent).to.contain('proposal');
     expect(writes()).to.deep.equal(['policies/model-io-rules/review-response']);
   });
   it('keeps duplicate names on different servers separate and binds the removal to its exact position', async () => {
@@ -1430,7 +1444,7 @@ describe('Shared rule page', () => {
         kind +
         ' with canonical identity',
       async () => {
-        reader(['propose_rule_changes']);
+        reader(['manage_policies', 'propose_rule_changes']);
         overrides['auth/users/me'] = {
           ...(overrides['auth/users/me'] as object),
           prefix_builtin_tools: true,
@@ -1463,17 +1477,20 @@ describe('Shared rule page', () => {
         await page.updateComplete;
         enter(page, route + '&step=decision');
         await waitUntil(() => !!root.querySelector('button.deny'));
-        click(page, 'Deny');
+        click(page, 'Allow');
         enter(page, route + '&step=check');
         await waitUntil(() => !!root.querySelector('.summary'));
-        expect(root.textContent).to.contain('Only Selected caller');
+        expect(root.textContent)
+          .to.contain('Only Selected caller')
+          .and.contain('general Deny still wins');
         click(page, 'Propose change');
         await settled(page);
         expect(writes()).to.deep.equal(['policies/proposals']);
+        expect(root.textContent).to.contain('different policy manager');
         expect(proposalBody().scoped_rule).to.deep.include({
           [kind + '_id']: 'target',
           ids: ['builtin/search'],
-          action: 'deny',
+          action: 'allow',
         });
       }
     );
@@ -1503,6 +1520,7 @@ describe('Shared rule page', () => {
     click(page, 'Propose change');
     await settled(page);
     expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(root.textContent).to.contain('different account owner');
     expect(proposalBody().member_rule).to.deep.include({
       member_id: 'reader',
       member_only: true,
