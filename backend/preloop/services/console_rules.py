@@ -1,26 +1,42 @@
 """Resolve a rule draft and its routing without executing the sample."""
 
 from collections import defaultdict
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
-from preloop.models.crud import approval_readiness, console_rules as store, crud_chat
+from preloop.models.crud import (
+    approval_readiness,
+    console_rules as store,
+    crud_chat,
+    crud_managed_agent,
+)
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_workflow import member_route, member_route_id
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.services.agent_guard import secret_field
 from preloop.services.approval_window import (
     can_approve_on_timeout,
     resolve_approval_window,
 )
-from preloop.services.effective_access import preview_access
+from preloop.services.effective_access import (
+    open_policy_stage,
+    parse_client_id,
+    preview_access,
+)
 from preloop.services.member_scope import can_view_others_work
 from preloop.services.policy.loader import _detect_condition_type
 from preloop.services.policy_simulation import DraftToolRule
-from preloop.services.subject_governance import get_account_governance_defaults
+from preloop.services.subject_governance import (
+    get_account_governance_defaults,
+    get_subject_governance,
+    SUBJECT_TYPE_MANAGED_AGENTS,
+    SUBJECT_TYPE_MCP_CLIENTS,
+    SUBJECT_TYPE_MEMBERS,
+)
 from preloop.tools.native_defs import NATIVE_TOOLS
 from preloop.utils.permissions import user_holds_permission
 
@@ -38,15 +54,41 @@ class RuleChange(DraftToolRule):
     workflow_id: UUID | None = None
     agent_id: UUID | None = None
     agent_only: bool = False
+    client_id: str | None = Field(
+        None,
+        min_length=1,
+        max_length=292,
+        description="Connected client as <member UUID>:<OAuth registration ID>",
+    )
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
+    member_only: bool = False
+    member_decides: bool = False
     member_id: UUID | None = None
     case_id: UUID | None = None
     proposal_id: UUID | None = None
     original_revision: str | None = None
+    rule_revision: str | None = None
     before: UUID | None = None
     widen: bool = False
     remove: bool = False
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     sample_id: str | None = None
+
+    @property
+    def scoped(self) -> bool:
+        """Whether the change belongs to a single caller."""
+        return self.agent_only or self.member_only or self.client_id is not None
+
+    @property
+    def subject(self) -> tuple[str, str]:
+        """Resolve the validated caller to a subject governance bucket."""
+        if self.member_only and self.member_id:
+            return SUBJECT_TYPE_MEMBERS, str(self.member_id)
+        if self.client_id:
+            return SUBJECT_TYPE_MCP_CLIENTS, self.client_id
+        if self.agent_only and self.agent_id:
+            return SUBJECT_TYPE_MANAGED_AGENTS, str(self.agent_id)
+        raise ValueError("Choose a caller for this override.")
 
 
 class Confirm(RuleChange):
@@ -147,10 +189,14 @@ class Routing:
         self,
         flow: models.ApprovalWorkflow,
         *,
-        actor: UUID | None = None,
         tool: str = "",
     ) -> dict[str, Any]:
-        """Resolve active direct/team reviewers and the effective unanswered outcome."""
+        """Resolve active direct/team reviewers and the effective unanswered outcome.
+
+        The caller is not left out: a person may decide their own call from a
+        signed-in session, because only the credential that made the call is
+        refused at decision time.
+        """
         human = flow
         mode = flow.approval_type
         ai = flow.approval_mode == "ai_driven" or mode == "ai_driven"
@@ -158,7 +204,7 @@ class Routing:
             human = self.flows.get(flow.escalation_workflow_id, flow)
         required = human.approvals_required or 1
         members = approval_readiness.recipients(self.db, human)
-        eligible = [u for u in self.deciders if u.id in members and u.id != actor]
+        eligible = [u for u in self.deciders if u.id in members]
         names = [
             u.full_name or u.username
             for u in eligible
@@ -222,6 +268,14 @@ class Routing:
                 or bool(flow.escalation_workflow_id and human is flow)
             )
         ready = not missing and (not human_required or len(eligible) >= required)
+        # A workflow that names nobody still reaches every decider.
+        unnamed = (
+            human_required
+            and not missing
+            and not human.approver_user_ids
+            and not human.approver_team_ids
+            and len(self.deciders) >= required
+        )
         seconds = resolve_approval_window(
             requested_seconds=flow.timeout_seconds, account=self.account
         ).seconds
@@ -241,6 +295,7 @@ class Routing:
             channel=channel,
             default=flow.is_default,
             ready=ready,
+            unnamed=unnamed,
             timeout=seconds,
             state="Ready" if ready else "Needs setup",
             required=required,
@@ -263,6 +318,16 @@ class Routing:
                 flow.is_default,
             ),
         )
+
+    def member_destination(self, member_id: UUID) -> dict[str, Any]:
+        """Resolve the member as a single eligible reviewer without a saved workflow."""
+        flow = member_route(self.account.id, member_id)
+        route = self.describe(flow)
+        if not route["ready"]:
+            raise ValueError(
+                "Choose an active member who can view and decide approvals."
+            )
+        return route
 
     def require(self, workflow_id: UUID | None) -> dict[str, Any]:
         """A missing destination is never a reason to allow a held call."""
@@ -449,6 +514,7 @@ def serialize(rule: models.ToolAccessRule) -> dict[str, Any]:
             "condition_expression",
             "condition_type",
             "approval_workflow_id",
+            "approval_behavior",
         )
     }
 
@@ -459,17 +525,13 @@ def ordered(
     list[models.ToolAccessRule], models.ToolAccessRule, models.ToolAccessRule | None
 ]:
     """Build the same ordered list used for both simulation and apply."""
-    rules = list(target["rules"])
+    # Caller restrictions have their own order, independent of general rules.
+    rules = [] if change.scoped else list(target["rules"])
     existing = next((r for r in rules if r.id == change.rule_id), None)
-    if change.rule_id and not existing:
+    if change.rule_id and not change.scoped and not existing:
         raise ValueError("The original rule is no longer available on this tool.")
     position = rules.index(existing) if existing else len(rules)
-    if (
-        change.before
-        and not change.widen
-        and not change.agent_only
-        and not change.rule_id
-    ):
+    if change.before and not change.widen and not change.scoped and not change.rule_id:
         position = next(
             (i for i, r in enumerate(rules) if r.id == change.before and r.is_enabled),
             -1,
@@ -478,7 +540,7 @@ def ordered(
             raise ValueError("The original approval rule changed. Reopen the case.")
     if existing:
         rules.remove(existing)
-    if change.remove and existing is None:
+    if change.remove and not change.rule_id:
         raise ValueError("Choose the rule to delete.")
     expression = change.condition_expression or "true"
     draft = models.ToolAccessRule(
@@ -490,7 +552,12 @@ def ordered(
         if existing and existing.condition_expression == expression
         else _detect_condition_type(expression),
         action=change.action,
-        approval_workflow_id=change.workflow_id
+        approval_behavior=change.approval_behavior
+        if change.action == "require_approval"
+        else None,
+        approval_workflow_id=member_route_id(user.account_id, change.member_id)
+        if change.member_decides and change.member_id
+        else change.workflow_id
         if change.action == "require_approval"
         else None,
         is_enabled=change.is_enabled,
@@ -525,6 +592,13 @@ def snapshot(
         account.id,
         user.id,
         account.updated_at,
+        get_subject_governance(
+            account.meta_data,
+            subject_type=change.subject[0],
+            subject_id=change.subject[1],
+        )
+        if change.scoped
+        else None,
         change.model_dump(exclude={"samples", "sample_id", "revision"}),
         route,
         [target_revision(t) for t in targets if match(t, change) == "Matched"],
@@ -540,8 +614,13 @@ def compare(
     routing: Routing,
     *,
     saved_only: bool = False,
+    show_conditions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Test the exact principal and order without creating a call or approval."""
+    """Test the exact principal and order without creating a call or approval.
+
+    An empty sample means nobody supplied arguments. Rules that read them are
+    then shown with their condition, never as an allowed call.
+    """
     proposed, draft, _ = ordered(target, change, user)
     config = target["config"] or models.ToolConfiguration(
         id=uuid4(),
@@ -551,13 +630,28 @@ def compare(
         mcp_server_id=target["server_id"],
         is_enabled=target["default_enabled"],
     )
-    actor = change.member_id or user.id
-    subject = str(change.agent_id or actor)
+    actor: UUID | None = change.member_id or user.id
+    if change.agent_id and target["source"] == "agent":
+        # MCP and built-in previews resolve the caller in preview_access.
+        # Native checks go straight to the evaluator and need the same owner.
+        agent = crud_managed_agent.get_for_account(
+            db, account_id=str(account.id), agent_id=str(change.agent_id)
+        )
+        if agent is None:
+            raise LookupError("Agent unavailable.")
+        actor = agent.owner_user_id
+    if change.client_id:
+        actor, _ = parse_client_id(change.client_id)
+    subject = change.client_id or str(change.agent_id or actor)
     scoped = (
-        agent_rules(account, target, change, draft)
-        if change.agent_only and not saved_only
+        scoped_rules(account, target, change, draft)
+        if change.scoped and not saved_only
         else None
     )
+
+    if actor:
+        personal = member_route(account.id, actor)
+        routing.flows[personal.id] = personal
 
     def result(args: dict[str, Any], after: bool) -> dict[str, Any]:
         live = [r for r in proposed if r.is_enabled]
@@ -590,18 +684,30 @@ def compare(
                 if decision.approval_workflow_id
                 else None
             )
+            open_policy = (
+                None
+                if args
+                else open_policy_stage(trace, decision, show_conditions=show_conditions)
+            )
+            ruled = open_policy[0].detail if open_policy else decision.action
             return dict(
                 outcome="indeterminate",
-                reason=f"No device evidence. Rule result · {decision.action}. Default · {mode or 'enforce'}.",
+                reason=f"No device evidence. Rule result · {ruled}. Default · {mode or 'enforce'}.",
                 workflow=routing.describe(flow, tool=target["name"]) if flow else None,
             )
         preview = preview_access(
             db,
             account_id=account.id,
-            subject_kind="agent" if change.agent_id else "member",
+            subject_kind="client"
+            if change.client_id
+            else "agent"
+            if change.agent_id
+            else "member",
             subject_id=subject,
             tool_id=target["id"],
             arguments=args,
+            arguments_known=bool(args),
+            show_conditions=show_conditions,
             preview_scoped=scoped if after else None,
             preview_rules=(config, live) if after and scoped is None else None,
         )
@@ -621,12 +727,12 @@ def compare(
             key = preview.approval_route.get("workflow_id")
             flow = routing.flows.get(UUID(key)) if key else None
             if flow:
-                route = routing.describe(
-                    flow,
-                    actor=actor if not change.agent_id else None,
-                    tool=target["name"],
-                )
-            if outcome == "approval_required" and (not route or not route["ready"]):
+                route = routing.describe(flow, tool=target["name"])
+            if outcome == "approval_required" and route and route["unnamed"]:
+                unnamed = "No reviewer is named. Anyone who can approve may decide."
+                conditional = not args and " when " in reason
+                reason = f"{reason}. {unnamed}" if conditional else unnamed
+            elif outcome == "approval_required" and (not route or not route["ready"]):
                 outcome = "indeterminate"
                 reason = "No eligible reviewer or destination for this caller."
         return dict(
@@ -650,45 +756,62 @@ def compare(
     ]
 
 
-def agent_rules(
+def scoped_rules(
     account: models.Account,
     target: dict[str, Any],
     change: RuleChange,
     draft: models.ToolAccessRule,
 ) -> list[dict[str, Any]]:
-    """Append to existing overrides without replacing a stricter agent rule."""
-    from preloop.services.subject_governance import (
-        get_subject_governance,
-        SUBJECT_TYPE_MANAGED_AGENTS,
-    )
-
-    if (
-        not change.agent_id
-        or change.rule_id
-        or change.action == "allow"
-        or change.remove
-    ):
-        raise ValueError("Choose an agent and a hold or refusal for a new override.")
+    """Apply one change within the original caller, source and tool order."""
+    if change.client_id and target["source"] == "agent":
+        raise ValueError("Connected MCP clients cannot call native tools.")
+    if not change.scoped:
+        raise ValueError("Choose a caller.")
+    kind, key = change.subject
     config = get_subject_governance(
         account.meta_data,
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=str(change.agent_id),
+        subject_type=kind,
+        subject_id=key,
     )
     rules = list((config.get("tool_rules") or {}).get(target["name"], []))
+    index = len(rules)
+    previous: dict[str, Any] = {}
+    if change.rule_id:
+        matches = [
+            i
+            for i, row in enumerate(rules)
+            if row.get("id") == str(change.rule_id)
+            and row.get("source") in (None, "", target["source"])
+        ]
+        if len(matches) != 1:
+            raise ValueError("The original rule is no longer available on this tool.")
+        index = matches[0]
+        previous = rules.pop(index)
+        if change.rule_revision and change.rule_revision != digest(previous):
+            raise ValueError("The caller rule changed. Reopen the editor.")
+        if change.remove:
+            return rules
+        if previous.get("condition_expression") == draft.condition_expression:
+            draft.condition_type = (
+                previous.get("condition_type") or draft.condition_type
+            )
     if (
-        not rules
-        and draft.action == "require_approval"
+        draft.action == "require_approval"
+        and draft.is_enabled
         and any(r.action == "deny" and r.is_enabled for r in target["rules"])
     ):
         raise ValueError(
             "An account refusal takes priority. Review that rule before adding a hold."
         )
-    rule = serialize(draft)
+    rule = {**previous, **serialize(draft)}
     rule.update(
         id=str(draft.id),
-        inherit_on_miss=True,
-        source=target["source"],
-        priority=len(rules),
+        member_decides=change.member_decides,
+        inherit_on_miss=previous.get("inherit_on_miss", not previous),
+        source=previous.get("source") if previous else target["source"],
+        priority=previous.get(
+            "priority", max((r.get("priority", 0) for r in rules), default=-1) + 1
+        ),
         approval_workflow_id=str(draft.approval_workflow_id)
         if draft.approval_workflow_id
         else None,
@@ -701,4 +824,5 @@ def agent_rules(
         for r in rules
     ):
         raise ValueError("This override already exists.")
-    return [*rules, rule]
+    rules.insert(index, rule)
+    return rules

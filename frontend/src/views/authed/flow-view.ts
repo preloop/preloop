@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../../utils/activity-refresh';
 import { readReviewCost, type ReviewCost } from '../../repair-api';
 import { estimated } from '../../pull-request-cost';
 import {
@@ -352,6 +353,8 @@ export class FlowView extends LitElement {
         (this.checkingRun || this.showTestRunModal))
     )
       this.dismissAction();
+    // The next flow does not wait out the rest of this one's slow read.
+    if (this.flowId !== nextFlowId) this.runActivity.reset();
     this.flowId = nextFlowId;
     this._routeSearch = nextSearch;
     this.isEditing = nextIsEditing;
@@ -1052,6 +1055,17 @@ export class FlowView extends LitElement {
   // A case refusal wins over a definition read completing in the same load.
   private runsRefused = false;
   private casesRead?: AbortController;
+  private readonly runActivity = new ActivityRefresh(() => {
+    const generation = this.flowLoadGeneration;
+    void this.runActivity.run(() =>
+      Promise.all([
+        this.consolePage && this.casesPage === 0
+          ? this.readCases(generation, true)
+          : undefined,
+        this.loadExecutionConversations(generation),
+      ])
+    );
+  });
   private caseWindow = new RunWindow();
   private caseScroller?: HTMLElement;
   private caseFrame = 0;
@@ -1113,6 +1127,7 @@ export class FlowView extends LitElement {
     ++this.flowLoadGeneration;
     this.casesRead?.abort();
     this.editRead?.abort();
+    this.runActivity.reset();
     // Disconnect from WebSocket
     this.unsubscribe?.();
   }
@@ -1652,7 +1667,11 @@ export class FlowView extends LitElement {
   }
 
   /** One page of this flow's cases, filtered by result on the server. */
-  private async loadCases(generation = this.flowLoadGeneration): Promise<void> {
+  private loadCases(generation = this.flowLoadGeneration): Promise<void> {
+    return this.runActivity.run(() => this.readCases(generation));
+  }
+
+  private async readCases(generation: number, passive = false): Promise<void> {
     const flowId = this.flowId;
     if (!flowId || this.runsRefused) return;
     this.casesRead?.abort();
@@ -1693,11 +1712,20 @@ export class FlowView extends LitElement {
     this.casesStale = false;
     const refused = (error: unknown) =>
       error instanceof SectionRefused || readStatus(error) === 401;
-    const counts = cache
-      ? readCount(cache, 'flow-cases.count', filters, count, controller.signal)
-      : { hit: undefined, refresh: count(controller.signal) };
-    this.casesTotal = counts.hit ?? null;
-    void counts.refresh
+    const counts = !this.runActivity.totals(passive && this.casesTotal !== null)
+      ? { hit: this.casesTotal, refresh: Promise.resolve(this.casesTotal) }
+      : cache
+        ? readCount(
+            cache,
+            'flow-cases.count',
+            filters,
+            count,
+            controller.signal
+          )
+        : { hit: undefined, refresh: count(controller.signal) };
+    // A renewed count replaces the one on screen; it does not blank it first.
+    if (!passive) this.casesTotal = counts.hit ?? null;
+    const counted = counts.refresh
       .then((total) => {
         if (!stale()) this.casesTotal = total;
       })
@@ -1718,6 +1746,7 @@ export class FlowView extends LitElement {
       const page = await read.refresh;
       if (stale()) return;
       show(page.rows);
+      await counted;
     } catch (error) {
       if (stale()) return;
       if (refused(error)) this.withholdRunHistory();
@@ -1984,9 +2013,9 @@ export class FlowView extends LitElement {
             newExecution,
             ...this.recentExecutions,
           ].slice(0, 10);
-          if (this.consolePage && this.casesPage === 0) void this.loadCases();
-          // A conversation's execution is created after its start returns.
-          void this.loadExecutionConversations(this.flowLoadGeneration);
+          // The row above is already on screen. The case list, and the
+          // conversation created after its start returns, follow.
+          this.runActivity.prompt();
         }
 
         // If this is a status update for an execution we're showing, update it
@@ -2008,7 +2037,7 @@ export class FlowView extends LitElement {
             // Update the execution status
             // The hosted conversation moved too; refresh its chip.
             if (this.conversationsByExecution.has(message.execution_id))
-              void this.loadExecutionConversations(this.flowLoadGeneration);
+              this.runActivity.prompt();
             const updatedExecution = {
               ...this.recentExecutions[executionIndex],
               status: message.payload.status,
@@ -3324,11 +3353,22 @@ export class FlowView extends LitElement {
     const runs = stats?.runs;
     const failed = stats?.failed;
     // A saved definition can withhold history while its case page refreshes.
-    const { average, lastSuccess } =
-      stats === null
-        ? { average: null, lastSuccess: undefined }
-        : this.recentFacts();
-    const hasRate = runs != null && runs > 0 && failed != null;
+    const {
+      finished,
+      average,
+      lastSuccess,
+      failed: lastFailed,
+    } = stats === null
+      ? { finished: [], average: null, lastSuccess: undefined, failed: 0 }
+      : this.recentFacts();
+    // The cost beside it covers the last 30 days; an older server sends only
+    // the whole history, which is then named as such.
+    const recent = stats?.recent_runs != null && stats?.recent_failed != null;
+    const rateRuns = (recent ? stats?.recent_runs : runs) ?? 0;
+    const rateFailed = recent ? stats?.recent_failed : failed;
+    const period = recent
+      ? `last ${stats?.recent_days ?? 30} days`
+      : 'all runs';
     return html`<section
       class="flow-facts"
       data-testid="flow-facts"
@@ -3361,12 +3401,23 @@ export class FlowView extends LitElement {
         >
       </div>
       <div>
-        <span class="fact-label">Failure rate</span>
-        <strong
-          title=${hasRate ? `${failed} failed out of ${runs} runs` : nothing}
+        <span class="fact-label"
+          >Failure
+          rate${loading || (!recent && runs == null) ? nothing : `, ${period}`}</span
         >
-          ${loading ? stroke : hasRate ? (failed / runs).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : '—'}
+        <strong
+          title=${rateRuns > 0 ? `${rateFailed} failed out of ${rateRuns} runs` : nothing}
+        >
+          ${loading ? stroke : rateRuns > 0 && rateFailed != null ? (rateFailed / rateRuns).toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 1 }) : recent ? 'No runs' : '—'}
         </strong>
+        ${
+          !loading && finished.length
+            ? html`<span class="fact-label" data-testid="flow-last-runs"
+                >${lastFailed} of the last ${finished.length} finished
+                ${finished.length === 1 ? 'run' : 'runs'} failed</span
+              >`
+            : nothing
+        }
       </div>
       <div title="Finished cases among the ten most recent runs">
         <span class="fact-label">Avg duration</span>
@@ -3716,7 +3767,7 @@ export class FlowView extends LitElement {
             saved estimate when metering is unavailable.
             <a
               href=${consoleHref(
-                `/console/spend?flow_id=${encodeURIComponent(this.flowId || '')}`
+                `/console/spend?flow=${encodeURIComponent(this.flowId || '')}`
               )}
               >Open Spend</a
             >

@@ -32,6 +32,7 @@ import {
   outputWords,
   plural,
   priorDelta,
+  inRange,
   RANGE_LABEL,
 } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
@@ -50,7 +51,8 @@ export function visibleRows(width: number): number {
 }
 
 function granularity(range: BriefingRange): 'hour' | 'day' | 'month' {
-  return range === '24h' ? 'hour' : range === '1y' ? 'month' : 'day';
+  if (range === '24h' || range === 'today') return 'hour';
+  return range === '1y' ? 'month' : 'day';
 }
 
 function values(
@@ -439,6 +441,13 @@ abstract class WorkFeed<
   }
 }
 
+/** Failed calls and failed runs in one number, naming the runs among them. */
+function errorText(counts: NonNullable<ActivityDetails['counts']>): string {
+  const runs = counts.failed_runs ?? 0;
+  const text = plural(counts.errors + runs, 'error');
+  return runs ? `${text} (${plural(runs, 'failed run')})` : text;
+}
+
 /**
  * Activity, expanded: tool call totals and the histogram with All, Errors
  * and Work; one newest-first list of case sentences, filtered by kind or
@@ -728,6 +737,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             : nothing
         }</span
       >
+      ${
+        item.tool_set
+          ? html`<span
+              >The tool set ${item.tool_set} does not include this tool. An
+              administrator can add it.</span
+            >`
+          : nothing
+      }
       ${open ? html`<a href=${open}>Open case</a>` : nothing}
       ${item.kind === 'session' && item.case_id ? sessionWindow(item.case_id) : nothing}
       ${this.copyFailed ? html`<span role="alert">Could not copy. ID ${item.id}</span>` : nothing}
@@ -808,7 +825,15 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         ? [
             {
               name: 'Errors',
-              values: values(histogram.errors),
+              // A failed run is an error even when none of its calls failed.
+              values: values(
+                histogram.errors.map((n, i) => {
+                  const runs = histogram.failed_runs?.[i];
+                  return n == null && runs == null
+                    ? null
+                    : (n ?? 0) + (runs ?? 0);
+                })
+              ),
               color: '--sl-color-danger-500',
             },
           ]
@@ -888,8 +913,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
           ${
             counts
               ? html`${this.filtering && counts.total != null ? plural(counts.total, 'event') + ' · ' : ''}${plural(counts.calls, 'call')}
-                · ${plural(counts.errors, 'error')} ·
-                ${formatCount(counts.work)} work`
+                · ${errorText(counts)} · ${formatCount(counts.work)} work`
               : nothing
           }
           ·
@@ -934,7 +958,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
               : this.loading
                 ? html`<p class="note" role="status">Loading activity…</p>`
                 : html`<p class="note">
-                    Nothing matches these filters in ${RANGE_LABEL[read.range]}.
+                    Nothing matches these filters ${inRange(read.range)}.
                     ${
                       this.filtering
                         ? html`<button
@@ -1282,7 +1306,7 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
                   })}
                 </ul>`
               : html`<p class="note">
-                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs in ${RANGE_LABEL[read.range]}.` : 'Choose Recorded outputs to see other work in this period.'}
+                  ${read.coverage.unavailable ? 'Check source access.' : this.kind || this.recorded ? `No matching outputs ${inRange(read.range)}.` : 'Choose Recorded outputs to see other work in this period.'}
                 </p>`
         }
       </div>

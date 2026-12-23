@@ -17,7 +17,7 @@ export function roleLabel(name: string | null | undefined): string {
 
 const recommended = ['admin', 'executor', 'viewer'];
 
-export function roleTitle(role: Role): string {
+export function roleTitle(role: Pick<Role, 'name' | 'is_system_role'>): string {
   return role.is_system_role && role.name === 'executor'
     ? 'Member (Executor)'
     : roleLabel(role.name);

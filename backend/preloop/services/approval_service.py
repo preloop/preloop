@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.db.session import (
@@ -514,7 +515,9 @@ async def _send_delayed_approval_email(
             failed_raw = result.get("failed")
             sent_count = sent_raw if isinstance(sent_raw, int) else 0
             failed_count = failed_raw if isinstance(failed_raw, int) else 0
-            if sent_count > 0 and failed_count == 0:
+            if result.get("not_configured"):
+                status = "not_configured"
+            elif sent_count > 0 and failed_count == 0:
                 status = "sent"
             elif sent_count > 0:
                 status = "partial"
@@ -1183,6 +1186,7 @@ class ApprovalService:
             pass
         from preloop.utils.redaction import redact_dict
 
+        tool_source = recorded_tool_source(rule_context)
         await self._enqueue_lifecycle(
             account_id=account_id,
             approval_id=approval_request.id,
@@ -1197,6 +1201,7 @@ class ApprovalService:
                 "tool_args": redact_dict(stored_tool_args or {}),
                 "timeout_seconds": timeout,
                 **({"rule_context": rule_context} if rule_context else {}),
+                **({"tool_source": tool_source} if tool_source else {}),
             },
         )
 
@@ -1341,6 +1346,8 @@ class ApprovalService:
                     **(audit_details or {}),
                     "external_reference": external_reference,
                 }
+            if tool_source := recorded_tool_source(approval_request.rule_context):
+                audit_details = {**(audit_details or {}), "tool_source": tool_source}
             await self._enqueue_lifecycle(
                 account_id=str(approval_request.account_id),
                 approval_id=approval_request.id,
@@ -2518,7 +2525,13 @@ class ApprovalService:
         Returns:
             The approved request, or None when no grant covers it.
         """
-        if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+        context = getattr(approval_request, "rule_context", None)
+        if (
+            isinstance(context, dict)
+            and context.get("approval_behavior") == "every_call"
+        ):
+            return None
+        if asked_by_argument_rule(context):
             # The rule decided on these arguments; a tool-wide grant must not
             # wave through a call the rule singled out.
             return None
@@ -4071,8 +4084,8 @@ class ApprovalService:
         """Persist a single channel fan-out result to the audit log.
 
         Translates the heterogeneous per-channel result dicts into a normalised
-        ``status`` (sent / partial / failed / skipped / no_devices / scheduled)
-        and forwards the structured counts to ``_log_approval_notification_async``.
+        ``status`` (sent / partial / failed / skipped / no_devices /
+        not_configured / scheduled) and forwards the structured counts to ``_log_approval_notification_async``.
         """
         try:
             sent = channel_result.get("sent")
@@ -4084,6 +4097,8 @@ class ApprovalService:
 
             if scheduled is not None:
                 status = "scheduled"
+            elif channel_result.get("not_configured"):
+                status = "not_configured"
             elif channel_result.get("no_devices"):
                 status = "no_devices"
             elif success is False and (sent or 0) == 0:
@@ -4343,6 +4358,7 @@ class ApprovalService:
         sent_count = 0
         failed_count = 0
         skipped_count = 0
+        not_configured = False
 
         for user_id in approver_user_ids:
             try:
@@ -4385,7 +4401,7 @@ class ApprovalService:
                 # Send email (redact tool_args for display)
                 from preloop.utils.redaction import redact_dict
 
-                await send_approval_request_email(
+                outcome = await send_approval_request_email(
                     user_email=email_address,
                     tool_name=approval_request.tool_name,
                     tool_args={}
@@ -4419,6 +4435,13 @@ class ApprovalService:
                     ),
                 )
 
+                if outcome == "not_configured":
+                    # No mail server: true for every recipient.
+                    not_configured = True
+                    break
+                if outcome == "failed":
+                    failed_count += 1
+                    continue
                 sent_count += 1
                 logger.info(f"Sent approval email to {email_address}")
 
@@ -4428,6 +4451,14 @@ class ApprovalService:
                 )
                 failed_count += 1
 
+        if not_configured:
+            return {
+                "success": False,
+                "not_configured": True,
+                "sent": 0,
+                "failed": failed_count,
+                "skipped": skipped_count,
+            }
         return {
             "success": failed_count == 0,
             "sent": sent_count,
@@ -5176,6 +5207,9 @@ class ApprovalService:
                         )
                         approval_request.expires_at = new_expires_at
 
+                        tool_source = recorded_tool_source(
+                            approval_request.rule_context
+                        )
                         await poll_service._enqueue_lifecycle(
                             account_id=str(approval_request.account_id),
                             approval_id=approval_request.id,
@@ -5183,7 +5217,8 @@ class ApprovalService:
                             tool_name=approval_request.tool_name,
                             execution_id=approval_request.execution_id,
                             extra_details={
-                                "new_expires_at": utc_isoformat(new_expires_at)
+                                "new_expires_at": utc_isoformat(new_expires_at),
+                                **({"tool_source": tool_source} if tool_source else {}),
                             },
                         )
                         await poll_db.commit()

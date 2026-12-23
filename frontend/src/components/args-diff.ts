@@ -128,6 +128,10 @@ export class ArgsDiff extends LitElement {
   @property({ type: String })
   raw = '';
 
+  /** Never cut here: the host bounds the content and says what it hides. */
+  @property({ type: Boolean, reflect: true })
+  full = false;
+
   @state()
   private showRaw = false;
 
@@ -153,6 +157,10 @@ export class ArgsDiff extends LitElement {
       overflow: auto;
       white-space: pre-wrap;
       word-break: break-word;
+    }
+
+    :host([full]) .raw {
+      max-height: none;
     }
 
     .toolbar {
@@ -290,6 +298,10 @@ export class ArgsDiff extends LitElement {
     `;
   }
 
+  private get whole(): boolean {
+    return this.full || this.expanded;
+  }
+
   private expand() {
     this.expanded = true;
   }
@@ -309,7 +321,7 @@ export class ArgsDiff extends LitElement {
 
   private renderRaw() {
     const rawLines = this.raw.split('\n');
-    const plan = planCollapse(rawLines.length, this.expanded);
+    const plan = planCollapse(rawLines.length, this.whole);
     const text = plan.collapsed
       ? rawLines.slice(0, plan.visible).join('\n')
       : this.raw;
@@ -327,9 +339,9 @@ export class ArgsDiff extends LitElement {
       edit.before === '' ? [] : toDiffLines(edit.before),
       edit.after === '' ? [] : toDiffLines(edit.after)
     );
-    const lines = this.expanded ? all : all.slice(0, Math.max(0, budget.left));
+    const lines = this.whole ? all : all.slice(0, Math.max(0, budget.left));
     budget.left -= lines.length;
-    if (!this.expanded && lines.length === 0 && all.length > 0) return nothing;
+    if (!this.whole && lines.length === 0 && all.length > 0) return nothing;
     return html`
       <div class="edit">
         ${
@@ -357,7 +369,7 @@ export class ArgsDiff extends LitElement {
         edit.after === '' ? [] : toDiffLines(edit.after)
       )
     );
-    const plan = planCollapse(allLines, this.expanded);
+    const plan = planCollapse(allLines, this.whole);
     const budget = { left: plan.visible };
 
     const path = edits.find((edit) => edit.path)?.path;

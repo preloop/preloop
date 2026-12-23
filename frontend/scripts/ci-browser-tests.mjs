@@ -17,7 +17,10 @@ function hasCases(suite) {
 /** Only browser startup and local module transport failures qualify. */
 export function sessionOutcome(session) {
   if (session.passed === true) return 'passed';
-  if (session.errors.some(error => loopbackNetworkChange.test(error.message))) return 'retry';
+  if (session.errors.some(({ message }) =>
+    loopbackNetworkChange.test(message) ||
+    message.replace(/^TypeError: /, '').search(loopbackModuleFetch) === 0
+  )) return 'retry';
   if (session.logs?.some(args => args.some(
     value => typeof value === 'string' && loopbackModuleFetch.test(value)
   ))) return 'retry';

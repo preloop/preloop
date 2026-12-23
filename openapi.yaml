@@ -954,6 +954,31 @@ paths:
       security:
       - OAuth2PasswordBearer: []
       x-restricted-ci: deny
+  /api/v1/auth/users/me/access:
+    get:
+      tags:
+      - Auth
+      summary: Read My Access
+      description: Show the signed-in member their own effective access and rule sources.
+      operationId: read_my_access_api_v1_auth_users_me_access_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Read My Access Api V1 Auth Users Me Access Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
   /api/v1/auth/users/me/password:
     put:
       tags:
@@ -17193,31 +17218,91 @@ paths:
       tags:
       - Tools
       summary: List Tool Summaries
-      description: 'Return list metadata and policy state without input schemas/parameters.
-
-
-        The full ``/tools`` catalogue remains available for editors that need the
-
-        input definitions. Estimates are calculated from those same full definitions.'
+      description: "Return list metadata and policy state without input schemas/parameters.\n\
+        \nThe full ``/tools`` catalogue remains available for editors that need the\n\
+        input definitions. Estimates are calculated from those same full definitions.\n\
+        \nWith ``limit`` the list is paged and the ``X-Total-Count`` header carries\n\
+        how many tools matched the filters. Without it every match is returned.\n\n\
+        Args:\n    response: Receives the ``X-Total-Count`` header.\n    limit: Page\
+        \ size, or None for every match.\n    offset: Rows to skip, when paging.\n\
+        \    q: Name, description or server search.\n    source: Tool sources to list,\
+        \ or None for all of them.\n    account: Current user's account.\n    current_user:\
+        \ The authenticated user.\n    db: Database session.\n\nReturns:\n    One\
+        \ row per matching tool."
       operationId: list_tool_summaries_api_v1_tools_summary_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            maximum: 200
+            minimum: 1
+          - type: 'null'
+          description: Page size. Omit to list every tool.
+          title: Limit
+        description: Page size. Omit to list every tool.
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          description: Rows to skip. Applies only with limit.
+          default: 0
+          title: Offset
+        description: Rows to skip. Applies only with limit.
+      - name: q
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 200
+          description: Case-insensitive name, description or server search.
+          default: ''
+          title: Q
+        description: Case-insensitive name, description or server search.
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              enum:
+              - builtin
+              - mcp
+              - agent
+              type: string
+          - type: 'null'
+          description: Repeatable tool source. Omit to list every source.
+          title: Source
+        description: Repeatable tool source. Omit to list every source.
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema:
+                type: array
                 items:
                   $ref: '#/components/schemas/ToolSummaryResponse'
-                type: array
                 title: Response List Tool Summaries Api V1 Tools Summary Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
         '401':
           description: Invalid or expired credential
         '403':
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
-      security:
-      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/tools/presets/destructive-shell:
     get:
@@ -18907,6 +18992,231 @@ paths:
           description: Credential verification unavailable
       security:
       - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/proposal-callers/{kind}:
+    get:
+      tags:
+      - Tools
+      summary: Proposal Callers
+      description: Expose just the account-local identities needed to propose a restriction.
+      operationId: proposal_callers_api_v1_scoped_rules_proposal_callers__kind__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - client
+          - member
+          type: string
+          title: Kind
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties:
+                    type: string
+                title: Response Proposal Callers Api V1 Scoped Rules Proposal Callers  Kind  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/members:
+    get:
+      tags:
+      - Tools
+      summary: Scoped Members
+      description: Offer the requester and only those peers they may manage.
+      operationId: scoped_members_api_v1_scoped_rules_members_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties:
+                    type: string
+                  type: object
+                type: array
+                title: Response Scoped Members Api V1 Scoped Rules Members Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/agents:
+    get:
+      tags:
+      - Tools
+      summary: Scoped Agents
+      description: Offer only agents whose governance the caller can manage.
+      operationId: scoped_agents_api_v1_scoped_rules_agents_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  additionalProperties:
+                    type: string
+                  type: object
+                type: array
+                title: Response Scoped Agents Api V1 Scoped Rules Agents Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/review:
+    post:
+      tags:
+      - Tools
+      summary: Review Scoped
+      description: Bind the Classic check step to the selected caller and tool revisions.
+      operationId: review_scoped_api_v1_scoped_rules_review_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RuleChange'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Review Scoped Api V1 Scoped Rules Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/apply:
+    post:
+      tags:
+      - Tools
+      summary: Apply Scoped
+      description: Use the same locked write and audit as the full editor.
+      operationId: apply_scoped_api_v1_scoped_rules_apply_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Confirm'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Apply Scoped Api V1 Scoped Rules Apply Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/scoped-rules/clients/{rule_id}:
+    delete:
+      tags:
+      - Tools
+      summary: Delete Client Rule
+      description: Remove only the selected restriction under the account governance
+        lock.
+      operationId: delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: rule_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Rule Id
+      - name: client_id
+        in: query
+        required: true
+        schema:
+          type: string
+          title: Client Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                  format: uuid
+                title: Response Delete Client Rule Api V1 Scoped Rules Clients  Rule
+                  Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
       x-restricted-ci: deny
   /api/v1/approval-requests/{request_id}/consent-status:
     get:
@@ -24000,6 +24310,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24063,6 +24375,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24115,6 +24429,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24167,6 +24483,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24279,6 +24597,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24388,6 +24708,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24440,6 +24762,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24555,6 +24879,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24685,6 +25011,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -24770,6 +25098,8 @@ paths:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           type: string
           default: 30d
           title: Range
@@ -25412,6 +25742,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -25540,6 +25871,7 @@ paths:
           - 7d
           - 30d
           - 1y
+          - all
           type: string
           default: 30d
           title: Range
@@ -32498,6 +32830,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32609,6 +32963,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32688,6 +33064,28 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Search
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32786,6 +33184,28 @@ paths:
           minimum: 0
           default: 0
           title: Offset
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -32844,6 +33264,28 @@ paths:
           description: One month, YYYY-MM.
           title: Month
         description: One month, YYYY-MM.
+      - name: start
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Start of exact dates, with a time zone. Needs `end`.
+          title: Start
+        description: Start of exact dates, with a time zone. Needs `end`.
+      - name: end
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Exclusive end of exact dates, at most 366 days on.
+          title: End
+        description: Exclusive end of exact dates, at most 366 days on.
       responses:
         '200':
           description: Successful Response
@@ -46232,6 +46674,8 @@ paths:
               anyOf:
               - $ref: '#/components/schemas/ToolEdits'
               - $ref: '#/components/schemas/ModelEdit'
+              - $ref: '#/components/schemas/MemberEdit'
+              - $ref: '#/components/schemas/ScopedEdit'
               title: Body
       responses:
         '201':
@@ -56172,6 +56616,14 @@ components:
           title: Is Enabled
           description: Whether the rule is active
           default: true
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -56279,8 +56731,17 @@ components:
           type: string
           title: Account Id
         tool_configuration_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Tool Configuration Id
+        caller:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Caller
         action:
           type: string
           title: Action
@@ -56303,6 +56764,14 @@ components:
         is_enabled:
           type: boolean
           title: Is Enabled
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -56353,6 +56822,14 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Enabled
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow_id:
           anyOf:
           - type: string
@@ -56689,6 +57166,10 @@ components:
       description: Account-scoped gateway usage summary.
     AccountGovernanceDefaults:
       properties:
+        prefix_builtin_tools:
+          type: boolean
+          title: Prefix Builtin Tools
+          default: false
         justification_mode:
           type: string
           enum:
@@ -60250,6 +60731,24 @@ components:
       - onboarded
       title: AgentSighting
       description: One device where an agent type was seen.
+    AgentToolLimitView:
+      properties:
+        sets:
+          items:
+            type: string
+          type: array
+          title: Sets
+        tools:
+          items:
+            $ref: '#/components/schemas/LimitedTool'
+          type: array
+          title: Tools
+      type: object
+      required:
+      - sets
+      - tools
+      title: AgentToolLimitView
+      description: The sets that limit an agent and every tool they still allow.
     AgentTypeUse:
       properties:
         agent_kind:
@@ -61771,6 +62270,11 @@ components:
           - type: string
           - type: 'null'
           title: Tool Configuration Id
+        tool_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Source
         approval_workflow_id:
           anyOf:
           - type: string
@@ -63791,6 +64295,10 @@ components:
           type: boolean
           title: Is Account Owner
           default: false
+        prefix_builtin_tools:
+          type: boolean
+          title: Prefix Builtin Tools
+          default: false
         permissions:
           anyOf:
           - items:
@@ -65246,6 +65754,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
         since:
           type: string
@@ -70021,6 +70531,33 @@ components:
       title: CliSessionResponse
       description: One CLI login session (``preloop auth login``) of the signed-in
         user.
+    ClientRestriction:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        tool:
+          type: string
+          title: Tool
+        action:
+          type: string
+          title: Action
+        condition:
+          type: string
+          title: Condition
+        enabled:
+          type: boolean
+          title: Enabled
+      type: object
+      required:
+      - id
+      - tool
+      - action
+      - condition
+      - enabled
+      title: ClientRestriction
+      description: Minimal details for a policy manager reviewing an existing restriction.
     CodePreset:
       properties:
         name:
@@ -70466,6 +71003,30 @@ components:
           type: boolean
           title: Agent Only
           default: false
+        client_id:
+          anyOf:
+          - type: string
+            maxLength: 292
+            minLength: 1
+          - type: 'null'
+          title: Client Id
+          description: Connected client as <member UUID>:<OAuth registration ID>
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
+        member_only:
+          type: boolean
+          title: Member Only
+          default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -70489,6 +71050,11 @@ components:
           - type: string
           - type: 'null'
           title: Original Revision
+        rule_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Revision
         before:
           anyOf:
           - type: string
@@ -70625,6 +71191,13 @@ components:
           - type: string
           - type: 'null'
           title: Tool Set Name
+        scoped_rules:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/ClientRestriction'
+            type: array
+          - type: 'null'
+          title: Scoped Rules
         tool_calls:
           type: integer
           title: Tool Calls
@@ -73200,6 +73773,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
           default: 30d
         scope:
@@ -73937,6 +74512,8 @@ components:
           - 7d
           - 30d
           - 1y
+          - today
+          - this-month
           title: Range
           default: 30d
         scope:
@@ -74532,6 +75109,11 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        known_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Known Cost
         prior_cost:
           anyOf:
           - type: number
@@ -74679,6 +75261,11 @@ components:
           - type: number
           - type: 'null'
           title: Cost
+        known_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Known Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -81425,6 +82012,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
         has_override:
           type: boolean
           title: Has Override
@@ -88755,6 +89350,29 @@ components:
       - reason
       title: LegalHoldRelease
       description: Lift a hold. The release reason is recorded too.
+    LimitedTool:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Server Id
+        name:
+          type: string
+          title: Name
+        decision:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          title: Decision
+      type: object
+      required:
+      - server_id
+      - name
+      - decision
+      title: LimitedTool
+      description: One tool an agent's sets leave it, by the name it is called with.
     LoginRequest:
       properties:
         username:
@@ -91040,6 +91658,16 @@ components:
       - enabled
       title: MemberAssignment
       description: Public description of one source of the signed-in member's ceiling.
+    MemberEdit:
+      properties:
+        member_rule:
+          $ref: '#/components/schemas/RuleChange'
+      additionalProperties: false
+      type: object
+      required:
+      - member_rule
+      title: MemberEdit
+      description: Request a restriction for the signed-in member only.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -99676,6 +100304,13 @@ components:
           description: Fail the run unless a review the code host accepted is on record
             for the triggering pull request
           default: false
+        preserve_success_on_retry:
+          type: boolean
+          title: Preserve Success On Retry
+          description: On GitHub, keep this flow's successful status on the same PR
+            head while retrying and if only the delivery receipt is missing. The execution
+            still fails without required delivery proof.
+          default: false
       additionalProperties: false
       type: object
       title: ReviewPublication
@@ -100337,6 +100972,14 @@ components:
             format: uuid
           - type: 'null'
           title: Approval Workflow Id
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         description:
           anyOf:
           - type: string
@@ -100950,6 +101593,30 @@ components:
           type: boolean
           title: Agent Only
           default: false
+        client_id:
+          anyOf:
+          - type: string
+            maxLength: 292
+            minLength: 1
+          - type: 'null'
+          title: Client Id
+          description: Connected client as <member UUID>:<OAuth registration ID>
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
+        member_only:
+          type: boolean
+          title: Member Only
+          default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -100973,6 +101640,11 @@ components:
           - type: string
           - type: 'null'
           title: Original Revision
+        rule_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Revision
         before:
           anyOf:
           - type: string
@@ -106068,6 +106740,16 @@ components:
       - PROJECT
       title: ScopeType
       description: Enum for scope types.
+    ScopedEdit:
+      properties:
+        scoped_rule:
+          $ref: '#/components/schemas/RuleChange'
+      additionalProperties: false
+      type: object
+      required:
+      - scoped_rule
+      title: ScopedEdit
+      description: Request a caller restriction for review by a policy manager.
     SearchResponse:
       properties:
         results:
@@ -110343,13 +111025,16 @@ components:
     SpendWindow:
       properties:
         range:
-          type: string
-          enum:
-          - period
-          - 24h
-          - 7d
-          - 30d
-          - 1y
+          anyOf:
+          - type: string
+            enum:
+            - period
+            - 24h
+            - 7d
+            - 30d
+            - 1y
+          - type: string
+            const: custom
           title: Range
         start:
           type: string
@@ -111048,6 +111733,14 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        tool_limit:
+          anyOf:
+          - $ref: '#/components/schemas/AgentToolLimitView'
+          - type: 'null'
+        tool_limit_unknown:
+          type: boolean
+          title: Tool Limit Unknown
+          default: false
       type: object
       required:
       - subject_type
@@ -112809,6 +113502,14 @@ components:
       description: A successful governed MCP call of one tool.
     ToolCondition:
       properties:
+        approval_behavior:
+          anyOf:
+          - type: string
+            enum:
+            - every_call
+            - attended_only
+          - type: 'null'
+          title: Approval Behavior
         approval_workflow:
           anyOf:
           - type: string
@@ -113307,6 +114008,12 @@ components:
             type: object
           type: array
           title: Access Rules
+        caller_rules:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Caller Rules
       type: object
       required:
       - name
@@ -113449,6 +114156,12 @@ components:
             type: object
           type: array
           title: Access Rules
+        caller_rules:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Caller Rules
         justification_mode:
           anyOf:
           - type: string

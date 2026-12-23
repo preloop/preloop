@@ -282,6 +282,7 @@ class ApprovalRequestResponse(ApprovalRequestBase):
     id: UUID
     account_id: UUID  # Changed from str to UUID for validation, serializer converts to str for JSON
     tool_configuration_id: Optional[UUID]
+    tool_source: str | None = None
     approval_workflow_id: UUID
     execution_notice: Optional[str] = None
     timeout_approval_notice: Optional[str] = None

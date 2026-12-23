@@ -37,6 +37,8 @@ export const RANGE_WORDS: Record<BriefingRange, string> = {
   '7d': 'the last 7 days',
   '30d': 'the last 30 days',
   '1y': 'the last year',
+  today: 'today so far (UTC)',
+  'this-month': 'this month so far (UTC)',
 };
 
 export const RANGE_LABEL: Record<BriefingRange, string> = {
@@ -44,7 +46,40 @@ export const RANGE_LABEL: Record<BriefingRange, string> = {
   '7d': '7d',
   '30d': '30d',
   '1y': '1y',
+  today: 'today',
+  'this-month': 'this month',
 };
+
+/** A calendar period, counted in UTC like budgets, not a rolling window. */
+export function calendarRange(range: BriefingRange): boolean {
+  return range === 'today' || range === 'this-month';
+}
+
+/** The words of one choice in a period menu. */
+export function rangeOption(range: BriefingRange): string {
+  return calendarRange(range) ? sentenceCase(RANGE_LABEL[range]) : range;
+}
+
+/** "in 30d", but "this month": a calendar period takes no preposition. */
+export function inRange(range: BriefingRange): string {
+  return (calendarRange(range) ? '' : 'in ') + RANGE_LABEL[range];
+}
+
+/** What the change is measured against. A part month never meets a whole one. */
+export function priorWords(range: BriefingRange): string {
+  if (range === 'today') return 'same part of yesterday';
+  if (range === 'this-month') return 'same part of last month';
+  return 'previous ' + RANGE_LABEL[range];
+}
+
+/** The nearest rolling range, for a list that has no calendar periods. */
+export function rollingRange(range: BriefingRange): BriefingRange {
+  return range === 'today' ? '24h' : range === 'this-month' ? '30d' : range;
+}
+
+export function sentenceCase(words: string): string {
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 export function plural(n: number, one: string, many = one + 's'): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`;
@@ -58,10 +93,10 @@ export function priorDelta(
 ): string | null {
   if (current == null || prior == null) return null;
   if (prior === 0)
-    return current === 0 ? `Same as the previous ${range}` : null;
+    return current === 0 ? `Same as the ${priorWords(range)}` : null;
   const change = Math.round(((current - prior) / prior) * 100);
-  if (change === 0) return `Same as the previous ${range}`;
-  return `${change > 0 ? '+' : '−'}${Math.abs(change)}% vs the previous ${range}`;
+  if (change === 0) return `Same as the ${priorWords(range)}`;
+  return `${change > 0 ? '+' : '−'}${Math.abs(change)}% vs the ${priorWords(range)}`;
 }
 
 /**
@@ -127,13 +162,13 @@ export function usageText(
       headline: 'Budgets',
       sentence: budget
         ? `${periodWord(budget.period)} limit ${formatUsd(budget.hard ?? budget.soft)}.`
-        : 'No metered usage in ' + RANGE_LABEL[range] + '.',
+        : 'No metered usage ' + inRange(range) + '.',
     };
   }
   if (!current.requests)
     return {
       headline: 'No model traffic',
-      sentence: `No model traffic in ${RANGE_WORDS[range]}.`,
+      sentence: `No model traffic ${calendarRange(range) ? '' : 'in '}${RANGE_WORDS[range]}.`,
     };
   const gap = unpriced
     ? ` ${plural(unpriced, 'request')} without a price.`
@@ -143,8 +178,8 @@ export function usageText(
       headline: tokensWords,
       sentence:
         dollars == null
-          ? `${spend} in ${RANGE_LABEL[range]}.${gap}`
-          : `${spend}${limit != null ? ` of ${formatUsd(limit)}` : ''} in ${RANGE_LABEL[range]}.${gap}`,
+          ? `${spend} ${inRange(range)}.${gap}`
+          : `${spend}${limit != null ? ` of ${formatUsd(limit)}` : ''} ${inRange(range)}.${gap}`,
     };
   return {
     headline: spend,
@@ -152,8 +187,8 @@ export function usageText(
       limit != null && dollars != null ? `of ${formatUsd(limit)}` : undefined,
     sentence:
       tokens == null
-        ? `Token counts unavailable in ${RANGE_LABEL[range]}.${gap}`
-        : `${tokensWords} used in ${RANGE_LABEL[range]}.${gap}`,
+        ? `Token counts unavailable ${inRange(range)}.${gap}`
+        : `${tokensWords} used ${inRange(range)}.${gap}`,
   };
 }
 
@@ -363,8 +398,13 @@ export function activitySentence(item: ActivityItem): string {
       if (actor && (state === 'ran' || state === 'succeeded'))
         return `${actor} ran ${tool}`;
       if (actor && (state === 'denied' || state === 'blocked'))
-        return `${actor} ${actor === 'You' ? 'were' : 'was'} blocked from calling ${tool}`;
-      return `${who}${item.subject || 'Tool call'}${state ? ' ' + state : ''}`;
+        return (
+          `${actor} ${actor === 'You' ? 'were' : 'was'} blocked from calling ${tool}` +
+          (item.tool_set ? `: outside tool set ${item.tool_set}` : '')
+        );
+      return `${who}${item.subject || 'Tool call'}${state ? ' ' + state : ''}${
+        item.tool_set ? `: outside tool set ${item.tool_set}` : ''
+      }`;
     }
     case 'approval':
       return `${who}Approval for ${item.subject || 'a tool'}${state ? ' ' + state : ''}`;
@@ -381,7 +421,7 @@ export function activityText(
   data: BriefingSection<ActivityDetails, ActivityItem>
 ): RowText {
   const counts = data.details.counts;
-  const range = RANGE_LABEL[data.range];
+  const range = inRange(data.range);
   const headline =
     (data.coverage.floor ? 'At least ' : '') +
     (data.unit === 'calls'
@@ -392,14 +432,14 @@ export function activityText(
   if (counts?.errors)
     return {
       headline,
-      sentence: `${plural(counts.errors, 'call')} failed in ${range}.`,
+      sentence: `${plural(counts.errors, 'call')} failed ${range}.`,
     };
   const newest = data.items[0];
   return {
     headline,
     sentence: newest
       ? activitySentence(newest) + '.'
-      : `Nothing happened in ${range}.`,
+      : `Nothing happened ${range}.`,
   };
 }
 
@@ -438,13 +478,13 @@ export function deliveryText(
       sentence: data.coverage.unavailable
         ? 'Some delivery sources are unavailable.'
         : d.revision === 0
-          ? `No merges or closed issues in ${RANGE_LABEL[data.range]}.`
-          : `No matching deliveries in ${RANGE_LABEL[data.range]}.`,
+          ? `No merges or closed issues ${inRange(data.range)}.`
+          : `No matching deliveries ${inRange(data.range)}.`,
     };
   const headline = plural(data.headline ?? 0, 'output');
   const floor = data.coverage.floor ? 'At least ' : '';
   if (!data.headline)
-    return { headline, sentence: `No outputs in ${RANGE_LABEL[data.range]}.` };
+    return { headline, sentence: `No outputs ${inRange(data.range)}.` };
   const pull = d.per_pull_request_usd;
   const review = d.per_review_usd;
   if (pull != null || review != null) {

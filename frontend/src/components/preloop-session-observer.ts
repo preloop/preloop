@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../utils/activity-refresh';
 import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
 import { sessionSearchPath } from '../utils/session-search-context';
@@ -59,8 +60,6 @@ import {
   optimizeRuntimeSession,
   submitRuntimeSessionOptimizationJob,
   summarizeRuntimeSessionGatewayEvent,
-  updateAccountRuntimeSession,
-  stopRunnerSession,
 } from '../api';
 import type {
   AIModel,
@@ -107,7 +106,7 @@ import {
   isSessionEnded as isRuntimeSessionEnded,
   runtimeSessionActions,
 } from '../actions/runtime-session-actions';
-import { confirmDialog } from './confirm-dialog';
+import { confirmEndSession, confirmStopRunner } from './session-end';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import './session-chat-view';
 import './runner-session-controls';
@@ -831,7 +830,9 @@ export class PreloopSessionObserver extends LitElement {
   /** Last socket state the manager reported, or null before it reports one. */
   @state()
   private realtimeState: ConnectionState | null = null;
-  private refreshTimer: number | null = null;
+  private readonly activity = new ActivityRefresh(
+    () => void this.loadSessions({ preserveSelection: true, soft: true })
+  );
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -1368,7 +1369,7 @@ export class PreloopSessionObserver extends LitElement {
       this.handleInspectRequests
     );
     this.removeEventListener('session-create-budget', this.handleCreateBudget);
-    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
+    this.activity.reset();
     this.clearSidebarAnimationTimer();
     for (const sessionId of Object.keys(this.optimizationJobPollTimers)) {
       this.clearOptimizationJobPollTimer(sessionId);
@@ -1733,16 +1734,19 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   private scheduleScopeRefresh(): void {
-    if (this.refreshTimer !== null) window.clearTimeout(this.refreshTimer);
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.loadSessions({ preserveSelection: true, soft: true });
-    }, 500);
+    this.activity.prompt();
   }
 
-  private async loadSessions(
+  private loadSessions(
     options: { preserveSelection?: boolean; soft?: boolean } = {}
   ): Promise<void> {
+    return this.activity.run(() => this.readSessions(options));
+  }
+
+  private async readSessions(options: {
+    preserveSelection?: boolean;
+    soft?: boolean;
+  }): Promise<void> {
     const request = ++this.listRequest;
     // Parent views often pass `.sessions`: reuse them and skip a second list
     // fetch (events still load on selection).
@@ -2799,28 +2803,12 @@ export class PreloopSessionObserver extends LitElement {
     const session = this.activeSession;
     if (!session || !this.isLiveRunnerSession(session)) return;
     const kill = this.stoppingRunnerSessions.has(session.id);
-    const confirmed = await confirmDialog(
-      kill
-        ? {
-            title: 'Kill session',
-            message: `Kill session "${session.title}" now?`,
-            detail:
-              'A stop was already requested. Killing ends the agent process on your runner without letting it finish its turn.',
-            confirmLabel: 'Kill',
-            variant: 'danger',
-          }
-        : {
-            title: 'Stop session',
-            message: `Stop session "${session.title}"?`,
-            detail:
-              'The runner asks the agent to finish its current turn and exit. What it did so far stays.',
-            confirmLabel: 'Stop',
-            variant: 'danger',
-          }
-    );
-    if (!confirmed) return;
     try {
-      await stopRunnerSession(session.id, kill ? 'kill' : 'graceful');
+      const done = await confirmStopRunner(
+        { id: session.id, title: session.title, source: session.sourceType },
+        kill
+      );
+      if (!done) return;
       this.stoppingRunnerSessions = new Set([
         ...this.stoppingRunnerSessions,
         session.id,
@@ -2833,29 +2821,13 @@ export class PreloopSessionObserver extends LitElement {
 
   private async endActiveSession(): Promise<void> {
     if (!this.activeSession || !this.activeSession.canLoadEvents) return;
-    // DESIGN "Destructive actions": the shared dialog, never window.confirm.
-    const confirmed = await confirmDialog({
-      title: 'End session',
-      message: `End session "${this.activeSession.title}"?`,
-      // What the backend `end` action does (api/endpoints/account.py,
-      // update_account_runtime_session): stamp ended_at, deactivate the
-      // session's runtime keys, unbind the managed agent, and for a
-      // runner-hosted session ask the runner to stop the harness (#1483).
-      // Other agent processes are not stopped, so the dialog only promises
-      // that for runner sessions.
-      detail:
-        this.activeSession.sourceType === 'runner_session'
-          ? 'The agent on your runner is asked to stop and the session ends. Its runtime keys are revoked. What it did so far stays.'
-          : 'Its runtime keys are revoked and nothing more is recorded. What it did so far stays.',
-      confirmLabel: 'End session',
-      variant: 'danger',
-    });
-    if (!confirmed) return;
+    const { id, title, sourceType } = this.activeSession;
     try {
-      await updateAccountRuntimeSession(this.activeSession.id, {
-        action: 'end',
-        reason: 'Ended from session observer',
-      });
+      const done = await confirmEndSession(
+        { id, title, source: sourceType },
+        'Ended from session observer'
+      );
+      if (!done) return;
       await this.loadSessions({ preserveSelection: true });
     } catch (error) {
       this.error =

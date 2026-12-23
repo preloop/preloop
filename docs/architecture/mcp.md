@@ -47,6 +47,42 @@ and its caller-specific server names. Dispatch unwraps the target once before
 the normal checks. Internal lookups for authorization and approval replay
 still use the filtered catalogue.
 
+## Caller scope and built-in tool names
+
+OAuth authentication supplies the registered client ID as the `mcp_oauth`
+runtime principal ID. The account's subject governance store keys client
+rules by the pair of membership and registration IDs used by tool sets.
+Token rotation and label changes preserve that identity. Both rule editors
+validate the caller and lock the account on apply. Preview and live
+evaluation use the same ordering. A matching scoped rule runs first.
+Before requesting approval, the evaluator checks whether the ordered
+general rules would deny the call. A denial wins and only the final
+decision is audited.
+New restrictions carry `inherit_on_miss` so a miss continues to the
+authenticated member's rules, general rules and account defaults. The
+member key comes from the authenticated user ID. A member can propose a
+restriction for themselves. Owner approval rechecks the member, tools and
+workflow under lock before saving the decision and rule together.
+
+With `propose_rule_changes`, a policy and tool reader can also choose any
+active account member, connected MCP client or account agent. These drafts
+use the policy proposal queue. A policy manager can apply them after the
+server rechecks the proposer's grants, caller and reviewed revision.
+The queue audits submission and decision in their respective transactions.
+
+A tool rule's optional `approval_behavior` can be `every_call`, which
+prevents issuing and consuming scope grants, or `attended_only`, which
+denies unattended calls during evaluation. Both are stored on scoped rules
+and round-trip with general rules in the policy document.
+
+The account column `prefix_builtin_tools` defaults to false. DynamicFastMCP
+projects names from the caller's filtered catalogue for listing and discovery.
+Only a visible built-in can supply a prefixed alias. The gateway resolves that
+alias before tool set, justification and policy checks. The cache, approval
+records and tool configurations retain canonical names. The signed-in
+profile carries the preference so both consoles can display the exposed
+spelling without granting access to account governance settings.
+
 ## What happens on a tool call
 
 1. **Authentication.** The client presents an API key or runtime credential.
@@ -122,6 +158,12 @@ Only the console decision routes can commit a reviewed change. They lock the
 account policy, compare the export fingerprint, repeat validation and commit the
 policy, status and audit entry together. Delivery links carry no decision token.
 
+A batch of tool edits shares one proposal, expiry and decision. General
+rules use the policy import transaction. Caller rules use one explicit list
+of tool IDs and one caller. Review rechecks the caller, route and tools
+before staging the entire list in the account transaction. The proposer
+cannot apply or decline a batch, even if they later gain review access.
+
 ## Blocking and async approval
 
 With blocking approval the tool call waits while the workflow runs and
@@ -182,6 +224,34 @@ changed setting shows on the next request of every replica. Tool sets, rules,
 grants, member OAuth inventories, restricted runtimes and flow allow-lists are
 evaluated per request and never cached there. The Python wrapper that calls an
 external tool is built when the tool is called, not when it is listed.
+
+**Member inventories:**
+A listing or search asks each per-member OAuth server which tools the caller's
+sign-in includes (`preloop/services/member_inventory.py`). Every request first
+resolves the caller's connection and checks its grant. Only the upstream answer
+is shared: equal concurrent questions are asked once, and an answer is reused for
+up to 30 seconds while the account, member, connection and server are unchanged.
+A reconnect, revocation, token rotation or server change leads to a new question,
+on every replica. Each server has 5 seconds. A server that fails or takes longer
+keeps its stored tools listed, as unknown is not the same as empty, and never
+holds back the others. Failures are not remembered.
+
+**One call, one server:**
+A `tools/call` contacts only the server it calls. The SDK runs `tools/list`
+before a modern call to compare its `Mcp-Param-*` headers with the tool's schema.
+`DynamicFastMCP` answers that lookup with the called tool alone, and only if its
+schema declares `x-mcp-header`. Dispatch checks the called server's live inventory
+on its own session, whatever a listing showed.
+Dispatch still selects the route from the caller's whole catalogue, but resolves
+justification settings for the called tool only. A listing never reuses that
+catalogue.
+
+**Garbage collection:**
+A full Python collection stops every thread, the event loop included. At the end
+of startup the API exempts all objects loaded so far (`gc.freeze`), so a full
+collection walks only what requests created. Work that creates objects for every
+tool on every call makes full collections more frequent; reuse the catalogue's
+shared entries instead.
 
 **Tool Registration:**
 All built-in tools are registered in `preloop/services/initialize_mcp.py` using

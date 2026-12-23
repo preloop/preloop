@@ -497,6 +497,7 @@ def agent_entries(
         summary = enrollments._to_summary(row) if row is not None else None
         _, _, state = _managed_agent_onboarding_flags(
             summary,
+            session_source_type=agent.session_source_type,
             gateway_traffic_verified=row is not None and str(row.id) in verified,
         )
         _, _, live, checked = _managed_agent_live_validation_state(summary)

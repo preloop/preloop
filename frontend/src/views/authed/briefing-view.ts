@@ -13,6 +13,7 @@ import '../../components/pinned-views';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
 import '../../components/relative-time-label';
+import '../../components/working-now';
 import {
   fetchOutcomes,
   PLAN_CHANGED_EVENT,
@@ -29,6 +30,7 @@ import {
   type BriefingRange,
 } from '../../console-briefing-api';
 import { keyed } from 'lit/directives/keyed.js';
+import { rangeOption } from '../../utils/briefing-format';
 import { trackBriefingReturn } from '../../utils/briefing-visit';
 import { pageTitle } from '../../utils/page-title';
 import { focusFormTitle } from '../../services/console-form';
@@ -166,6 +168,7 @@ export class BriefingView extends LitElement {
   @state() private stepsReady = false;
   @state() private needsYouShown = true;
   @state() private deferredInbox = false;
+  @state() private deferredLabel = '';
   /**
    * Whether Needs you above the plan has its first real geometry (rows, zero,
    * an error). Until then a plan that arrives first is held inert: the queue
@@ -239,6 +242,8 @@ export class BriefingView extends LitElement {
         );
       }
       select.range {
+        /* As wide as the chosen period, not as "This month". */
+        field-sizing: content;
         padding-inline: var(--sl-spacing-x-small);
       }
       .head-actions .start:hover,
@@ -808,6 +813,7 @@ export class BriefingView extends LitElement {
     void strip.updateComplete.then(() => {
       if (!this.isConnected || strip !== this.strip) return;
       this.deferredInbox = strip.deferred;
+      this.deferredLabel = strip.waitingLabel;
       this.needsYouShown = !strip.hidden;
       this.releasePlan();
     });
@@ -868,7 +874,7 @@ export class BriefingView extends LitElement {
             fleetMap
               ? html`<fleet-map-launcher
                   activity
-                  time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365' }[this.range]}
+                  time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365', today: 'today', 'this-month': 'this-month' }[this.range]}
                   user-id=${fleetMap.userId}
                   ?instance-admin=${fleetMap.instanceAdmin}
                 ></fleet-map-launcher>`
@@ -901,7 +907,7 @@ export class BriefingView extends LitElement {
             ${BRIEFING_RANGES.map(
               (r) =>
                 html`<option value=${r} ?selected=${r === this.range}>
-                  ${r}
+                  ${rangeOption(r)}
                 </option>`
             )}
           </select>
@@ -928,11 +934,12 @@ export class BriefingView extends LitElement {
                 class="show-inbox"
                 @click=${() => this.strip?.reveal()}
               >
-                Show waiting items
+                ${this.deferredLabel}
               </button>`
             : nothing
         }
       </div>
+      <working-now></working-now>
       ${
         mapTab
           ? html`<nav class="tabs" aria-label="Home">

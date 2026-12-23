@@ -1,5 +1,6 @@
 import type { AccessDirectory } from '../access-directory';
 import '../access-directory';
+import '../settings/my-access-view';
 import '../../../components/access-request-dialog';
 import '../../../components/console-windowed-list';
 import { isNewConsole } from '../../../utils/console-preferences';
@@ -467,6 +468,14 @@ export class AccessGrantsView extends LitElement {
   }
 
   render(): unknown {
+    if (
+      this.shell &&
+      !this.shell.canReadAccessDirectory &&
+      !location.search &&
+      !location.hash
+    ) {
+      return html`<my-access-view></my-access-view>`;
+    }
     if (isNewConsole()) {
       const session = currentConsoleSession();
       if (!session?.enabled) return nothing;

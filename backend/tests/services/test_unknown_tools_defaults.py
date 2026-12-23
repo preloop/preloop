@@ -313,6 +313,13 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
     from preloop.services.dynamic_fastmcp import DynamicFastMCP, _approved_id_var
 
     server = DynamicFastMCP("replay-test")
+    caller = SimpleNamespace(
+        username="member",
+        user_id=str(uuid4()),
+        runtime_principal_type="mcp_oauth",
+        oauth_client_id="registration",
+    )
+    server.set_user_context_provider(lambda: caller)
     account_id, server_id, config_id = uuid4(), uuid4(), uuid4()
     server._proxied_tool_servers["docs_fetch"] = str(server_id)
     request = SimpleNamespace(
@@ -359,6 +366,9 @@ async def test_replay_rechecks_default_deny(monkeypatch: pytest.MonkeyPatch) -> 
         assert "blocks approval replay" in await server._approval_replay_denial(
             str(account_id), internal_name, {}
         )
+        subject = evaluator.evaluate_policy_async.await_args.kwargs["subject_context"]
+        assert subject["user_id"] == caller.user_id
+        assert subject["runtime_principal_id"] == caller.oauth_client_id
         evaluator.evaluate_policy_async.return_value = evaluator.PolicyDecision(
             "require_approval",
             request.approval_workflow_id,

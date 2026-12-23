@@ -63,6 +63,41 @@ describe('PreloopFlowForm checkout branch fields', () => {
     return element;
   }
 
+  it('offers delivery verification without changing the checkout', async () => {
+    const element = await mount(reviewerFlow({ source_branch: 'topic' }));
+    const button = element.shadowRoot!.querySelector<HTMLElement>(
+      '[data-delivery-upgrade] sl-button'
+    );
+    expect(button).to.exist;
+    button!.click();
+    await element.updateComplete;
+    expect((element as any).composedGitCloneConfig()).to.deep.include({
+      source_branch: 'topic',
+      review_publication: { required: true },
+    });
+    expect(element.shadowRoot!.querySelector('[data-delivery-upgrade]')).to.be
+      .null;
+  });
+
+  it('only preserves a successful check after explicit opt-in', async () => {
+    const element = await mount(
+      reviewerFlow({ review_publication: { required: true } })
+    );
+    const control = element.shadowRoot!.querySelector<HTMLInputElement>(
+      '[data-preserve-review-status]'
+    )!;
+    expect(control.checked).to.equal(false);
+    control.checked = true;
+    control.dispatchEvent(new CustomEvent('sl-change'));
+    await element.updateComplete;
+    expect(
+      (element as any).composedGitCloneConfig().review_publication
+    ).to.deep.equal({
+      required: true,
+      preserve_success_on_retry: true,
+    });
+  });
+
   function sourceBranch(element: PreloopFlowForm): SlInput {
     const control = element.shadowRoot!.querySelector<SlInput>(
       '[data-git="source_branch"]'

@@ -341,7 +341,9 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
             profile = crud_person.profile_for_membership(db, membership_id=user.id)
     except Exception:
         logger.error("Could not restore an SSO profile photo")
+    account = crud_account.get(db, id=user.account_id)
     return AuthUserResponse(
+        prefix_builtin_tools=bool(account and account.prefix_builtin_tools),
         id=user.id,
         person_id=profile.person_id,
         account_id=user.account_id,
@@ -351,7 +353,7 @@ def _build_auth_user_response(user: UserModel, db: Session) -> AuthUserResponse:
         email_verified=profile.email_verified,
         is_superuser=bool(user.is_superuser),
         permissions=_resolve_user_permissions(user, db),
-        is_account_owner=_is_account_owner(user, db),
+        is_account_owner=bool(account and account.primary_user_id == user.id),
         avatar_url=profile.avatar_url,
         avatar_source=profile.avatar_source,
         # The console already fetches this profile on every load, so carrying
@@ -1749,6 +1751,19 @@ def read_users_me(
         team_ids) clients need to answer "is this waiting for me?".
     """
     return _build_auth_user_response(current_user, db)
+
+
+@router.get("/users/me/access")
+def read_my_access(
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Show the signed-in member their own effective access and rule sources."""
+    from preloop.services.my_access import personal_access
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return personal_access(db, current_user)
 
 
 @router.put("/users/me", response_model=AuthUserResponse)

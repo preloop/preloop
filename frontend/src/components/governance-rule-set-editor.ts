@@ -13,6 +13,12 @@ type RuleFormData = Omit<AccessRuleSummary, 'priority' | 'id'>;
 import { ruleActionMeta } from '../utils/rule-actions';
 
 export interface AccessRuleSummary {
+  source?: string;
+  inherit_on_miss?: boolean;
+  approval_behavior?: AccessRule['approval_behavior'];
+  member_decides?: boolean;
+  caller?: AccessRule['caller'];
+  proposal_only?: boolean;
   id: string;
   action: string;
   condition_expression: string | null;

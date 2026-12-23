@@ -262,7 +262,36 @@ def _seed_neighbour_noise(db_session) -> None:
         ),
         {"account_id": str(neighbour.id)},
     )
-    for table in ("api_usage", "flow_execution", "runtime_session", "flow"):
+    # Without rows here the plan depended on the test that ran before: for an
+    # empty table PostgreSQL may read a whole index, which costs nothing.
+    db_session.execute(
+        text(
+            """
+            INSERT INTO runtime_session_activity (id, account_id,
+                                                  runtime_session_id,
+                                                  flow_execution_id,
+                                                  activity_type, tool_name,
+                                                  timestamp)
+            SELECT gen_random_uuid(), s.account_id, s.id, e.id,
+                   CASE WHEN g % 2 = 0 THEN 'tool_call' ELSE 'message' END,
+                   'noise-tool', now() - g * interval '1 second'
+            FROM (SELECT id, account_id, row_number() OVER (ORDER BY id) AS n
+                  FROM runtime_session WHERE account_id = :account_id) s
+            JOIN (SELECT x.id, row_number() OVER (ORDER BY x.id) AS n
+                  FROM flow_execution x JOIN flow f ON f.id = x.flow_id
+                  WHERE f.account_id = :account_id) e ON e.n = s.n
+            CROSS JOIN generate_series(1, 7) g
+            """
+        ),
+        {"account_id": str(neighbour.id)},
+    )
+    for table in (
+        "api_usage",
+        "flow_execution",
+        "runtime_session",
+        "runtime_session_activity",
+        "flow",
+    ):
         db_session.execute(text(f"ANALYZE {table}"))
 
 

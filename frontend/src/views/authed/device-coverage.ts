@@ -1,3 +1,4 @@
+import type { SavedRead } from '../../console-read-cache';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -795,9 +796,17 @@ export class DeviceCoverage extends LitElement {
         filters: { ...query, window: this.window },
         sort: query.sort,
       },
-      progressSource(query, (counts) => {
-        if (ticket === this.ticket) this.counts = counts;
-      }),
+      progressSource(
+        query,
+        (counts) => {
+          if (ticket === this.ticket) this.counts = counts;
+        },
+        Object.entries(this.query).some(
+          ([key, value]) => value && key !== 'sort' && key !== 'since'
+        )
+          ? undefined
+          : (signal) => this.readAccount(signal).refresh
+      ),
       () => this.tick++
     );
     this.firstPage = this.pager.refresh();
@@ -809,16 +818,25 @@ export class DeviceCoverage extends LitElement {
     });
   }
 
+  /** The strip above the table and an unfiltered table share this count. */
+  private readAccount(signal?: AbortSignal): {
+    hit?: SavedRead<ProgressCounts>;
+    refresh: Promise<ProgressCounts>;
+  } {
+    const since = this.since();
+    return this.session!.cache.read(
+      { resource: 'devices.account', filters: { window: this.window } },
+      (s) => readCounts(since, s),
+      signal
+    );
+  }
+
   /** Account counts stay independent of the table filters. */
   private async loadAccount(): Promise<void> {
     if (!this.allowed || !this.session) return;
     const cache = this.session.cache;
-    const since = this.since();
     this.accountFailed = false;
-    const counts = cache.read(
-      { resource: 'devices.account', filters: { window: this.window } },
-      (signal) => readCounts(since, signal)
-    );
+    const counts = this.readAccount();
     if (counts.hit) this.account = counts.hit.value;
     if (counts.hit && !this.pager && (this.query.runner || this.query.findings))
       this.start();

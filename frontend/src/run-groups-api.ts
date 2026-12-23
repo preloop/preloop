@@ -136,7 +136,8 @@ export interface RunGroupPage extends CursorList<RunGroup> {
 export interface RunCount {
   matched: number;
   total: number;
-  groups: Record<RunGroupBy, number>;
+  /** Absent for a grouping the page did not ask about. */
+  groups: Partial<Record<RunGroupBy, number>>;
 }
 
 export interface RunRow {

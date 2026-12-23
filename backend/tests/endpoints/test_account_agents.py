@@ -416,6 +416,12 @@ def test_managed_agent_control_fields_keep_unknown_kinds_unsupported():
     assert fields["control_state"] == "unsupported"
 
 
+def test_organization_inventory_respects_pending_local_enrollment() -> None:
+    assert _managed_agent_onboarding_flags(
+        {"status": "pending_local_config"}, session_source_type="claude_org_device"
+    ) == (False, False, "waiting_for_local_config")
+
+
 def test_onboarding_flags_downgrade_failed_live_gateway_to_mcp_only():
     """Failed gateway validation must not leave the UI showing fully onboarded."""
     mcp_configured, gateway_configured, state = _managed_agent_onboarding_flags(

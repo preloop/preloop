@@ -1,6 +1,8 @@
 import { flowGroups, type FlowGroupBy } from '../../run-groups-api';
 import type { FlowGroupVisit } from './grouped-flows';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
+import { ActivityRefresh } from '../../utils/activity-refresh';
+import { RUNNING_STATUSES } from '../../utils/execution';
 import { readPagedList } from '../../utils/console-snapshot';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -21,6 +23,7 @@ import {
   type FlowSummary,
 } from '../../api';
 import { REST_API_PREFIX } from '../../api-path';
+import type { CursorPage } from '../../console-paging';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { type ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import {
@@ -56,6 +59,67 @@ import {
 
 const flows = REST_API_PREFIX + '/flows';
 const affected = ['flows', 'flows.count', 'flow.summary', 'home'];
+/** A run started or changed status, as the live stream describes it. */
+export interface RunEvent {
+  type: string;
+  execution_id: string;
+  flow_id?: string;
+  timestamp?: string;
+  payload: { status: string; end_time?: string; flow_name?: string };
+}
+
+/** Logs and tool calls share the topic, but change nothing in a list. */
+export function runEvent(message: any): RunEvent | null {
+  return (message?.type === 'execution_started' ||
+    message?.type === 'status_update') &&
+    typeof message.execution_id === 'string' &&
+    typeof message.payload?.status === 'string'
+    ? message
+    : null;
+}
+
+/**
+ * Apply a run event to its flow's statistics in place.
+ *
+ * @returns Whether the event replaced the flow's last run.
+ */
+export function applyRun(row: FlowListItem, event: RunEvent): boolean {
+  const stats: Record<string, any> | null | undefined = row.execution_stats;
+  if (!stats) return false;
+  const { execution_id: id, payload } = event;
+  const at = event.timestamp ?? new Date().toISOString();
+  const running = RUNNING_STATUSES.has(payload.status);
+  const last = stats.last_run;
+  const add = (key: string, by: number): void => {
+    if (typeof stats[key] === 'number')
+      stats[key] = Math.max(0, stats[key] + by);
+  };
+  if (last?.id === id) {
+    if (RUNNING_STATUSES.has(last.status) && !running) {
+      add('running_execs', -1);
+      if (payload.status === 'FAILED') add('failed', 1);
+    }
+    stats.last_run = {
+      ...last,
+      status: payload.status,
+      end_time: running ? null : (payload.end_time ?? at),
+    };
+    return false;
+  }
+  if (event.type !== 'execution_started') return false;
+  stats.last_run = {
+    id,
+    status: payload.status,
+    start_time: at,
+    end_time: null,
+  };
+  stats.last_run_at = at;
+  for (const key of ['runs', 'total_execs', 'running_execs']) add(key, 1);
+  return true;
+}
+
+type FlowPage = CursorPage<FlowListItem> & { total?: number };
+
 export interface FlowQuery {
   filters: FlowFilterState;
   range: FlowRange;
@@ -261,7 +325,7 @@ export function filterAddress(
 }
 
 export function rangeStartDate(range: FlowRange): string {
-  const date = new Date();
+  const date = new Date(Date.now());
   if (range === 'year') date.setFullYear(date.getFullYear() - 1);
   else
     date.setTime(
@@ -310,6 +374,11 @@ function listQuery({ filters, sort, range }: FlowQuery) {
   };
 }
 
+/** How long live activity reuses the total behind a filtered list. */
+const ACCOUNT_TOTAL_MS = 5 * 60_000;
+/** A page and its count that start this close together share one cutoff. */
+const CUTOFF_MS = 10_000;
+
 function source(
   { filters, sort, range }: FlowQuery,
   usage = false,
@@ -320,11 +389,23 @@ function source(
   if (filters.query.trim()) params.set('search', filters.query.trim());
   for (const value of filters.presets) params.append('type', value);
   for (const value of filters.statuses) params.append('status', value);
-  // One boundary for all pages and their count, renewed together on refresh.
+  // One boundary for all pages and their count. Whichever starts first renews
+  // it, and the other one of the same refresh finds it still current.
   let since = rangeStartDate(range);
+  let sinceAt = Date.now();
+  const renewSince = (): void => {
+    if (Date.now() - sinceAt < CUTOFF_MS) return;
+    since = rangeStartDate(range);
+    sinceAt = Date.now();
+  };
+  // The page states how many flows match. Only a filtered list has to ask
+  // for the account's total as well.
+  let accountTotal: number | undefined;
+  let totalAt = 0;
   return {
-    async page(cursor, limit, signal) {
+    async page(cursor, limit, signal): Promise<FlowPage> {
       const skip = Number(cursor);
+      if (!skip) renewSince();
       const query = new URLSearchParams(params);
       query.set('stats_since', since);
       for (const key of sort) query.append('sort', key);
@@ -349,16 +430,29 @@ function source(
         return item;
       });
       const end = skip + items.length;
+      const matching = total(response);
       return {
         items,
+        total: matching,
         nextCursor:
-          items.length === limit && end < (total(response) ?? Infinity)
+          items.length === limit && end < (matching ?? Infinity)
             ? String(end)
             : null,
       };
     },
+    // A large account opens grouped, which only the count can decide. With a
+    // filter, a load the person caused asks for the account's total again.
+    countFirst: !!params.size || !savedGrouping(),
+    counted(pages) {
+      const matched = (pages[0] as FlowPage | undefined)?.total;
+      const known = Date.now() - totalAt < ACCOUNT_TOTAL_MS;
+      const all = params.size ? (known ? accountTotal : undefined) : matched;
+      return matched === undefined || all === undefined
+        ? undefined
+        : { matched, total: all };
+    },
     async count(signal) {
-      since = rangeStartDate(range);
+      renewSince();
       const [all, filtered] = await Promise.all([
         read('?limit=0', signal),
         params.size
@@ -371,10 +465,14 @@ function source(
             )
           : undefined,
       ]);
+      // An unread body is reported as a cancelled request.
+      await Promise.all([all.text(), filtered?.text()]);
       const count = total(all);
       const matched = filtered ? total(filtered) : count;
       if (count === undefined || matched === undefined)
         throw new Error('Count unavailable');
+      accountTotal = count;
+      totalAt = Date.now();
       return { matched, total: count };
     },
   };
@@ -466,8 +564,10 @@ export class PagedFlows {
   private readonly cache: ConsoleReadCache;
   private readonly cleanup: Array<() => void> = [];
   private message = '';
-  private timer?: number;
   private connected = true;
+  private refreshActive?: () => Promise<void>;
+  private activeUnknown = false;
+  private readonly activity = new ActivityRefresh(() => void this.revalidate());
 
   constructor(
     private readonly host: LitElement & { location?: RouterLocation },
@@ -550,7 +650,42 @@ export class PagedFlows {
       }
     );
     previous?.disconnect();
-    if (!grouped) void this.pager.refresh();
+    if (!grouped) this.refresh();
+  }
+
+  private refresh(): void {
+    void this.activity.run(() => this.pager.refresh());
+  }
+
+  /** Live activity re-reads the rows, never the read already under way. */
+  private async revalidate(): Promise<void> {
+    if (!this.connected || !this.allowed) return;
+    const active = this.activeUnknown ? this.refreshActive?.() : undefined;
+    this.activeUnknown = false;
+    await this.activity.run(async () => {
+      await Promise.all([
+        active,
+        this.grouped ? undefined : this.pager.revalidate(),
+      ]);
+    });
+  }
+
+  /** This tab may have missed events. Check behind the rows on screen. */
+  returned(): void {
+    if (!this.allowed) return;
+    this.activeUnknown = true;
+    this.activity.prompt();
+  }
+
+  /** Show a run's start or result on its flow before the next read. */
+  private noteRun(event: RunEvent): void {
+    const { flow_id: flowId } = event;
+    if (!flowId || !this.pager) return;
+    this.pager.patch(flowId, (row) => {
+      if (this.shared(row)) return;
+      // The subject on file belongs to the run this one replaces.
+      if (applyRun(row, event)) this.subjects.delete(row);
+    });
   }
 
   usageRefused = false;
@@ -563,8 +698,7 @@ export class PagedFlows {
 
   invalidate(): void {
     this.cache.invalidate(...affected);
-    if (this.connected && this.allowed && !this.grouped)
-      void this.pager.refresh();
+    if (this.connected && this.allowed && !this.grouped) this.refresh();
   }
 
   can(permission: string): boolean {
@@ -588,20 +722,22 @@ export class PagedFlows {
 
   connect(
     query: FlowQuery,
-    refreshActive: () => void,
+    refreshActive: () => Promise<void>,
+    noteActive: (event: RunEvent) => boolean,
     grouped: FlowGroupBy | '' = ''
   ): void {
     if (!this.allowed) return;
+    this.refreshActive = refreshActive;
     this.update(query, grouped);
     const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
-      () => {
-        if (this.timer !== undefined || !this.allowed) return;
-        this.timer = window.setTimeout(() => {
-          this.timer = undefined;
-          this.invalidate();
-          refreshActive();
-        }, 1000);
+      (message) => {
+        const event = runEvent(message);
+        if (!event || !this.allowed) return;
+        this.noteRun(event);
+        if (!noteActive(event)) this.activeUnknown = true;
+        this.cache.expire('flow.summary', 'home');
+        this.activity.request();
       }
     );
     this.cleanup.push(
@@ -681,7 +817,7 @@ export class PagedFlows {
     this.pending.clear();
     this.subjects = new WeakMap();
     this.message = '';
-    clearTimeout(this.timer);
+    this.activity.reset();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
     this.pausePager?.disconnect();
@@ -857,7 +993,7 @@ export class PagedFlows {
         this.pending.delete(row.id);
         const current = this.pager.rows.find((item) => item.id === row.id);
         if (current) current.is_enabled = enabled;
-        if (this.connected && !this.grouped) void this.pager.refresh();
+        if (this.connected && !this.grouped) this.refresh();
       },
       refused: (error, verified) => {
         if (verified === next) return;

@@ -367,6 +367,7 @@ class TestRequireApprovalSuccess:
         context = mock_approval_service.create_and_notify.call_args.kwargs[
             "rule_context"
         ]
+        assert context["tool_source"] == "mcp"
         assert context.get("original_call_only", False) is inline
         if hold in {"gateway", "read_only"}:
             assert not approved

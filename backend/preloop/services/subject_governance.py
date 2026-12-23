@@ -1,4 +1,4 @@
-"""Helpers for subject-scoped agent and API-key governance."""
+"""Helpers for caller-scoped governance."""
 
 from __future__ import annotations
 
@@ -13,12 +13,16 @@ from preloop.tools.builtin_defs import TOOL_NAME_ALIASES
 
 SUBJECT_GOVERNANCE_KEY = "subject_governance"
 SUBJECT_TYPE_MANAGED_AGENTS = "managed_agents"
+SUBJECT_TYPE_MEMBERS = "members"
+SUBJECT_TYPE_MCP_CLIENTS = "mcp_clients"
 SUBJECT_TYPE_API_KEYS = "api_keys"
 # Per-flow overrides: govern the traffic of every execution of one flow.
 SUBJECT_TYPE_FLOWS = "flows"
 # Developers behind a trusted upstream gateway key (``gateway_subject`` rows).
 SUBJECT_TYPE_GATEWAY_SUBJECTS = "gateway_subjects"
 SUBJECT_TYPES = (
+    SUBJECT_TYPE_MEMBERS,
+    SUBJECT_TYPE_MCP_CLIENTS,
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_API_KEYS,
     SUBJECT_TYPE_FLOWS,
@@ -34,6 +38,8 @@ ACCOUNT_DEFAULTS_KEY = "account_defaults"
 def empty_subject_governance_store() -> dict[str, Any]:
     return {
         SUBJECT_TYPE_MANAGED_AGENTS: {},
+        SUBJECT_TYPE_MEMBERS: {},
+        SUBJECT_TYPE_MCP_CLIENTS: {},
         SUBJECT_TYPE_API_KEYS: {},
         SUBJECT_TYPE_GATEWAY_SUBJECTS: {},
         SUBJECT_TYPE_FLOWS: {},
@@ -214,17 +220,39 @@ def build_subject_context_from_api_key(api_key: Any) -> dict[str, Optional[str]]
     }
 
 
+def oauth_subject(context: Any) -> dict[str, str]:
+    """Carry the authenticated member and OAuth pair into auxiliary checks."""
+    user_id = getattr(context, "user_id", None)
+    member = {"user_id": str(user_id)} if user_id else {}
+    if getattr(context, "runtime_principal_type", None) != "mcp_oauth":
+        return member
+    registration = getattr(context, "oauth_client_id", None)
+    if not registration or not user_id:
+        return member
+    return {
+        "runtime_principal_type": "mcp_oauth",
+        "runtime_principal_id": registration,
+        **member,
+    }
+
+
 def subject_scope_chain(
     subject_context: dict[str, Optional[str]],
 ) -> list[tuple[str, str]]:
     """Return governance scopes, most specific first.
 
-    Order: gateway subject (only for a trusted upstream request naming a
-    developer), API key, flow (only for a flow execution's credential),
-    managed agent. Every scope must permit a model. Account defaults are resolved separately by the callers that
-    support them (native tool approvals and approval workflow).
+    A signed-in MCP client is scoped by membership and OAuth registration.
+    Other callers use gateway subject, API key, flow and managed agent, in
+    that order. Every scope must permit a model. Callers resolve account
+    defaults for native tool approvals and approval workflows separately.
     """
     scopes: list[tuple[str, str]] = []
+    is_oauth = subject_context.get("runtime_principal_type") == "mcp_oauth"
+    if is_oauth and not subject_context.get("api_key_id"):
+        member = subject_context.get("user_id")
+        registration = subject_context.get("runtime_principal_id")
+        if member and registration:
+            scopes.append((SUBJECT_TYPE_MCP_CLIENTS, f"{member}:{registration}"))
     gateway_subject_id = subject_context.get("gateway_subject_id")
     if gateway_subject_id:
         scopes.append((SUBJECT_TYPE_GATEWAY_SUBJECTS, str(gateway_subject_id)))
@@ -237,6 +265,8 @@ def subject_scope_chain(
         scopes.append((SUBJECT_TYPE_FLOWS, str(flow_id)))
     if managed_agent_id:
         scopes.append((SUBJECT_TYPE_MANAGED_AGENTS, managed_agent_id))
+    if member_id := subject_context.get("user_id"):
+        scopes.append((SUBJECT_TYPE_MEMBERS, str(member_id)))
     return scopes
 
 
@@ -245,16 +275,31 @@ def get_scoped_tool_rules(
     *,
     tool_name: str,
     subject_context: dict[str, Optional[str]],
+    preview_first: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
+    """Resolve the live caller chain, optionally replacing just its first scope.
+
+    An empty preview removes the last restriction for the selected caller.
+    Remaining scopes, including the agent owner or signed-in member, still apply.
+    """
     matched_rules: list[dict[str, Any]] = []
+    replaced = False
     for subject_type, subject_id in subject_scope_chain(subject_context):
-        config = get_subject_governance(
-            meta_data, subject_type=subject_type, subject_id=subject_id
-        )
-        tool_rules = config.get("tool_rules")
-        if not isinstance(tool_rules, dict):
+        # Legacy overrides replace less specific machine rules. A member
+        # restriction still applies on a miss before the legacy default.
+        if replaced and subject_type != SUBJECT_TYPE_MEMBERS:
             continue
-        rules = tool_rules.get(tool_name)
+        if preview_first is not None:
+            rules = preview_first
+            preview_first = None
+        else:
+            config = get_subject_governance(
+                meta_data, subject_type=subject_type, subject_id=subject_id
+            )
+            tool_rules = config.get("tool_rules")
+            if not isinstance(tool_rules, dict):
+                continue
+            rules = tool_rules.get(tool_name)
         if isinstance(rules, list):
             copied = [rule for rule in deepcopy(rules) if isinstance(rule, dict)]
             wanted_source = subject_context.get("tool_source")
@@ -264,7 +309,8 @@ def get_scoped_tool_rules(
                     for rule in copied
                     if rule.get("source") in (None, "", wanted_source)
                 ]
-            return copied
+            matched_rules.extend(copied)
+            replaced = any(not rule.get("inherit_on_miss") for rule in copied)
     return matched_rules
 
 

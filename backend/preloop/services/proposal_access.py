@@ -112,6 +112,7 @@ def proposal_samples(
                 subject_id=str(flow.id),
                 tool_id=tool_id,
                 arguments={},
+                arguments_known=False,
                 flow=scope,
             )
         except (PreviewNotFoundError, ValueError):

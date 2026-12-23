@@ -19,7 +19,8 @@ import type SlTextarea from '@shoelace-style/shoelace/dist/components/textarea/t
 import {
   getTrackers,
   getAIModels,
-  getAllTools,
+  getToolsSummaryPage,
+  type ToolSummary,
   getMCPServers,
   getAccountAgents,
   getAccountOrganization,
@@ -1079,7 +1080,7 @@ export class PreloopFlowForm extends LitElement {
   private models: any[] = [];
 
   @state()
-  private availableTools: any[] = [];
+  private toolRows: ToolSummary[] = [];
 
   @state()
   private mcpServers: any[] = [];
@@ -1190,8 +1191,17 @@ export class PreloopFlowForm extends LitElement {
   private pickerCollapsed = false;
 
   @state() private toolSearch = '';
+  /** The page on screen. It moves once that page has arrived. */
   @state() private toolPage = 0;
+  /** Tools matching the search, or null when the server did not count. */
+  @state() private toolTotal: number | null = 0;
+  @state() private toolsLoading = false;
+  @state() private toolsFailed = false;
   private readonly toolPageSize = 10;
+  /** The page last asked for, which is the one a retry repeats. */
+  private toolPageWanted = 0;
+  private toolRead?: AbortController;
+  private toolSearchTimer?: number;
 
   @state()
   private replaceEditsOpen = false;
@@ -1410,6 +1420,8 @@ export class PreloopFlowForm extends LitElement {
   disconnectedCallback() {
     super.disconnectedCallback();
     this.formLifetime.abort();
+    window.clearTimeout(this.toolSearchTimer);
+    this.toolRead?.abort();
     window.removeEventListener('beforeunload', this.beforeUnload);
     this.unloadRegistered = false;
     this.removeEventListener(
@@ -1432,6 +1444,93 @@ export class PreloopFlowForm extends LitElement {
     } catch {
       this.catalogFailed = true;
     }
+  }
+
+  /**
+   * Read one page of the tool picker. Only the newest read may answer, so a
+   * slow reply to an earlier search or page never replaces a later one.
+   */
+  private async loadTools(page: number): Promise<void> {
+    if (!this.can('view_tools')) return;
+    window.clearTimeout(this.toolSearchTimer);
+    this.toolRead?.abort();
+    const { signal } = (this.toolRead = new AbortController());
+    this.toolPageWanted = page;
+    this.toolsLoading = true;
+    try {
+      const { items, total } = await getToolsSummaryPage({
+        limit: this.toolPageSize,
+        offset: page * this.toolPageSize,
+        search: this.toolSearch.trim(),
+        sources: ['builtin', 'mcp'],
+        signal,
+      });
+      if (signal.aborted) return;
+      if (!items.length && page > 0) {
+        // Tools were removed since the last page was read.
+        const last = total ? Math.ceil(total / this.toolPageSize) - 1 : 0;
+        return await this.loadTools(Math.min(last, page - 1));
+      }
+      this.toolRows = items;
+      this.toolTotal = total;
+      this.toolPage = page;
+      this.toolsFailed = false;
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error('Failed to load tools for the flow form:', error);
+      this.toolsFailed = true;
+    } finally {
+      if (!signal.aborted) this.toolsLoading = false;
+    }
+  }
+
+  /** What follows the tool rows: an error, a short note or the pager. */
+  private renderToolListStatus() {
+    if (this.toolsFailed) {
+      return html`<sl-alert variant="warning" open data-tools-load-error>
+        <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
+        Tools could not be loaded. Tools you already selected are kept.
+        <sl-button
+          variant="text"
+          size="small"
+          ?loading=${this.toolsLoading}
+          @click=${() => this.loadTools(this.toolPageWanted)}
+          >Try again</sl-button
+        >
+      </sl-alert>`;
+    }
+    if (!this.toolRows.length) {
+      const note = this.toolsLoading
+        ? 'Loading tools…'
+        : this.toolSearch.trim()
+          ? 'No tools match this search.'
+          : '';
+      return note
+        ? html`<p role="status" data-tools-note>${note}</p>`
+        : nothing;
+    }
+    return html`<table-pagination
+      noun="tools"
+      .total=${this.toolTotal}
+      .pageSize=${this.toolPageSize}
+      .pageSizes=${[this.toolPageSize]}
+      .pageIndex=${this.toolPage}
+      .pageRows=${this.toolRows.length}
+      ?has-next=${this.toolRows.length === this.toolPageSize}
+      ?loading=${this.toolsLoading}
+      @page-change=${(e: CustomEvent<{ pageIndex: number }>) =>
+        void this.loadTools(e.detail.pageIndex)}
+    ></table-pagination>`;
+  }
+
+  /** Wait for a pause in typing before asking the server. */
+  private searchTools(value: string): void {
+    this.toolSearch = value;
+    if (!this.can('view_tools')) return;
+    this.toolRead?.abort();
+    this.toolsLoading = true;
+    window.clearTimeout(this.toolSearchTimer);
+    this.toolSearchTimer = window.setTimeout(() => void this.loadTools(0), 250);
   }
 
   async loadReferenceData() {
@@ -1515,7 +1614,6 @@ export class PreloopFlowForm extends LitElement {
       const [
         trackers,
         models,
-        tools,
         servers,
         agentsRes,
         runners,
@@ -1529,7 +1627,6 @@ export class PreloopFlowForm extends LitElement {
           ? getTrackers().catch(remember('trackers'))
           : [],
         this.creation ? [] : getAIModels().catch(remember('models')),
-        this.can('view_tools') ? getAllTools().catch(() => []) : [],
         this.can('view_mcp_servers') ? getMCPServers().catch(() => []) : [],
         // The flow page has usually just read this list to decide what to
         // render; take its answer rather than ask again.
@@ -1556,6 +1653,7 @@ export class PreloopFlowForm extends LitElement {
         !this.creation && (!this.flow.id || this.flow.source_preset_id)
           ? this.loadCatalog()
           : undefined,
+        this.loadTools(0),
       ]);
 
       if (signal.aborted) return;
@@ -1572,7 +1670,6 @@ export class PreloopFlowForm extends LitElement {
       this.trackersRequested = Boolean(this.creation?.params.has('trackerId'));
       this.models = models;
       this.referenceListsFailed = failedLists;
-      this.availableTools = tools;
       this.mcpServers = servers;
       this.longRunningAgents = agentsRes.items || [];
       if (!this.isConnected) return;
@@ -6574,11 +6671,55 @@ export class PreloopFlowForm extends LitElement {
   /** A pull request reviewer flow: the reviewer preset, or a gated review. */
   private isReviewerFlow(): boolean {
     if (this.resolvedPresetSlug() === REVIEWER_PRESET_SLUG) return true;
-    const block = (
-      this.flow.git_clone_config as
-        { review_publication?: { required?: unknown } } | undefined
-    )?.review_publication;
-    return block?.required === true;
+    return this.flow.git_clone_config?.review_publication?.required === true;
+  }
+
+  private renderDeliveryUpgrade() {
+    const config = this.flow.git_clone_config ?? { enabled: false };
+    if (
+      !this.isReviewerFlow() ||
+      config.platform_review ||
+      config.publication_mode === 'read_only'
+    )
+      return nothing;
+    if (config.review_publication?.required) {
+      return html`<sl-checkbox
+          data-preserve-review-status
+          .checked=${config.review_publication.preserve_success_on_retry === true}
+          @sl-change=${(event: Event) => {
+            this.flow.git_clone_config = {
+              ...config,
+              review_publication: {
+                ...config.review_publication,
+                required: true,
+                preserve_success_on_retry: (event.target as HTMLInputElement)
+                  .checked,
+              },
+            };
+            this.requestUpdate();
+          }}
+          >Keep a successful GitHub check while retrying the same PR commit
+        </sl-checkbox>
+        <p class="notifications-help">
+          If only the review receipt is missing, the retry still fails in
+          Preloop. Other failures update GitHub.
+        </p>`;
+    }
+    return html`<sl-alert open variant="warning" data-delivery-upgrade>
+      This flow can succeed even when the code host receives no review.
+      <sl-button
+        size="small"
+        type="button"
+        @click=${() => {
+          this.flow.git_clone_config = {
+            ...config,
+            review_publication: { required: true },
+          };
+          this.requestUpdate();
+        }}
+        >Require review delivery on save</sl-button
+      >
+    </sl-alert>`;
   }
 
   /**
@@ -6733,27 +6874,10 @@ export class PreloopFlowForm extends LitElement {
         );
       }
     }
-    const query = this.toolSearch.trim().toLowerCase();
-    const matchingTools = this.availableTools.filter(
-      (tool) =>
-        (tool.source === 'builtin' || tool.source === 'mcp') &&
-        (!query ||
-          `${tool.name} ${tool.description || ''} ${tool.source_name || ''}`
-            .toLowerCase()
-            .includes(query))
-    );
-    const toolPage = Math.min(
-      this.toolPage,
-      Math.max(0, Math.ceil(matchingTools.length / this.toolPageSize) - 1)
-    );
-    const visibleTools = matchingTools.slice(
-      toolPage * this.toolPageSize,
-      (toolPage + 1) * this.toolPageSize
-    );
-    const builtinTools = visibleTools.filter(
-      (tool) => tool.source === 'builtin'
-    );
-    const mcpTools = visibleTools.filter((tool) => tool.source === 'mcp');
+    // Rows of an earlier search would not match the text after a failure.
+    const toolRows = this.toolsFailed ? [] : this.toolRows;
+    const builtinTools = toolRows.filter((tool) => tool.source === 'builtin');
+    const mcpTools = toolRows.filter((tool) => tool.source === 'mcp');
 
     const chatOptions = html`
       <sl-details
@@ -7488,6 +7612,7 @@ export class PreloopFlowForm extends LitElement {
               this.handleInputChange('prompt_template', e)}
           ></sl-textarea>
           ${this.renderReviewInstructionsField()}
+          ${this.renderDeliveryUpgrade()}
         </sl-card>
 
         <sl-details
@@ -7516,15 +7641,11 @@ export class PreloopFlowForm extends LitElement {
             <sl-input
               label="Search allowed tools"
               clearable
+              maxlength="200"
               .value=${this.toolSearch}
-              @sl-input=${(e: Event) => {
-                this.toolSearch = (e.target as HTMLInputElement).value;
-                this.toolPage = 0;
-              }}
-              @sl-clear=${() => {
-                this.toolSearch = '';
-                this.toolPage = 0;
-              }}
+              @sl-input=${(e: Event) =>
+                this.searchTools((e.target as HTMLInputElement).value)}
+              @sl-clear=${() => this.searchTools('')}
             ></sl-input>
             <div
               style="display: flex; flex-direction: column; gap: var(--sl-spacing-medium);"
@@ -7619,17 +7740,7 @@ export class PreloopFlowForm extends LitElement {
                     `
                   : nothing
               }
-              <table-pagination
-                noun="tools"
-                .total=${matchingTools.length}
-                .pageSize=${this.toolPageSize}
-                .pageSizes=${[this.toolPageSize]}
-                .pageIndex=${toolPage}
-                .pageRows=${visibleTools.length}
-                @page-change=${(e: CustomEvent<{ pageIndex: number }>) => {
-                  this.toolPage = e.detail.pageIndex;
-                }}
-              ></table-pagination>
+              ${this.renderToolListStatus()}
               ${this.delegationToolEnabled ? this.renderCallableFlows() : nothing}
             </div>
           </sl-card>

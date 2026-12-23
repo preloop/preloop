@@ -70,6 +70,7 @@ def _log_tool_execution_async(
     api_key_id: Optional[str] = None,
     api_key_name: Optional[str] = None,
     db: Optional[Session] = None,
+    tool_source: str | None = None,
 ) -> None:
     """Log a tool execution asynchronously (fire-and-forget)."""
     try:
@@ -101,6 +102,7 @@ def _log_tool_execution_async(
         fields = dict(
             account_id=account_id,
             user_id=user_uuid,
+            tool_source=tool_source,
             tool_name=tool_name,
             tool_args={
                 key: value
@@ -184,6 +186,7 @@ class UserContext:
         self.oauth_token_id: UUID | None = None
         self.tool_set_slug: str | None = None
         self.tool_set_unavailable = False
+        self.prefix_builtin_tools = False
         self.discovery_mode = False
         self.user_id = user_id
         self.account_id = account_id
@@ -203,7 +206,9 @@ class UserContext:
         self.api_key_name = api_key_name
         self.managed_agent_id = managed_agent_id
         self.mcp_tools_cache = mcp_tools_cache
-        self.mcp_catalogue_for_dispatch: bool | None = None
+        # What the cached catalogue may be reused for: anything (None), or only
+        # the dispatch of the named tool, or only a listing (a None name).
+        self.mcp_catalogue_use: tuple[str | None] | None = None
         self.mcp_proxy_server_names: dict[str, str] | None = None
         # Entries behind the last listing, by exposed name, for dispatch.
         self.mcp_proxied_tools: Optional[Dict[str, "CatalogueTool"]] = None
@@ -467,6 +472,7 @@ class DynamicMCPServer:
                     account_id=user_context.account_id,
                     user_id=user_context.user_id,
                     tool_name=name,
+                    tool_source=self._tool_source(name),
                     tool_args=arguments or {},
                     status="executed",
                     result=result_text[:500] if result_text else None,
@@ -489,6 +495,7 @@ class DynamicMCPServer:
                     account_id=user_context.account_id if user_context else "unknown",
                     user_id=user_context.user_id if user_context else None,
                     tool_name=name,
+                    tool_source=self._tool_source(name),
                     tool_args=arguments or {},
                     status="failed",
                     result=str(e)[:500],
@@ -531,6 +538,10 @@ class DynamicMCPServer:
         self.server.add_request_handler(
             "tools/call", types.CallToolRequestParams, call_adapter
         )
+
+    def _tool_source(self, name: str) -> str:
+        """Use the same route for policy evaluation and audit labels."""
+        return "mcp" if name in self._proxied_tools_registry else "builtin"
 
     async def _evaluate_policy(
         self, user_context: UserContext, tool_name: str, tool_args: dict
@@ -577,9 +588,7 @@ class DynamicMCPServer:
 
             # Get database session
             async with get_async_db_session() as db:
-                tool_source = (
-                    "mcp" if tool_name in self._proxied_tools_registry else "builtin"
-                )
+                tool_source = self._tool_source(tool_name)
                 config = await get_tool_config_by_name_and_source_async(
                     db,
                     account_id=user_context.account_id,
@@ -780,7 +789,10 @@ class DynamicMCPServer:
                     runtime_session_id=caller.runtime_session_id,
                     managed_agent_name=caller.managed_agent_name,
                     api_key_id=caller.api_key_id,
-                    rule_context=rule_context,
+                    rule_context={
+                        **(rule_context or {}),
+                        "tool_source": self._tool_source(tool_name),
+                    },
                 )
                 approval_request_id = approval_request.id
             # The session closes HERE, before the wait: holding it across the

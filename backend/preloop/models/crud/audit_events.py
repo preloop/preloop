@@ -35,6 +35,9 @@ Vote = models.ApprovalEvent
 #: Only a canonical lowercase UUID can equal ``approval_request.id::text``.
 _UUID_TEXT = "'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'"
 
+#: Runtime identities that are an agent, not a person or a bare key.
+AGENT_PRINCIPALS = ("managed_agent", "flow_execution")
+
 #: Counts stop here and the page says "more than" instead. Reading this many
 #: unlinked rows takes well under the count budget on a large account.
 COUNT_CAP = 10_000
@@ -52,6 +55,100 @@ def _key(table: Any, name: str) -> Any:
 def _text(name: str) -> Any:
     """Match the json expression used by the audit lookup indexes."""
     return _key(Log, name)
+
+
+def stored_agent(details: dict[str, Any] | None) -> str | None:
+    """Name the agent recorded with an event, or None when none was.
+
+    Governed calls store the runtime identity that made them. That name is
+    evidence: it stays as it was when the agent is renamed or removed, and it
+    is never derived from a credential's label or any other text.
+
+    Args:
+        details: The stored details of one audit row.
+
+    Returns:
+        The recorded agent name, or None for a person, a key or the system.
+    """
+    details = details if isinstance(details, dict) else {}
+    name = details.get("managed_agent_name") or details.get("agent_name")
+    if not name and (
+        details.get("runtime_principal_type") in AGENT_PRINCIPALS
+        if details.get("runtime_principal_type")
+        else details.get("managed_agent_id")
+    ):
+        name = details.get("runtime_principal_name")
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def _agent_principal() -> Any:
+    """Whether the recorded runtime identity is an agent.
+
+    A refusal by a tool set names the agent by id and carries no type.
+    """
+    kind = func.nullif(_text("runtime_principal_type"), "")
+    return or_(
+        kind.in_(AGENT_PRINCIPALS),
+        and_(kind.is_(None), _text("managed_agent_id").is_not(None)),
+    )
+
+
+def _agent_name() -> Any:
+    """:func:`stored_agent` in SQL, so a search finds what the page names."""
+    return func.coalesce(
+        func.nullif(_text("managed_agent_name"), ""),
+        func.nullif(_text("agent_name"), ""),
+        case((_agent_principal(), func.nullif(_text("runtime_principal_name"), ""))),
+    )
+
+
+def _names_agent(agent: str) -> Any:
+    """Match an agent by its recorded name or by one of its recorded ids."""
+    return or_(
+        _contains(_agent_name(), agent),
+        _text("agent_id") == agent,
+        _text("managed_agent_id") == agent,
+        and_(_agent_principal(), _text("runtime_principal_id") == agent),
+        Log.acting_agent_id == agent,
+    )
+
+
+def _in_id(q: str) -> bool:
+    """Whether text can be part of a UUID, so that comparing ids can match."""
+    return set(q.lower()) <= set("0123456789abcdef-")
+
+
+def _mentions(account_id: UUID, q: str) -> Any:
+    """Match free text in an unlinked row, by what the page shows of it.
+
+    The same columns as the search in :func:`_events`, less those of an
+    approval, which an unlinked row never has. People are looked up once by
+    name instead of being joined to every row.
+    """
+    actor = models.User
+    people = (
+        select(actor.id)
+        .where(
+            actor.account_id == account_id,
+            _contains(func.coalesce(actor.full_name, actor.username), q),
+        )
+        .scalar_subquery()
+    )
+    columns = [
+        Log.action,
+        Log.resource_id,
+        Log.resource_type,
+        _text("tool_name"),
+        _agent_name(),
+    ]
+    if _in_id(q):
+        columns.append(cast(Log.id, String))
+    # One comparison per row, not one per column. The separator is a control
+    # character, so a match cannot run from one column into the next.
+    return or_(
+        _contains(func.concat_ws(literal_column("chr(31)"), *columns), q),
+        Log.user_id == any_(func.array(people)),
+    )
 
 
 def _group() -> Any:
@@ -152,9 +249,7 @@ def _events(
         ),
         else_=key,
     )
-    agent = func.coalesce(
-        _text("managed_agent_name"), _text("agent_name"), Approval.managed_agent_name
-    )
+    agent = func.coalesce(_agent_name(), Approval.managed_agent_name)
     person = func.coalesce(actor.full_name, actor.username)
     # A row names its approval by id, or else by its call's correlation. Join
     # each form on its own column: the id through the primary key, the
@@ -273,7 +368,7 @@ def _events(
                         Log.action,
                         Log.resource_id,
                         Log.resource_type,
-                        cast(Log.id, String),
+                        *([cast(Log.id, String)] if _in_id(q) else []),
                         agent,
                         person,
                         vote.c.decider,
@@ -294,7 +389,7 @@ def _events(
                         Approval.managed_agent_name,
                         Approval.status,
                         vote.c.decider,
-                        cast(Approval.id, String),
+                        *([cast(Approval.id, String)] if _in_id(q) else []),
                     )
                 ]
             )
@@ -361,9 +456,7 @@ def _events(
         query = query.where(
             or_(
                 matches,
-                _contains(agent, agent_filter),
-                _text("agent_id") == agent_filter,
-                Log.acting_agent_id == agent_filter,
+                _names_agent(agent_filter),
             )
         )
         decisions = decisions.where(matches)
@@ -374,7 +467,12 @@ def _events(
         if value := filters.get(name):
             query, decisions = query.where(col == value), decisions.where(false())
     if who := filters.get("actor"):
-        query, decisions = query.where(_contains(person, who)), decisions.where(false())
+        # Without a person the page names the agent as the actor.
+        acting = or_(
+            _contains(person, who),
+            and_(Log.user_id.is_(None), _contains(_agent_name(), who)),
+        )
+        query, decisions = query.where(acting), decisions.where(false())
     if filters.get("via_agent"):
         query, decisions = (
             query.where(Log.acting_agent_id.is_not(None)),
@@ -490,16 +588,9 @@ def _singletons(account_id: UUID, filters: dict[str, Any]) -> Any:
     if end := filters.get("end"):
         query = query.where(Log.timestamp < end.astimezone(UTC).replace(tzinfo=None))
     if agent := filters.get("agent"):
-        query = query.where(
-            or_(
-                _contains(
-                    func.coalesce(_text("managed_agent_name"), _text("agent_name")),
-                    agent,
-                ),
-                _text("agent_id") == agent,
-                Log.acting_agent_id == agent,
-            )
-        )
+        query = query.where(_names_agent(agent))
+    if q := filters.get("q"):
+        query = query.where(_mentions(account_id, q))
     return query.subquery()
 
 
@@ -507,7 +598,7 @@ def _splits(filters: dict[str, Any]) -> bool:
     """Whether unlinked rows can be read on their own, in index order."""
     return (
         all(
-            key in {"start", "end", "order", "agent", "outcome_match"} or not value
+            key in {"start", "end", "order", "agent", "q", "outcome_match"} or not value
             for key, value in filters.items()
         )
         and filters.get("min_cost") is None
@@ -539,6 +630,18 @@ def count_groups(
         the count is ``cap`` and the selection holds more.
     """
     split = _splits(filters)
+    rest = None
+    if split and (filters.get("agent") or filters.get("q")):
+        # These match text in each row, partly in its JSON: read at most a cap.
+        # They come first, because the linked rows need joins, and a selection
+        # already past the cap does not have to read them.
+        singles = _singletons(account_id, filters)
+        unlinked = select(singles.c.id)
+        if cap is not None:
+            unlinked = unlinked.limit(cap + 1)
+        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
+        if cap is not None and rest > cap:
+            return cap, True
     events = _events(account_id, filters, linked_only=split)
     groups = select(events.c.group_id).distinct()
     if cap is not None:
@@ -548,15 +651,7 @@ def count_groups(
         return cap, True
     if not split:
         return lines, False
-    if filters.get("agent"):
-        # The agent names are in the JSON of each row: read at most a cap.
-        singles = _singletons(account_id, filters)
-        unlinked = select(singles.c.id)
-        if cap is not None:
-            unlinked = unlinked.limit(cap + 1)
-        rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
-        if cap is not None and rest > cap:
-            return cap, True
+    if rest is not None:
         return lines + rest, False
     # Every row of the window less the linked ones, from the time index and
     # the linked index, without reading the JSON of any row.

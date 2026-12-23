@@ -1040,6 +1040,7 @@ async def test_a_sensitive_data_rule_that_wants_a_person_is_recorded(
     assert world.row(filed["id"]).rule_context == {
         "source": "sensitive_data_rule",
         "rule_id": "pii-1",
+        "tool_source": "builtin",
     }
 
 

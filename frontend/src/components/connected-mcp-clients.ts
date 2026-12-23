@@ -6,6 +6,7 @@ import {
   revokeMcpClient,
   type ConnectedMcpClient,
 } from '../api';
+import { request } from './tool-directory';
 import './tool-set-binding';
 import './effective-access-preview';
 import type { EffectiveAccessPreview } from './effective-access-preview';
@@ -53,6 +54,20 @@ export class ConnectedMcpClients extends LitElement {
     thead th {
       font-weight: 500;
       color: var(--console-meta-color);
+    }
+    summary {
+      cursor: pointer;
+      color: var(--console-link-color);
+      margin-top: 0.25rem;
+    }
+    details p {
+      max-width: 22rem;
+      overflow-wrap: anywhere;
+      font-weight: 400;
+    }
+    code {
+      display: block;
+      margin-block: 0.5rem;
     }
     .count {
       font-variant-numeric: tabular-nums;
@@ -214,6 +229,39 @@ export class ConnectedMcpClients extends LitElement {
     }
   }
 
+  private async removeRule(
+    client: ConnectedMcpClient,
+    id: string,
+    tool: string
+  ): Promise<void> {
+    if (
+      !(await confirmDialog({
+        title: 'Remove this scoped rule?',
+        message:
+          'Future calls to ' +
+          tool +
+          ' from this client will use the remaining checks.',
+        confirmLabel: 'Remove rule',
+        variant: 'danger',
+      }))
+    )
+      return;
+    if (!this.isConnected || !this.connections?.includes(client)) return;
+    try {
+      const query = new URLSearchParams({
+        client_id: client.user_id + ':' + client.client_id,
+      });
+      await request(
+        '/scoped-rules/clients/' + encodeURIComponent(id) + '?' + query,
+        { method: 'DELETE', noReplay: true }
+      );
+      await this.loadConnections();
+    } catch {
+      this.connectionError =
+        'Could not remove the scoped rule. Refresh and check your access.';
+    }
+  }
+
   private async revoke(client: ConnectedMcpClient) {
     if (this.revoking) return;
     if (
@@ -267,6 +315,34 @@ export class ConnectedMcpClients extends LitElement {
                       html`<tr>
                         <th scope="row">
                           ${client.client_name || 'MCP client'}
+                          <span class="inherited"
+                            >${client.client_id.slice(-8)}</span
+                          >
+                          ${
+                            client.scoped_rules?.length
+                              ? html`<details>
+                                  <summary>
+                                    ${client.scoped_rules.length} scoped
+                                    ${client.scoped_rules.length === 1 ? 'rule' : 'rules'}
+                                  </summary>
+                                  ${client.scoped_rules.map(
+                                    (rule) =>
+                                      html`<p>
+                                        ${rule.enabled ? '' : 'Disabled · '}${rule.action === 'deny' ? 'Deny' : 'Ask'}
+                                        · ${rule.tool}
+                                        <code>${rule.condition}</code>
+                                        <sl-button
+                                          size="small"
+                                          variant="danger"
+                                          outline
+                                          @click=${() => this.removeRule(client, rule.id, rule.tool)}
+                                          >Remove rule</sl-button
+                                        >
+                                      </p>`
+                                  )}
+                                </details>`
+                              : nothing
+                          }
                         </th>
                         <td data-label="Signed in as">${client.user_name}</td>
                         <td class="binding">

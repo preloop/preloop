@@ -42,9 +42,11 @@ const page = (
       ? {
           total: matched,
           matched,
+          managed: Math.max(matched - 2, 0),
           kinds: ['custom'],
           sources: ['cli'],
           groups: { custom: matched },
+          usage_sort: ['requests', 'tokens', 'spend', 'unsubscribed'],
         }
       : { items, nextCursor: null },
 });
@@ -335,7 +337,7 @@ describe('Agents and connections directories', () => {
     }));
     api = mockApi({ routes: [page(agents, items)] });
     const table = list(await inventory());
-    const cells = table.querySelectorAll('td.fact.number');
+    const cells = table.querySelectorAll('td.fact:nth-child(8)');
     expect(cells[0].textContent).not.to.contain('$');
     expect(cells[1].textContent).not.to.contain('$');
     expect(cells[2].textContent).to.contain('Unpriced');
@@ -359,9 +361,114 @@ describe('Agents and connections directories', () => {
     };
     api = mockApi({ routes: [page(agents, [item])] });
     const table = list(await inventory());
-    expect(table.querySelector('td.fact.number')!.innerHTML).not.to.contain(
-      '1.25'
+    expect(table.querySelector('tbody')!.innerHTML).not.to.contain('1.25');
+    expect(table.textContent).not.to.contain('Spend');
+  });
+  const used = {
+    ...rows[0],
+    connection_counts: { active: 1 },
+    connections: [{ name: 'agent-key-0a1b', id: 'k', state: 'active' }],
+    agent: {
+      activity_status: 'idle',
+      model_gateway_configured: true,
+      mcp_proxy_configured: true,
+      total_requests: 1200,
+      token_usage: { total_tokens: 45000 },
+      estimated_cost: 2,
+      cost_unpriced_requests: 0,
+      subscription_usage_computed: true,
+      subscription_usage: {
+        request_count: 4,
+        covered_requests: 4,
+        api_equivalent_cost: 3,
+      },
+    },
+  };
+  const header = (root: ShadowRoot, label: string): HTMLButtonElement =>
+    [...list(root).querySelectorAll<HTMLButtonElement>('th button')].find(
+      (b) => b.textContent!.trim() === label
+    )!;
+  it('shows and sorts usage in the list, with a readable connection', async () => {
+    api = mockApi({
+      routes: [page(agents, [used]), { path: summary, body: {} }],
+    });
+    const root = await inventory();
+    const row = list(root).querySelector('tr.data')!;
+    expect(row.textContent).to.contain('Models and tools');
+    expect(row.textContent).not.to.contain('agent-key-0a1b');
+    expect(row.textContent).to.contain('1.2K');
+    expect(row.textContent).to.contain('45K');
+    expect(row.textContent).to.contain('$2.00');
+    await waitUntil(() => !!header(root, 'Tokens'));
+    header(root, 'Tokens').click();
+    await waitUntil(() =>
+      api.callsTo(agents).some((c) => c.search.includes('sort=-tokens'))
     );
+    header(root, 'Tokens').click();
+    await waitUntil(() =>
+      api.callsTo(agents).some((c) => c.search.includes('sort=tokens'))
+    );
+  });
+  it('remembers the chosen columns and can reset them', async () => {
+    api = mockApi({
+      routes: [page(agents, [used]), { path: summary, body: {} }],
+    });
+    let root = await inventory();
+    const toggle = (id: string, visible: boolean): boolean =>
+      root
+        .querySelector('column-picker')!
+        .dispatchEvent(
+          new CustomEvent('column-toggle', { detail: { id, visible } })
+        );
+    expect(list(root).textContent).not.to.contain('Without subscriptions');
+    toggle('unsubscribed', true);
+    toggle('owner', false);
+    await waitUntil(() =>
+      list(root).textContent!.includes('Without subscriptions')
+    );
+    expect(list(root).textContent).to.contain('$5.00');
+    expect(list(root).textContent).not.to.contain('Owner and device');
+    root = await inventory();
+    expect(list(root).textContent).to.contain('Without subscriptions');
+    root
+      .querySelector('column-picker')!
+      .dispatchEvent(new CustomEvent('columns-reset'));
+    await waitUntil(() => list(root).textContent!.includes('Owner and device'));
+  });
+  it('offers no amount and no order by amount without view_cost', async () => {
+    session.permissions = ['view_agents'];
+    history.replaceState({}, '', '/console/agents?sort=-spend');
+    api = mockApi({
+      routes: [page(agents, [used]), { path: summary, body: {} }],
+    });
+    const root = await inventory();
+    expect(
+      api.callsTo(agents).some((c) => c.search.includes('spend'))
+    ).to.equal(false);
+    const offered = root.querySelector('column-picker')!.columns;
+    expect(offered.map((c) => c.id)).not.to.include.members(['spend']);
+    expect(offered.map((c) => c.id)).to.include.members(['requests', 'tokens']);
+  });
+  it('returns to last seen when usage cannot be ordered yet', async () => {
+    history.replaceState({}, '', '/console/agents?sort=-tokens');
+    api = mockApi({
+      routes: [
+        {
+          path: agents,
+          body: ({ search }: RecordedCall) =>
+            search.includes('count=true')
+              ? { total: 1, matched: 1, kinds: [], sources: [], usage_sort: [] }
+              : { items: [used], nextCursor: null },
+        },
+        { path: summary, body: {} },
+      ],
+    });
+    const root = await inventory();
+    await waitUntil(() =>
+      root.textContent!.includes('Agents are shown by last seen.')
+    );
+    expect(Boolean(header(root, 'Tokens'))).to.equal(false);
+    expect(location.search).not.to.contain('sort');
   });
   it('bounds agent previews and links to the complete history for this agent', async () => {
     api = mockApi({
@@ -380,7 +487,11 @@ describe('Agents and connections directories', () => {
       ],
     });
     const root = await inventory();
-    expect(list(root).textContent).to.contain('Current +2');
+    expect(list(root).textContent).to.contain('Key only · 3 keys');
+    expect(
+      list(root).querySelector('.fact [title="Current"]'),
+      'the key name is one hover away'
+    ).to.exist;
     list(root).querySelector<HTMLButtonElement>('.action button')!.click();
     await waitUntil(() => !!list(root).querySelector('.details'));
     const details = list(root).querySelector('.details')!;

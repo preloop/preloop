@@ -18,7 +18,9 @@ import {
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { InboxView } from './inbox-view';
+import { InboxPriceReview } from '../../components/inbox-price-review';
 import { readPins } from '../../console-pins';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './inbox-view';
 import './attention-view';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -133,6 +135,65 @@ describe('Inbox, the routed queue', () => {
     localStorage.clear();
     invalidateApiCaches();
     resetConsolePreferencesForTest();
+  });
+
+  it('keeps one line for each decision after its row leaves the list', async () => {
+    let rows = [approval(1), approval(2), approval(3)];
+    pages = () => json({ items: rows, next_cursor: null });
+    const view = await mount();
+    await ready(view);
+    const decide = async (n: number, text: string): Promise<void> => {
+      const article = root(view).querySelector<HTMLElement>(
+        `article[data-id="approval:req-${n}"]`
+      )!;
+      if (!article.querySelector('inbox-decision'))
+        article.querySelector<HTMLElement>('.row')!.click();
+      await view.updateComplete;
+      rows = rows.filter((item) => item.id !== `approval:req-${n}`);
+      article.querySelector('inbox-decision')!.dispatchEvent(
+        new CustomEvent('inbox-decided', {
+          bubbles: true,
+          composed: true,
+          detail: {
+            id: `approval:req-${n}`,
+            approved: true,
+            text,
+            href: `/console/approvals/req-${n}`,
+          },
+        })
+      );
+      await waitUntil(() => !article.isConnected, 'the row leaves', {
+        timeout: 4000,
+      });
+    };
+    const order = () =>
+      [
+        ...root(view).querySelectorAll<HTMLElement>('article, .decided-line'),
+      ].map((el) =>
+        el.dataset.decided
+          ? el.querySelector('span')!.textContent!.trim()
+          : el.dataset.id
+      );
+    await decide(2, 'Approved create_refund.');
+    expect(order()).to.deep.equal([
+      'approval:req-1',
+      'Approved create_refund.',
+      'approval:req-3',
+    ]);
+    expect(
+      root(view).querySelector('.decided-line a')!.getAttribute('href')
+    ).to.equal('/console/approvals/req-2');
+    await decide(1, 'Answered: Friday');
+    expect(order()).to.have.members([
+      'Answered: Friday',
+      'Approved create_refund.',
+      'approval:req-3',
+    ]);
+    expect(order().at(-1)).to.equal('approval:req-3');
+    // The last decision still says what happened above the empty Inbox.
+    await decide(3, 'Denied delete_branch.');
+    expect(order()).to.include('Denied delete_branch.');
+    expect(root(view).querySelector('.empty')).to.exist;
   });
 
   it('shows the owner sentence once in each opened rollout notice', async () => {
@@ -269,6 +330,23 @@ describe('Inbox, the routed queue', () => {
     );
   });
 
+  it('says how one kind relates to the number in the menu', async () => {
+    counts = {
+      ...counts,
+      waiting: 5,
+      decisions: 4,
+      by_kind: { approvals: 2, questions: 2, failures: 1 },
+    };
+    const view = await mount('/console/inbox', '?kind=approvals');
+    await ready(view);
+    await waitUntil(() =>
+      root(view).querySelector('.state')!.textContent!.includes('waiting')
+    );
+    expect(root(view).querySelector('.state')!.textContent).to.contain(
+      'Approvals: 2 waiting for you, of 4 requests that need your decision.'
+    );
+  });
+
   it('opens the first decidable request ahead of eligible notices and incomplete evidence', async () => {
     counts = { ...counts, waiting: 4, by_kind: { approvals: 3, failures: 1 } };
     pages = () =>
@@ -291,6 +369,170 @@ describe('Inbox, the routed queue', () => {
       root(view).querySelector('[data-id="approval:req-3"] .detail')
         ?.textContent
     ).to.include('stripe_create_refund');
+  });
+
+  describe('requests first, then grouped notices', () => {
+    const press = async (view: InboxView, id: string, key: string) => {
+      const row = root(view).querySelector<HTMLElement>(
+        `[data-id="${id}"] .row`
+      )!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, composed: true })
+      );
+      await view.updateComplete;
+    };
+    const votes = () =>
+      requests.filter((url) => /\/(approve|decline)$/.test(url.pathname));
+    const said = (view: InboxView) => root(view).textContent!;
+    const dialogButton = async (name: 'confirm' | 'cancel') => {
+      const selector =
+        name === 'confirm'
+          ? '[data-testid="confirm-dialog-confirm"]'
+          : '.cancel';
+      const find = () =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector<HTMLElement>(selector);
+      await waitUntil(find);
+      find()!.click();
+    };
+    afterEach(() => resetConfirmDialogForTests());
+
+    it('heads each group once, decisions before notices', async () => {
+      const limit = (id: string, priority: number): InboxRow => ({
+        ...failure,
+        id,
+        kind: 'limits',
+        priority,
+      });
+      pages = () =>
+        json({
+          items: [
+            approval(1),
+            approval(2),
+            limit('limit:1', 2),
+            failure,
+            { ...failure, id: 'failure:2' },
+            limit('limit:2', 5),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      const headings = [...root(view).querySelectorAll('.list .group')].map(
+        (heading) =>
+          [...heading.childNodes]
+            .filter((node) => node.nodeType === Node.TEXT_NODE)
+            .map((node) => node.textContent!.trim())
+            .join('')
+      );
+      expect(headings).to.deep.equal([
+        'Needs your decision',
+        'Limits stopping work',
+        'Failures and setup',
+        'Limits and prices',
+      ]);
+    });
+
+    it('puts the price question below the requests', async () => {
+      sinon
+        .stub(InboxPriceReview.prototype, 'render')
+        .returns(html`<section class="price-review">Recorded $0</section>`);
+      const view = await mount();
+      await ready(view);
+      const list = root(view).querySelector('.list')!;
+      const price = root(view).querySelector('.price-review')!;
+      expect(
+        Boolean(
+          list.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING
+        )
+      ).to.equal(true);
+    });
+
+    it('A opens a closed request before it can approve it', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view, 'approval:req-2', 'a');
+      await waitUntil(() => said(view).includes('press A again'));
+      expect(votes().length).to.equal(0);
+      expect(
+        root(view)
+          .querySelector('[data-id="approval:req-2"] .row')!
+          .getAttribute('aria-expanded')
+      ).to.equal('true');
+      await press(view, 'approval:req-2', 'a');
+      await waitUntil(() => votes().length === 1);
+      expect(votes()[0].pathname).to.include('req-2/approve');
+    });
+
+    it('D confirms, and cancelling records nothing', async () => {
+      const view = await mount();
+      await ready(view);
+      await press(view, 'approval:req-1', 'd');
+      await dialogButton('cancel');
+      await nextFrame();
+      expect(votes().length).to.equal(0);
+      await waitUntil(() => !(view as unknown as { keyBusy: boolean }).keyBusy);
+      await press(view, 'approval:req-1', 'd');
+      await dialogButton('confirm');
+      await waitUntil(() => votes().length === 1);
+      expect(votes()[0].pathname).to.include('req-1/decline');
+    });
+
+    it('ignores A and D where the person may not decide, and with modifiers', async () => {
+      pages = () =>
+        json({
+          items: [
+            approval(1, { eligible: false }),
+            approval(2, {
+              evidence: { ...approval(2).evidence, own: true },
+            }),
+            failure,
+            approval(3),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      for (const id of ['approval:req-1', 'approval:req-2', failure.id])
+        for (const key of ['a', 'a', 'd']) await press(view, id, key);
+      const row = root(view).querySelector<HTMLElement>(
+        '[data-id="approval:req-3"] .row'
+      )!;
+      row.focus();
+      row.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true })
+      );
+      await nextFrame();
+      expect(votes().length).to.equal(0);
+      expect(said(view)).not.to.include('press A again');
+    });
+  });
+
+  it('offers All time for decided items only, and never by default', async () => {
+    const waiting = await mount('/console/inbox', '?range=all');
+    await ready(waiting);
+    const options = (view: InboxView) =>
+      [...root(view).querySelectorAll('sl-option')].map((o) =>
+        o.textContent!.trim()
+      );
+    expect(options(waiting)).not.to.include('All time');
+    expect(inboxFilters('/console/inbox', '?range=all').range).to.equal('30d');
+    expect(inboxFilters('/console/inbox', '?state=decided').range).to.equal(
+      '30d'
+    );
+    requests.length = 0;
+    const decided = await mount('/console/inbox', '?state=decided&range=all');
+    await ready(decided);
+    expect(options(decided)).to.include('All time');
+    expect(
+      requests.some(
+        (url) =>
+          url.pathname.endsWith('/console/inbox') &&
+          url.searchParams.get('range') === 'all'
+      )
+    ).to.equal(true);
   });
 
   it('counts requests apart from notices and leads with the request (#3355)', async () => {
@@ -338,6 +580,45 @@ describe('Inbox, the routed queue', () => {
     expect(first.querySelector('.row')!.getAttribute('aria-expanded')).to.equal(
       'true'
     );
+  });
+
+  it('folds discoveries into one row behind every other notice', async () => {
+    counts = {
+      waiting: 92,
+      decisions: 1,
+      decided: 0,
+      mine: 0,
+      by_kind: { approvals: 1, limits: 1, discoveries: 90 },
+    };
+    const limit = {
+      ...failure,
+      id: 'limit:one',
+      kind: 'limits',
+      title: 'The weekly Example agent budget reached its warning',
+    } as InboxRow;
+    const found = Array.from({ length: 48 }, (_, n) => ({
+      ...failure,
+      id: `discovery:${n}`,
+      kind: 'discoveries',
+      title: 'Claude Code loaded a new plugin',
+    })) as InboxRow[];
+    pages = () =>
+      json({ items: [approval(1), limit, ...found], next_cursor: 'next' });
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() => root(view).querySelector('.fold'));
+    const ids = [
+      ...root(view).querySelectorAll<HTMLElement>('article[data-id]'),
+    ].map((row) => row.dataset.id);
+    expect(ids).to.deep.equal(['approval:req-1', 'limit:one']);
+    expect(root(view).querySelector('.more')).to.equal(null);
+    const fold = root(view).querySelector('.fold')!;
+    expect(fold.textContent).to.contain('90 new discoveries');
+    fold.querySelector('a')!.click();
+    await waitUntil(() =>
+      requests.some((u) => u.searchParams.get('kind') === 'discoveries')
+    );
+    expect(location.search).to.contain('kind=discoveries');
   });
 
   it('reads only what is routed to me by name (#3355)', async () => {
@@ -1053,6 +1334,32 @@ describe('Inbox, the routed queue', () => {
     setNewConsoleForTest(true);
     expect(matches('?kind=access')).to.equal(true);
     expect(matches('?classic=1')).to.equal(false);
+  });
+
+  it('shows the answer of a decided question, not an approval', async () => {
+    pages = () =>
+      json({
+        items: [
+          approval(1, {
+            kind: 'questions',
+            state: 'decided',
+            eligible: false,
+            decided_at: new Date().toISOString(),
+            evidence: {
+              ...approval(1).evidence,
+              status: 'approved',
+              question: 'Which day?',
+              comment: 'Friday',
+            },
+          }),
+        ],
+        next_cursor: null,
+      });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const meta = root(view).querySelector('.meta .chip')!.parentElement!;
+    expect(meta.textContent!.replace(/\s+/g, ' ')).to.match(/Friday ?Answered/);
+    expect(meta.textContent).not.to.contain('Approved');
   });
 
   it('shows Decided newest first with Open latest and the record links', async () => {
@@ -2390,7 +2697,8 @@ describe('Inbox, the routed queue', () => {
     it('requires separate reviews for extensions and held calls', async () => {
       pages = () =>
         json({ items: [approval(1), discovery(2)], next_cursor: null });
-      const view = await mount();
+      // A search lists every kind; the plain queue folds the discoveries.
+      const view = await mount('/console/inbox', '?q=example');
       await ready(view);
       root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
       await view.updateComplete;

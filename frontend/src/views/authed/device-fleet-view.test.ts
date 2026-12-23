@@ -200,6 +200,24 @@ describe('Device fleet', () => {
       resetConsolePreferencesForTest();
     }
   });
+  it('says in New that agents are counted per device, with the Agents words', async () => {
+    setNewConsoleForTest(true);
+    try {
+      setup();
+      const view = await mount();
+      const text = view.shadowRoot.textContent.replace(/\s+/g, ' ');
+      expect(text).to.contain('Managed agents on devices');
+      expect(text).to.contain('Discovered agents on devices');
+      expect(text).to.contain('counted once per reporting device');
+      expect(
+        view.shadowRoot
+          .querySelector('[data-counts-note] a')
+          .getAttribute('href')
+      ).to.equal('/console/agents');
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
   it('opens summary counts as table filters and preserves the list on device links', async () => {
     // protects=filter navigation; fails_when=mixed runners are lost; no_claim=server paging.
     history.replaceState(

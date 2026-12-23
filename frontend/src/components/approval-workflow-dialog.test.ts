@@ -18,6 +18,33 @@ describe('ApprovalWorkflowDialog', () => {
     localStorage.clear();
   });
 
+  for (const denied of ['users', 'teams']) {
+    it(
+      'keeps the other approvers available without view_' + denied,
+      async () => {
+        fetchStub.callsFake(async (url: string) => {
+          if (String(url).includes('/' + denied + '?'))
+            return Response.json({}, { status: 403 });
+          return Response.json({
+            advanced_approvals: true,
+            users: [{ id: 'person', username: 'Me' }],
+            teams: [{ id: 'team', name: 'Review' }],
+          });
+        });
+        const el = await fixture<ApprovalWorkflowDialog>(
+          html`<approval-workflow-dialog open></approval-workflow-dialog>`
+        );
+        await waitUntil(() =>
+          el.shadowRoot!.textContent!.includes('view_' + denied)
+        );
+        const other = denied === 'users' ? 'teams' : 'users';
+        const field = el.shadowRoot!.querySelector('notify-recipients-field')!;
+        expect(field[other]).to.have.length(1);
+        expect(field[denied]).to.be.empty;
+      }
+    );
+  }
+
   it('saves only the account intent field from the workflow', async () => {
     fetchStub.callsFake(
       async (url: string, init?: RequestInit) =>

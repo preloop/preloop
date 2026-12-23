@@ -1,5 +1,13 @@
+import { skipTime } from '../../test-helpers/skip-time';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  aTimeout,
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import {
   currentUserProfile,
@@ -423,7 +431,7 @@ describe('Flow list usage', () => {
   }
 
   for (const status of [200, 403]) {
-    it(`keeps the newer Classic ${status} after a late focus refresh`, async () => {
+    it(`keeps the newer Classic ${status} after a late refresh`, async () => {
       sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
       const view = await mount('Classic');
       await waitUntil(() => view.rows[0]?.cost === 1.25);
@@ -435,15 +443,19 @@ describe('Flow list usage', () => {
         );
       let release!: (response: Response) => void;
       page = () => new Promise((resolve) => (release = resolve));
-      window.dispatchEvent(new Event('focus'));
+      void view.refreshExecutions();
       await waitUntil(() => !!release);
-      // Separate rolling windows, as on two returns to the tab.
+      // Coming back to the tab leaves the read in flight alone.
+      skipTime();
+      window.dispatchEvent(new Event('focus'));
+      await aTimeout(300);
+      expect(reads).to.have.length(2);
       await nextFrame();
       page = async () =>
         status === 403
           ? reply({ detail: 'Access denied' }, status)
           : reply([summary({ runs: 5, cost: null, token_usage: null })]);
-      window.dispatchEvent(new Event('focus'));
+      void view.refreshExecutions();
       await waitUntil(() =>
         status === 403 ? !view.rows.length : view.rows[0]?.runs === 5
       );
@@ -508,7 +520,7 @@ describe('Flow list usage', () => {
     expectRefused();
   });
 
-  it('offers retry when a focus refresh overtakes a saved Classic list read and both fail', async () => {
+  it('offers retry when a refresh overtakes a saved Classic list read and both fail', async () => {
     sinon.replace(FlowsView, 'summaryRefreshDelayMs', 0);
     const first = await mount('Classic');
     await waitUntil(() => first.rows[0]?.cost === 1.25);
@@ -519,7 +531,7 @@ describe('Flow list usage', () => {
     const view = await mount('Classic');
     await waitUntil(() => !!release && view.rows[0]?.runs === 2);
     page = async () => reply({}, 503);
-    window.dispatchEvent(new Event('focus'));
+    void view.refreshExecutions();
     await waitUntil(() => reads.length === 3);
     release(reply({}, 503));
     await nextFrame();

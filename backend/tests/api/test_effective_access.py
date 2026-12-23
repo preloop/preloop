@@ -196,6 +196,102 @@ def test_refund_threshold_matches_runtime(
     assert any("upstream service" in item for item in result["unknowns"])
 
 
+def _samples(client: TestClient, user: models.User, **body: Any) -> dict[str, Any]:
+    """Read the example calls for one subject, by tool name."""
+    subject = body.pop("subject", {"kind": "member", "id": str(user.id)})
+    response = client.post(f"{ROOT}/samples", json={"subject": subject, **body})
+    assert response.status_code == 200, response.text
+    return {row["tool_name"]: row["preview"] for row in response.json()["samples"]}
+
+
+@pytest.mark.parametrize(
+    "kind,expression,action,outcome,detail",
+    [
+        (
+            "simple",
+            "args.amount > 100",
+            "require_approval",
+            "approval_required",
+            "Held when amount > 100, otherwise allowed",
+        ),
+        (
+            "cel",
+            "has(args.amount) && args.amount > 100",
+            "require_approval",
+            "approval_required",
+            "Held when amount > 100, otherwise allowed",
+        ),
+        (
+            "cel",
+            "args.amount > 100",
+            "require_approval",
+            "approval_required",
+            "Held when amount > 100",
+        ),
+        (
+            "simple",
+            "args.amount > 100",
+            "deny",
+            "indeterminate",
+            "Refused when amount > 100, otherwise allowed",
+        ),
+    ],
+)
+@pytest.mark.parametrize("invitee", [False, True])
+def test_example_calls_show_the_condition_never_allowed(
+    admin_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    kind: str,
+    expression: str,
+    action: str,
+    outcome: str,
+    detail: str,
+    invitee: bool,
+) -> None:
+    """An example has no arguments, so a rule on them is stated, not guessed."""
+    server = _server(db_session, test_user.account_id)
+    _refund_rule(db_session, test_user.account_id, server)
+    rule = (
+        db_session.query(models.ToolAccessRule)
+        .filter_by(
+            account_id=test_user.account_id,
+            description="Large GBP refunds need approval",
+        )
+        .one()
+    )
+    rule.condition_type, rule.condition_expression = kind, expression
+    rule.action = action
+    db_session.commit()
+    body: dict[str, Any] = (
+        {"subject": {"kind": "invitee", "id": "invitee"}, "invitee": {}}
+        if invitee
+        else {}
+    )
+    before = _counts(db_session)
+    shown = _samples(admin_client, test_user, **body)
+    assert _counts(db_session) == before
+    assert shown["refund"]["outcome"] == outcome
+    assert shown["refund"]["controlling"]["detail"] == detail
+    assert shown["lookup"]["outcome"] == "allowed"
+    if action == "deny":
+        return
+    # Enforcement holds the call the sentence describes.
+    held = evaluate_policy(
+        db_session,
+        tool_name="pay_refund",
+        tool_args={"amount": 300},
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        server_name=server.name,
+        tool_source="mcp",
+        mcp_server_id=server.id,
+        upstream_name="refund",
+        record=False,
+    )
+    assert held.action == "require_approval"
+
+
 def test_stricter_agent_override_holds_small_refund(
     admin_client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
@@ -841,3 +937,87 @@ def test_selected_schema_is_private_scoped_and_current(
     assert _counts(db_session) == before
     with patch("preloop.models.crud.tool_sets.can_manage", return_value=False):
         assert admin_client.get(path, params={"tool_id": tool_id}).status_code == 403
+
+
+def test_agent_governance_names_the_tools_its_set_leaves(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The agent page can show the real tool set, by the name a call uses."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    url = f"/api/v1/agents/{agent.id}/governance"
+    free = admin_client.get(url).json()
+    assert free["tool_limit"] is None
+    assert free["tool_limit_unknown"] is False
+
+    scope = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Lookup only",
+        slug="lookup-only",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, "lookup")},
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "agents", agent.id, scope.id
+    )
+    db_session.commit()
+
+    limited = admin_client.get(url).json()["tool_limit"]
+    assert limited["sets"] == ["Lookup only"]
+    assert [row for row in limited["tools"] if row["server_id"]] == [
+        {"server_id": str(server.id), "name": "pay_lookup", "decision": "allow"}
+    ]
+    assert [row["name"] for row in limited["tools"] if not row["server_id"]] == [
+        "get_approval_status"
+    ]
+
+    # A reader who may not see tools learns that a limit exists, not its content.
+    with patch(
+        "preloop.api.auth.permissions.has_permission",
+        side_effect=lambda _user, name, _db: name != "view_tools",
+    ):
+        hidden = admin_client.get(url).json()
+    assert hidden["tool_limit"] is None
+    assert hidden["tool_limit_unknown"] is True
+
+
+def test_agent_governance_says_an_inherited_limit_is_hidden(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The owner's set limits the agent, also for a reader who sees no tools."""
+    server = _server(db_session, test_user.account_id)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    url = f"/api/v1/agents/{agent.id}/governance"
+
+    def hidden() -> dict[str, Any]:
+        with patch(
+            "preloop.api.auth.permissions.has_permission",
+            side_effect=lambda user, name, db: name != "view_tools",
+        ):
+            return admin_client.get(url).json()
+
+    assert hidden()["tool_limit_unknown"] is False
+    scope = tool_sets.save(
+        db_session,
+        test_user.account_id,
+        test_user.id,
+        None,
+        name="Lookup only",
+        slug="lookup-only",
+        description="",
+        enabled=True,
+        include_builtins=False,
+        members={(server.id, "lookup")},
+    )
+    tool_sets.bind_principal(
+        db_session, test_user.account_id, "users", test_user.id, scope.id
+    )
+    db_session.commit()
+    assert admin_client.get(url).json()["tool_limit"]["sets"] == ["Lookup only"]
+    assert hidden()["tool_limit"] is None
+    assert hidden()["tool_limit_unknown"] is True

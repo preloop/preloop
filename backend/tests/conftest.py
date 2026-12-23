@@ -284,6 +284,22 @@ def realtime_reads(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("preloop.services.db_executor.get_db_session", sessions)
 
 
+@pytest.fixture
+def shared_runner_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Let a runner socket share ``db_session`` with the test and its requests.
+
+    A real socket owns its session and queries in worker threads. One session
+    cannot serve two threads, so these tests keep its queries on the loop.
+    ``test_loop_checkouts.py`` covers the workers.
+    """
+    from preloop.api.endpoints import runners
+
+    async def inline(operation: Any, **_: Any) -> Any:
+        return operation()
+
+    monkeypatch.setattr(runners, "run_db_off_loop", inline)
+
+
 @pytest.fixture(scope="function")
 def test_user(db_session: Session) -> User:
     """Create and persist a test user for authentication with owner role."""

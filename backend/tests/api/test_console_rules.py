@@ -278,7 +278,7 @@ def test_case_suggestion_authority(
         assert editor.post(path + "/proposal").status_code == 403
 
 
-def test_workflow_only_and_policy_only(
+def test_tool_default_and_policy_only(
     editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
 ) -> None:
     """Changing the default or deleting an unused workflow creates no tool rule."""
@@ -524,6 +524,94 @@ def test_preview_as_member(
         ).status_code
         == 404
     )
+
+
+def test_review_names_the_people_who_can_approve(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A caller may approve their own call from a signed-in session.
+
+    The decision endpoint refuses the credential that made the call, not the
+    person, so the review must not call that person ineligible.
+    """
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    server = _server(db_session, test_user.account_id)
+    own = workflow(db_session, test_user, users=[test_user.id])
+    unnamed = workflow(db_session, test_user)
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            account_id=str(test_user.account_id),
+            tool_name="pay_lookup",
+            tool_source="mcp",
+            mcp_server_id=str(server.id),
+            upstream_name="lookup",
+        ),
+    )
+    db_session.add(
+        models.ToolAccessRule(
+            account_id=test_user.account_id,
+            tool_configuration_id=config.id,
+            action="require_approval",
+            condition_type="cel",
+            condition_expression="true",
+            approval_workflow_id=unnamed.id,
+            priority=5,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    compared = editor.post(
+        ROOT + "/review",
+        json=dict(
+            ids=[f"{server.id}/lookup"],
+            action="require_approval",
+            workflow_id=str(own.id),
+            samples=[{}],
+        ),
+    ).json()["comparison"][0]
+    assert compared["proposed"]["outcome"] == "approval_required"
+    # A workflow that names nobody still reaches everyone who can approve.
+    assert compared["saved"]["outcome"] == "approval_required"
+    assert "Anyone who can approve" in compared["saved"]["reason"]
+
+
+def test_review_shows_the_condition_without_a_sample(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A rule on the amount is never previewed as an allowed call."""
+    server = _server(db_session, test_user.account_id)
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+
+    def proposed(target: str, sample: dict[str, Any]) -> dict[str, Any]:
+        response = editor.post(
+            ROOT + "/review",
+            json=dict(
+                ids=[target],
+                action="require_approval",
+                workflow_id=str(flow.id),
+                condition_expression="args.amount > 100",
+                samples=[sample],
+            ),
+        )
+        assert response.status_code == 200, response.text
+        return response.json()["comparison"][0]["proposed"]
+
+    lookup = f"{server.id}/lookup"
+    open_call = proposed(lookup, {})
+    assert open_call["outcome"] == "approval_required"
+    assert open_call["reason"] == "Held when amount > 100, otherwise allowed"
+    assert open_call["workflow"]["name"] == flow.name
+    # A sample the person typed is still judged by its own values.
+    assert proposed(lookup, {"amount": 40})["outcome"] == "allowed"
+    assert proposed(lookup, {"amount": 400})["outcome"] == "approval_required"
+    # Native tools say the same, although only the device can enforce them.
+    assert "Held when amount > 100" in proposed("agent/Bash", {})["reason"]
 
 
 def test_preset_and_no_route(
@@ -1102,6 +1190,29 @@ def test_private_consent_is_never_a_rule_source(
         )
 
 
+def test_tool_default_index(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A pinned tool appears as a default, with no editable rule identity."""
+    pin = workflow(db_session, test_user, users=[test_user.id])
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="builtin",
+            tool_name="search",
+            approval_workflow_id=pin.id,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    url = ROOT + "/index?action=require_approval&state=on"
+    (entry,) = editor.get(url).json()["items"]
+    assert entry["tool_default"] and entry["id"] == entry["config_id"]
+    assert entry["workflow_source"] == "tool"
+    assert editor.get(url + "&count=true").json()["matched"] == 1
+    assert editor.get(ROOT + "/index?action=deny").json()["items"] == []
+
+
 def test_effective_workflow_index(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
@@ -1247,3 +1358,710 @@ def test_direct_changes_recheck_both_grants(
             assert editor.post(ROOT + path, json=data).status_code == 403
             saved = dict(data, revision=review.json()["revision"])
             assert editor.post(ROOT + apply_path, json=saved).status_code == 403
+
+
+def test_client_override(
+    editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
+) -> None:
+    """Review, save and replay against exactly one membership and registration."""
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+
+    server = _server(db_session, test_user.account_id)
+    for registration in ("first", "second"):
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            client_id=registration,
+            scopes=[],
+            token=str(uuid4()),
+        )
+    tool = f"{server.id}/lookup"
+    data = dict(
+        ids=[tool],
+        action="deny",
+        condition_expression="args.quantity > 1",
+        client_id=f"{test_user.id}:first",
+        samples=[{"quantity": 2}, {"quantity": 1}],
+    )
+    response = editor.post(ROOT + "/review", json=data)
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert [r["proposed"]["outcome"] for r in preview["comparison"]] == [
+        "blocked",
+        "allowed",
+    ]
+    save = dict(data, revision=preview["revision"])
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(save, client_id=f"{test_user.id}:second")
+        ).status_code
+        == 409
+    )
+    veto.add("manage_policies")
+    with _no_writes(db_session):
+        assert editor.post(ROOT + "/apply", json=save).status_code == 403
+    veto.clear()
+    with patch("preloop.api.endpoints.console_rules.log_config_change") as audit:
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+        details = audit.call_args.kwargs["new_value"]
+        assert details["subject_id"] == data["client_id"]
+        assert details["subject_type"] == "mcp_clients"
+    for registration, expected in (("first", "blocked"), ("second", "allowed")):
+        result = editor.post(
+            ROOT + "/verify",
+            json=dict(data, sample_id=tool, client_id=f"{test_user.id}:{registration}"),
+        )
+        assert [r["outcome"] for r in result.json()["results"]] == [expected, "allowed"]
+    rows = editor.get("/api/v1/connected-mcp-clients").json()
+    restrictions = {r["client_id"]: r["scoped_rules"] for r in rows}
+    assert restrictions["second"] == []
+    saved = restrictions["first"][0]
+    assert saved["action"] == "deny"
+    route = "/api/v1/scoped-rules/clients/" + saved["id"]
+    veto.add("manage_tools")
+    assert all(
+        row["scoped_rules"] is None
+        for row in editor.get("/api/v1/connected-mcp-clients").json()
+    )
+    assert (
+        editor.delete(route, params={"client_id": data["client_id"]}).status_code == 403
+    )
+    veto.clear()
+    assert (
+        editor.delete(route, params={"client_id": f"{test_user.id}:second"}).status_code
+        == 404
+    )
+    assert (
+        editor.delete(route, params={"client_id": data["client_id"]}).status_code == 200
+    )
+    assert all(
+        not row["scoped_rules"]
+        for row in editor.get("/api/v1/connected-mcp-clients").json()
+    )
+    for invalid in (
+        {"client_id": f"{uuid4()}:first"},
+        {"client_id": f"{test_user.id}:gone"},
+        {"member_id": str(test_user.id)},
+        {"agent_only": True},
+        {"ids": ["agent/Bash"]},
+    ):
+        assert editor.post(ROOT + "/review", json={**data, **invalid}).status_code in (
+            404,
+            409,
+            422,
+        )
+
+
+def test_classic_override(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Classic can create scoped restrictions without enabling new-console routes."""
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    data = dict(
+        ids=["agent/Bash"], action="deny", agent_id=str(agent.id), agent_only=True
+    )
+    path = "/api/v1/scoped-rules"
+    assert str(agent.id) in [a["id"] for a in client.get(path + "/agents").json()]
+    assert (
+        client.post(path + "/review", json=dict(data, agent_only=False)).status_code
+        == 422
+    )
+    receipt = client.post(path + "/review", json=data).json()
+    assert (
+        client.post(
+            path + "/apply", json=dict(data, revision=receipt["revision"])
+        ).status_code
+        == 200
+    )
+
+
+def test_builtin_prefix_default(client: TestClient) -> None:
+    """The account setting is opt-in and survives unrelated partial updates."""
+    path = "/api/v1/account/governance-defaults"
+    assert client.get(path).json()["defaults"]["prefix_builtin_tools"] is False
+    profile = "/api/v1/auth/users/me"
+    assert client.get(profile).json()["prefix_builtin_tools"] is False
+    assert client.put(path, json={"prefix_builtin_tools": True}).status_code == 200
+    assert client.get(profile).json()["prefix_builtin_tools"] is True
+    for route in ("tools", "tools/summary", "tools/rules"):
+        names = {row["name"] for row in client.get(f"/api/v1/{route}").json()}
+        assert "search" in names and "preloop_search" not in names
+    assert (
+        client.put(path, json={"justification_mode": "optional"}).json()["defaults"][
+            "prefix_builtin_tools"
+        ]
+        is True
+    )
+
+
+def test_member_scope_and_preview_are_independent(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """A test caller does not itself scope a new rule."""
+    path = "/api/v1/scoped-rules"
+    assert {"name": "Me", "id": str(test_user.id)} in editor.get(
+        path + "/members"
+    ).json()
+    data = dict(ids=["agent/Bash"], action="deny", member_id=str(test_user.id))
+    assert editor.post(path + "/review", json=data).status_code == 422
+    assert (
+        editor.post(
+            path + "/review", json=dict(data, member_only=True, member_id=None)
+        ).status_code
+        == 422
+    )
+    data["member_only"] = True
+    receipt = editor.post(path + "/review", json=data)
+    assert receipt.status_code == 200, receipt.text
+    assert (
+        editor.post(
+            path + "/apply", json=dict(data, revision=receipt.json()["revision"])
+        ).status_code
+        == 200
+    )
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    for member, decision in ((test_user.id, "deny"), (uuid4(), "allow")):
+        result = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member,
+            account_id=test_user.account_id,
+            record=False,
+        )
+        assert result.action == decision
+
+
+@pytest.mark.parametrize("behavior", ["every_call", "attended_only"])
+def test_save_approval_behavior(
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    behavior: str,
+) -> None:
+    """The reviewed choice survives save, evaluation and policy export."""
+    from preloop.services.policy import export_current_policy
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    draft = dict(
+        ids=["agent/Bash"],
+        action="require_approval",
+        workflow_id=str(route.id),
+        approval_behavior=behavior,
+    )
+    response = editor.post(ROOT + "/review", json=draft)
+    assert response.status_code == 200, response.text
+    save = dict(draft, revision=response.json()["revision"])
+    assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    policy = export_current_policy(
+        db_session, account_id=test_user.account_id, include_credentials=False
+    )
+    tool = next(t for t in policy.tools or [] if t.name == "Bash")
+    assert tool.conditions[0].approval_behavior == behavior
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        execution_id=uuid4(),
+        tool_args={},
+        record=False,
+    )
+    if behavior == "attended_only":
+        assert result.action == "deny"
+    else:
+        assert result.action == "require_approval"
+        assert result.rule_context["approval_behavior"] == "every_call"
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_allow_only_for_the_selected_member(
+    editor: TestClient, test_user: models.User, db_session: Session, pinned: bool
+) -> None:
+    """A scoped exception leaves the approval path intact for misses and peers."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="builtin",
+            tool_name="search",
+            approval_workflow_id=route.id if pinned else None,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    ask = dict(
+        ids=["builtin/search"], action="require_approval", workflow_id=str(route.id)
+    )
+    exception = dict(
+        ids=["builtin/search"],
+        action="allow",
+        member_only=True,
+        member_id=str(test_user.id),
+        condition_expression="args.quantity == 1",
+    )
+    for draft in [exception] if pinned else [ask, exception]:
+        response = editor.post(ROOT + "/review", json=draft)
+        assert response.status_code == 200, response.text
+        save = dict(draft, revision=response.json()["revision"])
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+
+    for member, quantity, expected in (
+        (test_user.id, 1, "allow"),
+        (test_user.id, 2, "require_approval"),
+        (uuid4(), 1, "require_approval"),
+    ):
+        result = evaluate_policy(
+            db_session,
+            tool_name="search",
+            tool_source="builtin",
+            user_id=member,
+            account_id=test_user.account_id,
+            tool_args={"quantity": quantity},
+            record=False,
+        )
+        assert result.action == expected
+        if expected == "require_approval":
+            assert str(result.approval_workflow_id) == str(route.id)
+
+
+@pytest.mark.parametrize("action", ["require_approval", "allow"])
+def test_account_refusal_after_member_rule(
+    action: str,
+    editor: TestClient,
+    test_user: models.User,
+    db_session: Session,
+) -> None:
+    """A later refusal governs preview and saved calls and prevents another hold."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    hold = dict(
+        ids=["agent/Bash"],
+        member_id=str(test_user.id),
+        member_only=True,
+        action=action,
+        workflow_id=str(route.id) if action == "require_approval" else None,
+    )
+    refusal = dict(ids=["agent/Bash"], action="deny", samples=[{"value": 1}])
+    for draft in (hold, refusal):
+        response = editor.post(ROOT + "/review", json=draft)
+        assert response.status_code == 200, response.text
+        if draft == refusal:
+            assert "deny" in response.json()["comparison"][0]["proposed"]["reason"]
+        save = dict(draft, revision=response.json()["revision"])
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+    result = evaluate_policy(
+        db_session,
+        tool_name="Bash",
+        tool_source="agent",
+        user_id=test_user.id,
+        account_id=test_user.account_id,
+        tool_args={},
+        record=False,
+    )
+    assert result.action == "deny"
+    second = editor.post(
+        ROOT + "/review",
+        json=dict(
+            hold,
+            action="require_approval",
+            workflow_id=str(route.id),
+            condition_expression="args.value > 1",
+        ),
+    )
+    assert second.status_code == 409
+    assert "refusal" in second.json()["detail"]
+
+
+@pytest.mark.parametrize("kind", ["member", "client", "agent"])
+@pytest.mark.parametrize("classic", [True, False])
+def test_caller_rule_lifecycle(
+    editor: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    veto: set[str],
+    kind: str,
+    classic: bool,
+) -> None:
+    """Both tool lists and editors address the same restriction by stable ID."""
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+
+    server = _server(db_session, test_user.account_id)
+    route = f"{server.id}/lookup"
+    scope: dict[str, Any]
+    if kind == "agent":
+        agent = _agent(db_session, test_user.account_id, test_user.id)
+        scope = dict(agent_only=True, agent_id=str(agent.id))
+    elif kind == "client":
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            client_id="desktop",
+            scopes=[],
+            token=str(uuid4()),
+        )
+        scope = dict(client_id=f"{test_user.id}:desktop")
+    else:
+        scope = dict(member_only=True, member_id=str(test_user.id))
+    path = "/api/v1/scoped-rules" if classic else ROOT
+
+    def save(data: dict[str, Any]) -> str:
+        """Review and commit the exact draft through the selected editor."""
+        review = editor.post(path + "/review", json=data)
+        assert review.status_code == 200, review.text
+        result = editor.post(
+            path + "/apply", json=dict(data, revision=review.json()["revision"])
+        )
+        assert result.status_code == 200, result.text
+        return str(result.json()["ids"][0])
+
+    def listed() -> list[dict[str, Any]]:
+        """Read the actual tool detail shown by each console."""
+        if classic:
+            rows = editor.get("/api/v1/tools/summary").json()
+            tool = next(t for t in rows if t["name"] == "pay_lookup")
+        else:
+            url = "/api/v1/mcp-servers/inventory"
+            rows = editor.get(
+                url, params={"server_id": str(server.id), "tools": True}
+            ).json()["items"]
+            row = next(t for t in rows if t["name"] == "pay_lookup")
+            tool = editor.get(url + "/" + row["id"]).json()
+        assert tool["access_rules"] == []
+        return tool["caller_rules"]
+
+    create = dict(ids=[route], action="deny", **scope)
+    key = save(create)
+    (row,) = listed()
+    assert row["id"] == key
+    assert row["caller"]["kind"] == kind
+    assert row["caller"]["id"] == scope[kind + "_id"]
+    assert row["caller"]["label"]
+    if kind == "member":
+        veto.update({"manage_tools", "propose_rule_changes"})
+        assert listed()[0]["proposal_only"]
+        veto.clear()
+    detail = editor.get(ROOT + "/detail", params={"rule_id": key})
+    assert detail.status_code == 200
+    assert detail.json()["rules"][0]["caller"] == row["caller"]
+    edit = dict(
+        create, rule_id=key, action="allow", condition_expression="args.quantity > 1"
+    )
+    assert save(edit) == key
+    assert listed()[0]["action"] == "allow"
+    assert listed()[0]["condition_expression"] == "args.quantity > 1"
+    stale = dict(edit, rule_revision=row["rule_revision"], remove=True)
+    assert editor.post(path + "/review", json=stale).status_code == 409
+    wrong = dict(edit, ids=[f"{server.id}/refund"], remove=True)
+    assert editor.post(path + "/review", json=wrong).status_code == 409
+    direct = "/api/v1/access-rules/" + key
+    veto.add("manage_policies")
+    assert editor.delete(direct).status_code == 403
+    assert editor.post(path + "/review", json=edit).status_code == 403
+    veto.clear()
+    response = editor.put(direct, json={"description": "Updated"})
+    assert response.status_code == 200, response.text
+    assert response.json()["caller"] == row["caller"]
+    assert listed()[0]["description"] == "Updated"
+    if classic:
+        assert editor.delete(direct).status_code == 204
+    else:
+        assert save(dict(edit, remove=True)) == key
+    assert listed() == []
+    assert editor.delete(direct).status_code == 404
+
+
+def test_client_removal_keeps_member_restriction(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Preview and apply fall through to the signed-in member on a client miss."""
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+
+    server = _server(db_session, test_user.account_id)
+    crud_oauth_mcp_access_token.create(
+        db_session,
+        account_id=test_user.account_id,
+        user_id=test_user.id,
+        client_id="desktop",
+        scopes=[],
+        token=str(uuid4()),
+    )
+    tool = f"{server.id}/lookup"
+    client = dict(ids=[tool], action="deny", client_id=f"{test_user.id}:desktop")
+    member = dict(
+        ids=[tool], action="deny", member_id=str(test_user.id), member_only=True
+    )
+    for draft in (member, client):
+        review = editor.post(ROOT + "/review", json=draft).json()
+        response = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review["revision"])
+        )
+        assert response.status_code == 200, response.text
+    key = response.json()["ids"][0]
+    removal = dict(client, rule_id=key, remove=True, samples=[{"quantity": 1}])
+    review = editor.post(ROOT + "/review", json=removal).json()
+    assert review["comparison"][0]["proposed"]["outcome"] == "blocked"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(removal, revision=review["revision"])
+        ).status_code
+        == 200
+    )
+    verified = editor.post(ROOT + "/verify", json=dict(removal, sample_id=tool))
+    assert verified.json()["results"][0]["outcome"] == "blocked"
+    detail = editor.get(ROOT + "/detail", params={"tool": tool}).json()
+    assert [r["caller"]["kind"] for r in detail["rules"]] == ["member"]
+
+
+def test_rule_coverage_includes_visible_restrictions(
+    editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
+) -> None:
+    """The server Rules tab counts visible enabled restrictions with no config."""
+    from preloop.api.endpoints.tools import _list_tools
+
+    server = seed(db_session, test_user, 1, 2)
+    change = dict(
+        ids=[f"{server.id}/lookup_000"],
+        action="deny",
+        member_id=str(test_user.id),
+        member_only=True,
+    )
+    revision = editor.post(ROOT + "/review", json=change).json()["revision"]
+    saved = editor.post(ROOT + "/apply", json=dict(change, revision=revision))
+    key = saved.json()["ids"][0]
+    catalog = _list_tools(test_user.account, db_session)
+    assert all(not tool.get("caller_rules") for tool in catalog)
+    path = "/api/v1/mcp-servers/inventory"
+    filters = dict(tools=True, server_id=str(server.id), coverage="with_rules")
+    assert [
+        row["name"] for row in editor.get(path, params=filters).json()["items"]
+    ] == ["s1_lookup_000"]
+    counts = dict(filters, count=True)
+    assert editor.get(path, params=counts).json()["matched"] == 1
+    veto.add("view_policies")
+    assert editor.get(path, params=counts).json()["matched"] == 0
+    veto.clear()
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=ToolConfigurationCreate(
+            tool_name="s1_lookup_000",
+            tool_source="mcp",
+            account_id=str(test_user.account_id),
+            mcp_server_id=str(server.id),
+        ),
+    )
+    api = f"/api/v1/tool-configurations/{config.id}/access-rules"
+    (listed,) = editor.get(api).json()
+    assert listed["id"] == key
+    assert listed["caller"]["label"] == "Me"
+    assert editor.delete("/api/v1/access-rules/" + key).status_code == 204
+    assert editor.get(api).json() == []
+    assert editor.get(path, params=counts).json()["matched"] == 0
+
+
+@pytest.mark.parametrize("source", ["mcp", "builtin", "agent"])
+def test_agent_removal_previews_owner_restriction(
+    editor: TestClient, db_session: Session, test_user: models.User, source: str
+) -> None:
+    """An admin removing another member's agent rule sees that owner's fallback."""
+    from tests.api.test_access_requests import member
+
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account is not None
+    crud_account.update(
+        db_session, db_obj=account, obj_in={"primary_user_id": test_user.id}
+    )
+    owner = member(db_session, test_user)
+    agent = _agent(db_session, test_user.account_id, owner.id)
+    tool = {
+        "mcp": f"{_server(db_session, test_user.account_id).id}/lookup",
+        "builtin": "builtin/get_issue",
+        "agent": "agent/Bash",
+    }[source]
+    restriction = dict(ids=[tool], action="deny", samples=[{"quantity": 1}])
+    personal = dict(restriction, member_only=True, member_id=str(owner.id))
+    machine = dict(restriction, agent_only=True, agent_id=str(agent.id))
+    for draft in (personal, machine):
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        saved = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        )
+        assert saved.status_code == 200, saved.text
+    removal = dict(machine, remove=True, rule_id=saved.json()["ids"][0])
+    review = editor.post(ROOT + "/review", json=removal).json()
+    proposed = review["comparison"][0]["proposed"]
+    if source == "agent":
+        assert "Rule result · deny" in proposed["reason"]
+    else:
+        assert proposed["outcome"] == "blocked"
+    assert (
+        editor.post(
+            ROOT + "/apply", json=dict(removal, revision=review["revision"])
+        ).status_code
+        == 200
+    )
+    verified = editor.post(ROOT + "/verify", json=dict(removal, sample_id=tool))
+    actual = verified.json()["results"][0]
+    assert actual["outcome"] == proposed["outcome"]
+    assert actual["reason"] == proposed["reason"]
+
+
+def test_member_decides_without_a_managed_workflow(
+    editor: TestClient, test_user: models.User, db_session: Session, veto: set[str]
+) -> None:
+    """Only the chosen member can receive this route, even with no named workflow."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    key = member_route_id(account, test_user.id)
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=account,
+            tool_source="builtin",
+            tool_name="search",
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    data = dict(
+        ids=["builtin/search"],
+        action="require_approval",
+        member_only=True,
+        member_id=str(test_user.id),
+        member_decides=True,
+        samples=[{"query": "example"}],
+    )
+    veto.add("manage_approval_workflows")
+    for invalid in (
+        dict(member_only=False),
+        dict(action="allow"),
+        dict(action="deny"),
+        dict(workflow_id=str(uuid4())),
+        dict(agent_only=True, agent_id=str(uuid4())),
+    ):
+        assert (
+            editor.post(ROOT + "/review", json={**data, **invalid}).status_code == 422
+        )
+    veto.add("decide_approvals")
+    assert editor.post(ROOT + "/review", json=data).status_code == 409
+    veto.remove("decide_approvals")
+    with _no_writes(db_session):
+        review = editor.post(ROOT + "/review", json=data)
+        assert review.status_code == 200, review.text
+        check = review.json()
+        assert check["route"]["id"] == str(key)
+        assert check["comparison"][0]["proposed"]["workflow"]["id"] == str(key)
+        assert not crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+    result = editor.post(ROOT + "/apply", json=dict(data, revision=check["revision"]))
+    assert result.status_code == 200, result.text
+    decision = evaluate_policy(
+        db_session,
+        tool_name="search",
+        tool_args={},
+        tool_source="builtin",
+        user_id=test_user.id,
+        account_id=account,
+        record=False,
+    )
+    assert decision.action == "require_approval"
+    assert str(decision.approval_workflow_id) == str(key)
+    route = crud_approval_workflow.get(
+        db_session, id=key, account_id=str(account), include_member=True
+    )
+    assert (
+        crud_approval_workflow.get(db_session, id=key, account_id=str(account)) is None
+    )
+    assert route and route.approver_user_ids == [test_user.id]
+    assert not (route.is_default or route.channel_configs or route.approver_team_ids)
+    assert route.timeout_decision == "decline"
+    assert route not in crud_approval_workflow.get_multi_by_account(
+        db_session, account_id=str(account)
+    )
+    assert str(key) not in editor.get(ROOT + "/directory?kind=workflows").text
+    saved = editor.get(
+        ROOT + "/detail", params={"rule_id": result.json()["ids"][0]}
+    ).json()
+    assert saved["rules"][0]["member_decides"]
+    assert saved["rules"][0]["approval_workflow_id"] is None
+    veto.clear()
+    url = f"/api/v1/approval-workflows/{key}"
+    assert editor.get(url).status_code == 404
+    assert editor.put(url, json={"is_default": True}).status_code == 404
+    assert editor.delete(url).status_code == 404
+
+
+def test_two_personal_destinations(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Different members on one tool retain independent approval destinations."""
+    from preloop.models.crud import agent_access, crud_approval_workflow, crud_user
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    peer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account,
+            username="member",
+            email="member@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, peer, "view_approvals", "decide_approvals")
+    for member in (test_user, peer):
+        change = dict(
+            ids=["agent/Bash"],
+            action="require_approval",
+            member_only=True,
+            member_id=str(member.id),
+            member_decides=True,
+        )
+        review = editor.post(ROOT + "/review", json=change)
+        assert review.status_code == 200, review.text
+        assert review.json()["route"]["name"] == "The member this rule applies to"
+        applied = editor.post(
+            ROOT + "/apply", json=dict(change, revision=review.json()["revision"])
+        )
+        assert applied.status_code == 200, applied.text
+    for member in (test_user, peer):
+        key = member_route_id(account, member.id)
+        decision = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member.id,
+            account_id=account,
+            record=False,
+        )
+        assert str(decision.approval_workflow_id) == str(key)
+        route = crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+        assert route and route.approver_user_ids == [member.id]
+        assert (
+            agent_access.workflow_label(db_session, account, key)["workflow_name"]
+            == "The member this rule applies to"
+        )
+        assert not agent_access.review_workflows(db_session, account, key, lock=False)
+        readiness = editor.get(
+            "/api/v1/account/approval-readiness", params={"workflow_id": str(key)}
+        )
+        assert readiness.status_code == 200 and readiness.json()["workflow_id"] != str(
+            key
+        )

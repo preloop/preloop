@@ -5,7 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
@@ -20,9 +20,11 @@ from preloop.models.crud import (
     crud_approval_workflow,
     crud_managed_agent,
     crud_user,
+    oauth_mcp_connection,
     tool_sets,
 )
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_workflow import stage_member_route
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.tool_configuration import (
     ApprovalWorkflowCreate,
@@ -35,7 +37,10 @@ from preloop.services.account_governance_cache import (
 )
 from preloop.services.member_scope import can_view_others_work, ensure_can_manage_agent
 from preloop.services.subject_governance import (
+    SUBJECT_TYPE_MCP_CLIENTS,
+    SUBJECT_TYPE_MEMBERS,
     SUBJECT_TYPE_MANAGED_AGENTS,
+    normalize_subject_governance_store,
     get_account_governance_defaults,
     get_subject_governance,
     set_subject_governance,
@@ -57,6 +62,7 @@ def enabled(
         raise HTTPException(404, "Open the new console to use this editor.")
 
 
+scoped_router = APIRouter(prefix="/scoped-rules")
 router = APIRouter(prefix="/console/rules", dependencies=[Depends(enabled)])
 
 
@@ -339,6 +345,14 @@ def rule_directory(
             and scope != item["id"]
         ):
             return False
+        if (
+            q
+            and account.prefix_builtin_tools
+            and item.get("source") == "builtin"
+            and not item["name"].startswith("preloop_")
+            and q.casefold() in "preloop_" + item["name"].casefold()
+        ):
+            return True
         return not q or any(
             q.casefold() in str(item.get(key) or "").casefold()
             for key in (
@@ -370,6 +384,166 @@ def rule_directory(
         raise HTTPException(409, "Refresh to see the current list.") from exc
 
 
+CallerKind = Literal["agent", "client", "member"]
+
+
+@scoped_router.get("/proposal-callers/{kind}")
+def proposal_callers(
+    kind: CallerKind, db: Database, current_user: User
+) -> list[dict[str, str]]:
+    """Expose just the account-local identities needed to propose a restriction."""
+    for permission in ("view_tools", "view_policies", "propose_rule_changes"):
+        require(db, current_user, permission)
+    account = current_user.account_id
+    if kind == "agent":
+        return [dict(id=str(key), name=name) for key, name in store.agents(db, account)]
+    if kind == "client":
+        return [
+            dict(
+                id=f"{row['user_id']}:{row['client_id']}",
+                name=" · ".join(
+                    (
+                        row["client_name"] or "MCP client",
+                        row["user_name"],
+                        row["client_id"][-8:],
+                    )
+                ),
+            )
+            for row in oauth_mcp_connection.proposal_clients(db, account)
+        ]
+    return [
+        dict(id=str(member.id), name=member.full_name or member.username)
+        for member in approval_readiness.members(db, account_id=account)
+    ]
+
+
+def proposal_subject(
+    db: Session, user: models.User, change: rules.RuleChange
+) -> tuple[str, str]:
+    """Bind the draft to one active caller without granting direct management."""
+    kind: CallerKind
+    if (
+        change.member_only
+        and change.member_id
+        and not (change.agent_only or change.agent_id or change.client_id)
+    ):
+        kind = "member"
+    elif (
+        change.agent_only
+        and change.agent_id
+        and not (change.member_only or change.member_id or change.client_id)
+    ):
+        kind = "agent"
+    elif change.client_id and not (
+        change.member_id or change.member_only or change.agent_id or change.agent_only
+    ):
+        kind = "client"
+    else:
+        raise HTTPException(422, "Choose one caller.")
+    choices = proposal_callers(kind, db, user)
+    key = change.subject[1]
+    for choice in choices:
+        if choice["id"] == key:
+            return kind, choice["name"]
+    raise HTTPException(404, "Caller unavailable.")
+
+
+def caller_rules(
+    db: Session, user: models.User, account: models.Account
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """Index visible overrides once per catalogue, independently of config IDs."""
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    store_data = normalize_subject_governance_store(account.meta_data)
+    index: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    if not any(
+        store_data.get(k)
+        for k in (
+            SUBJECT_TYPE_MCP_CLIENTS,
+            SUBJECT_TYPE_MANAGED_AGENTS,
+            SUBJECT_TYPE_MEMBERS,
+        )
+    ):
+        return index
+    if not may(db, user, "view_policies") or not may(db, user, "view_tools"):
+        return index
+    write = may_write_rules(db, user)
+    propose = not write
+    approvals = write or may(db, user, "view_approvals")
+
+    def include(bucket: str, kind: str, key: str, label: str) -> None:
+        """Expose editable rule fields without other governance settings."""
+        config = store_data[bucket].get(key) or {}
+        for name, rows in config.get("tool_rules", {}).items():
+            for row in rows:
+                source = row.get("source")
+                if source not in ("mcp", "builtin", "agent") or not row.get("id"):
+                    continue
+                entry = {
+                    k: row.get(k)
+                    for k in (
+                        "id",
+                        "action",
+                        "condition_expression",
+                        "condition_type",
+                        "priority",
+                        "description",
+                        "is_enabled",
+                        "approval_behavior",
+                        "approval_workflow_id",
+                    )
+                }
+                if row.get("member_decides"):
+                    entry["member_decides"] = True
+                    entry["approval_workflow_id"] = None
+                entry["caller"] = dict(kind=kind, id=key, label=label)
+                entry["rule_revision"] = digest(row)
+                if not write:
+                    entry["proposal_only"] = propose
+                    if not approvals:
+                        entry["approval_workflow_id"] = None
+                index.setdefault((source, name), []).append(entry)
+
+    if propose and may(db, user, "propose_rule_changes"):
+        buckets: dict[str, CallerKind] = {
+            SUBJECT_TYPE_MCP_CLIENTS: "client",
+            SUBJECT_TYPE_MANAGED_AGENTS: "agent",
+            SUBJECT_TYPE_MEMBERS: "member",
+        }
+        for bucket, kind in buckets.items():
+            if store_data[bucket]:
+                for choice in proposal_callers(kind, db, user):
+                    include(bucket, kind, choice["id"], choice["name"])
+        return index
+
+    if write and store_data[SUBJECT_TYPE_MCP_CLIENTS]:
+        own = None if viewer_is_account_admin(db, user) else user.id
+        for client in oauth_mcp_connection.list_connections(
+            db, account_id=user.account_id, user_id=own
+        ):
+            key = f"{client['user_id']}:{client['client_id']}"
+            label = " · ".join(
+                (
+                    client["client_name"] or "MCP client",
+                    client["user_name"],
+                    client["client_id"][-8:],
+                )
+            )
+            include(SUBJECT_TYPE_MCP_CLIENTS, "client", key, label)
+    if (
+        write
+        and store_data[SUBJECT_TYPE_MANAGED_AGENTS]
+        and may(db, user, "view_agents")
+        and may(db, user, "manage_own_agents")
+    ):
+        for agent in scoped_agents(db, user):
+            include(SUBJECT_TYPE_MANAGED_AGENTS, "agent", agent["id"], agent["name"])
+    if store_data[SUBJECT_TYPE_MEMBERS]:
+        for member in scoped_members(db, user):
+            include(SUBJECT_TYPE_MEMBERS, "member", member["id"], member["name"])
+    return index
+
+
 @router.get("/detail")
 def rule_detail(
     db: Database,
@@ -380,9 +554,13 @@ def rule_detail(
 ) -> dict[str, Any]:
     """Resolve a saved rule against its source and show the actual first hold."""
     require(db, current_user, "manage_tools")
+    overrides = caller_rules(db, current_user, account_for(db, current_user))
     for t in inventory(db, current_user):
+        scoped = overrides.get((t["source"], t["name"]), [])
         if rule_id:
-            if not any(r.id == rule_id for r in t["rules"]):
+            if not any(r.id == rule_id for r in t["rules"]) and not any(
+                r["id"] == str(rule_id) for r in scoped
+            ):
                 continue
         elif t["id"] != tool and (
             t["name"] != tool or source != t["id"].partition("/")[0]
@@ -394,7 +572,7 @@ def rule_detail(
             if rule_id and approvals
             else {}
         )
-        entries = [rules.serialize(r) for r in t["rules"]]
+        entries = [rules.serialize(r) for r in t["rules"]] + scoped
         if not approvals:
             for entry in entries:
                 entry.pop("approval_workflow_id", None)
@@ -526,8 +704,35 @@ def close_proposal(
         raise HTTPException(409, "Proposal unavailable.") from exc
 
 
+def check_client(db: Session, user: models.User, client_id: str) -> None:
+    """Check registration ownership and active sign-in on every write."""
+    from preloop.services.effective_access import parse_client_id
+    from preloop.services.harness_inventory import viewer_is_account_admin
+
+    try:
+        member, registration = parse_client_id(client_id)
+    except ValueError as exc:
+        raise HTTPException(422, "Choose a connected client.") from exc
+    if (
+        client_id != f"{member}:{registration}"
+        or (member != user.id and not viewer_is_account_admin(db, user))
+        or not oauth_mcp_connection.has_usable_grant(
+            db, account_id=user.account_id, user_id=member, client_id=registration
+        )
+    ):
+        raise HTTPException(404, "Client unavailable.")
+
+
 def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> None:
-    """Keep member and agent previews within the same authorized account."""
+    """Keep caller previews within the same authorized account."""
+    if change.member_only and (
+        not change.member_id or change.agent_only or change.agent_id or change.client_id
+    ):
+        raise HTTPException(422, "Choose a single member.")
+    if change.client_id:
+        if change.agent_id or change.agent_only or change.member_id:
+            raise HTTPException(422, "Choose a single caller.")
+        check_client(db, user, change.client_id)
     if change.agent_id:
         if change.member_id:
             raise HTTPException(422, "Choose a single caller.")
@@ -542,20 +747,60 @@ def check_caller(db: Session, user: models.User, change: rules.RuleChange) -> No
 
 
 def review(
-    db: Session, user: models.User, change: rules.RuleChange, *, lock: bool = False
+    db: Session,
+    user: models.User,
+    change: rules.RuleChange,
+    *,
+    lock: bool = False,
+    proposal: Literal["personal", "scoped"] | None = None,
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
-    require_rule_write(db, user)
+    if change.member_decides and (
+        not change.member_only
+        or not change.member_id
+        or change.agent_only
+        or change.agent_id
+        or change.client_id
+        or change.workflow_id
+        or change.action != "require_approval"
+    ):
+        raise HTTPException(422, "Only a member Ask can route directly to that member.")
+    if proposal:
+        require(db, user, "view_policies")
+        require(db, user, "view_tools")
+        if (
+            (
+                proposal == "personal"
+                and (not change.member_only or change.member_id != user.id)
+            )
+            or not change.ids
+            or change.pattern
+            or change.case_id
+            or change.before
+            or (change.remove and not change.rule_id)
+            or change.exclude
+        ):
+            raise HTTPException(403, "Choose a permitted caller and explicit tools.")
+        if change.workflow_id and not change.remove:
+            require(db, user, "view_approvals")
+    else:
+        require_rule_write(db, user)
     account = account_for(db, user, lock)
-    check_caller(db, user, change)
-    if change.agent_only:
+    if proposal == "scoped":
+        proposal_subject(db, user, change)
+    else:
+        check_caller(db, user, change)
+    if change.agent_only and proposal != "scoped":
         require(db, user, "manage_own_agents")
         if not change.agent_id:
             raise HTTPException(422, "Choose an agent for this override.")
     routing = rules.Routing(db, user, account, lock=lock)
     targets = inventory(db, user, lock=lock)
     chosen = [t for t in targets if rules.match(t, change) == "Matched"]
-    if not chosen or set(change.ids) - set(change.exclude) - {t["id"] for t in chosen}:
+    missing = set(change.ids) - set(change.exclude) - {t["id"] for t in chosen}
+    if proposal and missing:
+        raise HTTPException(409, "Unavailable tools: " + ", ".join(sorted(missing)))
+    if not chosen or missing:
         raise HTTPException(
             409, "Choose available tools and check their matches again."
         )
@@ -570,7 +815,11 @@ def review(
         raise HTTPException(
             409, "The tool or rule changed. Reopen the editor before saving."
         )
-    if change.workflow_id and change.workflow_id not in routing.flows:
+    if (
+        not change.remove
+        and change.workflow_id
+        and change.workflow_id not in routing.flows
+    ):
         raise HTTPException(409, "The selected workflow is no longer available.")
     if change.rule_id and len(chosen) != 1:
         raise HTTPException(409, "Edit a single rule on its original tool.")
@@ -598,14 +847,19 @@ def review(
                 )
         if change.action == "allow" and not change.widen:
             raise HTTPException(409, "Confirm the wider permission for future calls.")
+    reviewing_tool = ""
     try:
-        route = (
-            routing.require(change.workflow_id)
-            if change.action == "require_approval"
+        route = None
+        if (
+            change.action == "require_approval"
             and change.is_enabled
             and not change.remove
-            else None
-        )
+        ):
+            route = (
+                routing.member_destination(change.member_id)
+                if change.member_decides and change.member_id
+                else routing.require(change.workflow_id)
+            )
         if change.condition_expression and not change.remove:
             from celpy import Environment
             from celpy.celparser import CELParseError
@@ -617,13 +871,15 @@ def review(
                 except CELParseError as exc:
                     raise ValueError("Check the condition expression.") from exc
         for t in chosen:
+            if proposal:
+                reviewing_tool = f"{t['id']}. "
             ordered, draft, existing = rules.ordered(t, change, user)
-            if change.agent_only:
+            if change.scoped:
                 if len([item for item in targets if item["name"] == t["name"]]) > 1:
                     raise ValueError(
-                        "This tool name is ambiguous for an agent override."
+                        "This tool name is ambiguous for a caller override."
                     )
-                rules.agent_rules(account, t, change, draft)
+                rules.scoped_rules(account, t, change, draft)
             if (
                 not change.remove
                 and draft.is_enabled
@@ -640,7 +896,7 @@ def review(
                     "An active rule already has this condition and decision."
                 )
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, reviewing_tool + str(exc)) from exc
     return (
         account,
         targets,
@@ -705,7 +961,13 @@ def review_rule(
             result["sample_id"] = selected["id"]
             result["sample"] = selected["name"]
             result["comparison"] = rules.compare(
-                db, current_user, account, selected, change, routing
+                db,
+                current_user,
+                account,
+                selected,
+                change,
+                routing,
+                show_conditions=may(db, current_user, "view_policies"),
             )
             sequence, draft, _ = rules.ordered(selected, change, current_user)
             if draft.approval_workflow_id and not change.remove and draft.is_enabled:
@@ -715,10 +977,10 @@ def review_rule(
             result["order"] = [
                 r.description or r.action for r in sequence if r.is_enabled
             ]
-            if change.agent_only:
+            if change.scoped:
                 result["order"] = [
                     r.get("description") or r["action"]
-                    for r in rules.agent_rules(account, selected, change, draft)
+                    for r in rules.scoped_rules(account, selected, change, draft)
                     if r.get("is_enabled", True)
                 ]
     except (ValueError, LookupError) as exc:
@@ -754,11 +1016,52 @@ def verify_rule(
             update={"before": None, "remove": False, "rule_id": None}
         )
         results = rules.compare(
-            db, current_user, account, target, saved, routing, saved_only=True
+            db,
+            current_user,
+            account,
+            target,
+            saved,
+            routing,
+            saved_only=True,
+            show_conditions=may(db, current_user, "view_policies"),
         )
     except (ValueError, LookupError) as exc:
         raise HTTPException(409, "The saved check could not be verified.") from exc
     return dict(results=results)
+
+
+def stage_scoped(
+    db: Session,
+    account: models.Account,
+    target: dict[str, Any],
+    change: rules.RuleChange,
+    draft: models.ToolAccessRule,
+) -> None:
+    """Stage an override alongside the caller's other atomic changes."""
+    kind, key = change.subject
+    config = get_subject_governance(
+        account.meta_data,
+        subject_type=kind,
+        subject_id=key,
+    ).copy()
+    tools = config.setdefault("tool_rules", {})
+    remaining = rules.scoped_rules(account, target, change, draft)
+    if change.member_decides and change.member_id and not change.remove:
+        stage_member_route(db, account.id, change.member_id)
+    if remaining:
+        tools[target["name"]] = remaining
+    else:
+        tools.pop(target["name"], None)
+    crud_account.save_metadata(
+        db,
+        account=account,
+        meta_data=set_subject_governance(
+            account.meta_data,
+            subject_type=kind,
+            subject_id=key,
+            config=config if any(config.values()) else None,
+        ),
+    )
 
 
 @router.post("/apply")
@@ -776,22 +1079,8 @@ def apply_rules(
     try:
         for target in chosen:
             ordered, draft, existing = rules.ordered(target, change, current_user)
-            if change.agent_only:
-                config = get_subject_governance(
-                    account.meta_data,
-                    subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                    subject_id=str(change.agent_id),
-                ).copy()
-                config["tool_rules"] = {
-                    **config.get("tool_rules", {}),
-                    target["name"]: rules.agent_rules(account, target, change, draft),
-                }
-                account.meta_data = set_subject_governance(
-                    account.meta_data,
-                    subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                    subject_id=str(change.agent_id),
-                    config=config,
-                )
+            if change.scoped:
+                stage_scoped(db, account, target, change, draft)
                 ids.append(draft.id)
             else:
                 ids.append(
@@ -819,9 +1108,185 @@ def apply_rules(
         else "updated"
         if change.rule_id
         else "created",
-        new_value={"ids": list(map(str, ids))},
+        new_value={
+            "ids": list(map(str, ids)),
+            **(
+                {"subject_type": change.subject[0], "subject_id": change.subject[1]}
+                if change.scoped
+                else {}
+            ),
+        },
     )
     return dict(ids=ids, revision=revision)
+
+
+def change_caller_rule(
+    db: Session, user: models.User, rule_id: UUID, updates: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Route a direct PUT or DELETE through the same review and locked apply."""
+    require_rule_write(db, user)
+    account = account_for(db, user)
+    index = caller_rules(db, user, account)
+    matches = [
+        (target, row)
+        for target in inventory(db, user)
+        for row in index.get((target["source"], target["name"]), [])
+        if row["id"] == str(rule_id)
+    ]
+    if len(matches) != 1:
+        raise HTTPException(404, "Access rule not found")
+    target, row = matches[0]
+    caller = row["caller"]
+    values = {**row, **(updates or {})}
+    if values["priority"] != row["priority"]:
+        raise HTTPException(422, "Caller rules keep their original position.")
+    try:
+        change = rules.RuleChange(
+            ids=[target["id"]],
+            rule_id=rule_id,
+            rule_revision=row["rule_revision"],
+            member_only=caller["kind"] == "member",
+            member_id=caller["id"] if caller["kind"] == "member" else None,
+            agent_only=caller["kind"] == "agent",
+            agent_id=caller["id"] if caller["kind"] == "agent" else None,
+            client_id=caller["id"] if caller["kind"] == "client" else None,
+            remove=updates is None,
+            action=values["action"],
+            is_enabled=values["is_enabled"],
+            description=values["description"],
+            condition_expression=values["condition_expression"],
+            member_decides=bool(
+                row.get("member_decides")
+                and values["action"] == "require_approval"
+                and not values["approval_workflow_id"]
+            ),
+            workflow_id=values["approval_workflow_id"]
+            if values["action"] == "require_approval" and updates is not None
+            else None,
+            approval_behavior=values["approval_behavior"],
+        )
+    except ValidationError as exc:
+        raise HTTPException(422, "Check the caller rule fields.") from exc
+    revision = review(db, user, change)[3]
+    apply_rules(rules.Confirm(**change.model_dump(), revision=revision), db, user)
+    if change.remove:
+        return {}
+    kind, key = change.subject
+    saved = get_subject_governance(account.meta_data, subject_type=kind, subject_id=key)
+    updated = next(
+        r for r in saved["tool_rules"][target["name"]] if r.get("id") == str(rule_id)
+    )
+    config = target["config"]
+    return {
+        **updated,
+        "account_id": str(account.id),
+        "tool_configuration_id": str(config.id) if config else None,
+        "caller": caller,
+    }
+
+
+@scoped_router.get("/members")
+def scoped_members(db: Database, current_user: User) -> list[dict[str, str]]:
+    """Offer the requester and only those peers they may manage."""
+    require(db, current_user, "view_policies")
+    require(db, current_user, "view_tools")
+    choices = [{"id": str(current_user.id), "name": "Me"}]
+    if (
+        may_write_rules(db, current_user)
+        and may(db, current_user, "view_users")
+        and tool_sets.can_manage(db, current_user)
+        and can_view_others_work(db, current_user)
+    ):
+        choices.extend(
+            {"id": str(member.id), "name": member.full_name or member.username}
+            for member in approval_readiness.members(
+                db, account_id=current_user.account_id
+            )
+            if member.id != current_user.id and member.is_active
+        )
+    return choices
+
+
+@scoped_router.get("/agents")
+def scoped_agents(db: Database, current_user: User) -> list[dict[str, str]]:
+    """Offer only agents whose governance the caller can manage."""
+    require_rule_write(db, current_user)
+    require(db, current_user, "view_agents")
+    require(db, current_user, "manage_own_agents")
+    items = []
+    for key, label in store.agents(db, current_user.account_id):
+        try:
+            ensure_can_manage_agent(db, current_user, key)
+        except HTTPException:
+            continue
+        items.append({"id": str(key), "name": label})
+    return items
+
+
+@scoped_router.post("/review")
+def review_scoped(
+    change: rules.RuleChange, db: Database, current_user: User
+) -> dict[str, str]:
+    """Bind the Classic check step to the selected caller and tool revisions."""
+    if not change.scoped:
+        raise HTTPException(422, "Choose a caller.")
+    return {"revision": review(db, current_user, change)[3]}
+
+
+@scoped_router.post("/apply")
+def apply_scoped(
+    change: rules.Confirm, db: Database, current_user: User
+) -> dict[str, Any]:
+    """Use the same locked write and audit as the full editor."""
+    if not change.scoped:
+        raise HTTPException(422, "Choose a caller.")
+    return apply_rules(change, db, current_user)
+
+
+@scoped_router.delete("/clients/{rule_id}")
+def delete_client_rule(
+    rule_id: UUID, client_id: str, db: Database, current_user: User
+) -> dict[str, UUID]:
+    """Remove only the selected restriction under the account governance lock."""
+    require_rule_write(db, current_user)
+    require(db, current_user, "view_policies")
+    account = account_for(db, current_user, lock=True)
+    check_client(db, current_user, client_id)
+    config = get_subject_governance(
+        account.meta_data, subject_type=SUBJECT_TYPE_MCP_CLIENTS, subject_id=client_id
+    )
+    tools = config.get("tool_rules", {})
+    for name, rules_for_tool in list(tools.items()):
+        remaining = [r for r in rules_for_tool if r["id"] != str(rule_id)]
+        if len(remaining) == len(rules_for_tool):
+            continue
+        if remaining:
+            tools[name] = remaining
+        else:
+            del tools[name]
+        break
+    else:
+        raise HTTPException(404, "Rule unavailable.")
+    meta = set_subject_governance(
+        account.meta_data,
+        subject_type=SUBJECT_TYPE_MCP_CLIENTS,
+        subject_id=client_id,
+        config=config if any(config.values()) else None,
+    )
+    crud_account.update(db, db_obj=account, obj_in={"meta_data": meta})
+    invalidate_account_governance_cache(str(account.id))
+    log_config_change(
+        db,
+        user=current_user,
+        config_type="tool_rule",
+        action="deleted",
+        new_value={
+            "ids": [str(rule_id)],
+            "subject_type": SUBJECT_TYPE_MCP_CLIENTS,
+            "subject_id": client_id,
+        },
+    )
+    return {"id": rule_id}
 
 
 class NativeChange(BaseModel):

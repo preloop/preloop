@@ -236,6 +236,53 @@ def test_closed_month_window(client: Any, db_session: Any, test_user: Any) -> No
     assert len(response.json()["points"]) == 28
 
 
+def test_exact_dates_bound_every_read(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """A linked week reads that week in the chart, groups, count and work."""
+    start = datetime(2026, 3, 2, tzinfo=UTC)
+    dates = {"start": "2026-03-02T00:00:00Z", "end": "2026-03-09T00:00:00Z"}
+    for offset, cost in ((-1, 1.0), (0, 2.0), (6, 4.0), (7, 8.0)):
+        _log(db_session, test_user, when=start + timedelta(days=offset), cost=cost)
+    series = client.get("/api/v1/cost/spend/series", params=dates).json()
+    assert series["total"] == pytest.approx(6.0)
+    assert series["window"]["range"] == "custom"
+    assert series["window"]["label"] == "2 Mar 2026 to 8 Mar 2026"
+    assert series["window"]["closed"] is True
+    assert len(series["points"]) == 7
+    groups = _groups(client, **dates)
+    assert groups["total_usd"] == pytest.approx(6.0)
+    count = client.get("/api/v1/cost/spend/groups/count", params=dates).json()
+    assert count["count"] == 1
+    work = client.get(
+        "/api/v1/cost/spend/work", params={**dates, "key": str(test_user.id)}
+    ).json()
+    assert sum(unit["requests"] for unit in work["units"]) == 2
+    assert client.get("/api/v1/cost/spend/attention", params=dates).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"start": "2026-03-02T00:00:00Z"},
+        {"start": "2026-03-02T00:00:00", "end": "2026-03-09T00:00:00"},
+        {"start": "2026-03-09T00:00:00Z", "end": "2026-03-02T00:00:00Z"},
+        {"start": "2024-01-01T00:00:00Z", "end": "2026-03-02T00:00:00Z"},
+        {
+            "start": "2026-03-02T00:00:00Z",
+            "end": "2026-03-09T00:00:00Z",
+            "range": "7d",
+        },
+    ],
+)
+def test_exact_dates_are_refused_when_unclear(
+    client: Any, params: dict[str, str]
+) -> None:
+    """Half a window, no zone, reversed, unbounded or two periods answer 422."""
+    response = client.get("/api/v1/cost/spend/series", params=params)
+    assert response.status_code == 422
+
+
 def test_one_combined_notice_names_budget_and_price_gap(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

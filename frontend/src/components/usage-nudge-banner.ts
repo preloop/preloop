@@ -8,6 +8,7 @@ import {
   NO_USAGE_NUDGES,
 } from '../api';
 import type { UsageNudge } from '../api';
+import { whenQuiet } from '../utils/when-quiet';
 import {
   ANALYSIS_QUOTA_EXPLANATION,
   bandFor,
@@ -67,6 +68,7 @@ export class UsageNudgeBanner extends LitElement {
   private userId = '';
 
   private revision = 0;
+  private cancel?: () => void;
 
   private readonly onAuthChange = (event: Event): void => {
     if (!isTokenRefresh(event)) {
@@ -148,7 +150,8 @@ export class UsageNudgeBanner extends LitElement {
   connectedCallback(): void {
     super.connectedCallback();
     this.dismissals = {};
-    void this.refresh();
+    // Information, so the page that was opened asks for its rows first.
+    this.cancel = whenQuiet(() => void this.refresh());
     // Sign-in is the other moment this check runs: the shell can already be
     // mounted when a second account signs in on the same tab.
     window.addEventListener('auth-change', this.onAuthChange);
@@ -156,6 +159,7 @@ export class UsageNudgeBanner extends LitElement {
 
   disconnectedCallback(): void {
     this.revision++;
+    this.cancel?.();
     super.disconnectedCallback();
     window.removeEventListener('auth-change', this.onAuthChange);
   }

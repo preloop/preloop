@@ -98,6 +98,36 @@ describe('Console Preloop tools', () => {
     history.replaceState(null, '', original);
   });
 
+  it('updates exposed labels from server settings without changing row identities', async () => {
+    session.permissions!.push('view_policies');
+    const stub = window.fetch as sinon.SinonStub;
+    stub
+      .withArgs('/api/v1/account/governance-defaults')
+      .callsFake(async (_, init) =>
+        Response.json({
+          defaults: { prefix_builtin_tools: init?.method === 'PUT' },
+        })
+      );
+    await start('?mcp_server=preloop');
+    await waitUntil(() => host() && names().length === 4);
+    expect(host().querySelector('builtin-prefix-setting')).to.be.null;
+    const settings = host().querySelector(
+      'header builtin-server-settings'
+    )!.shadowRoot!;
+    settings.querySelector<HTMLElement>('sl-button')!.click();
+    const prefix = () =>
+      settings
+        .querySelector('builtin-prefix-setting')
+        ?.shadowRoot?.querySelector('input');
+    await waitUntil(() => prefix()?.disabled === false);
+    prefix()!.click();
+    const list = host().querySelector('console-windowed-list')!.shadowRoot!;
+    await waitUntil(() => list.textContent!.includes('preloop_search'));
+    expect(names()).to.include('search');
+    expect(list.querySelector('a[href*="tool=search"]')).to.exist;
+    expect(list.querySelector('a[href*="tool=preloop_search"]')).to.be.null;
+  });
+
   it('routes the built-in list natively and keeps the advanced editor', () => {
     const p = (q: string): URLSearchParams => new URLSearchParams(q);
     expect(useToolsDirectory('/console/tools', p('mcp_server=preloop'))).to.be

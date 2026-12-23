@@ -146,6 +146,7 @@ import {
   type SessionStartConsent,
 } from '../../utils/owner-consent';
 import type {
+  AgentToolLimit,
   ManagedAgentDetailResponse,
   ManagedAgentDevice,
   ManagedAgentModelBindingSummary,
@@ -191,6 +192,7 @@ import {
   getAgentStatusChip,
   getSystemAgentTags,
   getVisibleAgentTags,
+  ORGANIZATION_MANAGED,
   WAITING_FOR_LOCAL_CONFIG,
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
@@ -567,6 +569,9 @@ export class AgentDetailView extends LitElement {
 
   @state()
   private toolCatalog: GovernanceToolDefinition[] = [];
+  /** What the agent's tool sets leave it. Shown in the new console only. */
+  @state() private toolLimit: AgentToolLimit | null = null;
+  @state() private toolLimitUnknown = false;
 
   @state()
   private approvalWorkflows: any[] = [];
@@ -780,6 +785,10 @@ export class AgentDetailView extends LitElement {
         color: var(--console-meta-color, var(--sl-color-neutral-500));
       }
 
+      .ap-tool-limit {
+        margin: 0 0 var(--sl-spacing-medium);
+        font-size: var(--console-text-body);
+      }
       /* Keep a dedicated row while asynchronous totals replace placeholders. */
       .strip-spend {
         min-block-size: 4.5rem;
@@ -1444,6 +1453,21 @@ export class AgentDetailView extends LitElement {
   }
 
   private pendingReturnFocus: string | null = null;
+
+  /** Spend for this agent over the period this page shows. */
+  private spendHref(): string {
+    const { key } = this.pageRange;
+    const window = agentRangeWindow(this.pageRange);
+    return (
+      '/console/spend?' +
+      new URLSearchParams({
+        agent: this.agentId,
+        ...(key === 'custom' && window.end
+          ? { start_date: window.start, end_date: window.end }
+          : { range: key }),
+      })
+    );
+  }
 
   onBeforeEnter(location: { params: { agentId?: string }; search?: string }) {
     const nextAgentId = location.params.agentId ?? '';
@@ -2339,6 +2363,11 @@ export class AgentDetailView extends LitElement {
         )
           return;
         this.availableModels = models || [];
+        this.toolLimit = isNewConsole()
+          ? (governance.tool_limit ?? null)
+          : null;
+        this.toolLimitUnknown =
+          isNewConsole() && !!governance.tool_limit_unknown;
         this.governance = governance.config;
         this.confirmedGovernance = governance.config;
         this.accountNativeApprovalDefault =
@@ -2473,6 +2502,8 @@ export class AgentDetailView extends LitElement {
 
   private getOnboardingLabel(): string {
     if (!this.agent) return 'Unknown';
+    if (this.agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.label;
     if (this.agent.onboarding_state === 'fully_onboarded')
       return 'Fully onboarded';
     if (this.agent.onboarding_state === 'mcp_proxy_only') return 'MCP only';
@@ -2485,6 +2516,8 @@ export class AgentDetailView extends LitElement {
 
   private getOnboardingDescription(): string {
     if (!this.agent) return 'This agent is not fully managed by Preloop yet.';
+    if (this.agent.onboarding_state === 'organization_managed')
+      return ORGANIZATION_MANAGED.tooltip;
     if (this.agent.onboarding_state === 'fully_onboarded') {
       return 'Tool calls and model traffic both flow through Preloop.';
     }
@@ -5845,7 +5878,8 @@ export class AgentDetailView extends LitElement {
           href=${this.tabHref('rules')}
           data-testid="agent-rules-link"
           @click=${(event: MouseEvent) => this.followTab(event, 'rules')}
-          >${this.headerRules} ${this.headerRules === 1 ? 'rule' : 'rules'}</a
+          >${this.headerRules}
+          ${agent.tool_set_name ? 'own ' : ''}${this.headerRules === 1 ? 'rule' : 'rules'}</a
         >`
       );
     if (agent.tool_set_name)
@@ -5894,7 +5928,18 @@ export class AgentDetailView extends LitElement {
           </p>
         </div>
         <div class="ap-head-actions">
-          ${this.renderRangeSelect()} ${this.renderMoreMenu()}
+          ${this.renderRangeSelect()}
+          <capability-extension
+            name="resource-access"
+            style="display: contents;"
+            .context=${{
+              kind: 'managed_agent',
+              resourceId: agent.id,
+              sharedFrom: agent.is_shared ? agent.owner_name : undefined,
+              readOnly: agent.read_only || agent.is_shared,
+            }}
+          ></capability-extension>
+          ${this.renderMoreMenu()}
           ${
             session
               ? html`<a
@@ -6417,7 +6462,7 @@ export class AgentDetailView extends LitElement {
                   : 'Tokens not loaded yet'
               }
               ${this.renderWithoutSubscriptions(this.aggregate)} ·
-              <a href=${consoleHref('/console/cost/spend')}>Open Spend</a>
+              <a href=${this.spendHref()}>Open Spend</a>
             </p>
           </section>
           ${this.editorContextReady ? nothing : this.renderEditorWait()}
@@ -7074,8 +7119,32 @@ export class AgentDetailView extends LitElement {
                   </div>
 
                   ${this.providerAssignments()}
+                  ${
+                    this.toolLimit
+                      ? html`<p class="ap-tool-limit" data-testid="tool-limit">
+                          Limited to
+                          ${this.toolLimit.sets.join(' and ') || 'its tool set'}.
+                          Every call outside it is refused.
+                          <a
+                            href=${this.tabHref('access')}
+                            @click=${(event: MouseEvent) => this.followTab(event, 'access')}
+                            >Open access</a
+                          >
+                        </p>`
+                      : this.toolLimitUnknown
+                        ? html`<p
+                            class="ap-tool-limit"
+                            data-testid="tool-limit"
+                          >
+                            Cannot tell yet which tools this agent may call. Its
+                            tool set could not be read, so the counts below are
+                            the account's.
+                          </p>`
+                        : nothing
+                  }
                   <tools-editor-component
                     mode="scoped"
+                    .toolLimit=${this.toolLimit}
                     ?collapseByDefault=${true}
                     .tools=${this.toolCatalog}
                     .mcpServers=${this.mcpServers}

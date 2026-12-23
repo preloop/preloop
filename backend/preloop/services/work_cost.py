@@ -112,6 +112,7 @@ def resolve_window(
     account_id: str,
     range_: Optional[SpendRange],
     month: Optional[str] = None,
+    dates: Optional[tuple[datetime, datetime]] = None,
     now: Optional[datetime] = None,
 ) -> SpendWindow:
     """Resolve the selected window and its equal prior window.
@@ -126,6 +127,8 @@ def resolve_window(
             default.
         month: ``YYYY-MM`` for one calendar month, closed or current. Wins
             over ``range_``.
+        dates: Exact start and exclusive end, already validated. Wins over
+            ``month`` and ``range_``.
         now: Clock override for tests.
 
     Returns:
@@ -135,6 +138,18 @@ def resolve_window(
         ValueError: If ``month`` is not ``YYYY-MM``.
     """
     now = _utc(now or datetime.now(timezone.utc))
+    if dates:
+        start, end = _utc(dates[0]), _utc(dates[1])
+        # The end is exclusive, so a midnight end names the day before it.
+        last = end - timedelta(microseconds=1)
+        return SpendWindow(
+            range="custom",
+            start=start,
+            end=end,
+            prior_start=start - (end - start),
+            label=_dates_label(start, last),
+            closed=end <= now,
+        )
     if month:
         try:
             year, number = (int(part) for part in month.split("-", 1))
@@ -201,6 +216,12 @@ def resolve_window(
         label=_RANGE_LABELS[range_],
         closed=False,
     )
+
+
+def _dates_label(start: datetime, last: datetime) -> str:
+    """Name the first and last day, for example ``2 Mar 2026 to 8 Mar 2026``."""
+    names = [f"{day.day} {day:%b %Y}" for day in (start, last)]
+    return names[0] if names[0] == names[1] else " to ".join(names)
 
 
 def _period_noun(period: str) -> str:

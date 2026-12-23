@@ -680,6 +680,8 @@
   read_users_me_api_v1_auth_users_me_get
 - P PUT /api/v1/auth/users/me
   update_user_me_api_v1_auth_users_me_put
+- R GET /api/v1/auth/users/me/access
+  read_my_access_api_v1_auth_users_me_access_get
 - P PUT /api/v1/auth/users/me/password
   change_current_user_password_api_v1_auth_users_me_password_put
 - P POST /api/v1/auth/verify-email
@@ -2074,3 +2076,15 @@
   remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
 - H POST /api/v1/console/rules/routing
   review_routing_api_v1_console_rules_routing_post
+- H GET /api/v1/scoped-rules/proposal-callers/{kind}
+  proposal_callers_api_v1_scoped_rules_proposal_callers__kind__get
+- H GET /api/v1/scoped-rules/members
+  scoped_members_api_v1_scoped_rules_members_get
+- H GET /api/v1/scoped-rules/agents
+  scoped_agents_api_v1_scoped_rules_agents_get
+- H POST /api/v1/scoped-rules/review
+  review_scoped_api_v1_scoped_rules_review_post
+- H POST /api/v1/scoped-rules/apply
+  apply_scoped_api_v1_scoped_rules_apply_post
+- H DELETE /api/v1/scoped-rules/clients/{rule_id}
+  delete_client_rule_api_v1_scoped_rules_clients__rule_id__delete

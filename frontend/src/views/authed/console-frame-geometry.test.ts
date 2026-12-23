@@ -1,3 +1,4 @@
+import { quiet } from '../../utils/when-quiet';
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
@@ -29,6 +30,7 @@ import {
   prepareConsoleFrame,
   setConsoleFramesAvailable,
   setNewConsole,
+  CONSOLE_FRAME_HINT_KEY,
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
@@ -283,6 +285,9 @@ describe('console frame in the shell', () => {
   const policyPage = '/api/v1/policies/proposals?offset=0';
 
   beforeEach(async () => {
+    quiet.ms = 0;
+    // Each test is the first visit of this browser.
+    localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
     resetPricingContentForTests();
     await setConsoleFramesAvailable(false);
     resetConsoleServer();
@@ -338,6 +343,8 @@ describe('console frame in the shell', () => {
 
   afterEach(async () => {
     await setConsoleFramesAvailable(false);
+    quiet.ms = 2_500;
+    localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
     fetchStub.restore();
     localStorage.removeItem('accessToken');
     window.history.replaceState({}, '', '/');
@@ -1002,7 +1009,7 @@ describe('console frame in the shell', () => {
     expect(badge()).not.to.exist;
   });
 
-  it('never draws the old frame or an account label from a superseded identity', async () => {
+  it('never draws Classic or an account label from a superseded identity', async () => {
     choice = true;
     let finish!: (response: Response) => void;
     const delayed = new Promise<Response>((resolve) => (finish = resolve));
@@ -1018,11 +1025,11 @@ describe('console frame in the shell', () => {
       html`<console-shell></console-shell>`
     );
     await waitUntil(() => account.called);
+    await waitUntil(() => nav(el));
+    expect(Boolean(el.shadowRoot!.querySelector('#console-nav'))).to.be.false;
     expect(
-      el.shadowRoot!.querySelector(
-        'console-header,#console-nav,console-navigation'
-      )
-    ).to.be.null;
+      el.shadowRoot!.querySelector('.frame-account')?.textContent?.trim()
+    ).to.equal('');
     window.dispatchEvent(new CustomEvent('auth-change'));
     await waitUntil(() =>
       el
@@ -1038,7 +1045,7 @@ describe('console frame in the shell', () => {
     ).to.equal('Current account');
   });
 
-  it('mounts the multi-account trigger with its resolved label before Find moves', async () => {
+  it('mounts the multi-account trigger with its resolved label without moving Find', async () => {
     choice = true;
     fetchStub
       .withArgs(sinon.match(/\/features$/))
@@ -1052,15 +1059,24 @@ describe('console frame in the shell', () => {
       html`<console-shell></console-shell>`
     );
     await waitUntil(() => memberships.called);
-    try {
-      expect(Boolean(el.shadowRoot!.querySelector('console-find-dialog'))).to.be
-        .false;
-    } finally {
-      resolve(
-        json([{ account_id: 'account-1', account_name: 'Selected account' }])
-      );
-    }
-    await waitUntil(() => el.shadowRoot!.querySelector('console-find-dialog'));
+    const find = () => el.shadowRoot!.querySelector('console-find-dialog');
+    await waitUntil(find);
+    expect(Boolean(el.shadowRoot!.querySelector('account-switcher'))).to.be
+      .false;
+    const before = find()!.getBoundingClientRect().left;
+    resolve(
+      json([{ account_id: 'account-1', account_name: 'Selected account' }])
+    );
+    await waitUntil(() =>
+      el
+        .shadowRoot!.querySelector('account-switcher')
+        ?.shadowRoot?.querySelector('.trigger-name')
+    );
+    expect(find()!.getBoundingClientRect().left).to.equal(before);
+    const trigger = el
+      .shadowRoot!.querySelector('account-switcher')!
+      .shadowRoot!.querySelector('[data-testid="account-trigger"]')!;
+    expect(trigger.getBoundingClientRect().width).to.be.at.most(240);
     const label = el
       .shadowRoot!.querySelector('account-switcher')
       ?.shadowRoot?.querySelector('.trigger-name');
@@ -2741,7 +2757,7 @@ describe('console frame in the shell', () => {
     '/console/people/access',
     '/console/settings/access-grants',
   ]) {
-    it(`refuses ${path} without reading grants in either frame`, async () => {
+    it(`shows personal access at ${path} without directory reads in either frame`, async () => {
       await import('./hierarchy/access-grants-view');
       choice = true;
       history.replaceState({}, '', path);
@@ -2759,7 +2775,8 @@ describe('console frame in the shell', () => {
       );
       await waitUntil(() => currentConsoleSession()?.enabled);
       await shell.updateComplete;
-      const denied = () => shell.shadowRoot!.querySelector('permission-denied');
+      const personal = () =>
+        shell.firstElementChild!.shadowRoot!.querySelector('my-access-view');
       const reads = () =>
         fetchStub
           .getCalls()
@@ -2767,15 +2784,15 @@ describe('console frame in the shell', () => {
             /\/(access-grants|subaccounts|users|teams)$/.test(String(c.args[0]))
           );
       expect(reads()).to.have.length(0);
-      expect(denied()?.requiredPermission).to.equal('manage_users');
-      expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
+      expect(personal()).to.exist;
+      expect(shell.shadowRoot!.querySelector('slot:not([name])')).to.exist;
       await setNewConsole(false);
       await shell.updateComplete;
       expect(reads()).to.have.length(0);
-      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(personal()).to.exist;
       await setNewConsole(true);
       await shell.updateComplete;
-      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(personal()).to.exist;
       expect(shell.firstElementChild!.shadowRoot!.querySelector('form')).not.to
         .exist;
     });
@@ -3032,7 +3049,8 @@ describe('console frame in the shell', () => {
       new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
     );
     await waitUntil(
-      () => !!shell.shadowRoot!.querySelector('permission-denied')
+      () =>
+        !!shell.firstElementChild!.shadowRoot!.querySelector('my-access-view')
     );
     complete(
       json({
@@ -3154,22 +3172,18 @@ describe('console frame in the shell', () => {
       expect(shell.firstElementChild).to.equal(page);
       expect(dialog.open).to.be.false;
       expect(root().querySelectorAll('policy-proposals')).to.have.length(0);
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-generate-dialog')!.proposalOnly).to.be
+        .true;
       if (choice) {
-        expect(entry()).to.be.null;
         await waitUntil(() =>
           root()
             .querySelector('tool-directory-list')
             ?.shadowRoot?.textContent?.includes('Sample')
         );
-        expect(root().activeElement).to.equal(root().querySelector('h1'));
         expect(root().textContent).to.include('Propose rule');
       } else {
-        expect(entry()!.disabled).to.be.true;
-        await waitUntil(
-          () =>
-            root().querySelector('view-header')?.shadowRoot?.activeElement
-              ?.localName === 'h1'
-        );
+        await waitUntil(() => root().activeElement === entry());
         const search = root().querySelector<HTMLElementTagNameMap['sl-input']>(
           'sl-input[data-testid=rule-search]'
         )!;
@@ -4379,33 +4393,32 @@ describe('console frame in the shell', () => {
     );
   });
 
-  it('keeps Find in place as the account name arrives', async () => {
-    await setViewport({ width: 1440, height: 900 });
-    choice = true;
-    const details = Promise.withResolvers<Response>();
-    fetchStub
-      .withArgs(
-        sinon.match((url: unknown) => String(url).endsWith('/account/details'))
-      )
-      .returns(details.promise);
-    const mounting = mount();
-    await waitUntil(() =>
-      fetchStub.calledWithMatch(sinon.match(/account\/details$/))
-    );
-    const booting = document.querySelector('console-shell');
-    expect(booting?.shadowRoot?.querySelector('console-find-dialog')).not.to
-      .exist;
-    const name = 'Example organization with a long account name';
-    details.resolve(json({ id: 'account-1', organization_name: name }));
-    const el = await mounting;
-    const root = el.shadowRoot!;
-    const find = () => root.querySelector('console-find-dialog');
-    const before = find()!.getBoundingClientRect().left;
-    await waitUntil(() =>
-      root.querySelector('.frame-account')?.textContent?.includes(name)
-    );
-    expect(find()!.getBoundingClientRect().left).to.equal(before);
-  });
+  for (const width of [820, 1200, 1440])
+    it(`keeps Find in place as the account name arrives at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      choice = true;
+      const details = Promise.withResolvers<Response>();
+      fetchStub
+        .withArgs(
+          sinon.match((url: unknown) =>
+            String(url).endsWith('/account/details')
+          )
+        )
+        .returns(details.promise);
+      // The page does not wait for the name.
+      const el = await mount();
+      const root = el.shadowRoot!;
+      const find = () => root.querySelector('console-find-dialog');
+      await waitUntil(find);
+      const before = find()!.getBoundingClientRect();
+      const name = 'Example organization with a long account name';
+      details.resolve(json({ id: 'account-1', organization_name: name }));
+      await waitUntil(() =>
+        root.querySelector('.frame-account')?.textContent?.includes(name)
+      );
+      const after = find()!.getBoundingClientRect();
+      expect([after.left, after.width]).to.eql([before.left, before.width]);
+    });
 
   it('shows the account name in the new top bar with a single membership', async () => {
     choice = true;

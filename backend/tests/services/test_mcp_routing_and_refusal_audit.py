@@ -386,6 +386,7 @@ async def test_halted_builtin_collision_does_not_audit_under_proxy_scope(
     assert result.is_error
     kwargs = _assert_declined(audit, persist, "get_issue")
     if catalogue_loaded:
+        assert kwargs["tool_source"] == "builtin"
         assert redact.call_args.kwargs["scope"].server_name == "preloop-mcp"
         assert kwargs["tool_args"] == {"issue": "redacted"}
         assert persist.call_args.kwargs["server_name"] == "preloop-mcp"
@@ -395,6 +396,7 @@ async def test_halted_builtin_collision_does_not_audit_under_proxy_scope(
             "arguments_withheld": True,
             "arg_keys": ["issue"],
         }
+        assert "tool_source" not in kwargs
         assert persist.call_args.kwargs["server_name"] is None
 
 

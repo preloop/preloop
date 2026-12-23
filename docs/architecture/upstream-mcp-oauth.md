@@ -137,6 +137,7 @@ version. A stale completion cannot overwrite a new version or disconnect.
 Configured introspection checks the resolved token again before a session.
 
 A refresh POST has a 15-second deadline and is never retried automatically.
+Once started, a refresh is stored even if the request that needed it ends first.
 Invalid grants, malformed responses, timeouts, and expired abandoned leases
 require reconnecting because the token might already have been consumed. An
 explicit rate limit releases the lease with a cooldown. At most one recovery
@@ -162,7 +163,8 @@ and credentials are disabled. Token/registration POST redirects are refused.
 HTTPS public addresses are the default. Explicit local development can allow
 private or loopback CIDRs through `MCP_OAUTH_ALLOWED_CIDRS`; HTTP requires this
 operator opt-in. Link-local, unspecified, multicast, and reserved addresses stay
-blocked. This setting is independent of model-gateway network exceptions.
+blocked. When a private address is refused, connecting a server says so and
+names this setting; the refusal itself is the same for every blocked address. This setting is independent of model-gateway network exceptions.
 
 Metadata and registration never receive the MCP bearer. Errors omit provider
 bodies. Application access logs redact OAuth callback/authorize queries and error

@@ -1465,3 +1465,65 @@ def test_policy_header_preserves_grants_and_pending_sign_in(storage: tuple) -> N
         assert store.consume(
             db, state="pending", browser_nonce="browser", redirect_uri=CALLBACK
         )
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_does_not_lose_the_rotated_token(
+    storage: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old refresh token is spent once the provider answers, so store the new."""
+    from preloop.services import upstream_mcp_oauth as oauth
+
+    factory, (_, _, server_id) = storage
+    grant(storage, access_token="old", refresh_token="spent", expires_at=1)
+    answering, answer = asyncio.Event(), asyncio.Event()
+
+    async def rotate(config: dict, _: object) -> dict:
+        answering.set()
+        await answer.wait()
+        return {
+            **config,
+            "access_token": "new",
+            "refresh_token": "next",
+            "expires_at": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(oauth, "request_tokens", rotate)
+    service = oauth.UpstreamMCPOAuthService(session_factory=factory)
+    caller = asyncio.create_task(service.credentials(server_id))
+    await answering.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    answer.set()
+    await asyncio.gather(*oauth._refreshes)
+    current = await service.credentials(server_id)
+    assert current.config["access_token"] == "new"
+    assert current.config["refresh_token"] == "next"
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_caller_stops_waiting_for_another_refresh() -> None:
+    """Only a claimed refresh outlives its caller, not the wait for one."""
+    from preloop.services import upstream_mcp_oauth as oauth
+
+    service = oauth.UpstreamMCPOAuthService()
+    waiting = asyncio.Event()
+    asked = 0
+
+    async def leased_elsewhere(operation: str, *_: object, **__: object) -> None:
+        nonlocal asked
+        assert operation == "prepare"
+        asked += 1
+        waiting.set()
+
+    service._db = leased_elsewhere  # type: ignore[method-assign]
+    caller = asyncio.create_task(service.credentials(uuid4()))
+    await waiting.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    before = asked
+    await asyncio.sleep(0.2)
+    assert asked - before <= 1
+    assert not oauth._refreshes

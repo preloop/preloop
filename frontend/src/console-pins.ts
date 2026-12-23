@@ -125,6 +125,8 @@ export function inboxPin(filters: Partial<InboxFilters>): PinnedView | null {
   const statusLabel = INBOX_STATUSES.find(([value]) => status === value)?.[1];
   if (
     !['waiting', 'decided'].includes(state) ||
+    // All time is a one-off look back, not a view the server keeps pinned.
+    range === 'all' ||
     !INBOX_RANGES.includes(range) ||
     (kind != null && !kindLabel) ||
     (status != null && !statusLabel) ||
@@ -219,6 +221,8 @@ function label(key: string, value: string): string {
   if (key === 'days') return value === 'all' ? 'All time' : value + 'd';
   if (key === 'range' && value === 'period') return 'Budget period';
   if (key === 'range' && value === 'all') return 'All time';
+  if (key === 'range' && value === 'this-month') return 'This month';
+  if (key === 'range' && value === 'today') return 'Today';
   if (key === 'window' || key === 'range')
     return value.replace(/^last-(\d+)$/, '$1d').replace(/^last-/, '');
   if (key === 'idle') return value === '1' ? 'Include idle' : 'Hide idle';

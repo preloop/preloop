@@ -19,14 +19,16 @@ async def test_recipient_override_reaches_every_per_user_channel(
 ) -> None:
     from preloop.services import chat_worker
 
+    from preloop.models.crud.approval_workflow import member_route
+
     requester = uuid.UUID(int=1)
-    workflow = models.ApprovalWorkflow(approver_user_ids=[requester])
+    workflow = member_route(uuid.uuid4(), requester)
     request = models.ApprovalRequest(
         id=uuid.uuid4(), account_id=uuid.uuid4(), requested_at=datetime.utcnow()
     )
     service = ApprovalService(AsyncMock(), "https://app.example.com")
     expected = [requester] if override is None else override
-    resolve = AsyncMock(return_value=[requester])
+    resolve = AsyncMock(wraps=service._get_all_approver_user_ids)
     mute = AsyncMock(return_value=None)
     push = AsyncMock(return_value={"success": True})
     email = AsyncMock(return_value={"success": True})
@@ -60,6 +62,8 @@ async def test_recipient_override_reaches_every_per_user_channel(
     assert workflow.approver_user_ids == [requester]
     if override is not None:
         resolve.assert_not_awaited()
+    else:
+        resolve.assert_awaited_once_with(workflow)
 
 
 @pytest.mark.asyncio

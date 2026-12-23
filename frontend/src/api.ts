@@ -1,3 +1,4 @@
+import { setBuiltinPrefix } from './utils/tool-label';
 import {
   getConsoleAuthIdentity,
   getConsoleReaderIdentity,
@@ -16,6 +17,7 @@ import { LitElement } from 'lit';
 import { ownerConsentRequest } from './utils/owner-consent-request';
 import { withSafeIcon } from './utils/icon-name';
 import { LOCATION_CHANGED, Router } from './router';
+import { isRefusedRead, retryRefusedRead } from './utils/read-retry';
 import { DEFAULT_SIMILARITY_THRESHOLD } from './config';
 import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
@@ -204,9 +206,15 @@ const inFlightGets = new Map<
   {
     token: string | null;
     profileScope?: UserProfile | number;
+    page: ReadPage;
     request: Promise<Response>;
   }
 >();
+
+/** The page that last asked for a read. Null: the console frame did. */
+interface ReadPage {
+  path: string | null;
+}
 
 /**
  * Drop the cached profile, and nothing else.
@@ -312,6 +320,7 @@ export async function cachedCostRead<T>(
 }
 
 export function invalidateApiCaches(reason?: 'refresh'): void {
+  if (reason !== 'refresh') setBuiltinPrefix(false);
   resetConsoleSnapshotScopes();
   for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
@@ -622,6 +631,11 @@ export interface AuthFetchOptions extends RequestInit {
   verifySession?: () => Promise<boolean>;
   /** 'step-up' permits only an explicit challenge followed by revalidation. */
   retryAuth?: boolean | 'step-up';
+  /**
+   * The answer serves the console frame, not one page. A read refused by a
+   * busy server is otherwise not asked again once its page is left.
+   */
+  outlivesPage?: boolean;
 }
 
 /**
@@ -792,6 +806,9 @@ export async function fetchWithAuth(
     !options.headers &&
     options.cache !== 'reload' &&
     options.cache !== 'no-store';
+  const page: ReadPage = {
+    path: options.outlivesPage ? null : window.location.pathname,
+  };
   if (coalescable) {
     // Passive and active reads of the same URL are coalesced separately. They
     // ask the same question but they answer to different people: joining a
@@ -808,18 +825,22 @@ export async function fetchWithAuth(
       ? (currentUserProfile() ?? userProfileEpoch)
       : undefined;
     if (pending?.token === token && pending.profileScope === profileScope) {
+      // The read now also serves the page that joins it.
+      if (pending.page.path !== null) pending.page.path = page.path;
       return (await pending.request).clone();
     }
-    const request = performFetchWithAuth(url, options, token).finally(() => {
-      if (inFlightGets.get(key)?.request === request) {
-        inFlightGets.delete(key);
+    const request = performFetchWithAuth(url, options, page, token).finally(
+      () => {
+        if (inFlightGets.get(key)?.request === request) {
+          inFlightGets.delete(key);
+        }
       }
-    });
-    inFlightGets.set(key, { token, profileScope, request });
+    );
+    inFlightGets.set(key, { token, profileScope, page, request });
     // The first caller gets a clone too, so every caller reads its own body.
     return (await request).clone();
   }
-  return performFetchWithAuth(url, options);
+  return performFetchWithAuth(url, options, page);
 }
 
 /** What a toast says when the server's 429 carries no sentence of its own. */
@@ -861,7 +882,8 @@ async function rateLimitMessage(response: Response): Promise<string> {
 
 async function performFetchWithAuth(
   url: string,
-  requested: AuthFetchOptions = {},
+  requested: AuthFetchOptions,
+  page: ReadPage,
   accessToken = localStorage.getItem('accessToken')
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
@@ -872,6 +894,7 @@ async function performFetchWithAuth(
     isCurrent,
     verifySession,
     retryAuth = true,
+    outlivesPage: _outlivesPage,
     ...options
   } = requested;
   const passive = isPassive === true;
@@ -918,6 +941,24 @@ async function performFetchWithAuth(
       : null;
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
+  if (
+    isRefusedRead(response) &&
+    ['GET', 'HEAD'].includes((options.method || 'GET').toUpperCase())
+  ) {
+    // A read with a signal lives as long as its owner says. Others end with
+    // the page that asked for them.
+    response = await retryRefusedRead(response, () => fetch(url, options), {
+      key: url,
+      passive,
+      signal: options.signal,
+      wanted: () =>
+        current() &&
+        !!localStorage.getItem('accessToken') &&
+        (!!options.signal ||
+          page.path === null ||
+          page.path === window.location.pathname),
+    });
+  }
 
   if (!current()) return response;
   if (response.status === 401 && retryAuth) {
@@ -4032,6 +4073,7 @@ export async function getAccountGovernanceDefaults(): Promise<AccountGovernanceD
 export async function updateAccountGovernanceDefaults(
   defaults: AccountGovernanceDefaults
 ): Promise<AccountGovernanceDefaultsResponse> {
+  const reader = getConsoleReaderIdentity();
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/governance-defaults',
     {
@@ -4043,7 +4085,18 @@ export async function updateAccountGovernanceDefaults(
   if (!response.ok) {
     throw new Error('Failed to update account governance defaults');
   }
-  return response.json();
+  const result: AccountGovernanceDefaultsResponse = await response.json();
+  if (
+    defaults.prefix_builtin_tools !== undefined &&
+    result.defaults?.prefix_builtin_tools === defaults.prefix_builtin_tools &&
+    reader &&
+    reader === getConsoleReaderIdentity()
+  ) {
+    // A confirmed save can outlive the settings dialog. Discard older profile reads.
+    invalidateUserProfileCache();
+    setBuiltinPrefix(defaults.prefix_builtin_tools);
+  }
+  return result;
 }
 
 export async function getAgentGovernance(
@@ -5299,6 +5352,7 @@ export async function commitIssueDependencies(
 }
 
 export interface UserProfile {
+  prefix_builtin_tools?: boolean;
   enroll_only?: boolean;
   is_account_owner?: boolean;
   /** The caller's user id. Matches an approval workflow's approver_user_ids. */
@@ -5406,7 +5460,9 @@ export async function getUserProfile(): Promise<UserProfile> {
   const readers = [...profileReaders];
   userProfileInflight = (async () => {
     try {
-      const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me');
+      const response = await fetchWithAuth(REST_API_PREFIX + '/auth/users/me', {
+        outlivesPage: true,
+      });
       if (!response.ok) {
         throw new ApiError('Failed to fetch user profile', response.status);
       }
@@ -5415,6 +5471,7 @@ export async function getUserProfile(): Promise<UserProfile> {
         epoch === userProfileEpoch &&
         identity === getConsoleReaderIdentity()
       ) {
+        setBuiltinPrefix(data.prefix_builtin_tools === true);
         userProfileCache = {
           data,
           expiresAt: Date.now() + USER_PROFILE_CACHE_TTL_MS,
@@ -5455,8 +5512,9 @@ export function clearBootAccount(): void {
 
 if (typeof window !== 'undefined') {
   window.addEventListener(LOCATION_CHANGED, () => {
-    if (userProfileCache?.bootAccount?.pathname !== location.pathname)
-      clearBootAccount();
+    // A page that already took the pending answer keeps it.
+    const boot = userProfileCache?.bootAccount;
+    if (boot && boot.pathname !== location.pathname) clearBootAccount();
   });
 }
 
@@ -8502,6 +8560,7 @@ export interface ToolSummary {
   approval_workflow_id: string | null;
   config_id: string | null;
   has_approval_condition: boolean;
+  caller_rules?: AccessRule[];
   access_rules: Omit<AccessRule, 'account_id' | 'tool_configuration_id'>[];
   justification_mode: string | null;
   enabled_for_agents: string[];
@@ -8526,6 +8585,40 @@ export async function getToolsSummary(
   return response.json();
 }
 
+/** One server page of tool summaries. */
+export interface ToolSummaryPage {
+  items: ToolSummary[];
+  /** Tools matching the filters on every page, or null if not sent. */
+  total: number | null;
+}
+
+/** Read one page of tools, filtered and searched by the server. */
+export async function getToolsSummaryPage(params: {
+  limit: number;
+  offset: number;
+  search?: string;
+  sources?: ToolSummary['source'][];
+  signal?: AbortSignal;
+}): Promise<ToolSummaryPage> {
+  const query = new URLSearchParams({
+    limit: String(params.limit),
+    offset: String(params.offset),
+  });
+  if (params.search) query.set('q', params.search);
+  for (const source of params.sources ?? []) query.append('source', source);
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/tools/summary?${query}`,
+    { signal: params.signal }
+  );
+  if (!response.ok) {
+    throw new ApiError('Failed to fetch tool summaries', response.status);
+  }
+  const items: ToolSummary[] = await response.json();
+  const header = response.headers.get('X-Total-Count');
+  const total = header === null ? NaN : Number(header);
+  return { items, total: Number.isFinite(total) ? total : null };
+}
+
 /** One tool's identity and policy state, as the Policies page needs it. */
 export interface ToolRuleIndexRow {
   free_form_code?: boolean;
@@ -8542,6 +8635,7 @@ export interface ToolRuleIndexRow {
   config_id: string | null;
   has_approval_condition: boolean;
   access_rules: AccessRule[];
+  caller_rules?: AccessRule[];
 }
 
 /**
@@ -8670,7 +8764,13 @@ export async function updateToolApprovalCondition(
 }
 
 // Access Rules API
+export type ApprovalBehavior = 'every_call' | 'attended_only';
 export interface AccessRule {
+  caller?: import('./utils/rule-journey').CallerScope;
+  rule_revision?: string;
+  proposal_only?: boolean;
+  member_decides?: boolean;
+  approval_behavior?: ApprovalBehavior | null;
   id: string;
   account_id: string;
   tool_configuration_id: string;
@@ -8684,6 +8784,7 @@ export interface AccessRule {
 }
 
 export interface AccessRuleCreate {
+  approval_behavior?: ApprovalBehavior | null;
   action: 'allow' | 'deny' | 'require_approval';
   condition_expression?: string | null;
   condition_type?: 'simple' | 'cel';
@@ -8696,6 +8797,7 @@ export interface AccessRuleCreate {
 }
 
 export interface AccessRuleUpdate {
+  approval_behavior?: ApprovalBehavior | null;
   action?: 'allow' | 'deny' | 'require_approval';
   condition_expression?: string | null;
   condition_type?: 'simple' | 'cel';
@@ -9635,6 +9737,15 @@ export async function scanMCPServer(serverId: string): Promise<any> {
 }
 
 export interface ConnectedMcpClient {
+  scoped_rules?:
+    | {
+        id: string;
+        tool: string;
+        action: string;
+        condition: string;
+        enabled: boolean;
+      }[]
+    | null;
   tool_set_name?: string | null;
   tool_set_id?: string | null;
   /** Sets that apply through the member or their teams. */
@@ -9677,14 +9788,6 @@ export async function getMCPServerTools(serverId: string): Promise<any[]> {
 }
 
 // Tools API - Get all available tools (built-in and external)
-export async function getAllTools(): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/tools');
-  if (!response.ok) {
-    throw new Error('Failed to fetch tools');
-  }
-  return response.json();
-}
-
 // Approval Requests API
 export async function getApprovalRequest(requestId: string): Promise<any> {
   const response = await fetchWithAuth(
@@ -9965,7 +10068,7 @@ export async function getTeams(
     { isCurrent }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch teams');
+    throw new ApiError('Failed to fetch teams', response.status);
   }
   return response.json();
 }

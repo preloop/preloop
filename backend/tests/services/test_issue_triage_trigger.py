@@ -145,11 +145,14 @@ class TestTriageFlowIdentity:
     """Only an account copy of the triage preset is held back."""
 
     async def test_source_preset_identifies_the_flow(self, mock_db, preset_id):
+        from preloop import flow_presets
+
+        catalog = flow_presets.PRESET_SLUGS
         flow = _flow(name="Renamed triage", source_preset_id=preset_id)
         preset = MagicMock()
         preset.id = preset_id
         with (
-            patch(
+            patch.dict(
                 "preloop.flow_presets.PRESET_SLUGS",
                 {"issue-triage-assistant": TRIAGE_PRESET_NAME},
             ),
@@ -159,6 +162,11 @@ class TestTriageFlowIdentity:
             ),
         ):
             assert is_triage_preset_flow(mock_db, flow) is True
+            from preloop.services import preset_runner
+
+            # A first import under the patch must keep the original catalog.
+            assert flow_presets.PRESET_SLUGS is catalog
+            assert preset_runner.PRESET_SLUGS is catalog
 
     async def test_another_preset_copy_is_not_a_triage_flow(self, mock_db, preset_id):
         flow = _flow(
@@ -167,7 +175,7 @@ class TestTriageFlowIdentity:
         preset = MagicMock()
         preset.id = preset_id
         with (
-            patch(
+            patch.dict(
                 "preloop.flow_presets.PRESET_SLUGS",
                 {"issue-triage-assistant": TRIAGE_PRESET_NAME},
             ),
@@ -180,7 +188,7 @@ class TestTriageFlowIdentity:
 
     async def test_name_fallback_without_a_source_preset(self, mock_db):
         """Mirrors resolve_or_create_flow's own fallback for older flows."""
-        with patch(
+        with patch.dict(
             "preloop.flow_presets.PRESET_SLUGS",
             {"issue-triage-assistant": TRIAGE_PRESET_NAME},
         ):
@@ -192,7 +200,7 @@ class TestTriageFlowIdentity:
     async def test_a_global_preset_row_is_never_an_account_flow(self, mock_db):
         preset_row = _flow(name=TRIAGE_PRESET_NAME)
         preset_row.is_preset = True
-        with patch(
+        with patch.dict(
             "preloop.flow_presets.PRESET_SLUGS",
             {"issue-triage-assistant": TRIAGE_PRESET_NAME},
         ):
@@ -210,7 +218,7 @@ class TestTriageFlowIdentity:
         content = gitlab_update_event(
             {"description": {"previous": "a", "current": "b"}}, account_id=account_id
         )
-        with patch(
+        with patch.dict(
             "preloop.flow_presets.PRESET_SLUGS",
             {"issue-triage-assistant": TRIAGE_PRESET_NAME},
         ):
@@ -227,7 +235,7 @@ class TestTriageFlowIdentity:
             {"assignees": {"previous": [], "current": [{"id": 1}]}},
             account_id=account_id,
         )
-        with patch(
+        with patch.dict(
             "preloop.flow_presets.PRESET_SLUGS",
             {"issue-triage-assistant": TRIAGE_PRESET_NAME},
         ):
@@ -255,7 +263,7 @@ class TestTriageFlowIdentity:
             {"assignees": {"previous": [], "current": [{"id": 1}]}},
             account_id=account_id,
         )
-        with patch(
+        with patch.dict(
             "preloop.flow_presets.PRESET_SLUGS",
             {"issue-triage-assistant": TRIAGE_PRESET_NAME},
         ):
@@ -276,7 +284,7 @@ class TestProcessEventSkipsIrrelevantTriage:
             patch.object(
                 FlowTriggerService, "_start_flow_execution", new_callable=AsyncMock
             ),
-            patch(
+            patch.dict(
                 "preloop.flow_presets.PRESET_SLUGS",
                 {"issue-triage-assistant": TRIAGE_PRESET_NAME},
             ),

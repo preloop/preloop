@@ -179,7 +179,7 @@ async def test_opaque_exchange_gates_before_rows_and_preserves_context(
         "get_plugin_manager",
         lambda: Mock(get_service=Mock(return_value=gate)),
     )
-    response = await _issue_opaque_tokens(db_session, code)
+    response = _issue_opaque_tokens(db_session, code)
     payload = json.loads(response.body)
     access = list(db_session.scalars(select(models.OAuthMCPAccessToken)))
     refresh = list(db_session.scalars(select(models.OAuthMCPRefreshToken)))

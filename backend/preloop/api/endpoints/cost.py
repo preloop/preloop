@@ -754,11 +754,14 @@ def _spend_window(
     account: models.Account,
     range_: Optional[SpendRange],
     month: Optional[str],
+    dates: Optional[tuple[datetime, datetime]] = None,
 ) -> SpendWindow:
-    """Resolve the Spend window or answer 422 for a malformed month."""
+    """Resolve the Spend window or answer 422 for a malformed selection."""
+    if dates and (range_ or month):
+        raise HTTPException(422, _ONE_PERIOD)
     try:
         return work_cost.resolve_window(
-            db, account_id=str(account.id), range_=range_, month=month
+            db, account_id=str(account.id), range_=range_, month=month, dates=dates
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -772,6 +775,32 @@ _RANGE = Query(
 )
 
 
+_ONE_PERIOD = "Choose one period or a start and end with time zones."
+
+
+def _spend_dates(
+    start: Optional[datetime] = Query(
+        None, description="Start of exact dates, with a time zone. Needs `end`."
+    ),
+    end: Optional[datetime] = Query(
+        None, description="Exclusive end of exact dates, at most 366 days on."
+    ),
+) -> Optional[tuple[datetime, datetime]]:
+    """Read exact dates under the same rule as the pull request reads."""
+    if start is None and end is None:
+        return None
+    if (
+        start is None
+        or end is None
+        or not start.tzinfo
+        or not end.tzinfo
+        or end <= start
+        or end - start > timedelta(days=366)
+    ):
+        raise HTTPException(422, _ONE_PERIOD)
+    return start, end
+
+
 @router.get("/spend/series", response_model=SpendSeriesResponse)
 @heavy_route
 @require_permission("view_cost")
@@ -779,6 +808,7 @@ def get_spend_series(
     response: Response,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> SpendSeriesResponse:
@@ -789,7 +819,7 @@ def get_spend_series(
     """
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
-    window = _spend_window(db, account, range_, month)
+    window = _spend_window(db, account, range_, month, dates)
     return work_cost.build_series(db, account_id=str(account.id), window=window)
 
 
@@ -801,6 +831,7 @@ def get_spend_groups(
     dimension: SpendDimension = Query("person"),
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
     search: Optional[str] = Query(None, max_length=200),
     sort: Literal["amount", "name"] = Query("amount"),
     limit: int = Query(50, ge=1, le=200),
@@ -815,7 +846,7 @@ def get_spend_groups(
     """
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
-    window = _spend_window(db, account, range_, month)
+    window = _spend_window(db, account, range_, month, dates)
     return work_cost.list_groups(
         db,
         session_scope=gateway_usage_scope(
@@ -839,6 +870,7 @@ def count_spend_groups(
     dimension: SpendDimension = Query("person"),
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
     search: Optional[str] = Query(None, max_length=200),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
@@ -846,7 +878,7 @@ def count_spend_groups(
     """Count the groups of a selection, independently of the page read."""
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
-    window = _spend_window(db, account, range_, month)
+    window = _spend_window(db, account, range_, month, dates)
     try:
         with console_read.bounded(db):
             return work_cost.count_groups(
@@ -874,6 +906,7 @@ def get_spend_work(
     ),
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db_session),
@@ -882,7 +915,7 @@ def get_spend_work(
     """The runs, sessions and lone requests behind one group."""
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
-    window = _spend_window(db, account, range_, month)
+    window = _spend_window(db, account, range_, month, dates)
     return work_cost.list_work(
         db,
         session_scope=gateway_usage_scope(
@@ -904,13 +937,14 @@ def get_spend_attention(
     response: Response,
     range_: Optional[SpendRange] = _RANGE,
     month: Optional[str] = _MONTH,
+    dates: Optional[tuple[datetime, datetime]] = Depends(_spend_dates),
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> SpendAttentionResponse:
     """Crossed budget thresholds and price gaps, as one notice."""
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
-    window = _spend_window(db, account, range_, month)
+    window = _spend_window(db, account, range_, month, dates)
     return work_cost.build_attention(db, account_id=str(account.id), window=window)
 
 
@@ -1282,9 +1316,7 @@ def _pull_window(
             or end <= start
             or end - start > timedelta(days=366)
         ):
-            raise HTTPException(
-                422, "Choose one period or a start and end with time zones."
-            )
+            raise HTTPException(422, _ONE_PERIOD)
         window = Window(start, end)
     else:
         period = _spend_window(db, account, range_, month)

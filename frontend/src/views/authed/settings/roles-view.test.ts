@@ -37,6 +37,8 @@ describe('Role definitions', () => {
                   'view_policies',
                   'view_tools',
                   'manage_tools',
+                  'manage_policies',
+                  'propose_rule_changes',
                 ],
               }
             : {
@@ -60,6 +62,8 @@ describe('Role definitions', () => {
                   'view_tools',
                   'manage_billing',
                   'manage_tools',
+                  'manage_policies',
+                  'propose_rule_changes',
                 ].map((name) => ({ name, category: 'test' })),
               };
         return new Response(JSON.stringify(data));
@@ -105,6 +109,42 @@ describe('Role definitions', () => {
     expect(root.textContent).to.include('unavailable');
     expect(fetch.getCalls().some((c) => String(c.args[0]).includes('/roles')))
       .to.be.false;
+  });
+
+  it('explains the tool write grant in a policy manager preview', async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    for (const grant of ['view_tools', 'manage_policies'])
+      root.querySelector<HTMLInputElement>('[value=' + grant + ']')!.click();
+    await waitUntil(() =>
+      root.textContent!.includes('Manage tools (manage_tools)')
+    );
+    expect(root.textContent).to.contain('Tool proposals');
+  });
+
+  it('offers proposal authority separately from policy changes', async () => {
+    const root = await mount();
+    root.querySelector<HTMLElement>('[data-edit]')!.click();
+    await waitUntil(() => !!root.querySelector('form'));
+    const field = root.querySelector<HTMLInputElement>(
+      '[value=propose_rule_changes]'
+    )!;
+    expect(field.disabled).to.be.false;
+    expect(field.closest('fieldset')!.textContent).to.contain(
+      'Propose rule changes'
+    );
+    expect(field.closest('fieldset')!.textContent).to.contain(
+      'policy manager must approve'
+    );
+    field.click();
+    await waitUntil(() => field.checked);
+    root.querySelector('form')!.requestSubmit();
+    const update = fetch.withArgs('/api/v1/roles/two');
+    await waitUntil(() => update.called);
+    expect(
+      JSON.parse(update.firstCall.args[1].body).permissions
+    ).to.have.members(['view_policies', 'propose_rule_changes']);
   });
 
   it('retains the focused custom role and grants across membership renewal', async () => {

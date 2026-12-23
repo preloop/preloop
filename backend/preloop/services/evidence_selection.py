@@ -119,6 +119,18 @@ def describe_event(
         for key in ("total_tokens", "prompt_tokens", "completion_tokens"):
             if isinstance(log.details.get(key), int):
                 details[key] = log.details[key]
+    agent = audit_events.stored_agent(details) or (
+        approval.managed_agent_name if approval else None
+    )
+    # A call made with an agent's own credential has no person behind it. The
+    # agent is the actor of its calls and of the request they opened; what the
+    # server then did about that request stays the system's own act.
+    agent_acted = bool(
+        log
+        and not log.user_id
+        and agent
+        and (audit_events.stored_agent(details) or log.action == "approval_created")
+    )
     via = bool(log and log.acting_agent_id)
     owner = bool(log and log.user_id == user.id)
     decision = approval.status if approval else details.get("decision")
@@ -196,11 +208,10 @@ def describe_event(
         "resource_type": log.resource_type if log else "approval",
         "resource_id": log.resource_id if log else approval.tool_name,
         "status": log.status if log else approval.status,
-        "actor": actor,
+        "actor": actor or (agent if agent_acted else None),
+        "actor_kind": "person" if actor else "agent" if agent_acted else None,
         "user_id": str(log.user_id) if log and log.user_id else None,
-        "agent": details.get("managed_agent_name")
-        or details.get("agent_name")
-        or (approval.managed_agent_name if approval else None),
+        "agent": agent,
         "decider": decider,
         "decision": decision,
         "approval": approval_info,

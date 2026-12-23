@@ -579,6 +579,29 @@ function groupTitles(editor: ToolsEditorComponent): string[] {
   );
 }
 
+describe('Built-in server settings', () => {
+  for (const mode of ['global', 'scoped']) {
+    it(
+      'offers server editing only in the global built-in group in ' + mode,
+      async () => {
+        const el = await fixture<ToolsEditorComponent>(
+          html` <tools-editor-component
+            .mode=${mode}
+            .permissions=${['manage_policies', 'view_policies']}
+            .tools=${[makeTool({ name: 'search' })]}
+          >
+          </tools-editor-component>`
+        );
+        expect(
+          !!el.shadowRoot!.querySelector(
+            '.section-header builtin-server-settings'
+          )
+        ).to.equal(mode === 'global');
+      }
+    );
+  }
+});
+
 describe('ToolsEditorComponent – tool name collisions (#1135)', () => {
   it('shows the server warnings and a Shadowed badge on the tool row', async () => {
     const warning =
@@ -1136,6 +1159,33 @@ describe('ToolsEditorComponent – organisation', () => {
     expect(header).to.contain('1 rule: deny');
     expect(header).to.contain('1 rule: require approval');
     expect(groupFor(el, 'Built-in').textContent).to.contain('Built in');
+  });
+
+  it("counts only what the agent's tool set allows", async () => {
+    const el = await fixture<ToolsEditorComponent>(html`
+      <tools-editor-component
+        mode="scoped"
+        .tools=${tools}
+        .mcpServers=${[own]}
+        .openSections=${['own']}
+        .toolLimit=${{
+          sets: ['Lookup only'],
+          tools: [{ server_id: 'own', name: 'zeta', decision: 'allow' }],
+        }}
+      ></tools-editor-component>
+    `);
+    const count = (title: string) =>
+      groupFor(el, title)
+        .querySelector('[data-testid="group-count"]')!
+        .textContent!.replace(/\s+/g, ' ')
+        .trim();
+    expect(count('payments')).to.contain('1 of 4 allowed by Lookup only');
+    expect(count('Built-in')).to.contain('0 of ');
+    const notes = Array.from(
+      groupFor(el, 'payments').querySelectorAll('tool-list-item')
+    ).map((row: any) => [row.tool.name, row.matchNote]);
+    expect(notes).to.deep.include(['zeta', '']);
+    expect(notes).to.deep.include(['beta', 'refused: outside Lookup only']);
   });
 
   it('counts only available enabled tools, as "N of M enabled"', async () => {

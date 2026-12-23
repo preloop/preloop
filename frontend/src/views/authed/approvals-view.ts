@@ -1,3 +1,4 @@
+import { callLabel } from '../../utils/tool-label';
 import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
@@ -62,6 +63,7 @@ import {
 import {
   approvalActions,
   approvalDetailUrl,
+  denyConfirmation,
   isApprovalQuestion,
   isDecidableRequest,
   requestNeedsForm,
@@ -1632,7 +1634,7 @@ export class ApprovalsView extends AuthedElement {
   }
 
   private questionText(request: ApprovalRequest): string {
-    return request.question || request.summary || request.tool_name;
+    return request.question || request.summary || callLabel(request);
   }
 
   private applyResolution(
@@ -1687,8 +1689,8 @@ export class ApprovalsView extends AuthedElement {
       this.applyResolution(request.id, outcome);
       showToast(
         outcome.status === 'pending'
-          ? `Vote recorded for ${request.tool_name}. Waiting for the other approvers.`
-          : `Approved ${request.tool_name}.`,
+          ? `Vote recorded for ${callLabel(request)}. Waiting for the other approvers.`
+          : `Approved ${callLabel(request)}.`,
         'success'
       );
     } catch (error: any) {
@@ -1703,12 +1705,13 @@ export class ApprovalsView extends AuthedElement {
   private async handleRowDeny(request: ApprovalRequest) {
     if (!this.ensureStillWaiting(request)) return;
     this.confirming = true;
-    const confirmed = await confirmDialog({
-      title: 'Deny this request?',
-      message: `Record your decline for ${request.tool_name}?`,
-      confirmLabel: 'Deny',
-      variant: 'danger',
-    });
+    const confirmed = await confirmDialog(
+      denyConfirmation({
+        tool: request.tool_name,
+        agent: request.managed_agent_name,
+        // The list does not carry how many approvals a request needs.
+      })
+    );
     this.confirming = false;
     if (!confirmed) return;
     if (!this.ensureStillWaiting(request)) return;
@@ -1719,7 +1722,7 @@ export class ApprovalsView extends AuthedElement {
       showToast(
         updated?.status === 'pending'
           ? pendingDeclineMessage(updated)
-          : `Denied ${request.tool_name}.`,
+          : `Denied ${callLabel(request)}.`,
         'neutral'
       );
     } catch (error: any) {
@@ -1758,7 +1761,7 @@ export class ApprovalsView extends AuthedElement {
   private bulkItems(): Array<BulkItem & { request: ApprovalRequest }> {
     return this.selection.selectedItems.map((request) => ({
       id: request.id,
-      name: request.summary?.trim() || request.tool_name,
+      name: request.summary?.trim() || callLabel(request),
       request,
     }));
   }
@@ -2422,7 +2425,7 @@ export class ApprovalsView extends AuthedElement {
               ? html`<list-select-checkbox
                   class="row-select"
                   item-id=${request.id}
-                  label=${`Select ${request.summary?.trim() || request.tool_name}`}
+                  label=${`Select ${request.summary?.trim() || callLabel(request)}`}
                   ?checked=${selected}
                   ?disabled=${this.selection.busy}
                   @selection-toggle=${this.selection.handleToggleEvent}
@@ -2454,7 +2457,7 @@ export class ApprovalsView extends AuthedElement {
                     ? html`<span class="request-title" title=${request.summary}
                         >${request.summary}</span
                       >`
-                    : html`<code>${request.tool_name}</code>`
+                    : html`<code>${callLabel(request)}</code>`
               }
               <sl-badge
                 pill
@@ -2516,7 +2519,7 @@ export class ApprovalsView extends AuthedElement {
                     <div class="approval-meta" style="margin-top: 2px;">
                       <span class="approval-meta-item">
                         <code style="font-size: 0.8em;"
-                          >${request.tool_name}</code
+                          >${callLabel(request)}</code
                         >
                       </span>
                     </div>

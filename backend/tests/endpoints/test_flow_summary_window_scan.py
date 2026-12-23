@@ -13,6 +13,7 @@ from typing import Any, List
 
 from sqlalchemy import event
 
+from preloop.models import models
 from preloop.models.crud import crud_api_usage, crud_flow, crud_flow_execution
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
@@ -108,3 +109,24 @@ def test_unwindowed_stats_keep_the_lifetime_figures(db_session, test_user) -> No
 
     assert stat.estimated_cost == 0.25
     assert stat.token_usage["total_tokens"] == 15
+
+
+def test_recent_counts_leave_out_older_runs(db_session, test_user) -> None:
+    """The flow page's failure rate covers its own period, not all history."""
+    flow = _flow_with_usage(db_session, test_user)
+    now = datetime.now(UTC)
+    for days, status in ((1, "FAILED"), (2, "SUCCEEDED"), (60, "FAILED")):
+        db_session.add(
+            models.FlowExecution(
+                flow_id=flow.id, status=status, start_time=now - timedelta(days=days)
+            )
+        )
+    db_session.flush()
+
+    (before,) = crud_flow_execution.get_execution_stats_for_flows(db_session, [flow.id])
+    (stat,) = crud_flow_execution.get_execution_stats_for_flows(
+        db_session, [flow.id], recent_since=now - timedelta(days=30)
+    )
+    assert stat.recent_failed == 1
+    assert stat.lifetime_failed == before.lifetime_failed == 2
+    assert stat.recent_runs == stat.lifetime_runs - 1

@@ -558,6 +558,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'What MCP means in Preloop',
       'Endpoint and transport',
+      'Caller scope and built-in tool names',
       'What happens on a tool call',
       'Management bridge',
       'Built-in tools and external MCP servers',
@@ -975,7 +976,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Preloop identity headers',
       'Prelooping External Tools',
       'Option 1: Via Web UI',
-      'Option 2: Via Policy-as-Code (YAML)',
+      'Choose who a rule applies to',
     ],
     excerpt:
       'Add external MCP servers to Preloop and wrap their tools with approval workflows.',
@@ -3177,6 +3178,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Users and teams',
     url: 'https://docs.preloop.ai/guide/accounts-and-profiles/',
     headings: [
+      'My access',
       'CLI profiles and accounts',
       'Which session a command uses',
       'Commands',

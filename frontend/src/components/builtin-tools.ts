@@ -1,3 +1,5 @@
+import { toolLabel, observeToolLabels } from '../utils/tool-label';
+import './builtin-prefix-setting';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -31,6 +33,7 @@ export interface BuiltinTool {
   approval_workflow_id: string | null;
   has_approval_condition: boolean;
   access_rules: { is_enabled?: boolean; action?: string }[];
+  caller_rules?: { is_enabled?: boolean; action?: string }[];
   required_tracker_types: string[];
   in_tool_sets?: boolean | null;
   read_only_hint?: boolean | null;
@@ -52,8 +55,9 @@ const state_ = (t: BuiltinTool): string =>
 /** Rules that are switched on decide coverage; a workflow alone is a rule. */
 export function ruleCount(t: BuiltinTool): number {
   return (
-    t.access_rules.filter((r) => r.is_enabled !== false).length +
-    (t.approval_workflow_id ? 1 : 0)
+    [...(t.caller_rules || []), ...t.access_rules].filter(
+      (r) => r.is_enabled !== false
+    ).length + (t.approval_workflow_id ? 1 : 0)
   );
 }
 
@@ -94,6 +98,11 @@ export class BuiltinTools extends LitElement {
   @state() private pending = '';
   @state() private notice = '';
   private observer?: AbortController;
+
+  constructor() {
+    super();
+    observeToolLabels(this);
+  }
 
   private get params(): URLSearchParams {
     return new URL(this.address || location.href).searchParams;
@@ -170,7 +179,7 @@ export class BuiltinTools extends LitElement {
     const rows = (this.tools || []).filter(
       (t) =>
         (!q ||
-          t.name.toLowerCase().includes(q) ||
+          toolLabel(t).toLowerCase().includes(q) ||
           t.description.toLowerCase().includes(q)) &&
         // Repeated values of old bookmarks match any of them.
         (!statuses.length || statuses.includes(state_(t).toLowerCase())) &&
@@ -181,7 +190,12 @@ export class BuiltinTools extends LitElement {
               : rule === 'with_rules'
                 ? ruleCount(t) > 0
                 : rule === 'require_approval'
-                  ? !!t.approval_workflow_id
+                  ? !!t.approval_workflow_id ||
+                    !!t.caller_rules?.some(
+                      (r) =>
+                        r.is_enabled !== false &&
+                        r.action === 'require_approval'
+                    )
                   : true
           ))
     );
@@ -205,7 +219,7 @@ export class BuiltinTools extends LitElement {
     const verb = on ? 'Enable' : 'Disable';
     if (
       !(await confirmDialog({
-        title: verb + ' ' + t.name + '?',
+        title: verb + ' ' + toolLabel(t) + '?',
         message: on
           ? 'Calls can resume subject to existing rules.'
           : 'Calls to this tool will stop.',
@@ -233,10 +247,10 @@ export class BuiltinTools extends LitElement {
         });
       invalidateTools(this.session.cache);
       this.session.cache.invalidate(summary);
-      this.notice = t.name + (on ? ' is enabled.' : ' is disabled.');
+      this.notice = toolLabel(t) + (on ? ' is enabled.' : ' is disabled.');
       this.read();
     } catch {
-      this.notice = 'Could not change ' + t.name + '. Try again.';
+      this.notice = 'Could not change ' + toolLabel(t) + '. Try again.';
     } finally {
       this.pending = '';
     }
@@ -252,7 +266,7 @@ export class BuiltinTools extends LitElement {
     const manage = canConfigureTool(this.session.permissions);
     return {
       id: t.name,
-      name: t.name,
+      name: toolLabel(t),
       href: '/console/rules?tool=' + encodeURIComponent(t.name),
       busy: this.pending === t.name,
       facts: [
@@ -298,6 +312,7 @@ export class BuiltinTools extends LitElement {
             Built into Preloop. Rules apply as for any server.
           </div>
         </div>
+        ${this.can('view_policies') && this.can('manage_policies') ? html`<builtin-server-settings></builtin-server-settings>` : nothing}
       </header>
       ${tabs('Servers')}
       <div class="bar">

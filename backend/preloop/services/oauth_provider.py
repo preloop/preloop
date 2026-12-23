@@ -28,8 +28,10 @@ from preloop.services.authentication_policy import (
     authorize_session_record,
     authorize_authentication,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.auth.jwt import user_auth_generation
 from fastapi import HTTPException
+from sqlalchemy.orm import Session
 
 from preloop.models.crud.oauth_mcp_client import crud_oauth_mcp_client
 from preloop.models.crud.oauth_mcp_token import (
@@ -490,81 +492,92 @@ class PreloopOAuthProvider(OAuthProvider):
 
     async def load_access_token(self, token: str) -> Optional[AccessToken]:
         """Verify an access token — checks OAuth tokens first, then falls back
-        to legacy API key / JWT validation for backward compatibility."""
+        to legacy API key / JWT validation for backward compatibility.
+
+        Every MCP request comes through here, so neither the lookup nor the
+        cleanup runs on the event loop.
+        """
         db = _get_db()
         try:
-            # 1. Try OAuth token store
-            db_token = crud_oauth_mcp_access_token.get_by_token(db, token=token)
-            if db_token and not db_token.is_revoked:
-                # Check expiry
-                if db_token.expires_at and db_token.expires_at < int(time.time()):
-                    return None
-
-                try:
-                    user = require_session_membership(db, str(db_token.user_id))
-                    authorize_session_record(db, user, db_token, purpose="access")
-                except HTTPException:
-                    return None
-
-                access_token = AccessToken(
-                    token=token,
-                    client_id=db_token.client_id,
-                    scopes=db_token.scopes or [],
-                    expires_at=db_token.expires_at,
-                    resource=db_token.resource,
-                )
-                # Attach user info for downstream middleware
-                object.__setattr__(access_token, "user", user)
-                object.__setattr__(access_token, "oauth_client_id", db_token.client_id)
-                object.__setattr__(access_token, "oauth_token_id", db_token.id)
-                return access_token
-
-            # 2. Fall back to legacy Bearer token (API key / JWT)
-            from preloop.api.auth.jwt import get_user_from_token_if_valid
-            from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
-
-            user = await get_user_from_token_if_valid(
-                token, db, allow_managed_agent=True
-            )
-            if user:
-                from preloop.api.auth.key_scopes import is_single_purpose_api_key
-
-                api_key_obj = None
-                if token and "." not in token:
-                    from preloop.models.crud import crud_api_key
-
-                    api_key_obj = getattr(user, "_auth_api_key", None)
-                    if api_key_obj is None:
-                        api_key_obj = crud_api_key.get_by_key(db, key=token)
-                if is_single_purpose_api_key(api_key_obj):
-                    return None
-                access_token = AccessToken(
-                    token=token,
-                    client_id=str(
-                        user.principal_id
-                        if isinstance(user, ManagedAgentPrincipal)
-                        else user.id
-                    ),
-                    scopes=[
-                        scope
-                        for scope in (api_key_obj.scopes or [])
-                        if isinstance(scope, str)
-                    ]
-                    if api_key_obj
-                    else [],
-                    expires_at=None,
-                )
-                object.__setattr__(access_token, "user", user)
-
-                # Also attach API key object if applicable
-                if api_key_obj:
-                    object.__setattr__(access_token, "api_key", api_key_obj)
-
-                return access_token
-
-            return None
+            return await run_db_off_loop(lambda: self._load_access_token(db, token))
         finally:
-            db.close()
+            # Closing the auth transaction can issue a deferred API key update.
+            await run_db_off_loop(db.close, releasing_connection=True)
+
+    def _load_access_token(self, db: Session, token: str) -> Optional[AccessToken]:
+        """Verify an access token with the caller's session."""
+        # 1. Try OAuth token store
+        db_token = crud_oauth_mcp_access_token.get_by_token(db, token=token)
+        if db_token and not db_token.is_revoked:
+            # Check expiry
+            if db_token.expires_at and db_token.expires_at < int(time.time()):
+                return None
+
+            try:
+                user = require_session_membership(db, str(db_token.user_id))
+                authorize_session_record(db, user, db_token, purpose="access")
+            except HTTPException:
+                return None
+
+            access_token = AccessToken(
+                token=token,
+                client_id=db_token.client_id,
+                scopes=db_token.scopes or [],
+                expires_at=db_token.expires_at,
+                resource=db_token.resource,
+            )
+            # Attach user info for downstream middleware
+            object.__setattr__(access_token, "user", user)
+            object.__setattr__(access_token, "oauth_client_id", db_token.client_id)
+            object.__setattr__(access_token, "oauth_token_id", db_token.id)
+            return access_token
+
+        # 2. Fall back to legacy Bearer token (API key / JWT)
+        from preloop.api.auth.jwt import get_user_from_token_if_valid_sync
+        from preloop.models.crud.managed_agent_auth import ManagedAgentPrincipal
+
+        user = get_user_from_token_if_valid_sync(token, db, allow_managed_agent=True)
+        if user:
+            # Last-used commits expire the row; load what callers read
+            # after this session has closed.
+            _ = user.id, user.account_id, user.username, user.email
+            _ = user.is_active
+            from preloop.api.auth.key_scopes import is_single_purpose_api_key
+
+            api_key_obj = None
+            if token and "." not in token:
+                from preloop.models.crud import crud_api_key
+
+                api_key_obj = getattr(user, "_auth_api_key", None)
+                if api_key_obj is None:
+                    api_key_obj = crud_api_key.get_by_key(db, key=token)
+            if is_single_purpose_api_key(api_key_obj):
+                return None
+            access_token = AccessToken(
+                token=token,
+                client_id=str(
+                    user.principal_id
+                    if isinstance(user, ManagedAgentPrincipal)
+                    else user.id
+                ),
+                scopes=[
+                    scope
+                    for scope in (api_key_obj.scopes or [])
+                    if isinstance(scope, str)
+                ]
+                if api_key_obj
+                else [],
+                expires_at=None,
+            )
+            object.__setattr__(access_token, "user", user)
+
+            # Also attach API key object if applicable
+            if api_key_obj:
+                object.__setattr__(access_token, "api_key", api_key_obj)
+
+            return access_token
+
+        return None
 
     # -------------------------------------------------------------------------
     # Token Revocation

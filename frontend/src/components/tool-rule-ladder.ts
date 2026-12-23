@@ -1,3 +1,4 @@
+import { isNewConsole } from '../utils/console-preferences';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -148,11 +149,17 @@ export class ToolRuleLadder extends LitElement {
     const action =
       rule.action === 'require_approval'
         ? 'Ask ' +
-          this.workflow(
-            rule.approval_workflow_id || this.tool.approval_workflow_id
-          )
+          (rule.member_decides
+            ? rule.caller?.label || 'the member'
+            : this.workflow(
+                rule.approval_workflow_id || this.tool.approval_workflow_id
+              ))
         : ruleActionLabel(rule.action);
-    const text = html`<span>${ruleWords(rule.condition_expression)}</span
+    const scope = rule.caller && 'Only ' + rule.caller.label;
+    const proposal =
+      rule.proposal_only && !this.sharedServer && !this.previewId;
+    const text = html`${scope ? html`<b>${scope}</b>` : nothing}<span
+        >${ruleWords(rule.condition_expression)}</span
       ><span class="arrow">→</span
       ><strong class=${rule.action}>${action}</strong
       >${rule.is_enabled ? nothing : html`<small>Disabled</small>`}`;
@@ -160,54 +167,79 @@ export class ToolRuleLadder extends LitElement {
       data-rule=${rule.id}
       class=${rule.id === this.previewId ? 'draft' : ''}
       @keydown=${(e: KeyboardEvent) => {
-        if (e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+        if (!scope && e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
           e.preventDefault();
           void this.move(rule.id, index + (e.key === 'ArrowDown' ? 1 : -1));
         }
       }}
       @dragover=${(e: DragEvent) => {
-        if (this.dragged) e.preventDefault();
+        if (!scope && this.dragged) e.preventDefault();
       }}
       @drop=${(e: DragEvent) => {
-        if (this.dragged) {
+        if (!scope && this.dragged) {
           e.preventDefault();
           void this.move(this.dragged, index);
           this.dragged = '';
         }
       }}
     >
-      <span class="number">${index + 1}</span>
+      <span class="number">${scope ? '·' : index + 1}</span>
       ${
-        this.readOnly
+        this.readOnly && !proposal
           ? html`<div class="line">${text}</div>`
           : html` <button
                 class="line"
-                title="Edit rule"
+                title=${proposal ? 'Propose change' : 'Edit rule'}
                 ?disabled=${!!this.pending}
-                @click=${(e: Event) => openRuleEditor((e.currentTarget as HTMLElement).parentElement!, this.tool, rule.id)}
+                @click=${(e: Event) => openRuleEditor((e.currentTarget as HTMLElement).parentElement!, this.tool, rule.id, { editor: proposal ? 'proposal' : undefined })}
               >
                 ${text}
               </button>
-              <button
-                aria-label=${'Delete rule ' + (index + 1)}
-                ?disabled=${!!this.pending}
-                @click=${() => this.dispatchEvent(new CustomEvent('delete-rule', { bubbles: true, composed: true, detail: { tool: this.tool, rule } }))}
-              >
-                <sl-icon name="trash"></sl-icon>
-              </button>
-              <button
-                class="grip"
-                draggable="true"
-                aria-label=${'Reorder rule ' + (index + 1) + ', Alt plus up or down'}
-                title="Drag or press Alt + ↑ / ↓"
-                @dragstart=${(e: DragEvent) => {
-                  this.dragged = rule.id;
-                  e.dataTransfer?.setData('text/plain', rule.id);
-                }}
-                @dragend=${() => (this.dragged = '')}
-              >
-                <sl-icon name="grip-vertical"></sl-icon>
-              </button>`
+              ${
+                proposal
+                  ? html`<small>Propose change</small>`
+                  : html`<button
+                      aria-label=${'Delete rule ' + (scope || index + 1)}
+                      ?disabled=${!!this.pending}
+                      @click=${(e: Event) => {
+                        if (scope && isNewConsole()) {
+                          openRuleEditor(
+                            e.currentTarget as HTMLElement,
+                            this.tool,
+                            rule.id,
+                            { operation: 'delete' }
+                          );
+                          return;
+                        }
+                        this.dispatchEvent(
+                          new CustomEvent('delete-rule', {
+                            bubbles: true,
+                            composed: true,
+                            detail: { tool: this.tool, rule },
+                          })
+                        );
+                      }}
+                    >
+                      <sl-icon name="trash"></sl-icon>
+                    </button>`
+              }
+              ${
+                scope
+                  ? nothing
+                  : html`<button
+                      class="grip"
+                      draggable="true"
+                      aria-label=${'Reorder rule ' + (index + 1) + ', Alt plus up or down'}
+                      title="Drag or press Alt + ↑ / ↓"
+                      @dragstart=${(e: DragEvent) => {
+                        this.dragged = rule.id;
+                        e.dataTransfer?.setData('text/plain', rule.id);
+                      }}
+                      @dragend=${() => (this.dragged = '')}
+                    >
+                      <sl-icon name="grip-vertical"></sl-icon>
+                    </button>`
+              }`
       }
     </li>`;
   }
@@ -219,6 +251,11 @@ export class ToolRuleLadder extends LitElement {
         ><small>First match wins</small>
       </header>
       <ol aria-label="Rule order">
+        ${repeat(
+          this.tool.caller_rules || [],
+          (r) => r.id,
+          (r, index) => this.rung(r, index)
+        )}
         ${repeat(
           this.rules,
           (r) => r.id,

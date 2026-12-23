@@ -1,3 +1,4 @@
+import { ActivityRefresh } from '../../../utils/activity-refresh';
 import {
   SectionRefused,
   type ConsoleReadCache,
@@ -433,7 +434,9 @@ export class AIModelDetailView extends LitElement {
 
   private initialized = false;
   private unsubscribeRealtime?: () => void;
-  private refreshTimer: number | null = null;
+  private readonly liveReads = new ActivityRefresh(
+    () => void this.loadData({ preserveLoadingState: true })
+  );
   /** When the last load started, for the realtime sign-in check. */
   private lastLoadStartedAt = 0;
   private refreshInFlight = false;
@@ -1059,6 +1062,8 @@ export class AIModelDetailView extends LitElement {
     this.controller = undefined;
     this.release?.();
     this.activity?.disconnect();
+    // The next model does not wait out the rest of this one's slow read.
+    this.liveReads.reset();
     this.requests?.disconnect();
     this.activity = this.requests = undefined;
     this.detailSpend = undefined;
@@ -1556,7 +1561,7 @@ export class AIModelDetailView extends LitElement {
         <a href="/console/models/providers">Providers</a>
         ${this.allowed('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
         ${this.allowed('view_flows') ? html`<a href="/console/flows">Flows</a>` : nothing}
-        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?range=' + this.selectedRange}>Spend</a>` : nothing}
+        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?' + new URLSearchParams({ range: this.selectedRange, ...(this.gatewayModelAlias ? { model: this.gatewayModelAlias } : {}) })}>Spend</a>` : nothing}
         ${this.allowed('manage_budgets') ? html`<a href=${budget + '&dialog=set'}>Set a budget</a>` : nothing}
       </nav>
       ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></p>` : nothing}
@@ -1776,10 +1781,7 @@ export class AIModelDetailView extends LitElement {
     this.resetModelUsage();
     this.initialized = false;
     this.unsubscribeRealtime?.();
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-      this.refreshTimer = null;
-    }
+    this.liveReads.reset();
     if (this.interactionSearchDebounce) {
       clearTimeout(this.interactionSearchDebounce);
       this.interactionSearchDebounce = undefined;
@@ -1787,7 +1789,7 @@ export class AIModelDetailView extends LitElement {
   }
 
   private connectRealtime(): void {
-    const scheduleRefresh = () => this.scheduleRefresh();
+    const scheduleRefresh = this.liveReads.request;
     const unsubscribers = [
       unifiedWebSocketManager.subscribe(
         'gateway_activity',
@@ -1812,7 +1814,7 @@ export class AIModelDetailView extends LitElement {
         () => {
           if (Date.now() - this.lastLoadStartedAt < RECONNECT_RELOAD_GRACE_MS)
             return;
-          scheduleRefresh();
+          this.liveReads.prompt();
         },
         (message) => message?.type === 'authenticated'
       ),
@@ -1840,20 +1842,13 @@ export class AIModelDetailView extends LitElement {
     );
   }
 
-  private scheduleRefresh(): void {
-    if (!this.modelId) {
-      return;
-    }
-    if (this.refreshTimer !== null) {
-      window.clearTimeout(this.refreshTimer);
-    }
-    this.refreshTimer = window.setTimeout(() => {
-      this.refreshTimer = null;
-      void this.loadData({ preserveLoadingState: true });
-    }, 250);
+  private loadData(
+    options: { preserveLoadingState?: boolean; markUpdating?: boolean } = {}
+  ): Promise<void> {
+    return this.liveReads.run(() => this.readData(options));
   }
 
-  private async loadData(
+  private async readData(
     options: { preserveLoadingState?: boolean; markUpdating?: boolean } = {}
   ): Promise<void> {
     if (!this.modelId) {

@@ -141,6 +141,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   @state() private pending = new Set<string>();
   @state() private selected = new Map<string, Selection>();
   @state() private selection?: Selection[];
+  private together = false;
   @state() private panel: Panel = '';
   @state() private excluded = 0;
   @state() private waiting?: number;
@@ -322,8 +323,57 @@ export class ExtensionDirectory extends AgentCollection<Row> {
             >`
           : nothing
       }
+      ${
+        n && n > 1
+          ? html`<sl-button
+              size="small"
+              ?disabled=${this.freezing}
+              @click=${this.reviewAll}
+              >Review all ${n} together</sl-button
+            >`
+          : nothing
+      }
       ${deviceGaps(s)}
     </aside>`;
+  }
+  /** Freeze everything that waits, then decide on it in one review. */
+  private async reviewAll(e: Event): Promise<void> {
+    if (this.freezing || !this.can('manage_agents')) return;
+    this.opener = e.currentTarget as HTMLElement;
+    this.freezing = true;
+    this.notice = '';
+    try {
+      const { items } = await request<{ items: Row[] }>(
+        path + '?state=waiting&freeze=true'
+      );
+      if (!this.live) return;
+      const chosen = items.filter((r) => r.decidable);
+      this.excluded = items.length - chosen.length;
+      if (!chosen.length) {
+        this.notice = 'These extensions need an individual review.';
+        return;
+      }
+      this.together = true;
+      this.selection = chosen.map((r) => ({
+        ...keyOf(r),
+        revision: r.revision,
+      }));
+    } catch (error) {
+      if (
+        error instanceof DirectoryError &&
+        [401, 403].includes(error.status)
+      ) {
+        this.session.cache.dispose();
+        return;
+      }
+      if (this.live)
+        this.notice =
+          error instanceof DirectoryError && error.status === 422
+            ? 'More than 500 extensions wait. Filter the list and select fewer.'
+            : 'Could not read the extensions that wait. Try again.';
+    } finally {
+      this.freezing = false;
+    }
   }
   private action(panel: Panel): void {
     this.panel = panel;
@@ -469,6 +519,16 @@ export class ExtensionDirectory extends AgentCollection<Row> {
                         </div>`
                       : nothing
                   }
+                  ${
+                    this.panel === 'history'
+                      ? html`<p>
+                          <a
+                            href="/console/reports/compliance?inventory=1#decisions"
+                            >Decisions table and CSV</a
+                          >
+                        </p>`
+                      : nothing
+                  }
                   <extension-reports
                     heading=${this.panel === 'coverage' ? 'Latest reports' : 'Changes'}
                     .session=${this.session}
@@ -479,6 +539,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
   }
   private open(items: Selection[], e: Event): void {
     this.opener = e.currentTarget as HTMLElement;
+    this.together = false;
     this.selection = items;
   }
   private close(): void {
@@ -784,6 +845,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
               .session=${this.session}
               .selection=${this.selection}
               .excluded=${this.excluded}
+              .together=${this.together}
               @review-close=${this.close}
               @decisions-pending=${(e: CustomEvent<Key[]>) => (this.pending = new Set(e.detail.map(route)))}
               @decision-uncertain=${this.refresh}

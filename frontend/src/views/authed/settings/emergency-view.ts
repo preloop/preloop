@@ -21,6 +21,11 @@ import {
   setKillSwitchStatus,
   subscribeKillSwitch,
 } from '../../../services/kill-switch-store';
+import {
+  resumeAreas,
+  sameStops,
+  STOPPED_AREAS,
+} from '../../../services/kill-switch-resume';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header.ts';
 import { confirmDialog } from '../../../components/confirm-dialog';
@@ -249,11 +254,7 @@ export class EmergencyView extends LitElement {
 
   @state() private selected: KillSwitchScope[] = [];
   @state() private receipt = '';
-  private readonly areas: Record<KillSwitchScope, string> = {
-    gateway: 'Model gateway',
-    tools: 'Tools',
-    flows: 'Flow starts',
-  };
+  private readonly areas = STOPPED_AREAS;
 
   private get account(): string {
     return (
@@ -263,7 +264,68 @@ export class EmergencyView extends LitElement {
     );
   }
 
-  private async changeAreas(resume: boolean, event: Event): Promise<void> {
+  /**
+   * What a resume of these areas has not compared, in words. The comparison
+   * is evidence, never a gate: after a false alarm it must be possible to
+   * resume while it is slow or down, knowing what was not looked at.
+   */
+  private unchecked(scopes: KillSwitchScope[]): string {
+    const compared =
+      this.examples.ready &&
+      scopes.length === this.selected.length &&
+      scopes.every((scope) => this.selected.includes(scope));
+    if (compared) return '';
+    const why =
+      scopes.length !== this.selected.length || this.examples.state === 'none'
+        ? 'were not compared'
+        : this.examples.state === 'failed'
+          ? 'could not be compared'
+          : 'are still being compared';
+    return `Not checked: example requests ${why}, so what new work in ${scopes
+      .map((scope) => this.areas[scope])
+      .join(', ')} will be allowed, held or blocked is not shown.`;
+  }
+
+  /** Resume through the one function the emergency banner also uses. */
+  private async resumeAreas(event: Event, all = false): Promise<void> {
+    const reviewed = this._haltStatus;
+    if (this._haltBusy || !reviewed || this._statusState !== 'known') return;
+    const scopes = all
+      ? reviewed.scopes.map((row) => row.scope)
+      : [...this.selected];
+    this._haltError = null;
+    try {
+      const error = await resumeAreas({
+        reviewed,
+        scopes,
+        opener: event.currentTarget as HTMLElement,
+        latest: () => this._haltStatus,
+        reason: this._haltReason,
+        label: all ? 'Resume all' : 'Resume selected',
+        unchecked: this.unchecked(scopes),
+        // The examples were compared with every stop on screen in place.
+        stillCurrent: () =>
+          this.isConnected &&
+          this._statusState === 'known' &&
+          (all || scopes.join() === this.selected.join()) &&
+          sameStops(reviewed, this._haltStatus),
+        onStart: () => {
+          this._haltBusy = true;
+          this.receipt = '';
+        },
+      });
+      if (error === null) return;
+      this._haltError = error || null;
+      if (error) return;
+      this.selected = [];
+      this._haltReason = '';
+      this.receipt = `${all ? 'All areas' : 'Selected areas'} resumed. Interrupted work stays stopped.`;
+    } finally {
+      this._haltBusy = false;
+    }
+  }
+
+  private async stopEverything(event: Event): Promise<void> {
     const session = currentConsoleSession();
     if (
       this._haltBusy ||
@@ -271,32 +333,20 @@ export class EmergencyView extends LitElement {
       !hasPermission(session.permissions, 'manage_kill_switch')
     )
       return;
-    const scopes = [...this.selected];
     const reason = this._haltReason.trim();
-    const reviewed = this._haltStatus;
     const account = this.account;
-    if (
-      resume &&
-      (!scopes.length || this._statusState !== 'known' || !this.examples.ready)
-    )
-      return;
-    const label = resume ? 'Resume selected' : 'Stop everything';
     const confirmed = await confirmDialog({
-      title: label,
+      title: 'Stop everything',
       returnFocusOnCancel: event.currentTarget as HTMLElement,
-      message: resume
-        ? `Resume ${scopes.map((scope) => this.areas[scope]).join(', ')} in ${account}?`
-        : `Block new model calls, tools and flow starts in ${account}?`,
+      message: `Block new model calls, tools and flow starts in ${account}?`,
       detail: [
-        resume
-          ? 'Current rules will apply. Other stopped areas remain blocked. Interrupted work will not restart.'
-          : 'Running flows receive stop requests. Work already sent to a provider may finish. Only a person can resume work.',
+        'Running flows receive stop requests. Work already sent to a provider may finish. Only a person can resume work.',
         reason && 'Reason: ' + reason,
       ]
         .filter(Boolean)
         .join('\n'),
-      confirmLabel: label,
-      variant: resume ? 'primary' : 'danger',
+      confirmLabel: 'Stop everything',
+      variant: 'danger',
     });
     if (!confirmed || !this.isConnected) return;
     const current = currentConsoleSession();
@@ -304,21 +354,7 @@ export class EmergencyView extends LitElement {
       !current?.enabled ||
       !hasPermission(current.permissions, 'manage_kill_switch') ||
       session.cache !== current.cache ||
-      account !== this.account ||
-      (resume &&
-        (this._statusState !== 'known' ||
-          !this.examples.ready ||
-          scopes.join() !== this.selected.join() ||
-          this._haltStatus?.scopes.length !== reviewed?.scopes.length ||
-          reviewed?.scopes.some(
-            (row) =>
-              !this._haltStatus?.scopes.some(
-                (currentRow) =>
-                  currentRow.scope === row.scope &&
-                  currentRow.operation_id === row.operation_id &&
-                  currentRow.activated_at === row.activated_at
-              )
-          )))
+      account !== this.account
     ) {
       this._haltError = 'The account or stop changed. Review it again.';
       return;
@@ -327,18 +363,10 @@ export class EmergencyView extends LitElement {
     this.receipt = '';
     this._haltError = null;
     try {
-      const target = {
+      const result = await activateKillSwitch({
         reason: reason || null,
         expected_account_id: session.cache.scope.account,
-      };
-      const expected_activation = Object.fromEntries(
-        (reviewed?.scopes ?? [])
-          .filter((row) => scopes.includes(row.scope) && row.activated_at)
-          .map((row) => [row.scope, row.activated_at!])
-      );
-      const result = resume
-        ? await deactivateKillSwitch({ ...target, scopes, expected_activation })
-        : await activateKillSwitch(target);
+      });
       if (session.cache.disposed) return;
       setKillSwitchStatus(result);
       this.selected = [];
@@ -348,16 +376,13 @@ export class EmergencyView extends LitElement {
       if (
         this._statusState !== 'known' ||
         !latest ||
-        (resume
-          ? latest.scopes.some((item) => scopes.includes(item.scope))
-          : latest.scopes.length !== 3)
+        latest.scopes.length !== 3
       ) {
         this._haltError =
           'Could not verify every area. Check the latest status.';
       } else {
-        this.receipt = resume
-          ? 'Selected areas resumed. Interrupted work stays stopped.'
-          : 'New calls and starts are blocked. Check running work below.';
+        this.receipt =
+          'New calls and starts are blocked. Check running work below.';
       }
     } catch {
       if (session.cache.disposed) return;
@@ -405,7 +430,7 @@ export class EmergencyView extends LitElement {
                 variant="danger"
                 outline
                 ?disabled=${busy || this._haltBusy}
-                @click=${(event: Event) => this.changeAreas(false, event)}
+                @click=${(event: Event) => this.stopEverything(event)}
                 >Stop everything</sl-button
               >`
             : nothing
@@ -519,16 +544,34 @@ export class EmergencyView extends LitElement {
                             </p>
                           `
                         : html`<p class="settings-meta">
-                            Choose an area to compare new requests.
+                            Choose an area to compare new requests first, or
+                            resume all without comparing.
                           </p>`
+                    }
+                    ${
+                      this.selected.length && !this.examples.ready
+                        ? html`<p class="settings-meta" data-unchecked>
+                            ${this.unchecked(this.selected)} You can resume
+                            without it.
+                          </p>`
+                        : nothing
                     }
                     <sl-button
                       size="small"
                       class="settings-button"
+                      data-resume="selected"
                       variant=${full ? 'primary' : 'default'}
-                      ?disabled=${!this.selected.length || this._haltBusy || !this.examples.ready}
-                      @click=${(event: Event) => this.changeAreas(true, event)}
+                      ?disabled=${!this.selected.length || this._haltBusy}
+                      @click=${(event: Event) => this.resumeAreas(event)}
                       >Resume selected</sl-button
+                    >
+                    <sl-button
+                      size="small"
+                      class="settings-button"
+                      data-resume="all"
+                      ?disabled=${this._haltBusy}
+                      @click=${(event: Event) => this.resumeAreas(event, true)}
+                      >Resume all</sl-button
                     >
                   </div>`
                 : nothing

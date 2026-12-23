@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
 from preloop.api.permission_dependencies import permission_checked
@@ -649,6 +650,13 @@ def get_approval_request(
         current_user,
         has_vote_event=approval_request.id in voted_ids,
     )
+    item.tool_source = recorded_tool_source(approval_request.rule_context) or (
+        crud_approval_request.tool_sources(
+            db, current_user.account_id, [approval_request]
+        ).get(approval_request.tool_configuration_id)
+        if approval_request.tool_configuration_id
+        else None
+    )
     if item.status == "pending" and item.my_decision == "declined":
         from preloop.services.approval_outcome import remaining_approver_label
 
@@ -783,7 +791,10 @@ def _require_scopable(approval_request: Any, scope: str) -> None:
             status_code=400,
             detail="scope needs a request raised by a managed agent",
         )
-    if asked_by_argument_rule(getattr(approval_request, "rule_context", None)):
+    context = getattr(approval_request, "rule_context", None)
+    if isinstance(context, dict) and context.get("approval_behavior") == "every_call":
+        raise HTTPException(400, "This rule requires approval on every call.")
+    if asked_by_argument_rule(context):
         raise HTTPException(
             status_code=400,
             detail=(
@@ -992,8 +1003,14 @@ def list_approval_requests(
     delivery_states = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [row.id for row in rows]
     )
+    sources = crud_approval_request.tool_sources(db, current_user.account_id, rows)
     for row in attach_attribution(db, rows):
         item = _for_caller(row, current_user, has_vote_event=row.id in voted_ids)
+        item.tool_source = recorded_tool_source(row.rule_context) or (
+            sources.get(row.tool_configuration_id)
+            if row.tool_configuration_id
+            else None
+        )
         item.chat_delivery_status = delivery_states.get(row.id)
         if crud_approval_request.is_stale_pending(
             row, now=now, halt_cutoff=halt_cutoff
@@ -1573,7 +1590,10 @@ def get_pending_approval_route(
     row = _visible_request(db, request_id, current_user)
     account = crud_account.get(db, id=current_user.account_id)
     workflow = crud_approval_workflow.get(
-        db, id=row.approval_workflow_id, account_id=str(current_user.account_id)
+        db,
+        id=row.approval_workflow_id,
+        account_id=str(current_user.account_id),
+        include_member=True,
     )
     return describe_readiness(
         db,

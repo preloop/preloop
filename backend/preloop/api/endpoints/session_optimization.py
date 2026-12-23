@@ -621,6 +621,7 @@ def _samples(
                         subject_id=agent,
                         tool_id=key,
                         arguments={},
+                        arguments_known=False,
                     ),
                 )
             ]

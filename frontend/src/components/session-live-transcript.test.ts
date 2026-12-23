@@ -271,6 +271,69 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('Later reply');
   });
 
+  it('names the arguments of a finished call and never shows its result as them', async () => {
+    // The shape the server stores: names with byte sizes, and result text.
+    respond = (url) =>
+      url.pathname.endsWith('/activity')
+        ? json({
+            items: [
+              {
+                activity_id: 'a',
+                activity_type: 'tool_call',
+                tool_name: 'create_refund',
+                summary: 'Refund created',
+                metadata: {
+                  arguments_summary: { amount: 3, id: 10, '...': 2 },
+                },
+              },
+              {
+                activity_id: 'b',
+                activity_type: 'tool_call',
+                tool_name: 'list_refunds',
+                summary: null,
+                metadata: { arguments_summary: {} },
+              },
+              {
+                activity_id: 'c',
+                activity_type: 'tool_call',
+                tool_name: 'old_call',
+                summary: null,
+                metadata: {},
+              },
+            ],
+          })
+        : url.pathname.endsWith('/gateway-events')
+          ? json({ logs: [] })
+          : json(
+              page([
+                turn(1, {
+                  tools: [
+                    { id: 'a', name: 'create_refund', decision: 'unknown' },
+                    { id: 'b', name: 'list_refunds', decision: 'unknown' },
+                    { id: 'c', name: 'old_call', decision: 'unknown' },
+                  ],
+                  tool_count: 3,
+                }),
+              ])
+            );
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Refund created'));
+    const calls = [...el.shadowRoot!.querySelectorAll('.tool')].map((call) =>
+      call.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(calls[0]).to.contain(
+      'Arguments: amount, id and 2 more. Their values are not kept in this record.'
+    );
+    expect(calls[0]).to.contain('Recorded summary: Refund created');
+    const line = el.shadowRoot!.querySelector('.tool summary')!.textContent!;
+    expect(line).to.contain('amount, id and 2 more');
+    expect(line).not.to.contain('Refund created');
+    expect(calls[1]).to.contain('Called without arguments.');
+    expect(calls[2]).to.contain('Arguments were not recorded.');
+    expect(calls[0]).to.contain('No rule held this call');
+    expect(text(el)).not.to.contain('Not decided yet');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
     respond = () =>
       json(
@@ -287,11 +350,15 @@ describe('session-live-transcript', () => {
         ])
       );
     const el = await mount();
-    expect(urls).to.have.length(2);
-    expect(urls[1].pathname).to.equal(
+    // Turns, their recordings and the arguments of their calls.
+    expect(urls).to.have.length(3);
+    const recordings = urls.find((u) =>
+      u.pathname.endsWith('/gateway-events')
+    )!;
+    expect(recordings.pathname).to.equal(
       `/api/v1/runtime-sessions/${ID}/gateway-events`
     );
-    expect(urls[1].searchParams.get('history')).to.equal('delta');
+    expect(recordings.searchParams.get('history')).to.equal('delta');
     expect(urls[0].pathname).to.equal(`/api/v1/runtime-sessions/${ID}/turns`);
     expect(urls[0].searchParams.get('limit')).to.equal('50');
     const body = text(el);
@@ -303,8 +370,10 @@ describe('session-live-transcript', () => {
     el.shadowRoot!.querySelector<HTMLButtonElement>(
       '.tool details button'
     )!.click();
-    await waitUntil(() => urls.length === 3);
-    expect(urls[2].searchParams.get('around')).to.equal('a');
+    await waitUntil(() => urls.length === 4);
+    const opened = urls[3];
+    expect(opened.pathname).to.equal(recordings.pathname);
+    expect(opened.searchParams.get('around')).to.equal('a');
     expect(body).to.contain('Model not reported · Not metered');
     expect(body).to.contain('Claude Code');
   });

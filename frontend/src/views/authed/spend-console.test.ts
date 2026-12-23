@@ -557,6 +557,107 @@ describe('spend-console', () => {
     expect(last.searchParams.get('offset')).to.equal('100');
   });
 
+  const WEEK = 'start_date=2026-03-02T00:00:00Z&end_date=2026-03-09T00:00:00Z';
+
+  it('reads the exact dates a link names, in every region', async () => {
+    history.replaceState({}, '', '/console/spend?' + WEEK);
+    const element = await mount();
+    for (const path of ['series', 'attention', 'groups', 'groups/count']) {
+      const params = calls('/cost/spend/' + path).at(-1)!.searchParams;
+      expect(params.get('start'), path).to.equal('2026-03-02T00:00:00Z');
+      expect(params.get('end'), path).to.equal('2026-03-09T00:00:00Z');
+      expect(params.has('range'), path).to.equal(false);
+    }
+    const period = element.shadowRoot!.querySelector<HTMLSelectElement>(
+      '[aria-label=Period]'
+    )!;
+    expect(period.selectedOptions[0].textContent!.trim()).to.equal(
+      '2 Mar 2026 to 8 Mar 2026'
+    );
+    // Grouping another way keeps the dates; choosing a period drops them.
+    const by = element.shadowRoot!.querySelector<HTMLSelectElement>(
+      '[aria-label="Group by"]'
+    )!;
+    by.value = 'agent';
+    by.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () =>
+        calls('/cost/spend/groups').at(-1)!.searchParams.get('dimension') ===
+        'agent'
+    );
+    expect(
+      calls('/cost/spend/groups').at(-1)!.searchParams.get('start')
+    ).to.equal('2026-03-02T00:00:00Z');
+    period.value = '7d';
+    period.dispatchEvent(new Event('change'));
+    await waitUntil(
+      () =>
+        calls('/cost/spend/series').at(-1)!.searchParams.get('range') === '7d'
+    );
+    expect(location.search).to.equal('?range=7d&group=agent');
+  });
+
+  it('says when the dates in a link cannot be used', async () => {
+    history.replaceState(
+      {},
+      '',
+      '/console/spend?start_date=2026-03-09&end_date=2026-03-02'
+    );
+    const element = await mount();
+    expect(text(element)).to.contain(
+      'The dates in this link are not valid, so they were not used.'
+    );
+    expect(
+      calls('/cost/spend/series').at(-1)!.searchParams.has('start')
+    ).to.equal(false);
+  });
+
+  for (const name of ['flow', 'flow_id'])
+    it(`shows only the flow a ${name} link names, with its work open`, async () => {
+      routes['/cost/spend/groups'] = () =>
+        json({
+          ...groups(0),
+          dimension: 'flow',
+          groups: [
+            group(1, { key: 'flow-10', label: 'Other' }),
+            group(2, { key: 'flow-1', label: 'PR reviewer' }),
+          ],
+        });
+      history.replaceState({}, '', `/console/spend?${name}=flow-1`);
+      const element = await mount();
+      const query = calls('/cost/spend/groups').at(-1)!.searchParams;
+      expect(query.get('dimension')).to.equal('flow');
+      expect(query.get('search')).to.equal('flow-1');
+      expect(element.shadowRoot!.querySelectorAll('tr.group').length).to.equal(
+        1
+      );
+      expect(text(element)).to.contain('Only PR reviewer');
+      expect(text(element)).to.contain('Whole account');
+      await waitUntil(() => calls('/cost/spend/work').length === 1);
+      expect(calls('/cost/spend/work')[0].searchParams.get('key')).to.equal(
+        'flow-1'
+      );
+      const all = [
+        ...element.shadowRoot!.querySelectorAll<HTMLButtonElement>('button'),
+      ].find((b) => b.textContent!.includes('Show all flows'))!;
+      all.click();
+      await waitUntil(
+        () => element.shadowRoot!.querySelectorAll('tr.group').length === 2
+      );
+      expect(location.search).to.equal('?group=flow');
+    });
+
+  it('says when the linked flow has no spend in the period', async () => {
+    routes['/cost/spend/groups'] = () => json({ ...groups(0), groups: [] });
+    history.replaceState({}, '', '/console/spend?flow=flow-1');
+    const element = await fixture<SpendConsole>(
+      html`<spend-console></spend-console>`
+    );
+    await waitUntil(() =>
+      text(element).includes('This flow has no spend in this period.')
+    );
+  });
+
   it('writes two-line rows: name with state, then amount, share and trend', async () => {
     const element = await mount();
     const row = element.shadowRoot!.querySelector('tr.group')!;
@@ -1036,6 +1137,26 @@ describe('spend-console helpers', () => {
     expect(s.dimension).to.equal('person');
     expect(s.range).to.equal(undefined);
     expect(s.offset).to.equal(0);
+  });
+
+  it('understands the ranges other pages name', () => {
+    expect(readSelection('?range=last-7').range).to.equal('7d');
+    expect(readSelection('?range=last-90').dates).to.have.keys('start', 'end');
+    expect(readSelection('?range=all')).to.include({
+      range: '1y',
+      notice: 'Spend shows at most one year.',
+    });
+    expect(
+      readSelection('?start=2026-03-02&end=2026-03-09').dates
+    ).to.deep.equal({
+      start: '2026-03-02T00:00:00Z',
+      end: '2026-03-09T00:00:00Z',
+    });
+    expect(
+      readSelection('?start_date=2024-01-01&end_date=2026-03-09').notice
+    ).to.contain('more than a year');
+    // A link that groups by something else is not narrowed to the flow.
+    expect(readSelection('?flow=f1&group=person').only).to.equal(undefined);
   });
 
   it('never colours an unpriced group as settled', () => {

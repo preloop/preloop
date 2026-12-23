@@ -533,7 +533,10 @@ summary aggregates use a bounded 60-second cache per worker. Selective reporting
 queries and per-section loading states are described in
 [Progressive reporting](#progressive-reporting).
 Console catalogue lists use typed `/tools/summary` and `/flows/summary` views
-instead of downloading tool schemas and flow prompts/configuration. Full
+instead of downloading tool schemas and flow prompts/configuration.
+`/tools/summary` also pages, searches and filters by source when given `limit`,
+`offset`, `q` and `source`, with the match count in `X-Total-Count`; the flow
+form's tool picker reads it ten tools at a time. Full
 `/tools` and `/flows` responses retain their existing defaults for editors and
 API clients. Flow summary statistics are opt-in (`include_stats=true`) and use
 the same period and owned-flow aggregates as the full list, plus each flow's

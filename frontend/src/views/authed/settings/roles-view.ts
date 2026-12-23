@@ -12,7 +12,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../../components/view-header';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
-  permissionGroups,
+  groupPermissions,
   permissionNames,
   renderRoles,
   roleStyles,
@@ -33,7 +33,7 @@ import { hasPermission, type UserPermissions } from '../../../permissions';
 import type { Role, RoleListResponse } from '../../../types';
 import { EditorSession, type EditorCheck } from '../../../utils/editor-session';
 import { editorIdentity } from '../../../utils/rule-editor-review';
-import { roleLabel, roleTitle } from '../../../utils/role-label';
+import { roleTitle } from '../../../utils/role-label';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 
 type Choice = { name: string; label: string };
@@ -337,20 +337,7 @@ export class RolesView extends LitElement {
   }
 
   private get groups(): Map<string, Choice[]> {
-    const groups = new Map<string, Choice[]>();
-    for (const p of this.catalog?.permissions ?? []) {
-      const entry = Object.entries(permissionGroups).find(([, labels]) =>
-        Object.prototype.hasOwnProperty.call(labels, p.name)
-      );
-      const title = entry?.[0] ?? roleLabel(p.category);
-      const choices = groups.get(title) ?? [];
-      choices.push({
-        name: p.name,
-        label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
-      });
-      groups.set(title, choices);
-    }
-    return groups;
+    return groupPermissions(this.catalog?.permissions ?? []);
   }
 
   private open(role?: Role): void {
@@ -557,9 +544,18 @@ export class RolesView extends LitElement {
 
   private preview(grants: Set<string>): TemplateResult {
     const choices = [...this.groups.values()].flat();
+    const toolProposals =
+      grants.has('view_policies') &&
+      grants.has('view_tools') &&
+      !['manage_policies', 'manage_tools', 'view_approvals'].every((grant) =>
+        grants.has(grant)
+      );
     return html`<p>Other roles and team memberships can add permissions.</p>
       ${grants.has('manage_tools') && !grants.has('manage_policies') ? html`<p>This role also needs Change policies to edit tool configurations and rules directly.</p>` : nothing}
-      ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Propose rule changes for approval. Live rules stay unchanged until a policy manager approves.</p>` : nothing}
+      ${grants.has('manage_policies') && !grants.has('manage_tools') ? html`<p>Change policies allows model edits. Direct tool edits also require Manage tools (manage_tools).</p>` : nothing}
+      ${grants.has('view_policies') && !grants.has('view_tools') ? html`<p>Tool proposals require View tools (view_tools).</p>` : nothing}
+      ${grants.has('view_policies') && grants.has('view_tools') && !grants.has('view_approvals') ? html`<p>View requests (view_approvals) is required to choose approval workflows and save tool rules directly.</p>` : nothing}
+      ${toolProposals ? html`<p>Tool proposals leave live rules unchanged until a reviewer approves. ${grants.has('propose_rule_changes') ? 'You can choose any account caller for a proposal.' : 'You can propose a caller rule for yourself. A different account owner must approve it.'}</p>` : nothing}
       ${[true, false].map(
         (can) =>
           html`<strong>${can ? 'Can' : 'Cannot'}</strong>
@@ -615,14 +611,14 @@ export class RolesView extends LitElement {
                 ${visible.map(
                   (p) =>
                     html`<label
-                      ><input
-                        type="checkbox"
-                        .value=${p.name}
-                        .checked=${this.selected.has(p.name)}
-                        ?disabled=${!this.canGrant(p.name)}
-                        @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
-                      />${p.label}</label
-                    >`
+                        ><input
+                          type="checkbox"
+                          .value=${p.name}
+                          .checked=${this.selected.has(p.name)}
+                          ?disabled=${!this.canGrant(p.name)}
+                          @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
+                        />${p.label}</label
+                      >${p.name === 'propose_rule_changes' ? html`<small>Draft rules for all callers or a member, client or agent. A policy manager must approve before changes take effect. Select View policies and View tools for the rule builder, and View requests to choose approval workflows.</small>` : nothing}`
                 )}
               </fieldset>`
             : nothing;

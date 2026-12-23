@@ -1,3 +1,4 @@
+import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
@@ -19,10 +20,14 @@ import '../../components/approval-readiness';
 import { askedByArgumentRule } from '../../utils/talk-control';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { approvalDecisionCause } from '../../utils/approvals';
-import { hasExternalDecision } from '../../actions/approval-actions';
+import {
+  denyConfirmation,
+  hasExternalDecision,
+} from '../../actions/approval-actions';
 import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleStatus } from '../../controllers/console-status';
 import { html, css, nothing, unsafeCSS, type PropertyValues } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
 import { customElement, state, property } from 'lit/decorators.js';
 import {
   AuthedElement,
@@ -80,6 +85,12 @@ import '../../components/runner-flow-approval-context';
 import '../../components/attribution-line';
 import '../../components/repository-chip';
 import '../../components/args-diff';
+import '../../components/bounded-content';
+import {
+  hiddenLinesText,
+  type BoundedContent,
+  type HiddenLinesDetail,
+} from '../../components/bounded-content';
 import {
   approvalQuestion,
   classifierTiming,
@@ -171,6 +182,10 @@ export class ApprovalView extends AuthedElement {
 
   @state()
   private comment = '';
+
+  /** Lines of the call the page is not showing; stated beside Approve. */
+  @state()
+  private hiddenCallLines = 0;
 
   @state()
   private submitting = false;
@@ -277,6 +292,52 @@ export class ApprovalView extends AuthedElement {
       .case-decision .decision-comment {
         flex: none;
       }
+      .case-call,
+      .case-form {
+        background: var(--console-surface);
+        border: var(--console-card-border);
+        border-radius: var(--console-card-radius);
+        box-shadow: var(--console-card-shadow);
+        padding: 16px 18px;
+        min-width: 0;
+      }
+      .case-call .content-section,
+      .case-form .content-section {
+        margin: 0;
+      }
+      .case-call .content-section + .content-section {
+        margin-top: var(--sl-spacing-medium);
+      }
+      .case-call h2,
+      .case-form h2 {
+        font-size: var(--console-text-card-title);
+        font-weight: 600;
+        margin: 0 0 var(--sl-spacing-x-small);
+      }
+      .hidden-call {
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-warning-800);
+      }
+      .hidden-call button {
+        font: inherit;
+        background: none;
+        border: 0;
+        padding: 0;
+        min-height: 32px;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      @media (max-width: 767px) {
+        /* In the pinned bar: the notice takes what the buttons leave. */
+        .hidden-call {
+          flex: 1 1 0;
+          min-width: 0;
+        }
+      }
+      .hidden-call button:focus-visible {
+        outline: var(--sl-focus-ring);
+        outline-offset: var(--sl-focus-ring-offset);
+      }
       .case-votes {
         list-style: none;
         margin: 8px 0 0;
@@ -306,6 +367,7 @@ export class ApprovalView extends AuthedElement {
       }
       @media (max-width: 767px), (pointer: coarse) {
         .case-details > summary,
+        .hidden-call button,
         .case-side-actions sl-button {
           min-height: 44px;
         }
@@ -757,6 +819,7 @@ export class ApprovalView extends AuthedElement {
   protected willUpdate(changed: PropertyValues) {
     super.willUpdate(changed);
     if (changed.has('requestId')) {
+      this.hiddenCallLines = 0;
       void this.loadApprovalRequest();
     }
   }
@@ -896,7 +959,8 @@ export class ApprovalView extends AuthedElement {
       return;
     }
     const key = event.key.toLowerCase();
-    // Founder call: Approve fires immediately; Deny confirms. No undo window.
+    // Founder call: Approve fires immediately; Deny confirms, from the key and
+    // from the button. No undo window.
     if (key === 'a' && this.caseData?.can_approve !== false) {
       event.preventDefault();
       void this.handleApprove();
@@ -1182,7 +1246,7 @@ export class ApprovalView extends AuthedElement {
   private get questionText(): string {
     const request = this.approvalRequest;
     if (!request) return '';
-    return request.question || request.summary || request.tool_name;
+    return request.question || request.summary || callLabel(request);
   }
 
   private isPendingQuestionOrCall(): boolean {
@@ -1527,6 +1591,7 @@ export class ApprovalView extends AuthedElement {
       // Approving with an empty required field would record a decision the
       // agent cannot act on, so the click does nothing but point at the gap.
       showToast('Fill in the form before approving.', 'warning');
+      await form.focusFirstError();
       return;
     }
     await this.submitDecision(
@@ -1543,12 +1608,13 @@ export class ApprovalView extends AuthedElement {
     this.confirming = true;
     let confirmed = false;
     try {
-      confirmed = await confirmDialog({
-        title: 'Deny this request?',
-        message: `Record your decline for ${request.tool_name}?`,
-        confirmLabel: 'Deny',
-        variant: 'danger',
-      });
+      confirmed = await confirmDialog(
+        denyConfirmation({
+          tool: request.tool_name,
+          agent: request.managed_agent_name,
+          approvalsRequired: this.caseData?.routing.approvals_required,
+        })
+      );
     } finally {
       this.confirming = false;
     }
@@ -1624,7 +1690,7 @@ export class ApprovalView extends AuthedElement {
     const firstValue = Object.values(args).find(
       (value) => typeof value === 'string' && value.trim().length > 0
     ) as string | undefined;
-    return request.summary?.trim() || firstValue?.trim() || request.tool_name;
+    return request.summary?.trim() || firstValue?.trim() || callLabel(request);
   }
 
   private formatToolArgs(args: Record<string, any>): string {
@@ -1726,13 +1792,15 @@ export class ApprovalView extends AuthedElement {
   private undeliveredNotification(event: ApprovalTimelineEntry): string | null {
     if (event.event_type !== 'notification_sent') return null;
     const match =
-      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|skipped|failed)\)$/.exec(
+      /^Notification via (email|mobile_push)(?: to .+)? \((no_devices|not_configured|skipped|failed)\)$/.exec(
         event.detail
       );
     if (!match) return null;
     const channel = match[1] === 'email' ? 'Email' : 'Mobile push';
     const status = match[2];
     if (status === 'failed') return `${channel} notification failed`;
+    if (status === 'not_configured')
+      return `${channel} notification not sent: no mail server is configured`;
     const reason =
       channel === 'Mobile push' && status === 'no_devices'
         ? ' (no registered devices)'
@@ -1943,6 +2011,8 @@ export class ApprovalView extends AuthedElement {
       !request.rule_context?.tool_args_redacted
         ? request.rule_context?.sql_inspection
         : undefined;
+    // The new console's case frame bounds the call once, and says so.
+    const full = isNewConsole() && !this.publicOnly;
     const argsSection = html`
       ${
         sql
@@ -1965,11 +2035,13 @@ export class ApprovalView extends AuthedElement {
         ${
           isFileDiff
             ? html`<args-diff
+                ?full=${full}
                 .args=${argumentsToShow}
                 .raw=${JSON.stringify(argumentsToShow, null, 2)}
               ></args-diff>`
             : argumentsToShow || segments
               ? html`<approval-request-content
+                  ?full=${full}
                   .args=${segments ? undefined : argumentsToShow}
                   .inspection=${sql ?? inspection}
                   .segments=${segments}
@@ -2016,7 +2088,7 @@ export class ApprovalView extends AuthedElement {
               </div>
             `
           : argsSection;
-    const cardBody = html`
+    const questionPanel = html`
       ${
         isQuestion &&
         isPending &&
@@ -2039,6 +2111,50 @@ export class ApprovalView extends AuthedElement {
             `
           : ''
       }
+    `;
+    const requestSummary =
+      request.summary && !isQuestion
+        ? html`
+            <div class="content-section">
+              <h2>Request</h2>
+              <div class="reasoning-text">${request.summary}</div>
+            </div>
+          `
+        : '';
+    const runnerContext = runnerFlow
+      ? html`
+          <div class="content-section">
+            <h2>What will run</h2>
+            <runner-flow-approval-context
+              .context=${runnerFlow}
+            ></runner-flow-approval-context>
+          </div>
+        `
+      : nothing;
+    const form =
+      !isQuestion &&
+      isPending &&
+      !hasExternalDecision(request) &&
+      request.question_schema
+        ? html`
+            <div class="content-section">
+              <h2>What this decision needs</h2>
+              <answer-form
+                class="decision-form"
+                .schema=${request.question_schema}
+                .items=${request.question_items ?? []}
+                .author=${this.decisionAuthor}
+                .disabled=${this.submitting || this.reconciliationRequired}
+              ></answer-form>
+            </div>
+          `
+        : '';
+    // In the case frame the call, the question and the form stand open beside
+    // the decision. What is left here is the history that explains it.
+    const inCase = isNewConsole() && !this.publicOnly;
+    const callOpen = inCase && !isQuestion;
+    const cardBody = html`
+      ${inCase ? nothing : questionPanel}
       ${
         isPending && request.timeout_approval_notice
           ? html`<p role="status">${request.timeout_approval_notice}</p>`
@@ -2061,16 +2177,7 @@ export class ApprovalView extends AuthedElement {
             </p>`
           : ''
       }
-      ${
-        request.summary && !isQuestion
-          ? html`
-              <div class="content-section">
-                <h2>Request</h2>
-                <div class="reasoning-text">${request.summary}</div>
-              </div>
-            `
-          : ''
-      }
+      ${callOpen ? nothing : requestSummary}
       ${
         isQuestion && !isPending
           ? html`
@@ -2081,18 +2188,7 @@ export class ApprovalView extends AuthedElement {
             `
           : ''
       }
-      ${
-        runnerFlow
-          ? html`
-              <div class="content-section">
-                <h2>What will run</h2>
-                <runner-flow-approval-context
-                  .context=${runnerFlow}
-                ></runner-flow-approval-context>
-              </div>
-            `
-          : nothing
-      }
+      ${callOpen ? nothing : runnerContext}
       ${this.renderFactStrip(request, source, isPending, countdown)}
       ${
         isPending &&
@@ -2146,8 +2242,8 @@ export class ApprovalView extends AuthedElement {
               ? this.renderPublicConsoleLinks(request)
               : nothing
       }
-      ${this.renderPublicationDestinations(request)}
-      ${isFileDiff ? nothing : argsBlock}
+      ${callOpen ? nothing : this.renderPublicationDestinations(request)}
+      ${isFileDiff || callOpen ? nothing : argsBlock}
       ${
         request.rule_context
           ? html`
@@ -2161,7 +2257,7 @@ export class ApprovalView extends AuthedElement {
             `
           : ''
       }
-      ${isFileDiff ? argsBlock : nothing}
+      ${isFileDiff && !callOpen ? argsBlock : nothing}
       ${
         !this.publicOnly && !runnerFlow && !isQuestion
           ? html`<details class="content-section raw-details">
@@ -2213,26 +2309,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             `
           : ''
       }
-      ${
-        !isQuestion &&
-        isPending &&
-        !hasExternalDecision(request) &&
-        request.question_schema
-          ? html`
-              <div class="content-section">
-                <h2>What this decision needs</h2>
-                <answer-form
-                  class="decision-form"
-                  .schema=${request.question_schema}
-                  .items=${request.question_items ?? []}
-                  .author=${this.decisionAuthor}
-                  .disabled=${this.submitting || this.reconciliationRequired}
-                ></answer-form>
-              </div>
-            `
-          : ''
-      }
-      ${this.renderRecordedAnswer(request)}
+      ${inCase ? nothing : form} ${this.renderRecordedAnswer(request)}
       ${isResolved ? this.renderResolvedHeader(request) : ''}
       ${
         // Only true while the agent is still waiting: once a request is
@@ -2261,9 +2338,14 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         ></legal-hold-control>
       </div>
     `;
-    if (isNewConsole() && !this.publicOnly)
+    if (inCase)
       return this.renderCase(request, {
         cardBody,
+        call: isQuestion
+          ? nothing
+          : html`${requestSummary}${runnerContext}${this.renderPublicationDestinations(request)}${argsBlock}`,
+        question: isQuestion && isPending ? questionPanel : nothing,
+        form: form || null,
         isPending,
         countdown,
         expiringSoon,
@@ -2552,12 +2634,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           )}
         </ul>`
       : nothing;
-    const args = Object.entries(visibleApprovalArguments(request.tool_args))
-      .filter(([, value]) =>
-        ['string', 'number', 'boolean'].includes(typeof value)
-      )
-      .slice(0, 3)
-      .map(([, value]) => String(value));
+    const argCount = Object.keys(
+      visibleApprovalArguments(request.tool_args)
+    ).length;
     const receipt = data?.receipt;
     const result =
       request.status === 'pending'
@@ -2586,8 +2665,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       {
         id: 'calls',
         label: 'Calls',
-        body: html`<b>${request.tool_name}</b>${
-            args.length ? ` · ${args.join(' · ')}` : nothing
+        body: html`<b>${callLabel(request)}</b>${
+            argCount && !this.isQuestion
+              ? ` · ${argCount} argument${argCount === 1 ? '' : 's'}`
+              : nothing
           }${
             request.status === 'pending'
               ? html`<div class="meta">
@@ -2637,7 +2718,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ?disabled=${this.submitting}
               @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
             >
-              Always allow ${request.tool_name} for
+              Always allow ${callLabel(request)} for
               ${request.managed_agent_name || 'this agent'}
             </sl-checkbox>`
           : nothing
@@ -2669,10 +2750,28 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     </div>`;
   }
 
+  /** Open the bounded call and put the reader at its start. */
+  private async showWholeCall() {
+    const bounded = this.shadowRoot?.querySelector<BoundedContent>(
+      '.case-call bounded-content'
+    );
+    if (!bounded) return;
+    bounded.open = true;
+    await bounded.updateComplete;
+    this.shadowRoot
+      ?.querySelector<HTMLElement>('.case-call')
+      ?.scrollIntoView({ block: 'nearest' });
+  }
+
   private renderCase(
     request: ApprovalRequest,
     parts: {
       cardBody: unknown;
+      /** What the agent asked to run, open and bounded once. */
+      call: unknown;
+      question: unknown;
+      /** The data an approval needs, or null when it needs none. */
+      form: unknown;
       isPending: boolean;
       countdown: string | null;
       expiringSoon: boolean;
@@ -2687,7 +2786,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const chip = this.caseChip(request, parts.displayStatus);
     const heading = isQuestion
       ? `${who} asked a question`
-      : `${who} asked to run ${request.tool_name}`;
+      : `${who} asked to run ${callLabel(request)}`;
     const facts = [
       request.requested_at ? formatRelativeTime(request.requested_at) : '',
       parts.countdown ?? '',
@@ -2716,23 +2815,32 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     };
     const auditHref = data?.record.can_open ? data.record.href : null;
     const primary = decidable
-      ? html`<sl-button
+      ? html`${
+            this.hiddenCallLines && !isQuestion
+              ? html`<span
+                  slot="actions"
+                  class="hidden-call"
+                  data-testid="hidden-call"
+                  >${hiddenLinesText(this.hiddenCallLines)}.
+                  <button type="button" @click=${this.showWholeCall}>
+                    Show everything
+                  </button></span
+                >`
+              : nothing
+          }<sl-button
             slot="actions"
             size="small"
             class="deny"
             ?disabled=${this.submitting}
-            @click=${() =>
-              void this.submitDecision(
-                'decline',
-                { comment: this.comment },
-                'Request denied.'
-              )}
+            title="Deny (D)"
+            @click=${this.handleDeny}
             >Deny</sl-button
           ><sl-button
             slot="actions"
             size="small"
             variant="primary"
             class="approve"
+            title="Approve (A)"
             ?loading=${this.submitting}
             ?disabled=${this.submitting || data?.can_approve === false}
             @click=${this.handleApprove}
@@ -2772,6 +2880,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       .record=${data?.record}
       ?recordFailed=${this.caseError}
       ?loading=${!data && !this.caseError}
+      .actionsAt=${!decidable ? 'header' : parts.form ? 'decision' : 'narrow-decision'}
       error=${
         this.caseError
           ? 'The latest decision is unavailable.'
@@ -2786,6 +2895,38 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       }
     >
       ${primary}
+      ${
+        parts.call === nothing
+          ? nothing
+          : html`<section
+              slot="call"
+              class="case-call"
+              data-testid="held-call"
+              aria-label="What the agent asked to run"
+            >
+              ${keyed(
+                request.id,
+                html`<bounded-content
+                  @hidden-lines=${(event: CustomEvent<HiddenLinesDetail>) =>
+                    (this.hiddenCallLines = event.detail.lines)}
+                  >${parts.call}</bounded-content
+                >`
+              )}
+            </section>`
+      }
+      ${
+        parts.question === nothing
+          ? nothing
+          : html`<div slot="decision" class="case-form">${parts.question}</div>`
+      }
+      ${
+        decidable
+          ? html`<div slot="decision" class="case-decision">
+              ${parts.form ? html`<div class="case-form">${parts.form}</div>` : nothing}
+              ${this.renderCaseDecision(request)}
+            </div>`
+          : nothing
+      }
       ${
         voted && parts.isPending
           ? html`<p class="case-note" role="status">
@@ -2815,9 +2956,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           : nothing
       }
       ${this.renderIntent(request, true)}
-      ${decidable ? this.renderCaseDecision(request) : nothing}
-      <details class="case-details" ?open=${isQuestion && parts.isPending}>
-        <summary>Arguments and history</summary>
+      <details class="case-details">
+        <summary>
+          ${isQuestion ? 'Arguments and history' : 'History and raw details'}
+        </summary>
         <div class="case-details-body">${parts.cardBody}</div>
       </details>
       ${this.decisionTaken ? this.renderPostDecision() : nothing}
@@ -2931,7 +3073,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             >${approvalTarget(request)?.startsWith('model.') ? 'Model' : 'Tool'}</span
           >
           <code
-            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : request.tool_name}</code
+            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : callLabel(request)}</code
           >
         </div>
         ${
@@ -3082,7 +3224,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         serializeScopedToolRules(rules)
       );
       showToast(
-        `Rule added. Future ${request.tool_name} calls from ${
+        `Rule added. Future ${callLabel(request)} calls from ${
           request.managed_agent_name || 'this agent'
         } run without asking.`,
         'success',
@@ -3233,10 +3375,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${
-              this.decisionSummary(request).includes(request.tool_name) ||
+              this.decisionSummary(request).includes(callLabel(request)) ||
               request.summary?.trim()
                 ? nothing
-                : html`<code>${request.tool_name}</code> `
+                : html`<code>${callLabel(request)}</code> `
             }${this.decisionSummary(request)}
           </div>
           ${
@@ -3278,7 +3420,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 ?disabled=${this.submitting}
                 @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
               >
-                Always allow ${request.tool_name} for
+                Always allow ${callLabel(request)} for
                 ${request.managed_agent_name || 'this agent'}
               </sl-checkbox>`
             : ''

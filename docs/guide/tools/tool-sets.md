@@ -31,6 +31,10 @@ In the Classic UI, use the tool set switcher.
 3. Review the count and expand **Excluded tools** to see why a selection is unavailable. Choose **Create tool set**.
 4. Choose **Connect an agent** to copy the selected tool set’s setup command or URL. For example, the Support tool set is available at `https://example.com/mcp/v1/sets/support`.
 
+The [built-in tool prefix](external-mcp.md#prefix-built-in-tools) changes
+the names clients see on set endpoints. Membership and rules continue to
+use the original tool names.
+
 ## Add rules to a tool set
 
 **Read-only** requires a positive server read-only hint. A search tool without
@@ -134,7 +138,7 @@ would use.
 The preview runs the runtime checks in order: membership or agent state, the
 tool and its server, the intersected tool sets, tool enablement, upstream
 connection selection, sensitive-data rules and access rules, including
-agent-specific rules. It never calls the upstream tool, records an audit event,
+agent and signed-in client restrictions. It never calls the upstream tool, records an audit event,
 starts an approval or returns argument values or credentials. A rule that cannot
 read the arguments it needs makes the result **Cannot tell yet**, never
 **Allowed**.

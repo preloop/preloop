@@ -71,6 +71,18 @@ including repeated asyncio cancellation and AnyIO cancellation scopes. Provider
 calls must have their own I/O timeout because draining can exceed a coroutine
 deadline.
 
+When one session is used in several steps, pass `session=` to every step after
+the first. The session then holds a connection, and the shared workers may all be
+waiting for one: such a step gets its own permit, so it can finish and give the
+connection back. Never move a follow-up query to a worker without it.
+
+Code that still queries on the loop cannot freeze it: when the general
+synchronous pool is full, `RequestQueuePool` fails such a checkout at once with
+the usual pool timeout error (a retryable `503`) and logs the caller as
+`Database checkout refused on the event loop`. Worker threads wait as before.
+`backend/tests/api/test_loop_checkouts.py` fails when a covered path checks out
+a connection on the loop thread; extend it when moving another path.
+
 Avoid keeping database connections while waiting for a human. Native permission
 checks resolve authentication into immutable scalar fields in a worker-owned
 session, close that session, then await the approval. Read response DTOs while

@@ -1,3 +1,4 @@
+import { callLabel } from '../../utils/tool-label';
 import { pinControl } from '../../components/pin-view';
 import {
   type ConsoleSession,
@@ -62,7 +63,10 @@ import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
 import { withoutApprovalMetadata } from '../../utils/approval-identity';
 import { ruleArgumentIssue } from '../../utils/rule-arguments';
-import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  ConnectionState,
+  unifiedWebSocketManager,
+} from '../../services/unified-websocket-manager';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/card/card.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -118,6 +122,14 @@ interface GroupPage {
   nextCursor: string | null;
   focus_at: string;
 }
+
+/** What each bounded range leaves out, and the next wider one to offer. */
+const WIDER: Record<string, { shown: string; next: string; label: string }> = {
+  '24h': { shown: 'the last 24 hours', next: '7d', label: '7 days' },
+  night: { shown: 'last night', next: '7d', label: '7 days' },
+  '7d': { shown: 'the last 7 days', next: '30d', label: '30 days' },
+  '30d': { shown: 'the last 30 days', next: 'all', label: 'any time' },
+};
 
 export function auditRange(
   range: string,
@@ -374,6 +386,11 @@ export class AuditView extends AuthedElement {
   // Undefined while the shell owns the skeleton or the view is detached.
   // Only a resolved classic session needs the legacy controls.
   @state() private timeline?: RecordList<AuditEvent> | null;
+  /** Announced since the list was read. The list never moves by itself. */
+  @state() private newEvents = new Set<string>();
+  /** Something else arrived whose event is not named. */
+  @state() private moreNewEvents = false;
+  @state() private socket = unifiedWebSocketManager.getState();
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
   @state() private selected?: GroupPage;
@@ -423,6 +440,8 @@ export class AuditView extends AuthedElement {
   }
 
   private readEvents(): void {
+    this.newEvents = new Set();
+    this.moreNewEvents = false;
     const params = this._timelineParams(0, 50);
     const selection: Selection = {};
     for (const key of [
@@ -459,6 +478,31 @@ export class AuditView extends AuthedElement {
         ? selection
         : { ...selection, start: this.range, end: '' }
     );
+  }
+
+  private changeRange(range: string): void {
+    this.range = range;
+    this._startDate = this._throughDate = '';
+    this._dropExactWindow();
+    this._applyFilters();
+  }
+
+  /** Say what the range leaves out, with one press to widen it. */
+  private renderWider(buttonOnly = false): unknown {
+    const wider = WIDER[this.range];
+    if (!wider || this.selected) return nothing;
+    const button = html`<button
+      class="link"
+      data-wider-range
+      @click=${() => this.changeRange(wider.next)}
+    >
+      Show ${wider.label}
+    </button>`;
+    return buttonOnly
+      ? button
+      : html`<span class="meta" data-range-note
+          >Only ${wider.shown}. Earlier events are not counted. ${button}</span
+        >`;
   }
 
   private changeRecord(key: string, value: string): void {
@@ -622,7 +666,13 @@ export class AuditView extends AuthedElement {
     }
   }
 
+  private isNotice(row: AuditEvent): boolean {
+    return row.action === 'approval_notification_sent';
+  }
+
   private actorFor(row: AuditEvent): string {
+    // Preloop itself tells the reviewers; no person or agent sent this.
+    if (!row.actor && this.isNotice(row)) return 'Preloop';
     return (
       row.actor || (row.user_id || row.approval ? 'Not recorded' : 'System')
     );
@@ -638,7 +688,8 @@ export class AuditView extends AuthedElement {
         (row.details?.change?.target || row.resource_id || '')
       );
     return [
-      row.agent,
+      // The actor line already names an agent that acted for itself.
+      row.agent === row.actor ? null : row.agent,
       this._getPrimaryLabel(row),
       row.resource_type === 'approval' ? row.resource_id : null,
     ]
@@ -724,7 +775,7 @@ export class AuditView extends AuthedElement {
       annotation: this.agentActions(row),
       facts: [
         this.eventBadge(row),
-        html`${row.decider || this.actorFor(row)} ·
+        html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
         ${relativeTime(row.timestamp)}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
@@ -893,30 +944,6 @@ export class AuditView extends AuthedElement {
         >
       </view-header>
       <div class="records-page">
-        ${
-          !event && (list.pager?.ready || list.pager?.pageFailed)
-            ? nothing
-            : html`<dl class="record-facts">
-                <div>
-                  <dt>
-                    ${event?.agent || event?.via_agent ? 'Agent' : 'Actor'}
-                  </dt>
-                  <dd>
-                    ${event ? event.agent || (event.via_agent ? 'Preloop agent' : this.actorFor(event)) : ''}
-                  </dd>
-                </div>
-                <div>
-                  <dt>${event?.decider ? 'Decision by' : 'Outcome'}</dt>
-                  <dd>
-                    ${event ? event.decider || this.eventBadge(event) : ''}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Record</dt>
-                  <dd>${event ? this._getPrimaryLabel(event) : ' '}</dd>
-                </div>
-              </dl>`
-        }
         <div class="record-grid">
           <div>
             ${this.renderSelected()}
@@ -966,10 +993,7 @@ export class AuditView extends AuthedElement {
                 aria-label="Time range"
                 .value=${this.range}
                 @change=${(e: Event) => {
-                  this.range = (e.target as HTMLSelectElement).value;
-                  this._startDate = this._throughDate = '';
-                  this._dropExactWindow();
-                  this._applyFilters();
+                  this.changeRange((e.target as HTMLSelectElement).value);
                 }}
               >
                 <option value="24h">24 hours</option>
@@ -992,7 +1016,7 @@ export class AuditView extends AuthedElement {
                 Filters
               </button>
               ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
-              ${empty ? nothing : list.count()}
+              ${empty ? nothing : html`${list.count()} ${this.renderWider()}`}
             </div>
             ${
               this.moreFilters || this.range === 'custom'
@@ -1021,7 +1045,24 @@ export class AuditView extends AuthedElement {
                 : nothing
             }
             ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
-            ${list.render('Events', ['Event', 'Outcome', 'Details'], (row) => this.eventRow(row), empty ? html`<p>Every governed call and decision will appear here. <a href="/console/agents">Connect an agent</a></p>` : html`<p>No events match. <button @click=${this._clearFilters}>Clear filters</button></p>`)}
+            ${this.selected || empty ? nothing : this.renderLive()}
+            ${list.render(
+              'Events',
+              ['Event', 'Outcome', 'Details'],
+              (row) => this.eventRow(row),
+              empty
+                ? html`<p>
+                      No events in the last 24 hours. ${this.renderWider(true)}
+                    </p>
+                    <p>
+                      Every governed call and decision will appear here.
+                      <a href="/console/agents">Connect an agent</a>
+                    </p>`
+                : html`<p>
+                    No events match.
+                    <button @click=${this._clearFilters}>Clear filters</button>
+                  </p>`
+            )}
           </div>
           <aside>
             <h2>In this account</h2>
@@ -1127,6 +1168,14 @@ export class AuditView extends AuthedElement {
       'audit',
       onAuditEvent
     );
+    const unwatch = unifiedWebSocketManager.onStateChange((state) => {
+      this.socket = state;
+    });
+    const unsubscribe = this._unsubscribeRealtime;
+    this._unsubscribeRealtime = () => {
+      unsubscribe();
+      unwatch();
+    };
     void unifiedWebSocketManager.connect();
   }
 
@@ -1142,12 +1191,56 @@ export class AuditView extends AuthedElement {
       this._livePulseTimer = null;
     }, 1500);
     const id = this._liveEventId(message);
+    if (this.timeline) {
+      this.noteEvent(id);
+      return;
+    }
     if (id && this._shownEventIds().has(id)) return;
     if (this._liveRefreshInFlight || this._loading) {
       if (id) this._pendingLiveIds.add(id);
       else this._pendingLiveUnknown = true;
     }
     this._armLiveRefresh();
+  }
+
+  /**
+   * Count an announced event instead of reading the list again under a
+   * reader. One request is announced twice, by the gateway and by the audit
+   * writer, so only the writer's row id is counted.
+   */
+  private noteEvent(id: string | null): void {
+    if (!id || id.startsWith('usage:')) {
+      this.moreNewEvents = true;
+      return;
+    }
+    if (!this.newEvents.has(id))
+      this.newEvents = new Set([...this.newEvents, id]);
+  }
+
+  private showNewEvents = (): void => {
+    this.readEvents();
+    this.timeline?.returnToPosition();
+  };
+
+  private renderLive(): unknown {
+    // An event announced while its page was being read is already listed.
+    const shown = new Set(this.timeline?.pager?.rows.map((row) => row.id));
+    const n = [...this.newEvents].filter((id) => !shown.has(id)).length;
+    const some = n || this.moreNewEvents;
+    return html`<div class="live-line" role="status" data-testid="audit-live">
+      ${
+        some
+          ? html`<button @click=${this.showNewEvents}>
+              ${n ? n.toLocaleString() + (n === 1 ? ' new event' : ' new events') : 'New events'}
+              in this account · Show
+            </button>`
+          : this.socket === ConnectionState.CONNECTED
+            ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
+                events are announced here.`
+            : html`Not live.
+                <button @click=${this.showNewEvents}>Refresh</button>`
+      }
+    </div>`;
   }
 
   /**
@@ -2320,6 +2413,8 @@ export class AuditView extends AuthedElement {
         return { variant: 'warning', label: 'Partial' };
       case 'no_devices':
         return { variant: 'neutral', label: 'Not delivered' };
+      case 'not_configured':
+        return { variant: 'neutral', label: 'Not configured' };
       case 'skipped':
         return { variant: 'neutral', label: 'Skipped' };
       default:
@@ -2383,7 +2478,7 @@ export class AuditView extends AuthedElement {
         const timeout = d.timeout_seconds
           ? ` (timeout: ${Math.round(d.timeout_seconds / 60)}min)`
           : '';
-        return `Approval requested${d.tool_name ? ` for ${d.tool_name}` : ''}${timeout}`;
+        return `Approval requested${d.tool_name ? ` for ${callLabel(d)}` : ''}${timeout}`;
       }
       case 'approval_approved':
         return `Approved${d.approver_id ? ` by ${this._getUserDisplay(d.approver_id)}` : ''}${d.reason ? ` — ${d.reason}` : ''}`;
@@ -2405,6 +2500,8 @@ export class AuditView extends AuthedElement {
             d.channel === 'mobile_push' ? ' (no registered devices)' : '';
           return `${channel} notification not delivered${reason}`;
         }
+        if (sub.status === 'not_configured')
+          return `${channel} notification not sent: no mail server is configured`;
         if (sub.status === 'failed' || sub.status === 'skipped') {
           return `${channel} notification ${sub.status}${d.error ? ` (${d.error})` : ''}`;
         }
@@ -2420,7 +2517,7 @@ export class AuditView extends AuthedElement {
         return summary;
       }
       case 'approval_tool_executed': {
-        const tn = d.tool_name ? ` ${d.tool_name}` : '';
+        const tn = d.tool_name ? ` ${callLabel(d)}` : '';
         if (sub.status === 'failed') {
           return `Tool${tn} execution failed${d.error ? ` — ${d.error}` : ''}`;
         }
@@ -2438,7 +2535,7 @@ export class AuditView extends AuthedElement {
   }
 
   private _policyToolName(event: AuditLog): string {
-    return event.details?.tool_name || event.resource_id || 'unknown tool';
+    return callLabel(event.details || {}, event.resource_id || 'unknown tool');
   }
 
   private _getPrimaryLabel(event: AuditLog): string {
@@ -2461,7 +2558,10 @@ export class AuditView extends AuthedElement {
           .join(' · ');
       }
       case 'tool_call':
-        return event.resource_id || event.details?.tool_name || 'Unknown tool';
+        return callLabel(
+          event.details || {},
+          event.resource_id || 'Unknown tool'
+        );
       case 'policy_deny':
         return `Blocked by policy: ${this._policyToolName(event)}`;
       case 'policy_require_approval':
@@ -3243,10 +3343,10 @@ export class AuditView extends AuthedElement {
   private _renderStorySummary(group: AuditGroup) {
     if (!group.sub_events.length) return nothing;
 
-    const toolName =
-      group.primary_event.details?.tool_name ||
-      group.primary_event.resource_id ||
-      'a tool';
+    const toolName = callLabel(
+      group.primary_event.details || {},
+      group.primary_event.resource_id || 'a tool'
+    );
     const caller = group.primary_event.details?.runtime_principal_name;
     let story = `${caller || 'The agent'} requested the ${toolName} tool. `;
 
@@ -3533,6 +3633,22 @@ export class AuditView extends AuthedElement {
         color: var(--console-meta-color);
       }
 
+      .live-line {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-x-small);
+        min-height: var(--target, 32px);
+        margin-block-end: var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+      }
+      .live-line .live-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-success-500);
+      }
       .live-indicator {
         display: inline-flex;
         align-items: center;

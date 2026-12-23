@@ -22,6 +22,25 @@ is not available on this deployment and other gated panels hide, without an
 error toast. A 404 on one item, such as a sibling's subaccount id, shows "not
 found".
 
+## My access
+
+Open **Settings → Personal → My access** in either console. Every signed-in
+member can check their current account here, including members without
+**Manage users**. If you switch accounts, the page reflects the new membership.
+
+* **Roles** and **Teams** show how you received access, including direct
+  assignments, team roles and identity provider grants.
+* **Subaccount access** lists active grants to you or your teams when present.
+* **Caller rules** lists enabled tool rules for you, your connected MCP clients
+  and your active agents. A rule for one client applies only to that client.
+  General policy and tool availability still affect each call.
+* **Effective permissions** groups permissions as the role editor does. Look
+  up a permission here, then check its role above to trace the assignment.
+  On installations without role enforcement, all members have full access.
+
+The page reads `GET /api/v1/auth/users/me/access`. It accepts no account or
+member selector and exposes no directory of other members' grants.
+
 ## CLI profiles and accounts
 
 `~/.preloop/config.yaml` can hold several named profiles, and each profile

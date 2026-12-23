@@ -281,3 +281,5 @@ def test_runtime_session_resolve_is_matched_before_session_detail():
 
     cors = [m for m in app.user_middleware if m.cls.__name__ == "CORSMiddleware"]
     assert "X-Preloop-Runtime-Session-Id" in cors[0].kwargs["expose_headers"]
+    # A console on another origin decides from these whether to ask again.
+    assert {"Retry-After", "Preloop-Refusal"} <= set(cors[0].kwargs["expose_headers"])

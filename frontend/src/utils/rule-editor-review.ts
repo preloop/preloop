@@ -92,6 +92,7 @@ export function toolSnapshot(tool: Tool): string {
     tool.destructive_hint,
     tool.free_form_code,
     tool.access_rules,
+    tool.caller_rules,
   ]);
 }
 
@@ -115,7 +116,8 @@ export async function checkTools(tools: Tool[]): Promise<void> {
       toolSnapshot(current) !== toolSnapshot(tool)
     )
       throw new ReviewChanged(
-        'The tool or its rules changed. Reopen the editor to review them.'
+        (tools.length > 1 ? tool.source_name + ' / ' + tool.name + ' · ' : '') +
+          'The tool or its rules changed. Reopen the editor to review them.'
       );
   }
 }

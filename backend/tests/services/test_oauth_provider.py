@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -687,8 +687,7 @@ class TestLoadAccessToken:
                 "preloop.services.oauth_provider.crud_oauth_mcp_access_token"
             ) as mock_crud,
             patch(
-                "preloop.api.auth.jwt.get_user_from_token_if_valid",
-                new_callable=AsyncMock,
+                "preloop.api.auth.jwt.get_user_from_token_if_valid_sync",
             ) as mock_legacy,
         ):
             mock_crud.get_by_token.return_value = db_token
@@ -710,8 +709,7 @@ class TestLoadAccessToken:
                 "preloop.services.oauth_provider.crud_oauth_mcp_access_token"
             ) as mock_crud,
             patch(
-                "preloop.api.auth.jwt.get_user_from_token_if_valid",
-                new_callable=AsyncMock,
+                "preloop.api.auth.jwt.get_user_from_token_if_valid_sync",
             ) as mock_legacy,
         ):
             mock_crud.get_by_token.return_value = db_token
@@ -732,8 +730,7 @@ class TestLoadAccessToken:
                 "preloop.services.oauth_provider.crud_oauth_mcp_access_token"
             ) as mock_crud,
             patch(
-                "preloop.api.auth.jwt.get_user_from_token_if_valid",
-                new_callable=AsyncMock,
+                "preloop.api.auth.jwt.get_user_from_token_if_valid_sync",
             ) as mock_legacy,
         ):
             mock_crud.get_by_token.return_value = None
@@ -752,8 +749,7 @@ class TestLoadAccessToken:
                 "preloop.services.oauth_provider.crud_oauth_mcp_access_token"
             ) as mock_crud,
             patch(
-                "preloop.api.auth.jwt.get_user_from_token_if_valid",
-                new_callable=AsyncMock,
+                "preloop.api.auth.jwt.get_user_from_token_if_valid_sync",
             ) as mock_legacy,
         ):
             mock_crud.get_by_token.return_value = None

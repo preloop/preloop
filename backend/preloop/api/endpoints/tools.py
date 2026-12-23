@@ -713,12 +713,86 @@ def list_all_tools(
     db: Session = Depends(get_db_session),
 ) -> List[Dict]:
     """Return full tool definitions, preserving the existing API contract."""
-    return _list_tools(account=account, db=db)
+    return _list_tools(account=account, db=db, current_user=current_user)
+
+
+def _filter_tools(
+    rows: List[Dict], *, query: str, sources: Optional[List[str]]
+) -> List[Dict]:
+    """Keep the catalogue rows a list asked for.
+
+    Args:
+        rows: Catalogue rows from ``_list_tools``.
+        query: Text to find in the name, description or server name. Case and
+            surrounding spaces are ignored, and an empty query matches all.
+        sources: Tool sources to keep, or None for every source.
+
+    Returns:
+        The matching rows, in their original order.
+    """
+    needle = query.strip().lower()
+    return [
+        row
+        for row in rows
+        if (not sources or row["source"] in sources)
+        and (
+            not needle
+            or needle
+            in f"{row['name']} {row['description']} {row['source_name']}".lower()
+        )
+    ]
+
+
+def _page_tools(rows: List[Dict], *, limit: int, offset: int) -> List[Dict]:
+    """Cut one page in an order that is the same for every request.
+
+    Servers and built-in tools already have a fixed order, but the tools of
+    one server come back in whatever order the database reads them. Without a
+    sort, a tool could appear on two pages or on none.
+
+    Args:
+        rows: Filtered catalogue rows.
+        limit: Page size.
+        offset: Rows to skip.
+
+    Returns:
+        The rows of the page.
+    """
+    groups: Dict[tuple, int] = {}
+    for row in rows:
+        groups.setdefault((row["source"], row["source_id"]), len(groups))
+
+    def position(row: Dict) -> tuple[int, str, str]:
+        group = groups[(row["source"], row["source_id"])]
+        if row["source"] == "builtin":
+            return group, "", ""
+        return group, row["name"], row["config_id"] or ""
+
+    return sorted(rows, key=position)[offset : offset + limit]
 
 
 @router.get("/tools/summary", response_model=List[ToolSummaryResponse])
 @require_permission("view_tools")
 def list_tool_summaries(
+    response: Response,
+    limit: Annotated[
+        Optional[int],
+        Query(ge=1, le=200, description="Page size. Omit to list every tool."),
+    ] = None,
+    offset: Annotated[
+        int, Query(ge=0, description="Rows to skip. Applies only with limit.")
+    ] = 0,
+    q: Annotated[
+        str,
+        Query(
+            max_length=200,
+            description="Case-insensitive name, description or server search.",
+        ),
+    ] = "",
+    source: Annotated[
+        Optional[List[Literal["builtin", "mcp", "agent"]]],
+        Query(description="Repeatable tool source. Omit to list every source."),
+    ] = None,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
@@ -727,12 +801,34 @@ def list_tool_summaries(
 
     The full ``/tools`` catalogue remains available for editors that need the
     input definitions. Estimates are calculated from those same full definitions.
+
+    With ``limit`` the list is paged and the ``X-Total-Count`` header carries
+    how many tools matched the filters. Without it every match is returned.
+
+    Args:
+        response: Receives the ``X-Total-Count`` header.
+        limit: Page size, or None for every match.
+        offset: Rows to skip, when paging.
+        q: Name, description or server search.
+        source: Tool sources to list, or None for all of them.
+        account: Current user's account.
+        current_user: The authenticated user.
+        db: Database session.
+
+    Returns:
+        One row per matching tool.
     """
     from uuid import UUID
     from preloop.models.crud import tool_sets
 
     surface = tool_sets.resolve(db, account.id, None, None, user_id=current_user.id)
-    rows = [ToolSummaryResponse.model_validate(row) for row in _list_tools(account, db)]
+    matches = _filter_tools(
+        _list_tools(account, db, current_user), query=q, sources=source
+    )
+    if limit is not None:
+        response.headers["X-Total-Count"] = str(len(matches))
+        matches = _page_tools(matches, limit=limit, offset=offset)
+    rows = [ToolSummaryResponse.model_validate(row) for row in matches]
     if surface:
         for tool in rows:
             if tool.source == "agent":
@@ -835,11 +931,13 @@ def list_tool_rules(
     fields = ToolRuleIndexRow.model_fields
     return [
         ToolRuleIndexRow.model_validate({key: row[key] for key in fields if key in row})
-        for row in _list_tools(account, db)
+        for row in _list_tools(account, db, current_user)
     ]
 
 
-def _list_tools(account: Account, db: Session) -> List[Dict]:
+def _list_tools(
+    account: Account, db: Session, current_user: User | None = None
+) -> List[Dict]:
     """List all available tools (builtin + external) with their configuration status.
 
     Returns a comprehensive list of:
@@ -852,6 +950,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
     Args:
         account: Current user's account (from dependency)
         db: Database session
+        current_user: Viewer whose caller restrictions may be shown.
 
     Returns:
         List of tool dictionaries with metadata and configuration
@@ -907,6 +1006,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
                 "priority": rule.priority,
                 "description": rule.description,
                 "is_enabled": rule.is_enabled,
+                "approval_behavior": rule.approval_behavior,
                 "approval_workflow_id": str(rule.approval_workflow_id)
                 if rule.approval_workflow_id
                 else None,
@@ -1187,6 +1287,22 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
         f"{native_count} native)"
     )
 
+    if current_user is None:
+        return tools
+    overrides = console_rules.caller_rules(db, current_user, account)
+    shared_ids = {
+        str(server.id)
+        for server in mcp_servers
+        if has_shared_servers and str(server.account_id) != str(account.id)
+    }
+    for item in tools:
+        item["caller_rules"] = (
+            []
+            if item.get("shadowed")
+            or item.get("missing_tool")
+            or item.get("source_id") in shared_ids
+            else overrides.get((item["source"], item["name"]), [])
+        )
     return tools
 
 
@@ -1332,7 +1448,7 @@ async def create_tool_configuration(
     "/tool-configurations/{config_id}", response_model=ToolConfigurationResponse
 )
 @require_permission("view_tools")
-async def get_tool_configuration(
+def get_tool_configuration(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -1755,7 +1871,7 @@ def send_slack_test_message(
 
 @router.get("/approval-workflows", response_model=List[ApprovalWorkflowResponse])
 @require_permission("view_approvals")
-async def list_approval_workflows(
+def list_approval_workflows(
     response: Response,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2005,7 +2121,7 @@ async def create_approval_workflow(
     "/approval-workflows/{workflow_id}", response_model=ApprovalWorkflowResponse
 )
 @require_permission("view_approvals")
-async def get_approval_workflow(
+def get_approval_workflow(
     workflow_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2373,7 +2489,7 @@ async def delete_approval_workflow(
     response_model=ToolApprovalConditionResponse,
 )
 @require_permission("view_tools")
-async def get_tool_approval_condition(
+def get_tool_approval_condition(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2722,6 +2838,7 @@ class AccessRuleCreate(BaseModel):
         None, description="Description or denial message"
     )
     is_enabled: bool = Field(True, description="Whether the rule is active")
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = Field(
         None, description="Approval workflow ID (for 'require_approval' action)"
     )
@@ -2736,6 +2853,7 @@ class AccessRuleUpdate(BaseModel):
     priority: Optional[int] = None
     description: Optional[str] = None
     is_enabled: Optional[bool] = None
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
 
@@ -2758,13 +2876,15 @@ class AccessRuleResponse(BaseModel):
 
     id: str
     account_id: str
-    tool_configuration_id: str
+    tool_configuration_id: str | None
+    caller: dict[str, str] | None = None
     action: str
     condition_expression: Optional[str]
     condition_type: str
     priority: int
     description: Optional[str]
     is_enabled: bool
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     approval_workflow_id: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -2775,7 +2895,7 @@ class AccessRuleResponse(BaseModel):
     response_model=List[AccessRuleResponse],
 )
 @require_permission("view_tools")
-async def list_access_rules(
+def list_access_rules(
     config_id: UUID,
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
@@ -2795,7 +2915,15 @@ async def list_access_rules(
         db, config_id=str(config_id), account_id=str(account.id)
     )
 
+    scoped = console_rules.caller_rules(db, current_user, account).get(
+        (config.tool_source, config.tool_name), []
+    )
     return [
+        AccessRuleResponse(
+            account_id=str(account.id), tool_configuration_id=str(config_id), **row
+        )
+        for row in scoped
+    ] + [
         AccessRuleResponse(
             id=str(r.id),
             account_id=str(r.account_id),
@@ -2806,6 +2934,7 @@ async def list_access_rules(
             priority=r.priority,
             description=r.description,
             is_enabled=r.is_enabled,
+            approval_behavior=r.approval_behavior,
             approval_workflow_id=str(r.approval_workflow_id)
             if r.approval_workflow_id
             else None,
@@ -2983,6 +3112,7 @@ async def create_access_rule(
                 "priority": priority,
                 "description": rule_in.description,
                 "is_enabled": rule_in.is_enabled,
+                "approval_behavior": rule_in.approval_behavior,
                 "approval_workflow_id": rule_in.approval_workflow_id,
             },
         )
@@ -3015,6 +3145,7 @@ async def create_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,
@@ -3047,6 +3178,14 @@ async def update_access_rule(
     await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     account_id = str(account.id)
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
+    if not rule:
+        return AccessRuleResponse.model_validate(
+            await run_db_off_loop(
+                lambda: console_rules.change_caller_rule(
+                    db, current_user, rule_id, rule_in.model_dump(exclude_unset=True)
+                )
+            )
+        )
     config = (
         crud_tool_configuration.get(
             db,
@@ -3143,6 +3282,7 @@ async def update_access_rule(
             priority=rule.priority,
             description=rule.description,
             is_enabled=rule.is_enabled,
+            approval_behavior=rule.approval_behavior,
             approval_workflow_id=str(rule.approval_workflow_id)
             if rule.approval_workflow_id
             else None,
@@ -3172,10 +3312,10 @@ async def delete_access_rule(
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
 
     if not rule:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Access rule not found",
+        await run_db_off_loop(
+            lambda: console_rules.change_caller_rule(db, current_user, rule_id, None)
         )
+        return
 
     try:
         rule_snapshot = {
@@ -3205,3 +3345,4 @@ async def delete_access_rule(
 
 
 router.include_router(console_rules.router)
+router.include_router(console_rules.scoped_router)

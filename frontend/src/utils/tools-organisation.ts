@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 /**
  * Ordering, counting and search ranking for the Tools page.
  *
@@ -113,7 +114,7 @@ export function searchRank(
 ): number | null {
   const q = query.trim().toLowerCase();
   if (!q) return 0;
-  const name = tool.name.toLowerCase();
+  const name = toolLabel(tool).toLowerCase();
   if (name.startsWith(q)) return 0;
   if (name.includes(q)) return 1;
   if (serverName.toLowerCase().includes(q)) return 2;

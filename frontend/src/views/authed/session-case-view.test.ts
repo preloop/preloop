@@ -2,6 +2,7 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
+import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import { consoleRouteLoadingRenderer } from '../../console-loading';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
@@ -284,6 +285,117 @@ describe('session-case-view', () => {
     expect(root.querySelector('.case-chain')).to.equal(null);
     expect(resolves).to.equal(0);
     cancel();
+  });
+
+  /** Requests the page sent to end or stop, as "METHOD path body". */
+  function recordEndings(): string[] {
+    const sent: string[] = [];
+    extra = (url, init) => {
+      const ends =
+        init?.method === 'PATCH' &&
+        url.pathname.endsWith('/runtime-sessions/' + ID);
+      const stops = url.pathname.endsWith(`/runner-sessions/${ID}/stop`);
+      if (!ends && !stops) return null;
+      const body = JSON.parse(String(init?.body));
+      sent.push(ends ? body.action : body.mode);
+      if (ends) summary = () => json(row({ state: 'ended' }));
+      return json({ session_id: ID, state: 'stopping' });
+    };
+    return sent;
+  }
+
+  async function answer(
+    title: string,
+    press: 'confirm' | 'cancel'
+  ): Promise<void> {
+    const root = () => document.querySelector('confirm-dialog')?.shadowRoot;
+    await waitUntil(
+      () =>
+        root()?.querySelector('sl-dialog[open]') &&
+        root()!.textContent!.includes(title),
+      'no confirmation: ' + title
+    );
+    root()!
+      .querySelector<HTMLElement>(
+        press === 'confirm'
+          ? '[data-testid=confirm-dialog-confirm]'
+          : '.cancel, sl-button[slot=footer]'
+      )!
+      .click();
+    await waitUntil(() => !root()?.querySelector('sl-dialog[open]'));
+    // The next question must not meet this one's closing animation.
+    resetConfirmDialogForTests();
+  }
+
+  it('ends a live session from Live, after asking', async () => {
+    const sent = recordEndings();
+    const el = await mount('?mode=live', ['manage_runtime_sessions']);
+    const end = () => shadow(el, '[data-testid="case-end-session"]');
+    await waitUntil(() => Boolean(end()));
+    expect(Boolean(shadow(el, '[data-testid="case-stop-runner"]'))).to.equal(
+      false
+    );
+    end()!.click();
+    await answer('End session', 'cancel');
+    expect(sent).to.deep.equal([]);
+    await el.updateComplete;
+    end()!.click();
+    await answer('End session', 'confirm');
+    await waitUntil(() => sent.length === 1);
+    expect(sent).to.deep.equal(['end']);
+    // Nothing left to end once the server says so.
+    await waitUntil(() => !end());
+  });
+
+  it('stops the runner from Live and then offers to kill it', async () => {
+    summary = () => json(row({ source: 'runner_session' }));
+    const sent = recordEndings();
+    const el = await mount('?mode=live', ['execute_flows']);
+    const stop = () => shadow(el, '[data-testid="case-stop-runner"]')!;
+    await waitUntil(() => Boolean(stop()));
+    expect(Boolean(shadow(el, '[data-testid="case-end-session"]'))).to.equal(
+      false
+    );
+    stop().click();
+    await answer('Stop session', 'confirm');
+    await waitUntil(() => stop().textContent!.includes('Kill'));
+    stop().click();
+    await answer('Kill session', 'confirm');
+    await waitUntil(() => sent.length === 2);
+    expect(sent).to.deep.equal(['graceful', 'kill']);
+  });
+
+  for (const [why, search, permissions, overrides] of [
+    [
+      'without the permission to end sessions',
+      '?mode=live',
+      ['view_runtime_sessions'],
+      { source: 'runner_session' },
+    ],
+    ['once it ended', '?mode=live', null, { state: 'ended' }],
+    ['where the reader has its own toolbar', '?mode=replay', null, {}],
+  ] as [string, string, string[] | null, Partial<SessionRow>][]) {
+    it(`offers no second way to end a session ${why}`, async () => {
+      summary = () => json(row(overrides));
+      const el = await mount(search, permissions);
+      await el.updateComplete;
+      for (const id of ['case-end-session', 'case-stop-runner'])
+        expect(Boolean(shadow(el, `[data-testid="${id}"]`))).to.equal(false);
+    });
+  }
+
+  it('says why a session could not be ended', async () => {
+    extra = (url, init) =>
+      init?.method === 'PATCH' && url.pathname.includes('/runtime-sessions/')
+        ? json({ detail: 'Not allowed here' }, 403)
+        : null;
+    const el = await mount('?mode=live', null);
+    await waitUntil(() =>
+      Boolean(shadow(el, '[data-testid="case-end-session"]'))
+    );
+    shadow(el, '[data-testid="case-end-session"]')!.click();
+    await answer('End session', 'confirm');
+    await waitUntil(() => Boolean(shadow(el, '.control-error')));
   });
 
   it('reads one authorized summary and never the session list', async () => {

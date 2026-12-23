@@ -1,6 +1,6 @@
 """Human review of management-tool policy proposals."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -9,17 +9,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
+from preloop.api.endpoints import console_rules as editor
 from preloop.api.endpoints.policies import (
     _record_applied_version,
     handle_policy_contention,
 )
 from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
-from preloop.models.crud import tool_sets
+from preloop.models.crud import crud_user, crud_user_role, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
-from preloop.services.policy_changes import base_digest, canonical, prepare
+from preloop.services.policy_changes import base_digest, canonical, digest, prepare
 from preloop.services.policy.loader import PolicyExportOrigins
 from preloop.services.policy.schema import (
     ModelIORule,
@@ -79,6 +80,7 @@ class ReviewedRule(BaseModel, extra="forbid", from_attributes=True):
     condition_type: str
     is_enabled: bool
     approval_workflow_id: UUID | None = None
+    approval_behavior: Literal["every_call", "attended_only"] | None = None
     description: str | None = None
 
 
@@ -98,6 +100,18 @@ class ToolEdits(BaseModel, extra="forbid"):
     workflow_id: UUID | None = None
 
 
+class MemberEdit(BaseModel, extra="forbid"):
+    """Request a restriction for the signed-in member only."""
+
+    member_rule: editor.rules.RuleChange
+
+
+class ScopedEdit(BaseModel, extra="forbid"):
+    """Request a caller restriction for review by a policy manager."""
+
+    scoped_rule: editor.rules.RuleChange
+
+
 class ModelEdit(BaseModel, extra="forbid"):
     """A single model rule edit against the current account document."""
 
@@ -112,19 +126,22 @@ def _check_targets(
     body: ToolEdits, live: PolicyDocument, origins: PolicyExportOrigins
 ) -> None:
     """Bind the editor's positions to the same rows the policy export used."""
-    if body.expected_targets is None:
-        return
-    stale = HTTPException(409, "Tool or rule changed. Reopen the editor to review it.")
-    if len(body.expected_targets) != len(body.operations):
-        raise stale
+    if body.expected_targets is not None and len(body.expected_targets) != len(
+        body.operations
+    ):
+        raise HTTPException(409, "Review each selected tool again.")
     seen: set[tuple[str, str]] = set()
-    for op, target in zip(body.operations, body.expected_targets, strict=True):
+    for i, op in enumerate(body.operations):
         source = op.server or "builtin"
         key = (source, op.tool or "")
+        label = f"Rule {i + 1} ({source}/{op.tool})"
         if key in seen:
-            # Earlier operations on this tool could shift the reviewed position.
-            raise stale
+            raise HTTPException(422, f"{label} repeats a selected tool.")
         seen.add(key)
+        if body.expected_targets is None:
+            continue
+        target = body.expected_targets[i]
+        stale = HTTPException(409, f"{label} changed. Reopen the editor to review it.")
         if source in ("agent", "builtin"):
             if target.server_id is not None:
                 raise stale
@@ -150,7 +167,12 @@ def _check_targets(
             ):
                 raise stale
         if op.rule and op.rule.get("action") == "require_approval":
-            _check_workflow(origins, body.workflow_id, op.rule.get("approval_workflow"))
+            try:
+                _check_workflow(
+                    origins, body.workflow_id, op.rule.get("approval_workflow")
+                )
+            except HTTPException as exc:
+                raise HTTPException(exc.status_code, f"{label}. {exc.detail}") from exc
 
 
 def _check_workflow(
@@ -165,10 +187,16 @@ def _check_workflow(
 
 @router.post("", status_code=201)
 @require_permission("view_policies")
-def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[str, str]:
+def propose(
+    body: ToolEdits | ModelEdit | MemberEdit | ScopedEdit, db: Db, current_user: Human
+) -> dict[str, str]:
     """Queue an editor change without giving the submitter audit replay data."""
     ensure_permission_in_oss(db, current_user, "view_policies")
     account = current_user.account_id
+    if isinstance(body, MemberEdit):
+        return _propose_scoped(db, current_user, body.member_rule, personal=True)
+    if isinstance(body, ScopedEdit):
+        return _propose_scoped(db, current_user, body.scoped_rule, personal=False)
     if isinstance(body, ToolEdits):
         if not user_holds_permission(db, current_user, "view_tools"):
             raise HTTPException(403, "Permission to view tools required")
@@ -227,6 +255,16 @@ def propose(body: ToolEdits | ModelEdit, db: Db, current_user: Human) -> dict[st
     return {"id": result["id"], "status": result["status"]}
 
 
+def _own_proposal(row: models.PolicyProposal, user: models.User) -> bool:
+    """Require independent review of batches and caller-specific requests."""
+    return row.proposer.get("user_id") == str(user.id) and bool(
+        row.review.get("bulk")
+        or len(row.patch.get("tools") or []) > 1
+        or "member_rule" in row.patch
+        or "scoped_rule" in row.patch
+    )
+
+
 @router.get("")
 @require_permission("manage_policies")
 def pending(
@@ -240,9 +278,12 @@ def pending(
     if proposal:
         queue.expire(db, current_user.account_id)
         row = queue.fetch(db, current_user.account_id, proposal)
-        return [display(row)] if row else []
+        rows = [row] if row else []
+    else:
+        rows = queue.page(db, current_user.account_id, offset=offset)
     return [
-        display(row) for row in queue.page(db, current_user.account_id, offset=offset)
+        {**display(row), "own_proposal": _own_proposal(row, current_user)}
+        for row in rows
     ]
 
 
@@ -256,6 +297,9 @@ def locked(db: Session, user: models.User, pid: UUID) -> models.PolicyProposal:
         queue.finish(db, row, "expired", None)
     if row.status != "pending":
         raise HTTPException(409, f"Proposal already {row.status}")
+    if _own_proposal(row, user):
+        queue.record_attempt(db, user.account_id, user.id, pid)
+        raise HTTPException(403, "A different reviewer must decide this proposal.")
     return row
 
 
@@ -281,6 +325,17 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
     row = locked(db, current_user, pid)
     account = current_user.account_id
     actor = current_user.id
+    if "member_rule" in row.patch or "scoped_rule" in row.patch:
+        return _apply_scoped(db, current_user, row)
+    if (
+        row.proposer.get("user_id") == str(actor)
+        and row.patch.get("tools")
+        and not editor.may_write_rules(db, current_user)
+    ):
+        queue.record_attempt(db, account, actor, pid)
+        raise HTTPException(
+            403, "A different policy manager must approve this tool proposal."
+        )
     if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(403, "Permission to manage tool sets required")
@@ -320,4 +375,190 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
         raise HTTPException(422, "Policy import failed. Review the current policy.")
     queue.finish(db, row, "applied", actor)
     _record_applied_version(db, str(account), actor, patch.metadata.name, result)
+    return display(row)
+
+
+def _propose_scoped(
+    db: Session,
+    user: models.User,
+    change: editor.rules.RuleChange,
+    *,
+    personal: bool,
+) -> dict[str, str]:
+    """Freeze the authenticated scope and the reviewed tool and workflow revisions."""
+    from preloop.services.policy_proposal_delivery import notify
+
+    if len(change.ids) > 100:
+        raise HTTPException(422, "Select up to 100 tools per proposal.")
+    if len(set(change.ids)) != len(change.ids):
+        raise HTTPException(422, "Select each tool only once.")
+    account, targets, routing, revision = editor.review(
+        db, user, change, proposal="personal" if personal else "scoped"
+    )
+    kind, label = (
+        ("member", "requesting member")
+        if personal
+        else editor.proposal_subject(db, user, change)
+    )
+    subject = {f"{kind}_id": change.subject[1]}
+    proposer = {"user_id": str(user.id), "source": "console"}
+    chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
+    operation = "remove" if change.remove else "replace" if change.rule_id else "add"
+    changes = []
+    for target in chosen:
+        item: dict[str, Any] = {
+            "operation": operation,
+            "path": f"Only {kind} · {label} · {target['id']}",
+        }
+        if change.rule_id:
+            config = editor.get_subject_governance(
+                account.meta_data,
+                subject_type=change.subject[0],
+                subject_id=change.subject[1],
+            )
+            previous = next(
+                r
+                for r in config["tool_rules"][target["name"]]
+                if r["id"] == str(change.rule_id)
+            )
+            item["old_value"] = {
+                **subject,
+                "condition": previous.get("condition_expression"),
+                "action": previous["action"],
+                "enabled": previous.get("is_enabled", True),
+                "approval_behavior": previous.get("approval_behavior"),
+                "description": previous.get("description"),
+                "workflow": "The member this rule applies to"
+                if previous.get("member_decides")
+                else previous.get("approval_workflow_id"),
+            }
+        if not change.remove:
+            item["new_value"] = {
+                **subject,
+                "condition": change.condition_expression or "true",
+                "action": change.action,
+                "enabled": change.is_enabled,
+                "approval_behavior": change.approval_behavior,
+                "description": change.description,
+                "workflow": "The member this rule applies to"
+                if change.member_decides
+                else routing.flows[change.workflow_id].name
+                if change.workflow_id
+                else None,
+            }
+        changes.append(item)
+    row = queue.create(
+        db,
+        account_id=user.account_id,
+        proposer=proposer,
+        author=digest(proposer),
+        base_digest=revision,
+        patch={
+            ("member_rule" if personal else "scoped_rule"): change.model_dump(
+                mode="json"
+            )
+        },
+        review={
+            "diff": {"changes": changes, "has_changes": True},
+            "summary": {
+                "added": len(changes) if operation == "add" else 0,
+                "removed": int(change.remove),
+                "changed": int(operation == "replace"),
+                "loosens": bool(change.rule_id) or change.action != "deny",
+            },
+            "checks": {
+                "schema": "passed",
+                "examples": [],
+                "warnings": [
+                    "Only the account owner can approve this member rule. Historical calls were not replayed."
+                    if personal
+                    else "Historical calls were not replayed."
+                ],
+            },
+            "simulation": {
+                "days": 0,
+                "compared": 0,
+                "sampled": 0,
+                "changed": 0,
+                "changes": [],
+            },
+        },
+        expires_at=datetime.now(UTC) + timedelta(hours=24),
+    )
+    notify(db, row, display(row)["console_url"])
+    return {"id": str(row.id), "status": row.status}
+
+
+def _apply_scoped(
+    db: Session,
+    reviewer: models.User,
+    row: models.PolicyProposal,
+) -> dict[str, Any]:
+    """Recheck membership and authority and commit the exact proposal once."""
+    personal = "member_rule" in row.patch
+    if personal:
+        editor.require_rule_write(db, reviewer)
+    account = editor.account_for(db, reviewer, lock=True)
+    change = editor.rules.RuleChange.model_validate(
+        row.patch["member_rule" if personal else "scoped_rule"]
+    )
+    if personal:
+        is_owner = reviewer.id == account.primary_user_id or any(
+            role.is_system_role
+            and role.name == "owner"
+            and role.account_id in (None, account.id)
+            for role in crud_user_role.get_user_roles(db, user_id=reviewer.id)
+        )
+        if not is_owner or reviewer.id == change.member_id:
+            queue.record_attempt(db, account.id, reviewer.id, row.id)
+            raise HTTPException(
+                403, "A different account owner must approve this proposal."
+            )
+    member = crud_user.get(db, id=UUID(row.proposer["user_id"]))
+    if not member or not member.is_active or member.account_id != account.id:
+        queue.finish(db, row, "conflict", reviewer.id)
+        raise HTTPException(409, "The requesting member is unavailable.")
+    try:
+        _, targets, _, revision = editor.review(
+            db, member, change, lock=True, proposal="personal" if personal else "scoped"
+        )
+    except HTTPException as exc:
+        queue.finish(db, row, "conflict", reviewer.id)
+        raise HTTPException(409, "Review the caller and current rules again.") from exc
+    if row.base_digest != revision:
+        queue.finish(db, row, "conflict", reviewer.id)
+        raise HTTPException(409, "The caller rule or its destination changed.")
+    if row.expires_at <= datetime.now(UTC):
+        queue.finish(db, row, "expired", None)
+        raise HTTPException(409, "Proposal expired")
+    ids = []
+    for target in targets:
+        if editor.rules.match(target, change) == "Matched":
+            _, draft, _ = editor.rules.ordered(target, change, member)
+            try:
+                editor.stage_scoped(db, account, target, change, draft)
+            except ValueError as exc:
+                db.rollback()
+                raise HTTPException(
+                    409, "Review the member destination again."
+                ) from exc
+            ids.append(str(draft.id))
+    queue.finish(db, row, "applied", reviewer.id)
+    editor.invalidate_account_governance_cache(str(account.id))
+    editor.log_config_change(
+        db,
+        user=reviewer,
+        config_type="tool_rule",
+        action="deleted"
+        if change.remove
+        else "updated"
+        if change.rule_id
+        else "created",
+        new_value={
+            "ids": ids,
+            "subject_type": change.subject[0],
+            "subject_id": change.subject[1],
+            "proposal_id": str(row.id),
+        },
+    )
     return display(row)

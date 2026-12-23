@@ -2023,6 +2023,7 @@ class PolicyApplier:
                 priority=priority,
                 description=condition.description,
                 is_enabled=condition.enabled,
+                approval_behavior=condition.approval_behavior,
                 approval_workflow_id=self._condition_workflow(
                     condition.approval_workflow
                 ),
@@ -2383,6 +2384,7 @@ def export_current_policy(
                         action=action,
                         description=rule.description,
                         condition_type=rule.condition_type,
+                        approval_behavior=rule.approval_behavior,
                         enabled=rule.is_enabled,
                         approval_workflow=workflow_name_map.get(
                             str(rule.approval_workflow_id)

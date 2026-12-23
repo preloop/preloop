@@ -11,6 +11,8 @@ import type { Reading, Piece } from '../utils/argument-tokens';
 export class ApprovalCode extends LitElement {
   @property({ attribute: false }) source = '';
   @property() language: Language = 'text';
+  /** Open embedded files and drop the scroll box: the host bounds it. */
+  @property({ type: Boolean, reflect: true }) full = false;
   @state() private reading?: Reading;
   @state() private raw = false;
   @state() private wrap = true;
@@ -42,6 +44,10 @@ export class ApprovalCode extends LitElement {
           lines: this.source.split('\n').map((text) => [{ text }]),
         };
     }
+    if (this.full && revision === this.revision)
+      this.expanded = new Set(
+        this.reading?.lines.flat().filter((piece) => piece.file !== undefined)
+      );
   }
 
   private async copy(): Promise<void> {
@@ -62,6 +68,7 @@ export class ApprovalCode extends LitElement {
     const language = argumentLanguage(file);
     const lines = file.split(/\r\n?|\n/).length;
     return html`<details
+      ?open=${this.expanded.has(piece)}
       @toggle=${(event: Event) => {
         const next = new Set(this.expanded);
         if ((event.currentTarget as HTMLDetailsElement).open) next.add(piece);
@@ -70,7 +77,7 @@ export class ApprovalCode extends LitElement {
       }}
     >
       <summary>Embedded file, ${lines} lines, ${languages[language]}</summary>
-      ${this.expanded.has(piece) ? html`<approval-code .source=${file} .language=${language}></approval-code>` : nothing}
+      ${this.expanded.has(piece) ? html`<approval-code ?full=${this.full} .source=${file} .language=${language}></approval-code>` : nothing}
     </details>`;
   }
 
@@ -158,6 +165,9 @@ export class ApprovalCode extends LitElement {
       line-height: 1.55;
       padding-block: var(--sl-spacing-small);
       font-family: var(--sl-font-mono);
+    }
+    :host([full]) .lines {
+      max-height: none;
     }
     .line {
       display: flex;

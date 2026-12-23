@@ -136,6 +136,12 @@ describe('Home row words', () => {
     expect(priorDelta(12, 10, '7d')).to.equal('+20% vs the previous 7d');
     expect(priorDelta(0, 0, '7d')).to.equal('Same as the previous 7d');
     expect(priorDelta(5, 0, '7d')).to.equal(null);
+    expect(priorDelta(12, 10, 'this-month')).to.equal(
+      '+20% vs the same part of last month'
+    );
+    expect(priorDelta(0, 0, 'today')).to.equal(
+      'Same as the same part of yesterday'
+    );
   });
 
   describe('Activity', () => {
@@ -209,6 +215,18 @@ describe('Home row words', () => {
       expect(
         phrase('model_gateway_request', 'budget_denied', 'small-model')
       ).to.include('small-model blocked by budget');
+      const refused = {
+        id: 'r',
+        kind: 'tool',
+        at,
+        status: 'denied',
+        subject: 'db_delete_table',
+        actor_name: 'You',
+        tool_set: 'Lookup only',
+      } as ActivityItem;
+      expect(activitySentence(refused)).to.equal(
+        'You were blocked from calling db_delete_table: outside tool set Lookup only'
+      );
       expect(phrase('configuration_change', 'success', 'tool_rule')).to.equal(
         'Support agent changed a tool rule'
       );

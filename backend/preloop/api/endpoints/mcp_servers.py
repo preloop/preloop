@@ -50,6 +50,7 @@ from preloop.services.upstream_mcp_oauth import (
     OAuthClientRejectedError,
     OAuthDiscoveryError,
     OAuthError,
+    OAuthPrivateAddressError,
     OAuthHTTP,
     OAuthRedirectRejectedError,
     client_metadata_url,
@@ -947,6 +948,20 @@ class InventoryFilter(BaseModel):
         return data
 
 
+def _caller_rules(db: Session, user: models.User) -> dict[str, list[dict[str, Any]]]:
+    """Share the same visible MCP restrictions across counts, filters and detail."""
+    from preloop.api.endpoints import console_rules
+
+    account = console_rules.account_for(db, user)
+    return {
+        name: rows
+        for (source, name), rows in console_rules.caller_rules(
+            db, user, account
+        ).items()
+        if source == "mcp"
+    }
+
+
 @router.get("/mcp-servers/inventory")
 @require_permission("view_mcp_servers")
 @require_permission("view_tools")
@@ -963,7 +978,12 @@ def read_inventory(
     try:
         try:
             with db.begin_nested():
-                result = tool_inventory.inventory(db, current_user, **params)
+                result = tool_inventory.inventory(
+                    db,
+                    current_user,
+                    caller_rules=_caller_rules(db, current_user),
+                    **params,
+                )
         except DBAPIError:
             logger.warning(
                 "Rule coverage unavailable, retrying inventory without rules"
@@ -988,6 +1008,9 @@ def read_tool_detail(
     result = tool_inventory.tool_detail(db, current_user, tool_id)
     if result is None:
         raise HTTPException(404, "Tool unavailable")
+    result["caller_rules"] = []
+    if not result["shared"] and not result["shadowed"]:
+        result["caller_rules"] = _caller_rules(db, current_user).get(result["name"], [])
     return result
 
 
@@ -1042,6 +1065,12 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
         response = await http.get(url, probe=True)
         if response.status_code in {404, 410} or response.status_code >= 500:
             raise OAuthError("Missing server")
+    except OAuthPrivateAddressError as exc:
+        raise HTTPException(
+            422,
+            "Private addresses are not allowed on this installation. An operator "
+            "can allow a network with MCP_OAUTH_ALLOWED_CIDRS.",
+        ) from exc
     except OAuthError as exc:
         raise HTTPException(
             422, "Could not reach this server. Check its address and try again."
@@ -1136,7 +1165,7 @@ def list_mcp_servers(
     "/mcp-servers/{server_id}", response_model=SharedResourceRead | MCPServerResponse
 )
 @require_permission("view_mcp_servers")
-async def get_mcp_server(
+def get_mcp_server(
     server_id: UUID,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),

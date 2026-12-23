@@ -80,7 +80,7 @@ export type GroupState =
   'Actual' | 'Estimated' | 'Partial' | 'Unpriced' | 'Free';
 
 export interface SpendWindow {
-  range: SpendRange;
+  range: SpendRange | 'custom';
   start: string;
   end: string;
   prior_start: string;
@@ -92,6 +92,13 @@ export interface SpendSelection {
   range?: SpendRange;
   /** `YYYY-MM`; wins over `range`. */
   month?: string;
+  /** Exact UTC dates with an exclusive end; win over both. */
+  dates?: SpendDates;
+}
+
+export interface SpendDates {
+  start: string;
+  end: string;
 }
 
 export interface SpendPoint {
@@ -232,7 +239,10 @@ export class SpendReadError extends Error {
 }
 
 function selection(params: URLSearchParams, value: SpendSelection): void {
-  if (value.month) params.set('month', value.month);
+  if (value.dates) {
+    params.set('start', value.dates.start);
+    params.set('end', value.dates.end);
+  } else if (value.month) params.set('month', value.month);
   else if (value.range) params.set('range', value.range);
 }
 

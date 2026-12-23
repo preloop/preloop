@@ -23,11 +23,11 @@ from preloop.models.schemas.flow_execution import FlowExecutionCreate
 HEAD = "e" * 40
 
 
-def _execution(db_session: Session, user) -> str:
+def _execution(db_session: Session, user, name: str = "Receipt Reviewer") -> str:
     flow = crud_flow.create(
         db=db_session,
         flow_in=FlowCreate(
-            name="Receipt Reviewer",
+            name=name,
             prompt_template="Review",
             trigger_event_source="github",
             trigger_event_types=["pull_request_opened"],
@@ -611,3 +611,42 @@ async def test_gitlab_approval_rejection_has_no_receipt(
     denied.assert_awaited_once()
     tracker.create_mr_discussion.assert_not_awaited()
     assert _receipts(db_session, test_user, execution_id) == []
+
+
+def test_prior_approval_ignores_newer_reviews_from_other_flows(
+    db_session: Session, test_user: SimpleNamespace
+) -> None:
+    first = _execution(db_session, test_user)
+    other = _execution(db_session, test_user, "Other reviewer")
+    flow_id = crud_flow_execution.get_without_workspace(
+        db_session, id=first, account_id=test_user.account_id
+    ).flow_id
+    target = dict(
+        account_id=test_user.account_id,
+        repository="org/repo",
+        pull_request="7",
+        head_sha=HEAD,
+    )
+    for execution_id, action, review_id in (
+        (first, "approve", "77"),
+        (other, "approve", "78"),
+        (first, "comment", "79"),
+    ):
+        crud_review_publication_receipt.record(
+            db_session,
+            **target,
+            execution_id=execution_id,
+            provider="github",
+            review_action=action,
+            provider_review_id=review_id,
+        )
+    prior = crud_review_publication_receipt.find_for_target(
+        db_session, **target, github_approval_flow_id=flow_id
+    )
+    assert prior is not None and prior.provider_review_id == "77"
+    assert (
+        crud_review_publication_receipt.find_for_target(
+            db_session, **target, github_approval_flow_id=uuid4()
+        )
+        is None
+    )

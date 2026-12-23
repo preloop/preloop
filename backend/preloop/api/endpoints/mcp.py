@@ -42,6 +42,7 @@ from preloop.api.endpoints.issues import (
     create_issue as api_create_issue,
     extract_label_strings,
 )
+from preloop.api.loop_safety import run_db_off_loop
 from preloop.api.endpoints.search import (
     perform_search,
     SearchResponse as ApiSearchResponse,
@@ -1053,7 +1054,10 @@ async def _find_or_sync_issue(db: Session, identifier: str, current_user: Any) -
     from preloop.sync.exceptions import TrackerIssueIsPullRequestError
 
     try:
-        return _find_issue_by_identifier(db, identifier, current_user.account_id)
+        return await run_db_off_loop(
+            lambda: _find_issue_by_identifier(db, identifier, current_user.account_id),
+            session=db,
+        )
     except (IssueAmbiguousError, IssueIsPullRequestError):
         raise
     except IssueNotFoundError as missing:
@@ -1288,6 +1292,82 @@ def _review_receipt_repository(
     if given.isdigit() or (identifier is not None and given == str(identifier)):
         return slug or given
     return given or (f"{owner}/{repo}" if owner and repo else None) or slug
+
+
+async def _check_github_approval_summary(
+    db: Session,
+    user: Any,
+    body: str | None,
+    repository: str,
+    number: Any,
+    tracker: Any,
+) -> None:
+    """Require a fresh approval or verify this flow's prior approval on GitHub."""
+    if (
+        not body
+        or "<!-- preloop-review:" not in body
+        or not re.search(
+            r"(?im)^\s*\*\*Review Status\*\*:\s*(?:✅\s*)?Approved\b", body
+        )
+    ):
+        return
+    execution_id = _review_receipt_execution_id(db, user)
+    if not execution_id:
+        return
+
+    from preloop.models.crud import crud_flow, crud_review_publication_receipt
+    from preloop.services.review_publication import (
+        managed_github_reviewer,
+        normalize_repository,
+    )
+
+    execution = crud_flow_execution.get_without_workspace(
+        db, id=execution_id, account_id=user.account_id
+    )
+    if execution is None:
+        return
+    flow = crud_flow.get(db, id=execution.flow_id, account_id=user.account_id)
+    if not managed_github_reviewer(flow, execution.trigger_event_details):
+        return
+
+    marker = re.search(r"preloop-review:reviewed-sha:([a-fA-F0-9]{40})\s*-->", body)
+    receipts = crud_review_publication_receipt.list_for_execution(
+        db, account_id=user.account_id, execution_id=execution_id
+    )
+    if marker and any(
+        row.provider == "github"
+        and row.repository == normalize_repository(repository)
+        and str(row.pull_request) == str(number)
+        and row.head_sha == marker[1].lower()
+        and row.review_action.lower() == "approve"
+        for row in receipts
+    ):
+        return
+    # A deliberate skip can reuse only this flow's still-standing approval.
+    # A differing receipt on this run must not fall back to an older review.
+    if marker and not receipts:
+        sha = marker[1].lower()
+        prior = crud_review_publication_receipt.find_for_target(
+            db,
+            account_id=user.account_id,
+            repository=repository,
+            pull_request=number,
+            head_sha=sha,
+            github_approval_flow_id=execution.flow_id,
+        )
+        if prior is not None and prior.provider_review_id:
+            review_id = str(prior.provider_review_id)
+            db.close()
+            if await tracker.approval_still_stands(str(number), sha, review_id):
+                return
+    raise HTTPException(
+        status_code=409,
+        detail="No confirmed GitHub approval for this flow, PR and reviewed SHA. "
+        "Check the current head and existing reviews. If your instructions permit approval, you omitted the review "
+        "and the head is unchanged, submit it with update_pull_request and "
+        "review_action='approve' before retrying the summary. Never duplicate "
+        "a submitted review. If delivery is uncertain, report a blocker.",
+    )
 
 
 def _record_review_receipt(
@@ -1531,19 +1611,6 @@ async def get_issue(
     except IssueNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
-    project_name = issue_obj.project.name
-    organization_name = issue_obj.project.organization.name
-    project_identifier = issue_obj.project.identifier or issue_obj.project.slug
-
-    # Get compliance results using CRUD layer
-    compliance_results = crud_issue_compliance_result.get_for_issue(
-        db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
-    )
-    settings = get_settings()
-    meta_data = issue_obj.meta_data or {}
-    labels_list = extract_label_strings(meta_data.get("labels", []))
-    assignee = _extract_assignee_name(meta_data.get("assignee"))
-
     triage: Dict[str, Any] = {}
     if requested:
         context = await _read_triage_context(db, current_user, issue)
@@ -1558,27 +1625,43 @@ async def get_issue(
             triage["expected_revision"] = context.expected_revision
             triage["provider_issue"] = context.issue
 
-    return GetIssueResponse(
-        id=str(issue_obj.id),
-        external_id=issue_obj.external_id,
-        key=issue_obj.key,
-        title=issue_obj.title,
-        description=issue_obj.description,
-        status=issue_obj.status,
-        priority=issue_obj.priority,
-        organization=organization_name,
-        project=project_name,
-        project_id=str(issue_obj.project_id),
-        project_identifier=project_identifier,
-        url=_issue_web_url(issue_obj, settings.preloop_url),
-        created_at=issue_obj.created_at,
-        updated_at=issue_obj.updated_at,
-        meta_data=meta_data,
-        labels=labels_list,
-        assignee=assignee,
-        compliance_results=_enrich_compliance_results(compliance_results),
-        **triage,
-    )
+    def build_response() -> GetIssueResponse:
+        project_name = issue_obj.project.name
+        organization_name = issue_obj.project.organization.name
+        project_identifier = issue_obj.project.identifier or issue_obj.project.slug
+
+        # Get compliance results using CRUD layer
+        compliance_results = crud_issue_compliance_result.get_for_issue(
+            db, issue_id=issue_obj.id, account_id=str(current_user.account_id)
+        )
+        settings = get_settings()
+        meta_data = issue_obj.meta_data or {}
+        labels_list = extract_label_strings(meta_data.get("labels", []))
+        assignee = _extract_assignee_name(meta_data.get("assignee"))
+
+        return GetIssueResponse(
+            id=str(issue_obj.id),
+            external_id=issue_obj.external_id,
+            key=issue_obj.key,
+            title=issue_obj.title,
+            description=issue_obj.description,
+            status=issue_obj.status,
+            priority=issue_obj.priority,
+            organization=organization_name,
+            project=project_name,
+            project_id=str(issue_obj.project_id),
+            project_identifier=project_identifier,
+            url=_issue_web_url(issue_obj, settings.preloop_url),
+            created_at=issue_obj.created_at,
+            updated_at=issue_obj.updated_at,
+            meta_data=meta_data,
+            labels=labels_list,
+            assignee=assignee,
+            compliance_results=_enrich_compliance_results(compliance_results),
+            **triage,
+        )
+
+    return await run_db_off_loop(build_response, session=db)
 
 
 @_with_tool_db
@@ -2052,8 +2135,11 @@ async def search_issues(
         )
     if not current_user:
         raise HTTPException(status_code=401, detail="Not authenticated")
-    project_obj = crud_project.get_by_slug_or_identifier(
-        db, slug_or_identifier=project, account_id=str(current_user.account_id)
+    project_obj = await run_db_off_loop(
+        lambda: crud_project.get_by_slug_or_identifier(
+            db, slug_or_identifier=project, account_id=str(current_user.account_id)
+        ),
+        session=db,
     )
     if project_obj:
         project = project_obj.slug or project_obj.identifier
@@ -2592,6 +2678,10 @@ async def add_comment(
         tracker_client = await get_tracker_client(
             project_obj.organization_id, project_obj.id, db, current_user
         )
+        if (tracker_client.tracker_type or "").lower() == "github":
+            await _check_github_approval_summary(
+                db, current_user, comment, project_path, pr_mr_number, tracker_client
+            )
         # Release the read transaction before the external tracker request.
         db.close()
 
@@ -2925,12 +3015,15 @@ async def get_pull_request(
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
@@ -3138,12 +3231,15 @@ async def update_pull_request(
 
     db, current_user = await _get_authenticated_user(get_http_request().headers)
 
-    project_obj, pr_info = _resolve_pull_request_target(
-        db,
-        current_user,
-        pull_request,
-        project=project,
-        trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+    project_obj, pr_info = await run_db_off_loop(
+        lambda: _resolve_pull_request_target(
+            db,
+            current_user,
+            pull_request,
+            project=project,
+            trigger_project_id=_flow_run_trigger_project_id(db, current_user),
+        ),
+        session=db,
     )
     pr_number = pr_info["pr_number"]
     project_path = _resolved_project_path(pr_info["project_path"], project_obj)
@@ -4292,6 +4388,10 @@ async def update_comment(
     tracker_client = await get_tracker_client(
         project_obj.organization_id, project_obj.id, db, current_user
     )
+    if (tracker_client.tracker_type or "").lower() == "github":
+        await _check_github_approval_summary(
+            db, current_user, body, project_path, pr_mr_number, tracker_client
+        )
     # Client configuration is materialized; provider I/O needs no DB checkout.
     db.close()
 

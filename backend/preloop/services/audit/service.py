@@ -678,6 +678,7 @@ class AuditService:
         error_reason: Optional[str] = None,
         grant: Optional[Dict[str, Any]] = None,
         upstream_identity: dict[str, str] | None = None,
+        tool_source: str | None = None,
     ) -> None:
         """Log a tool call event.
 
@@ -687,6 +688,7 @@ class AuditService:
             db: Database session
             account_id: Account ID
             tool_name: Name of the tool being called
+            tool_source: Resolved origin (builtin or mcp), if known
             tool_args: Arguments passed to the tool
             result: Result status ('success', 'failure', 'blocked', etc.)
             duration_ms: Execution duration in milliseconds
@@ -711,6 +713,8 @@ class AuditService:
                 "tool_args": sanitized_args,
                 "duration_ms": duration_ms,
             }
+            if tool_source is not None:
+                details["tool_source"] = tool_source
             if upstream_identity is not None:
                 identity = dict(upstream_identity)
                 if identity.get("mode") == "per_member":
@@ -1738,6 +1742,7 @@ class AuditService:
         error_reason: Optional[str] = None,
         grant: Optional[Dict[str, Any]] = None,
         upstream_identity: dict[str, str] | None = None,
+        tool_source: str | None = None,
     ) -> None:
         """Log a tool call event asynchronously (fire-and-forget).
 
@@ -1748,6 +1753,7 @@ class AuditService:
             db_factory: Callable that returns a new database session
             account_id: Account ID
             tool_name: Name of the tool being called
+            tool_source: Resolved origin (builtin or mcp), if known
             tool_args: Arguments passed to the tool
             result: Result status ('success', 'failure', 'blocked', etc.)
             duration_ms: Execution duration in milliseconds
@@ -1786,6 +1792,7 @@ class AuditService:
             error_reason=_safe_error_detail(error_reason),
             grant=_safe_grant_metadata(grant),
             upstream_identity=upstream_identity,
+            tool_source=tool_source,
         )
 
     def log_policy_decision_async(

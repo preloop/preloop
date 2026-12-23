@@ -1,3 +1,4 @@
+import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
 import { editorIdentity } from '../../utils/rule-editor-review';
 import {
@@ -1188,6 +1189,11 @@ export class ToolsView extends LitElement {
   private initialized = false;
   private _tabFromMemory = false;
   private disposed = false;
+
+  constructor() {
+    super();
+    observeToolLabels(this);
+  }
 
   /** Wait for the shell's choice before consulting the classic remembered tab. */
   connectedCallback(): void {
@@ -2925,7 +2931,7 @@ export class ToolsView extends LitElement {
       title: 'Delete this access rule?',
       message: `The ${ruleActionLabel(rule.action).toLowerCase()} rule${
         toolName ? ` on ${toolName}` : ''
-      } stops applying as soon as it is deleted. This cannot be undone.`,
+      }${rule.caller ? ' for ' + rule.caller.label : ''} stops applying as soon as it is deleted. This cannot be undone.`,
       detail:
         'Calls it matched fall through to the next rule, or to the default when no other rule matches.',
       confirmLabel: 'Delete rule',
@@ -5239,6 +5245,18 @@ export class ToolsView extends LitElement {
         >
           ${this.activeTab === 'workflows' ? (this.loading ? placeholder : this._renderWorkflows()) : nothing}
         </sl-tab-panel>
+        ${
+          isNewConsole() &&
+          !this.loading &&
+          !this.toolsDenied &&
+          ['mcp', 'native'].includes(this.activeTab)
+            ? html`<p class="counts-note" data-counts-note>
+                ${this._mcpTools().length} MCP and built-in tools,
+                ${this._nativeTools().length} native. Disabled tools are
+                included here; Home counts enabled ones.
+              </p>`
+            : nothing
+        }
         <sl-tab-panel name="mcp" ?active=${this.activeTab === 'mcp'}>
           ${this.activeTab === 'mcp' ? (this.loading ? placeholder : this._renderMcpTab()) : nothing}
         </sl-tab-panel>
@@ -5343,7 +5361,7 @@ export class ToolsView extends LitElement {
       user && hasPermission(user.permissions, 'manage_tools')
     );
     return html`<tools-page-header
-      heading="Native tools"
+      heading=${new URLSearchParams(location.search).get('editor') === 'advanced' ? 'Usage and tool settings' : 'Native tools'}
       state="See which native calls ask for approval."
       active="Native tools"
     >
@@ -5561,11 +5579,15 @@ export class ToolsView extends LitElement {
     const connections =
       isNewConsole() && !this.detailId && this.activeTab === 'clients';
     const native = this.nativePage;
+    const bulk =
+      isNewConsole() &&
+      this.activeTab === 'mcp' &&
+      new URLSearchParams(location.search).get('editor') === 'advanced';
     return html`
       ${native ? this._renderNativeHeader() : nothing}
       <view-header
         style=${native ? 'display:none' : ''}
-        headerText=${this.detailId ? detail?.name || 'MCP server' : 'Tools'}
+        headerText=${this.detailId ? detail?.name || 'MCP server' : bulk ? 'Bulk actions and usage' : 'Tools'}
         description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
         .tabCounts=${this._tabCounts()}

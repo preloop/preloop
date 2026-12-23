@@ -68,8 +68,14 @@ export function canDecide(
 // ---------------------------------------------------------------------------
 
 export type InboxState = 'waiting' | 'decided';
-export type InboxRange = '24h' | '7d' | '30d' | '1y';
-export const INBOX_RANGES: readonly InboxRange[] = ['24h', '7d', '30d', '1y'];
+export type InboxRange = '24h' | '7d' | '30d' | '1y' | 'all';
+export const INBOX_RANGES: readonly InboxRange[] = [
+  '24h',
+  '7d',
+  '30d',
+  '1y',
+  'all',
+];
 
 /** Kinds in the order of the kind filter, with their words on screen. */
 export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
@@ -241,7 +247,11 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
           ? 'approvals'
           : null,
     q: inboxSearch(params.get('q') ?? ''),
-    range: range && INBOX_RANGES.includes(range) ? range : '30d',
+    // Only the decided history offers all time.
+    range:
+      range && INBOX_RANGES.includes(range) && (decided || range !== 'all')
+        ? range
+        : '30d',
     ...(!decided && params.get('routed') === 'me' && { routed: true }),
   };
 }
@@ -380,6 +390,18 @@ export function readInboxCounts(
     },
     signal
   ).refresh;
+}
+
+/** The header and the Inbox hear the same event. The second one reuses this. */
+export async function renewInboxCounts(
+  filters: Partial<InboxFilters> = {},
+  signal?: AbortSignal,
+  cache = currentConsoleSession()?.cache
+): Promise<InboxCounts> {
+  return (
+    cache?.fresh<InboxCounts>(inboxCountKey(filters), 30_000) ??
+    readInboxCounts(filters, signal, cache)
+  );
 }
 
 /** Advisory rows hidden by a dismissal that still matches their evidence. */

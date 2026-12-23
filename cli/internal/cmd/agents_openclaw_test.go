@@ -1508,7 +1508,16 @@ func TestParseClaudeOAuthCredentialBlob(t *testing.T) {
 }
 
 func TestWaitForManagedValidationUsage_FindsIndexedEvent(t *testing.T) {
+	before := time.Now().Add(-15 * time.Minute).Truncate(time.Second)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		start, err := time.Parse(time.RFC3339, q.Get("start_date"))
+		if err != nil || start.Before(before) || start.After(time.Now().Add(-14*time.Minute)) {
+			t.Errorf("expected a recent validation window, got %q", q.Get("start_date"))
+		}
+		if q.Get("include_total") != "false" || q.Get("query") != "validation-token" || q.Get("model_alias") != "openai/gpt-5" {
+			t.Errorf("expected a filtered lookup without totals, got %q", r.URL.RawQuery)
+		}
 		if !strings.Contains(r.URL.RawQuery, "runtime_principal_id=octavia-123") {
 			t.Fatalf("expected runtime principal filter in query, got %q", r.URL.RawQuery)
 		}

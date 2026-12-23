@@ -11,7 +11,10 @@ import type {
 import { getNavigation } from '../utils/console-preferences';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
+  calendarRange,
+  priorWords,
   RANGE_LABEL,
+  sentenceCase,
   periodWord,
   plural,
   priorDelta,
@@ -67,7 +70,9 @@ function renderSeries(
     timeZone: 'UTC',
     month: 'short',
     ...(data.range === '1y' ? { year: 'numeric' } : { day: 'numeric' }),
-    ...(data.range === '24h' ? { hour: 'numeric', minute: '2-digit' } : {}),
+    ...(data.range === '24h' || data.range === 'today'
+      ? { hour: 'numeric', minute: '2-digit' }
+      : {}),
   });
   const labels = series.map((value, i) => {
     const time = data.buckets[i]
@@ -365,7 +370,7 @@ export class BriefingUsage extends LitElement {
         ${
           prior && current?.requests
             ? html`<p class="note">
-                Previous ${range}:
+                ${sentenceCase(priorWords(data.range))}:
                 ${
                   this.unit === 'tokens'
                     ? prior.tokens == null
@@ -421,7 +426,8 @@ export class BriefingUsage extends LitElement {
                                       .map((b) => periodWord(b.period))
                                       .join(', ') + ' limits'
                               }
-                              compared separately from the ${range} range.`
+                              compared separately from
+                              ${calendarRange(data.range) ? range : `the ${range} range`}.`
                             : nothing
                         }
                       </p>`

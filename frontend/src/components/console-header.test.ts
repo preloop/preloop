@@ -6,10 +6,12 @@
  * accessible name that opens the dropdown on activation. These tests pin that
  * contract so a future restyle cannot silently drop keyboard access.
  */
+import { skipTime } from '../test-helpers/skip-time';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import { readInboxCounts, pendingDecision } from '../console-inbox-item';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import {
   ConnectionState,
@@ -162,6 +164,13 @@ describe('console-header in the new frame', () => {
     expect(
       help?.querySelector('sl-menu[slot="submenu"]')?.textContent
     ).to.contain('Documentation');
+    const version = root.querySelector('[data-testid="person-help-version"]')!;
+    expect(version.textContent).to.contain('version unavailable');
+    el['productVersion'] = '1.2.3';
+    await el.updateComplete;
+    expect(version.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+      'Preloop v1.2.3'
+    );
     expect(root.textContent).to.contain('Notifications');
     expect(root.textContent).not.to.contain('Notification preferences');
   });
@@ -239,6 +248,45 @@ describe('console-header in the new frame', () => {
     await el.updateComplete;
     expect(el.shadowRoot!.textContent).not.to.contain('Example notice');
     expect(el['_userNotifications']).to.be.empty;
+  });
+
+  it('counts unread role, team and policy notices on the person menu in New', async () => {
+    const el = await fixture<ConsoleHeader>(
+      html`<console-header new-frame></console-header>`
+    );
+    const root = el.shadowRoot!;
+    const trigger = () =>
+      root.querySelector<HTMLButtonElement>('.user-menu-trigger')!;
+    expect(trigger().getAttribute('aria-label')).to.equal('Person menu');
+    expect(root.querySelector('.notification-badge')).to.equal(null);
+    el['_userNotifications'] = ['role', 'team', 'policy'].map((id) => ({
+      id,
+      type: 'system' as const,
+      message: '',
+      title: `Your ${id} changed`,
+      read: id === 'policy',
+      created_at: new Date().toISOString(),
+    }));
+    await el.updateComplete;
+    expect(trigger().getAttribute('aria-label')).to.equal(
+      'Person menu, 2 new notices'
+    );
+    expect(
+      trigger().querySelector('.notification-badge')!.textContent!.trim()
+    ).to.equal('2');
+    // The number is on top of the avatar, not behind it.
+    const badge = trigger().querySelector('.notification-badge')!;
+    const box = badge.getBoundingClientRect();
+    expect(
+      root.elementFromPoint(box.left + box.width / 2, box.bottom - 3) === badge
+    ).to.equal(true);
+    expect(root.querySelector('.notice-words')!.textContent).to.equal(
+      '2 new notices'
+    );
+    el['markNotificationAsRead']('role');
+    el['markNotificationAsRead']('team');
+    await el.updateComplete;
+    expect(root.querySelector('.notification-badge')).to.equal(null);
   });
 
   for (const shortcut of [false, true]) {
@@ -456,6 +504,7 @@ describe('console-header in the new frame', () => {
         html`<console-header
           new-frame
           .inboxScope=${'current'}
+          .inboxRevision=${'first'}
         ></console-header>`
       );
       const root = header.shadowRoot!;
@@ -571,11 +620,70 @@ describe('console-header in the new frame', () => {
     for (const resolve of reads.slice(0, first))
       resolve(Response.json({ scope: 'first', count: 51 }));
     const second = reads.length;
+    skipTime();
     window.dispatchEvent(new Event('focus'));
     await waitUntil(() => reads.length > second);
     reads[reads.length - 1](Response.json({ scope: 'first', count: 12 }));
     await waitUntil(() => seen[seen.length - 1] == null);
     expect(seen.filter((n) => n != null)).to.deep.equal([1250]);
+  });
+
+  it('keeps the person menu when the page has no brand', async () => {
+    const brand = (window as any).BRAND_CONFIG;
+    delete (window as any).BRAND_CONFIG;
+    try {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header new-frame></console-header>`
+      );
+      await el.updateComplete;
+      const menu = el.shadowRoot!.querySelector('.person-menu')!;
+      expect(menu.textContent).to.contain('Sign out');
+      expect(menu.querySelector('[data-testid="person-help"]')).to.equal(null);
+    } finally {
+      (window as any).BRAND_CONFIG = brand;
+    }
+  });
+
+  it('puts Help and the version in the menu itself on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const open = sinon.stub(window, 'open');
+    try {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header new-frame></console-header>`
+      );
+      await el.updateComplete;
+      const root = el.shadowRoot!;
+      expect(root.querySelector('[slot="submenu"]')).to.equal(null);
+      expect(root.querySelector('[data-testid="person-help-version"]')).to
+        .exist;
+      const docs = [
+        ...root.querySelectorAll<HTMLElement>('sl-menu > [data-help]'),
+      ].find((item) => item.textContent?.includes('Documentation'))!;
+      docs.click();
+      expect(open.calledOnce).to.be.true;
+      await setViewport({ width: 1440, height: 900 });
+      await waitUntil(() => !!root.querySelector('[slot="submenu"]'));
+    } finally {
+      open.restore();
+      await setViewport({ width: 1440, height: 900 });
+    }
+  });
+
+  it('opens Review Inbox without asking for browser alerts', async () => {
+    const ask = sinon.stub().resolves('granted');
+    sinon
+      .stub(window, 'Notification')
+      .value({ permission: 'default', requestPermission: ask });
+    try {
+      const el = await fixture<ConsoleHeader>(
+        html`<console-header new-frame></console-header>`
+      );
+      el['openReview']();
+      await el.updateComplete;
+      expect(ask.called).to.be.false;
+    } finally {
+      sinon.restore();
+    }
   });
 
   it('keeps the bell and help in the old frame', async () => {

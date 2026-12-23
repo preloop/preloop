@@ -151,6 +151,20 @@ describe('Shared rule page', () => {
       }
     );
   }
+  it('explains the limits of unattended detection', async () => {
+    const page = await mount(url + '&step=decision');
+    const root = page.shadowRoot!;
+    const select = root.querySelector<HTMLSelectElement>(
+      'select:has(option[value=attended_only])'
+    )!;
+    select.value = 'attended_only';
+    select.dispatchEvent(new Event('change'));
+    await page.updateComplete;
+    expect(root.textContent)
+      .to.include('Preloop flows and executions')
+      .and.include('explicit unattended signal')
+      .and.include('scheduled tasks in external MCP clients');
+  });
   it('shows the account intent setting only on approval decisions', async () => {
     const page = await mount(url + '&step=decision');
     page
@@ -383,7 +397,9 @@ describe('Shared rule page', () => {
   }
   function proposalBody(): {
     rule: { description?: string };
-    operations: unknown[];
+    operations: { tool: string }[];
+    scoped_rule: Record<string, unknown>;
+    member_rule: Record<string, unknown>;
     expected_targets: { rule: { id: string } }[];
   } {
     const post = fetch
@@ -630,6 +646,72 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
   });
 
+  for (const modern of [false, true]) {
+    it(`selects filtered tools for one proposal (new frame ${modern})`, async () => {
+      startTestSession(modern);
+      try {
+        reader(['view_approvals']);
+        overrides.tools = ['list_records', 'edit_record', 'edit_label'].map(
+          (name) => ({
+            ...tool,
+            name,
+            config_id: null,
+            access_rules: [],
+          })
+        );
+        const route = 'draft=batch&intent=propose';
+        const page = await mount(route + '&step=scope');
+        const root = page.shadowRoot!;
+        input(
+          root.querySelector<HTMLInputElement>('input[type=search]')!,
+          'edit'
+        );
+        await page.updateComplete;
+        click(page, 'Select all 2 matches');
+        await page.updateComplete;
+        expect(root.textContent).to.contain('2 selected');
+        enter(page, route + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Deny');
+        enter(page, route + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        click(page, 'Propose 2 rules');
+        await settled(page);
+        expect(writes()).to.deep.equal(['policies/proposals']);
+        expect(
+          proposalBody()
+            .operations.map((op) => op.tool)
+            .sort()
+        ).to.deep.equal(['edit_label', 'edit_record']);
+        expect(proposalBody().expected_targets).to.have.length(2);
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('identifies the affected tool in a validation response', async () => {
+    reader(['view_approvals']);
+    overrides['policies/proposals'] = Response.json(
+      {
+        detail: [
+          {
+            loc: ['body', 'ToolEdits', 'operations', 0, 'rule'],
+            msg: 'Check the condition.',
+          },
+        ],
+      },
+      { status: 422 }
+    );
+    const page = await mount(url + '&step=check');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(page.shadowRoot!.querySelector('[role=alert]')!.textContent)
+      .to.include('Rule 1')
+      .and.include('issue_refund')
+      .and.include('Check the condition.');
+  });
+
   it('sends one request and rejects an unexpected proposal status', async () => {
     reader(['view_approvals']);
     overrides['policies/proposals'] = new Response(
@@ -717,9 +799,9 @@ describe('Shared rule page', () => {
       id: textRule.id,
     });
     enter(page, url);
-    await waitUntil(() =>
-      page.shadowRoot!.textContent!.includes('permission to manage tools')
-    );
+    await waitUntil(() => page['ready'] && !page['model']);
+    expect(page['proposing']).to.be.true;
+    expect(page.shadowRoot!.textContent).to.contain('proposal');
     expect(writes()).to.deep.equal(['policies/model-io-rules/review-response']);
   });
   it('keeps duplicate names on different servers separate and binds the removal to its exact position', async () => {
@@ -1387,6 +1469,294 @@ describe('Shared rule page', () => {
       'Draft and check'
     );
   });
+  for (const propose of [false, true]) {
+    it(
+      'sends an Ask directly to the member when ' +
+        (propose ? 'proposing' : 'saving'),
+      async () => {
+        reader([
+          'manage_policies',
+          'view_approvals',
+          ...(propose ? [] : ['manage_tools']),
+        ]);
+        Object.assign(overrides['auth/users/me'] as object, {
+          full_name: 'Jane Doe',
+        });
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        overrides['approval-workflows'] = [];
+        const query = url + '&caller=me';
+        const page = await mount(query + '&step=decision');
+        const root = page.shadowRoot!;
+        const destination = root.querySelector<HTMLSelectElement>(
+          'select:has(option[value="member"])'
+        )!;
+        expect(destination.textContent).to.contain(
+          'The member this rule applies to'
+        );
+        destination.value = 'member';
+        destination.dispatchEvent(new Event('change'));
+        await page.updateComplete;
+        enter(page, query + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent).to.contain('Decided by Jane Doe');
+        expect(root.querySelector('.sentence')!.textContent).to.contain(
+          'Ask Jane Doe to approve'
+        );
+        click(page, propose ? 'Propose change' : 'Save rule');
+        if (propose) await settled(page);
+        const body = propose
+          ? proposalBody().member_rule
+          : await saved('/scoped-rules/apply');
+        expect(body).to.include({
+          action: 'require_approval',
+          member_only: true,
+          member_id: 'reader',
+          member_decides: true,
+        });
+        expect(body).not.to.have.property('workflow_id');
+      }
+    );
+  }
+
+  it('routes removal of a personal restriction to owner review', async () => {
+    reader();
+    overrides.tools = [
+      {
+        ...tool,
+        caller_rules: [
+          {
+            ...tool.access_rules[0],
+            id: 'personal',
+            action: 'deny',
+            caller: { kind: 'member', id: 'reader', label: 'Me' },
+            proposal_only: true,
+          },
+        ],
+      },
+    ];
+    const page = await mount(url + '&rule=personal&step=check&intent=propose');
+    click(page, 'Propose removal');
+    const confirm = () =>
+      document
+        .querySelector('confirm-dialog')
+        ?.shadowRoot?.querySelector<HTMLElement>(
+          '[data-testid=confirm-dialog-confirm]'
+        );
+    await waitUntil(() => !!confirm());
+    confirm()!.click();
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(proposalBody().member_rule).to.deep.include({
+      member_only: true,
+      member_id: 'reader',
+      rule_id: 'personal',
+      remove: true,
+    });
+  });
+
+  for (const kind of ['member', 'client', 'agent']) {
+    it(
+      'queues a built-in rule for a selected ' +
+        kind +
+        ' with canonical identity',
+      async () => {
+        reader(['manage_policies', 'propose_rule_changes']);
+        overrides['auth/users/me'] = {
+          ...(overrides['auth/users/me'] as object),
+          prefix_builtin_tools: true,
+        };
+        overrides.tools = [
+          {
+            ...tool,
+            name: 'search',
+            source: 'builtin',
+            source_name: 'Built-in',
+            source_id: null,
+            access_rules: [],
+          },
+        ];
+        overrides['scoped-rules/proposal-callers/' + kind] = [
+          { id: 'target', name: 'Selected caller' },
+        ];
+        const route = 'tool=search&source=builtin&intent=propose';
+        const page = await mount(route + '&step=scope');
+        const root = page.shadowRoot!;
+        expect(root.textContent).to.contain('preloop_search');
+        const field = root.querySelector('rule-caller')!.shadowRoot!;
+        const select = field.querySelector('select')!;
+        select.value = kind;
+        select.dispatchEvent(new Event('change'));
+        await waitUntil(() => !!field.querySelector('option[value="target"]'));
+        const target = field.querySelectorAll('select')[1];
+        target.value = 'target';
+        target.dispatchEvent(new Event('change'));
+        await page.updateComplete;
+        enter(page, route + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Allow');
+        enter(page, route + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent)
+          .to.contain('Only Selected caller')
+          .and.contain('general Deny still wins');
+        click(page, 'Propose change');
+        await settled(page);
+        expect(writes()).to.deep.equal(['policies/proposals']);
+        expect(root.textContent).to.contain('different policy manager');
+        expect(proposalBody().scoped_rule).to.deep.include({
+          [kind + '_id']: 'target',
+          ids: ['builtin/search'],
+          action: 'allow',
+        });
+      }
+    );
+  }
+
+  it('lets a reader propose a member rule for owner review', async () => {
+    reader();
+    overrides['scoped-rules/members'] = [{ id: 'reader', name: 'Me' }];
+    const page = await mount(url + '&step=scope');
+    const root = page.shadowRoot!;
+    const field = root.querySelector('rule-caller')!.shadowRoot!;
+    expect(field.querySelector('option[value="client"]')).to.equal(null);
+    const select = field.querySelector('select')!;
+    select.value = 'member';
+    select.dispatchEvent(new Event('change'));
+    await waitUntil(() => !!field.querySelector('option[value="reader"]'));
+    const target = field.querySelectorAll('select')[1];
+    target.value = 'reader';
+    target.dispatchEvent(new Event('change'));
+    await page.updateComplete;
+    enter(page, url + '&step=decision');
+    await waitUntil(() => !!root.querySelector('button.deny'));
+    click(page, 'Deny');
+    enter(page, url + '&step=check');
+    await waitUntil(() => !!root.querySelector('.summary'));
+    expect(root.textContent).to.contain('Only Me');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(writes()).to.deep.equal(['policies/proposals']);
+    expect(root.textContent).to.contain('different account owner');
+    expect(proposalBody().member_rule).to.deep.include({
+      member_id: 'reader',
+      member_only: true,
+      action: 'deny',
+    });
+  });
+
+  for (const kind of ['client', 'agent', 'member']) {
+    it(
+      'edits the existing Classic ' + kind + ' restriction in place',
+      async () => {
+        overrides['auth/users/me'] = {
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            'manage_policies',
+            'view_policies',
+            'view_approvals',
+            'view_agents',
+            'manage_own_agents',
+          ],
+        };
+        overrides.tools = [
+          {
+            ...tool,
+            caller_rules: [
+              {
+                ...tool.access_rules[0],
+                id: 'scoped',
+                action: 'deny',
+                rule_revision: 'original',
+                caller: { kind, id: 'one', label: 'Selected caller' },
+              },
+            ],
+          },
+        ];
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        const page = await mount(url + '&rule=scoped&step=check');
+        expect(page.shadowRoot!.textContent).to.contain('Only Selected caller');
+        click(page, 'Save rule');
+        const body = await saved('/scoped-rules/apply');
+        expect(body).to.deep.include({
+          rule_id: 'scoped',
+          rule_revision: 'original',
+          [kind + '_id']: 'one',
+        });
+      }
+    );
+    it(
+      'saves only the selected ' + kind + ' after the Classic check',
+      async () => {
+        overrides['auth/users/me'] = {
+          id: 'viewer',
+          account_id: 'account',
+          permissions: [
+            'manage_tools',
+            'view_tools',
+            'manage_policies',
+            'view_policies',
+            'view_approvals',
+            'view_agents',
+            'manage_own_agents',
+          ],
+        };
+        overrides['connected-mcp-clients'] = ['first', 'second'].map(
+          (client_id) => ({
+            client_id,
+            client_name: 'Desktop',
+            user_id: 'member',
+            user_name: 'Member',
+          })
+        );
+        overrides['scoped-rules/members'] = [{ id: 'one', name: 'Me' }];
+        overrides['scoped-rules/agents'] = [{ id: 'one', name: 'Runner' }];
+        overrides['scoped-rules/review'] = { revision: 'reviewed' };
+        const page = await mount(url + '&step=scope');
+        const root = page.shadowRoot!;
+        const field = root.querySelector('rule-caller')!.shadowRoot!;
+        const pick = (select: HTMLSelectElement, value: string): void => {
+          select.value = value;
+          select.dispatchEvent(new Event('change'));
+        };
+        pick(field.querySelector('select')!, kind);
+        const id = kind === 'client' ? 'member:second' : 'one';
+        await waitUntil(
+          () => !!field.querySelector('option[value="' + id + '"]')
+        );
+        pick(field.querySelectorAll('select')[1], id);
+        await page.updateComplete;
+        enter(page, url + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Deny');
+        enter(page, url + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent).to.contain(
+          kind === 'client'
+            ? 'Only Desktop · Member · second'
+            : kind === 'member'
+              ? 'Only Me'
+              : 'Only Runner'
+        );
+        click(page, 'Save rule');
+        const body = await saved('/scoped-rules/apply');
+        expect(body).to.deep.include({
+          ids: ['payments/issue_refund'],
+          revision: 'reviewed',
+          action: 'deny',
+          agent_only: kind === 'agent',
+          [kind + '_id']: id,
+        });
+        expect(
+          fetch
+            .getCalls()
+            .some((c) => String(c.args[0]).endsWith('/access-rules'))
+        ).to.be.false;
+      }
+    );
+  }
   it('keeps the existing evaluator and spelling when editing only the decision', async () => {
     for (const expression of [
       '  record_id == "example.contains(value)"  ',

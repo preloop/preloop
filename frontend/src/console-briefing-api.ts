@@ -22,7 +22,14 @@ export const BRIEFING_SECTIONS = [
 ] as const;
 export type BriefingSectionId = (typeof BRIEFING_SECTIONS)[number];
 
-export const BRIEFING_RANGES = ['24h', '7d', '30d', '1y'] as const;
+export const BRIEFING_RANGES = [
+  '24h',
+  '7d',
+  '30d',
+  '1y',
+  'today',
+  'this-month',
+] as const;
 export type BriefingRange = (typeof BRIEFING_RANGES)[number];
 export const DEFAULT_BRIEFING_RANGE: BriefingRange = '30d';
 
@@ -134,6 +141,8 @@ export interface ActivityItem {
   agent_name: string | null;
   actor_name?: string | null;
   object_name?: string | null;
+  /** The tool set that refused this call. */
+  tool_set?: string;
   estimated_cost?: number | null;
   audit_id: string | null;
   terminal_location?: Pick<
@@ -145,10 +154,13 @@ export interface ActivityItem {
 export interface ActivityDetails {
   totals_deferred?: boolean;
   counts?: Record<'calls' | 'errors' | 'work', number> &
-    Partial<Record<'total' | 'sessions' | 'decided' | 'audit', number>>;
+    Partial<
+      Record<'total' | 'sessions' | 'decided' | 'audit' | 'failed_runs', number>
+    >;
   personal?: boolean;
   histogram?: Record<'calls' | 'errors' | 'work', (number | null)[]> & {
     total?: (number | null)[];
+    failed_runs?: (number | null)[];
   };
 }
 

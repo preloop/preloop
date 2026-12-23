@@ -15,13 +15,14 @@ import {
 export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
+    manage_approval_workflows: 'Change approval workflows',
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
   },
   Rules: {
     manage_tools: 'Manage tools (writes also require Change policies)',
+    propose_rule_changes: 'Propose rule changes',
     manage_policies: 'Change policies',
-    manage_approval_workflows: 'Change approval workflows',
     view_policies: 'View policies',
   },
   'Servers and tool sets': {
@@ -83,6 +84,32 @@ export const permissionGroups: Record<string, Record<string, string>> = {
   },
 };
 
+type PermissionChoice = { name: string; label: string };
+
+/** Use the same group, label and catalogue fallbacks on both access pages. */
+export function groupPermissions(
+  permissions: readonly {
+    name: string;
+    category: string;
+    description?: string;
+  }[]
+): Map<string, PermissionChoice[]> {
+  const groups = new Map<string, PermissionChoice[]>();
+  for (const p of permissions) {
+    const entry = Object.entries(permissionGroups).find(([, labels]) =>
+      Object.prototype.hasOwnProperty.call(labels, p.name)
+    );
+    const title = entry?.[0] ?? roleLabel(p.category);
+    const choices = groups.get(title) ?? [];
+    choices.push({
+      name: p.name,
+      label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
+    });
+    groups.set(title, choices);
+  }
+  return groups;
+}
+
 const actions = new Map(
   Object.values(permissionGroups).flatMap((group) => Object.entries(group))
 );
@@ -93,6 +120,7 @@ const highlights = [
   'manage_account',
   'manage_tools',
   'manage_policies',
+  'propose_rule_changes',
   'manage_agents',
   'manage_own_agents',
   'manage_own_mcp_servers',

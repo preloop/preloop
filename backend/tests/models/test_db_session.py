@@ -10,9 +10,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 import preloop.models.db.session as session_module
+from preloop.models.db.request_pool import RequestQueuePool
 
 
 EXPECTED_POOL_KWARGS = {
+    "poolclass": RequestQueuePool,  # Never waits on the serving loop.
     "pool_size": 8,  # Two of the ten steady connections serve permission checks.
     "max_overflow": 20,
     "pool_pre_ping": True,
@@ -236,6 +238,7 @@ def test_get_engine_uses_database_pool_env(mock_engine_dependencies):
 
     mock_engine_dependencies["create_engine"].assert_called_once_with(
         env_url,
+        poolclass=RequestQueuePool,
         pool_size=1,
         max_overflow=4,
         pool_pre_ping=True,

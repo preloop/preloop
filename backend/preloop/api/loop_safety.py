@@ -21,16 +21,31 @@ or wrap their synchronous body in :func:`run_db_off_loop`.
 from __future__ import annotations
 
 import asyncio
+import gc
 from typing import Callable, TypeVar
 
 from anyio import CancelScope, CapacityLimiter, to_thread
 from anyio.lowlevel import RunVar
 from fastapi.concurrency import run_in_threadpool
+from sqlalchemy.orm import Session
 
 from preloop.models.db.session import in_permission_check_db_scope
 
 T = TypeVar("T")
 _permission_workers: RunVar[CapacityLimiter] = RunVar("permission_check_workers")
+
+
+def exempt_startup_objects_from_gc() -> None:
+    """Keep full garbage collections from walking the loaded application.
+
+    A full collection holds the interpreter lock, so it stops the event loop
+    from whichever thread it starts in. Imports leave about a million objects
+    that live as long as the process, and walking them takes over 100 ms each
+    time. Call this once, at the end of startup: later objects are collected as
+    usual.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 def _permission_worker_limiter() -> CapacityLimiter:
@@ -45,7 +60,12 @@ def _permission_worker_limiter() -> CapacityLimiter:
 __all__ = ["run_db_off_loop"]
 
 
-async def run_db_off_loop(operation: Callable[[], T]) -> T:
+async def run_db_off_loop(
+    operation: Callable[[], T],
+    *,
+    releasing_connection: bool = False,
+    session: Session | None = None,
+) -> T:
     """Run a blocking database call on the threadpool instead of the loop.
 
     The request-scoped ``Session`` stays the same object; only the blocking
@@ -57,6 +77,13 @@ async def run_db_off_loop(operation: Callable[[], T]) -> T:
     Args:
         operation: Zero-argument callable performing the synchronous database
             work, usually a closure over the request-scoped session.
+        releasing_connection: Use independent capacity when closing a session.
+            Otherwise workers waiting for checkouts could prevent the very
+            cleanup that returns their connections.
+        session: The session a caller uses in several steps. While it has an
+            open transaction it holds a connection, and a shared worker slot
+            could be waiting for exactly that one, so such a step gets
+            independent capacity too. Pass it for every step after the first.
 
     Returns:
         Whatever ``operation`` returns.
@@ -64,11 +91,15 @@ async def run_db_off_loop(operation: Callable[[], T]) -> T:
     # Shield the worker future from raw asyncio cancellation as well as AnyIO
     # cancellation scopes. Dependency cleanup may rollback/close the same
     # request Session as soon as this coroutine exits.
-    work = (
-        to_thread.run_sync(operation, limiter=_permission_worker_limiter())
-        if in_permission_check_db_scope()
-        else run_in_threadpool(operation)
-    )
+    if releasing_connection or (session is not None and session.in_transaction()):
+        # Like FastAPI's contextmanager_in_threadpool exit, give cleanup, and
+        # work that already has its connection, its own permit even if all
+        # shared worker slots are occupied.
+        work = to_thread.run_sync(operation, limiter=CapacityLimiter(1))
+    elif in_permission_check_db_scope():
+        work = to_thread.run_sync(operation, limiter=_permission_worker_limiter())
+    else:
+        work = run_in_threadpool(operation)
     worker = asyncio.create_task(work)
     try:
         return await asyncio.shield(worker)
