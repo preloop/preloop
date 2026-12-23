@@ -2074,6 +2074,8 @@
   remove_workflow_api_v1_console_rules_workflows__workflow_id__remove_post
 - H POST /api/v1/console/rules/routing
   review_routing_api_v1_console_rules_routing_post
+- H GET /api/v1/scoped-rules/proposal-callers/{kind}
+  proposal_callers_api_v1_scoped_rules_proposal_callers__kind__get
 - H GET /api/v1/scoped-rules/members
   scoped_members_api_v1_scoped_rules_members_get
 - H GET /api/v1/scoped-rules/agents

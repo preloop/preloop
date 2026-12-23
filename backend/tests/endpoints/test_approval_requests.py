@@ -85,6 +85,9 @@ class TestGetApprovalRequest:
             mock_crud.chat_delivery_states.return_value = {
                 mock_approval_request.id: "sent"
             }
+            mock_crud.tool_sources.return_value = {
+                mock_approval_request.tool_configuration_id: "builtin"
+            }
 
             result = approval_requests.get_approval_request(
                 request_id=mock_approval_request.id,
@@ -94,7 +97,9 @@ class TestGetApprovalRequest:
 
             assert result == ApprovalRequestResponse.model_validate(
                 mock_approval_request
-            ).model_copy(update={"chat_delivery_status": "sent"})
+            ).model_copy(
+                update={"chat_delivery_status": "sent", "tool_source": "builtin"}
+            )
             mock_crud.get_visible.assert_called_once_with(
                 mock_db_session,
                 request_id=mock_approval_request.id,
@@ -134,6 +139,9 @@ class TestListApprovalRequests:
             mock_crud.chat_delivery_states.return_value = {
                 mock_approval_request.id: "sent"
             }
+            mock_crud.tool_sources.return_value = {
+                mock_approval_request.tool_configuration_id: "builtin"
+            }
             mock_crud.get_multi_by_account.return_value = [mock_approval_request]
 
             result = approval_requests.list_approval_requests(
@@ -150,7 +158,9 @@ class TestListApprovalRequests:
             assert len(result) == 1
             assert result[0] == ApprovalRequestResponse.model_validate(
                 mock_approval_request
-            ).model_copy(update={"chat_delivery_status": "sent"})
+            ).model_copy(
+                update={"chat_delivery_status": "sent", "tool_source": "builtin"}
+            )
             # The list is a pure read; the periodic sweep writes expiry.
             mock_crud.expire_stale_pending.assert_not_called()
             mock_crud.get_multi_by_account.assert_called_once_with(
@@ -1485,6 +1495,7 @@ class TestViewedEventRecording:
         ):
             mock_crud.get_visible.return_value = mock_approval_request
             mock_crud.chat_delivery_states.return_value = {}
+            mock_crud.tool_sources.return_value = {}
             mock_event_crud.has_event.side_effect = Exception("db down")
 
             result = approval_requests.get_approval_request(
