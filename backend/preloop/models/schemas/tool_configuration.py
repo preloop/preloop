@@ -1,4 +1,4 @@
-"""Pydantic schemas for tool configuration and approval workflows."""
+"""Pydantic schemas for tool configuration and approval routes."""
 
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
@@ -29,7 +29,7 @@ class ToolConfigurationBase(BaseModel):
     is_enabled: Optional[bool] = Field(True, description="Whether the tool is enabled")
     approval_workflow_id: Optional[UUID] = Field(
         None,
-        description="Reference to approval workflow (approval required if set and condition matches)",
+        description="Reference to approval route (approval required if set and condition matches)",
     )
     tool_description: Optional[str] = Field(
         None, description="Description of what the tool does"
@@ -103,13 +103,11 @@ class ToolConfigurationResponse(ToolConfigurationBase):
 
 
 class ApprovalWorkflowBase(BaseModel):
-    """Base schema for approval workflow."""
+    """Base schema for approval route."""
 
-    name: Optional[str] = Field(
-        None, description="Human-readable name for the workflow"
-    )
+    name: Optional[str] = Field(None, description="Human-readable name for the route")
     description: Optional[str] = Field(
-        None, description="Optional description of what this workflow does"
+        None, description="Optional description of what this route does"
     )
     approval_type: Optional[str] = Field(
         "slack",
@@ -142,11 +140,11 @@ class ApprovalWorkflowBase(BaseModel):
         description="When enabled, tool calls return immediately and agents poll for status",
     )
     is_default: Optional[bool] = Field(
-        False, description="Whether this is the default workflow for the account"
+        False, description="Whether this is the default route for the account"
     )
     workflow_type: Optional[str] = Field(
         "simple",
-        description="Type of approval workflow: 'simple', 'multi_stage', 'consensus'",
+        description="Type of approval route: 'simple', 'multi_stage', 'consensus'",
     )
     workflow_config: Optional[Dict[str, Any]] = Field(
         None, description="Workflow configuration"
@@ -210,20 +208,20 @@ class ApprovalWorkflowBase(BaseModel):
 
 
 class ApprovalWorkflowCreate(ApprovalWorkflowBase):
-    """Schema for creating approval workflow."""
+    """Schema for creating approval route."""
 
     name: str
     approval_type: str = "slack"
 
 
 class ApprovalWorkflowUpdate(ApprovalWorkflowBase):
-    """Schema for updating approval workflow."""
+    """Schema for updating approval route."""
 
     pass
 
 
 class ApprovalWorkflowResponse(ApprovalWorkflowBase):
-    """Schema for approval workflow response."""
+    """Schema for approval route response."""
 
     id: UUID
     account_id: UUID

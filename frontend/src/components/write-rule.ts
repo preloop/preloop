@@ -514,7 +514,7 @@ export class WriteRule extends LitElement {
       d.action === 'require_approval' &&
       !d.workflow_id
     )
-      throw Error('Choose who will be asked.');
+      throw Error('Choose an approval route.');
     let samples: Record<string, unknown>[] = [{}];
     if (this.mode === 'gbp') samples = boundary(minorUnits(this.amount));
     else if (
@@ -1050,21 +1050,21 @@ export class WriteRule extends LitElement {
       ${
         d.action === 'require_approval'
           ? !hasPermission(this.session.permissions, 'view_approvals')
-            ? html`<p>You need approval access to choose a workflow.</p>`
+            ? html`<p>You need approval access to choose a route.</p>`
             : html`${approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior }))}<rule-picker
                   kind="workflows"
-                  label="Approval workflow"
-                  placeholder="Choose who will be asked"
+                  label="Who decides?"
+                  placeholder="Choose an approval route"
                   .session=${this.session}
                   .selected=${d.workflow_id || ''}
                   @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
                 ></rule-picker>
                 <div class="links">
-                  ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create workflow</sl-button>` : nothing}<a
-                    href="/console/rules/approval-workflows"
+                  ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
+                    href="/console/inbox/approval-routes"
                     target="_blank"
                     rel="noopener"
-                    >Approval workflows</a
+                    >Approval routes</a
                   >
                 </div>`
           : nothing
@@ -1410,7 +1410,7 @@ export class WriteRule extends LitElement {
             </header>
             <div class="links">
               <a href=${this.back}>Back</a><a href="/console/rules">Rules</a>
-              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/rules/approval-workflows">Approval workflows</a>` : nothing}
+              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/inbox/approval-routes">Approval routes</a>` : nothing}
             </div>
             ${content}
           </main>`

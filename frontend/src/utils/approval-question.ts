@@ -48,7 +48,7 @@ export function approvalQuestion(request: ApprovalRequest): string {
         : '';
     reason = ` that the ${classifier} classifier flagged as ${category}${score}`;
   } else if (summary?.['pii.found']) {
-    reason = ' with content flagged by the sensitive data policy';
+    reason = ' with content flagged by a sensitive data rule';
   }
   return `${requester} wants to ${action}${reason}. Allow it?`;
 }
@@ -121,7 +121,7 @@ function draftIssue(request: ApprovalRequest): string | null {
     context?.source === 'model_io_rule' ||
     context?.source === 'sensitive_data_rule'
   )
-    return 'A content policy required this approval. Edit that policy to change future approvals.';
+    return 'A content rule required this approval. Edit that rule to change future approvals.';
   if (context?.source && !TOOL_RULE_SOURCES.has(context.source))
     return 'This approval is outside the scope of tool access rules.';
   if (context?.source === 'rule_evaluation_error' && !context.rule_id)

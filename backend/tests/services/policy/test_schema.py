@@ -290,7 +290,7 @@ class TestPolicyDocument:
                     ApprovalWorkflowDefinition(name="policy1"),
                 ],
             )
-        assert "Duplicate approval workflow name" in str(exc_info.value)
+        assert "Duplicate approval route name" in str(exc_info.value)
 
     def test_unresolved_references_are_left_to_account_check(self):
         """Schema accepts references to objects that may exist in the account (#1134)."""

@@ -31,9 +31,9 @@ import {
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
-const unavailable = 'This policy proposal is unavailable.';
+const unavailable = 'This rule proposal is unavailable.';
 const denied =
-  'You cannot review policy changes here. An account admin can check your access.';
+  'You cannot review rule changes here. An account admin can check your access.';
 
 /** The route grants access to the page. A separate grant opens reviews. */
 export function policyReviews(
@@ -341,7 +341,7 @@ export class PolicyProposals extends LitElement {
         return;
       }
       this.retry = true;
-      this.error = 'Could not load policy proposals.';
+      this.error = 'Could not load rule proposals.';
       if (savedAt && this.rows.length)
         this.error +=
           ' Last checked ' +
@@ -403,10 +403,10 @@ export class PolicyProposals extends LitElement {
         signal: controller.signal,
         consoleForm: !!this.cache,
         returnFocusOnCancel: trigger,
-        title: label + ' this policy change?',
+        title: label + ' this rule change?',
         message: apply
-          ? 'This will update the live policy.'
-          : 'The live policy will stay unchanged.',
+          ? 'This will update the active rules.'
+          : 'The active rules will stay unchanged.',
         detail:
           apply && row.summary.loosens
             ? 'This change may loosen access.'
@@ -448,7 +448,7 @@ export class PolicyProposals extends LitElement {
               ? unavailable
               : 'You cannot ' +
                 label.toLowerCase() +
-                ' this policy change. Check your access and reload the review.';
+                ' this rule change. Check your access and reload the review.';
           this.retry = response.status !== 404;
           return;
         }
@@ -474,7 +474,7 @@ export class PolicyProposals extends LitElement {
         void refreshInboxPolicies(this.cache);
       } else if (!this.proposal) void this.refreshClassicBell(signal);
       showToast(
-        apply ? 'Policy change applied' : 'Policy change declined',
+        apply ? 'Rule change applied' : 'Rule change declined',
         'success'
       );
       if (this.proposal) {
@@ -523,7 +523,7 @@ export class PolicyProposals extends LitElement {
       row.proposer.user_id;
     return html`<details ?open=${this.expanded || row.id === this.focusId}>
       <summary>
-        <strong>Policy change</strong>
+        <strong>Rule change</strong>
         ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
         <span class="counts"
           >${summary.added} rules added · ${summary.changed} changed ·
@@ -596,7 +596,7 @@ export class PolicyProposals extends LitElement {
         ? html`<sl-card
             role="status"
             aria-busy="true"
-            aria-label="Loading policy proposals"
+            aria-label="Loading rule proposals"
           >
             <sl-skeleton effect="none" aria-hidden="true"></sl-skeleton>
             <sl-skeleton effect="none" aria-hidden="true"></sl-skeleton>

@@ -429,13 +429,12 @@ export class BudgetPolicyEditor extends LitElement {
       if (Array.isArray(result)) {
         this.policies = result;
       } else {
-        this.error =
-          'Failed to load budget policies. Server returned an error.';
+        this.error = 'Failed to load budget rules. Server returned an error.';
         this.policies = [];
         console.error('Non-array response:', result);
       }
     } catch (e: any) {
-      this.error = 'Failed to load budget policies.';
+      this.error = 'Failed to load budget rules.';
       this.policies = [];
       console.error(e);
     }

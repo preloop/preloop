@@ -144,6 +144,14 @@ class TestInitializeMcpWithTools:
             assert tool.name == name
 
     @pytest.mark.asyncio
+    async def test_status_description_names_the_approval_route(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Expose current terminology to clients discovering the polling tool."""
+        tool = await mcp_server.get_tool("get_approval_status")
+        assert "approval route" in tool.description.lower()
+
+    @pytest.mark.asyncio
     async def test_unknown_tool_not_registered(self, mcp_server):
         assert await mcp_server.get_tool("definitely_not_a_tool") is None
 

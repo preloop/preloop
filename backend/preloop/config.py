@@ -1593,7 +1593,7 @@ class Settings(BaseSettings):
         ),
     )
     approval_timeout_auto_approve_min_seconds: int = Field(
-        120, ge=60, description="Minimum window for a workflow that approves at timeout"
+        120, ge=60, description="Minimum window for a route that approves at timeout"
     )
     approval_max_window_seconds: int = Field(
         2592000,

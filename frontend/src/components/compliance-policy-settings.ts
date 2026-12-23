@@ -1,5 +1,4 @@
 import { consoleHref } from '../console-route-aliases';
-import { isNewConsole } from '../utils/console-preferences';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -544,7 +543,7 @@ export class CompliancePolicySettings extends LitElement {
     >
       <h2 id="setup-title">${SET_UP_TITLE}</h2>
       <p class="meta">
-        No compliance policies are configured on this account.
+        No compliance rules are configured on this account.
         ${
           defaults.length
             ? 'These defaults are a starting point. Nothing is saved until you apply them.'
@@ -800,9 +799,7 @@ export class CompliancePolicySettings extends LitElement {
               >
               <span class="sub">Disabled, approval-gated or rule-bound.</span>`
           : html`No tool is restricted.`,
-      html`<a href=${consoleHref(POLICIES_HREF)}
-        >${isNewConsole() ? 'Rules' : 'Policies'}</a
-      >`
+      html`<a href=${consoleHref(POLICIES_HREF)}>Rules</a>`
     )}`;
   }
 

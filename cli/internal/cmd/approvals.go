@@ -81,8 +81,8 @@ var approvalsCmd = &cobra.Command{
 // approvalsListCmd represents the approvals list command.
 var approvalsListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List approval workflows",
-	Long: `List all approval workflows configured for your organization.
+	Short: "List approval routes",
+	Long: `List all approval routes configured for your organization.
 
 Examples:
   preloop approvals list
@@ -164,11 +164,11 @@ func runApprovalsList(cmd *cobra.Command, args []string) error {
 
 	var policies []ApprovalWorkflow
 	if err := client.Get(approvalPoliciesPath, &policies); err != nil {
-		return fmt.Errorf("failed to list approval workflows: %w", err)
+		return fmt.Errorf("failed to list approval routes: %w", err)
 	}
 
 	if len(policies) == 0 {
-		fmt.Println("No approval workflows configured")
+		fmt.Println("No approval routes configured")
 		return nil
 	}
 

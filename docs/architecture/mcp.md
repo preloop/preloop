@@ -98,7 +98,7 @@ sequenceDiagram
     participant Client as MCP Client
     participant Preloop as Preloop
     participant Policy as Access Rules
-    participant Workflow as Approval Workflow
+    participant Workflow as Approval Route
     participant Tool as Target Tool
 
     Client->>Preloop: tools/call(...)
@@ -112,7 +112,7 @@ sequenceDiagram
         Policy-->>Preloop: Deny with message
         Preloop-->>Client: Error
     else require approval
-        Policy->>Workflow: Create approval request
+        Rule->>Workflow: Create approval request
         Workflow-->>Preloop: Pending / approved / declined
         Preloop-->>Client: Blocking or async response
     end
@@ -138,7 +138,7 @@ One endpoint serves two kinds of tools. Built-in tools are Preloop's own (for
 example `request_approval`, `get_approval_status`, and the issue tools that
 appear once a tracker is connected). External tools come from MCP servers you
 add on the Tools page and are proxied through Preloop. Both are governed by
-the same access rules and approval workflows. See
+the same access rules and approval routes. See
 [Built-in Tools](../guide/tools/builtin.md) and
 [External MCP Tools](../guide/tools/external-mcp.md).
 
@@ -148,7 +148,7 @@ the connected trackers, the registered MCP servers, and per-tool enablement.
 If an available built-in and an external tool share a name, Preloop lists
 and calls the built-in under that name. Add a prefix to the external server
 to expose both. When the built-in is disabled, an available external tool
-can use the bare name and retains its own rules and approval workflow.
+can use the bare name and retains its own rules and approval route.
 
 ## Policy proposals and replay
 
@@ -552,7 +552,7 @@ in the read-only sandbox: no shell and no writes except its own flow state
 person approves before anything changes. Codex, which refuses any write
 that needs approval under the read-only sandbox, is configured to allow
 exactly those two tools (`READ_ONLY_SANDBOX_FLOW_WRITES`); Preloop's own
-approval policy still applies to them.
+approval rule still applies to them.
 
 The preset submits up to three concrete proposals per run. Its final
 report lists every reviewed flow, citing evidence for each finding and

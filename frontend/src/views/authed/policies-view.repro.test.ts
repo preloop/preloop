@@ -141,7 +141,7 @@ async function mount(opts: Partial<StubOpts> = {}) {
   return { element, calls, stub };
 }
 
-describe('Policies page repro', () => {
+describe('Rules page repro', () => {
   let stub: sinon.SinonStub | undefined;
 
   beforeEach(() => {

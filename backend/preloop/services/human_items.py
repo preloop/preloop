@@ -878,7 +878,7 @@ def resolve_question_workflow(
                 return (
                     None,
                     (
-                        f"Error: Approval workflow '{approval_workflow}' not "
+                        f"Error: Approval route '{approval_workflow}' not "
                         "found for your account"
                     ),
                     meta,
@@ -889,8 +889,8 @@ def resolve_question_workflow(
             return (
                 None,
                 (
-                    "Error: No default approval workflow found for your account. "
-                    "Please create an approval workflow first."
+                    "Error: No default approval route found for your account. "
+                    "Please create an approval route first."
                 ),
                 meta,
             )
@@ -1144,8 +1144,8 @@ async def evaluate_filing_policy(
     user_id = _text(identity.user_id)
     correlation_id = str(uuid.uuid4())
     no_workflow = (
-        f"Tool '{tool}' requires approval but no approval workflow is "
-        "configured for this account. Configure an approval workflow (or "
+        f"Tool '{tool}' requires approval but no approval route is "
+        "configured for this account. Configure an approval route (or "
         "mark one as default) and retry."
     )
     try:

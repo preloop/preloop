@@ -49,7 +49,7 @@ flow, so these settings apply to that execution's traffic:
 | `tool_rules` | MCP tool calls and native tool permission checks |
 | `tool_enabled_overrides` | MCP tool listing and calls |
 | `native_tool_approvals` | native tool permission checks (flow, then agent, then account default) |
-| `approval_workflow_id` | workflow used for native tool approvals |
+| `approval_workflow_id` | route used for native tool approvals |
 
 A flow that runs as a managed agent (an employee flow) uses the flow override
 first and the agent's settings for anything the flow leaves unset. There is no

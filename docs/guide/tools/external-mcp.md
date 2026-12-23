@@ -2,7 +2,7 @@
 
 Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Add external MCP servers to Preloop and wrap their tools with approval workflows.
+Add external MCP servers to Preloop and wrap their tools with approval routes.
 
 ---
 
@@ -132,7 +132,7 @@ Choose **Write rules for multiple tools** when you want suggestions.
 Expand **Run without approval** and **Need approval** to review the tool names
 before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets
 an allow rule. False or missing hints require approval. Check that you trust
-the provider's annotations and have a default approval workflow.
+the provider's annotations and have a default approval route.
 
 The preset saves rules for the enabled tools shown. Review the split again
 when the server adds tools or changes its annotations.
@@ -331,7 +331,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 - **Action**: `deny`, `allow`, or `require_approval`
 - **Condition**: A [CEL expression](../approvals/cel-expressions.md) that matches on the tool's arguments (e.g., `args.amount > 1000`)
 - **Priority**: Rules with a lower priority value are evaluated first
-- **Approval workflow**: For `require_approval` rules, which workflow to use (human or AI-driven)
+- **Approval route**: For `require_approval` rules, which route to use (human or AI-driven)
 - **Description**: Human-readable explanation of the rule
 
 !!! tip "Rule Evaluation"
@@ -345,7 +345,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 4. Choose **Conditions** to build a condition or **Expression** to enter
    an expression such as `args.amount > 500`.
 5. Choose whether to allow, deny or require approval. For approval, select
-   a workflow or create one with human approvers or an AI reviewer where available.
+   a route or create one with human approvers or an AI reviewer where available.
 6. Select **Check rule**, add a description and choose **Save rule**.
 7. To change rule priority, drag the reorder handle or focus it and press
    **Alt + Up** or **Alt + Down**.
@@ -376,13 +376,13 @@ restriction. A miss continues to general rules. When a scoped rule asks for
 approval, a general rule that would deny the call still blocks it. A scoped
 rule cannot grant access to a tool outside the caller's tool sets.
 
-For an approval rule, choose a workflow and an **Approval behavior**.
+For an approval rule, choose a route and an **Approval behavior**.
 
-- **Use workflow defaults** keeps the existing approval settings.
+- **Use route defaults** keeps the existing approval settings.
 - **Ask on every call** ignores saved session and always grants and prevents
   saving a new grant from the request.
 - **Ask, never from unattended runs** denies flow and unattended calls
-  without sending an approval request. Interactive calls use the workflow.
+  without sending an approval request. Interactive calls use the route.
 
 ### Option 2: Via Policy-as-Code (YAML)
 
@@ -598,7 +598,7 @@ preloop mcp-servers update newer --tool-prefix crm   # read_scope becomes crm_re
 preloop mcp-servers update newer --tool-prefix ""    # clear it
 ```
 
-Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval workflows to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
+Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval routes to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
 
 A prefix accepts up to 32 lowercase letters, digits, or underscores. The published tool name must be at most 128 characters from `A-Z a-z 0-9 _ - .`. The console shows a warning for invalid names. After a successful rescan, Tools and Policies also identify rules whose upstream tool is missing. If the upstream introduces a replacement under a new name, review its behavior before assigning rules to it.
 
@@ -868,13 +868,13 @@ Status: active
 Name: Deploy (Staging)
 URL: https://deploy-staging.acme.com
 Status: active
-# Tools use AI-driven approval workflow
+# Tools use AI-driven approval route
 
 # Production: human approval, 2 reviewers
 Name: Deploy (Prod)
 URL: https://deploy-prod.acme.com
 Status: active
-# Tools use human approval workflow with approvals_required: 2
+# Tools use human approval route with approvals_required: 2
 ```
 
 ### Pattern 2: Layered Rules

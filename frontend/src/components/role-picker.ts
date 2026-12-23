@@ -17,13 +17,13 @@ export const permissionGroups: Record<string, Record<string, string>> = {
   Approvals: {
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
+    manage_approval_workflows: 'Manage approval routes',
   },
   Rules: {
-    manage_tools: 'Manage tools (writes also require Change policies)',
+    manage_tools: 'Manage tools (writes also require Change rules)',
     propose_rule_changes: 'Propose rule changes',
-    manage_policies: 'Change policies',
-    manage_approval_workflows: 'Change approval workflows',
-    view_policies: 'View policies',
+    manage_policies: 'Change rules',
+    view_policies: 'View rules',
   },
   'Servers and tool sets': {
     create_mcp_servers: 'Create servers',

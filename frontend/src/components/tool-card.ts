@@ -1079,12 +1079,12 @@ export class ToolCard extends LitElement {
     if (this.isCreatingPolicy) {
       // Validate form
       if (!this.newPolicyName.trim()) {
-        alert('Policy name is required');
+        alert('Route name is required');
         return;
       }
       // AI model required for AI-driven type
       if (this.newPolicyType === 'ai_driven' && !this.newPolicyAiModel) {
-        alert('AI Model is required for AI-driven policies');
+        alert('AI Model is required for AI-driven routes');
         return;
       }
       // Webhook URL only required for non-standard and non-ai_driven types
@@ -1202,7 +1202,7 @@ export class ToolCard extends LitElement {
         })
       );
     } else {
-      alert('Please select or create a policy');
+      alert('Please select or create a route');
       return;
     }
 
@@ -1717,9 +1717,9 @@ export class ToolCard extends LitElement {
                                   ? html`
                                       <div class="policy-selector">
                                         <sl-select
-                                          aria-label="Approval policy"
+                                          aria-label="Approval route"
                                           size="small"
-                                          placeholder="Select a policy..."
+                                          placeholder="Select a route..."
                                           value=${
                                             this.tool.approval_workflow_id || ''
                                           }
@@ -1735,7 +1735,7 @@ export class ToolCard extends LitElement {
                                         </sl-select>
                                         <sl-icon-button
                                           name="gear"
-                                          label="Manage policies"
+                                          label="Manage approval routes"
                                           @click=${this.handleManagePolicies}
                                         ></sl-icon-button>
                                       </div>
@@ -1764,9 +1764,9 @@ export class ToolCard extends LitElement {
                                   ? html`
                                       <div class="policy-selector">
                                         <sl-select
-                                          aria-label="Approval policy"
+                                          aria-label="Approval route"
                                           size="small"
-                                          placeholder="Select a policy..."
+                                          placeholder="Select a route..."
                                           value=""
                                           @sl-change=${this.handlePolicySelect}
                                         >
@@ -1780,7 +1780,7 @@ export class ToolCard extends LitElement {
                                         </sl-select>
                                         <sl-icon-button
                                           name="gear"
-                                          label="Manage policies"
+                                          label="Manage approval routes"
                                           @click=${this.handleManagePolicies}
                                         ></sl-icon-button>
                                       </div>
@@ -1789,7 +1789,7 @@ export class ToolCard extends LitElement {
                               }
                             `
                           : html`
-                              <!-- Open Source: Simple approval with default policy -->
+                              <!-- Open Source: Simple approval with default route -->
                               ${
                                 (this.tool.approval_workflow_id ||
                                   this.pendingApproval) &&
@@ -1824,7 +1824,7 @@ export class ToolCard extends LitElement {
       </sl-card>
 
       <sl-dialog
-        label="Configure approval workflow"
+        label="Configure approval route"
         ?open=${this.showPreloopDialog}
         @sl-request-close=${(e: any) => {
           if (e.detail.source === 'overlay' || e.detail.source === 'keyboard') {
@@ -1836,7 +1836,7 @@ export class ToolCard extends LitElement {
       >
         <div class="dialog-content">
           <p>
-            Configure approval workflow for <strong>${toolLabel(this.tool)}</strong>
+            Configure approval route for <strong>${toolLabel(this.tool)}</strong>
           </p>
           <p
             style="color: var(--sl-color-neutral-600); font-size: var(--sl-font-size-small); margin-top: 0;"
@@ -1845,8 +1845,8 @@ export class ToolCard extends LitElement {
             run.
             ${
               this.pendingApproval
-                ? 'Select an existing policy or create a new one to enable approval for this tool.'
-                : 'Manage approval workflows for this tool.'
+                ? 'Select an existing route or create a new one to enable approval for this tool.'
+                : 'Manage approval routes for this tool.'
             }
           </p>
 
@@ -1861,14 +1861,14 @@ export class ToolCard extends LitElement {
                       <h4
                         style="margin: 0; font-size: var(--sl-font-size-medium);"
                       >
-                        Select Existing Policy
+                        Select existing route
                       </h4>
                       <sl-button
                         size="small"
-                        href=${consoleHref('/console/policies')}
+                        href=${consoleHref('/console/inbox/approval-routes')}
                       >
                         <sl-icon slot="prefix" name="shield-lock"></sl-icon>
-                        Manage in Policies
+                        Manage in Approvals
                       </sl-button>
                     </div>
                     ${
@@ -1924,7 +1924,7 @@ export class ToolCard extends LitElement {
                                     <div class="policy-actions">
                                       <sl-icon-button
                                         name="pencil"
-                                        label="Edit policy"
+                                        label="Edit route"
                                         @click=${(e: Event) => {
                                           e.stopPropagation();
                                           this.handleEditPolicy(policy);
@@ -1951,8 +1951,8 @@ export class ToolCard extends LitElement {
                                 style="font-size: 2rem; margin-bottom: var(--sl-spacing-small);"
                               ></sl-icon>
                               <p>
-                                No policies found. Create your first policy to
-                                get started.
+                                No routes found. Create your first route to get
+                                started.
                               </p>
                             </div>
                           `
@@ -1960,7 +1960,7 @@ export class ToolCard extends LitElement {
                   </div>
                 `
               : html`
-                  <!-- Create New Policy Form -->
+                  <!-- Create new route Form -->
                   <div class="dialog-section">
                     <div
                       style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sl-spacing-medium);"
@@ -1970,8 +1970,8 @@ export class ToolCard extends LitElement {
                       >
                         ${
                           this.editingPolicyId
-                            ? 'Edit Policy'
-                            : 'Create New Policy'
+                            ? 'Edit route'
+                            : 'Create new route'
                         }
                       </h4>
                       <sl-button
@@ -1984,10 +1984,10 @@ export class ToolCard extends LitElement {
                     </div>
 
                     <div class="form-field">
-                      <label class="form-label">Policy Name *</label>
+                      <label class="form-label">Route name *</label>
                       <sl-input
-                        aria-label="Policy name"
-                        placeholder="e.g., Default Approval Workflow"
+                        aria-label="Route name"
+                        placeholder="e.g., Default Approval Route"
                         value=${this.newPolicyName}
                         @sl-input=${(e: any) => {
                           e.stopPropagation();
@@ -1999,7 +1999,7 @@ export class ToolCard extends LitElement {
                     <div class="form-field">
                       <label class="form-label">Description</label>
                       <sl-textarea
-                        aria-label="Policy description"
+                        aria-label="Route description"
                         placeholder="Optional description"
                         value=${this.newPolicyDescription}
                         @sl-input=${(e: any) => {
@@ -2168,10 +2168,10 @@ DENY if:
                                   ? html`
                                       <div class="form-field">
                                         <label class="form-label"
-                                          >Escalation Workflow</label
+                                          >Escalation route</label
                                         >
                                         <sl-select
-                                          aria-label="Escalation workflow"
+                                          aria-label="Escalation route"
                                           value=${
                                             this.newPolicyEscalationWorkflowId
                                           }
@@ -2180,8 +2180,8 @@ DENY if:
                                             this.newPolicyEscalationWorkflowId =
                                               e.target.value;
                                           }}
-                                          placeholder="Select a workflow for escalation..."
-                                          help-text="The approval workflow to use when AI confidence is below threshold"
+                                          placeholder="Select a route for escalation..."
+                                          help-text="The approval route to use when AI confidence is below threshold"
                                         >
                                           ${this.policies
                                             .filter(
@@ -2210,7 +2210,7 @@ DENY if:
                                                     name="exclamation-triangle"
                                                   ></sl-icon>
                                                   <span
-                                                    >No escalation workflow
+                                                    >No escalation route
                                                     selected. AI decisions below
                                                     threshold will have no
                                                     fallback.</span
@@ -2232,7 +2232,7 @@ DENY if:
                                                     name="exclamation-triangle"
                                                   ></sl-icon>
                                                   <span
-                                                    >No standard policies
+                                                    >No standard routes
                                                     available for escalation.
                                                     Create one first.</span
                                                   >
@@ -2480,18 +2480,16 @@ DENY if:
                     <div class="form-field">
                       <div class="control-row">
                         <div>
-                          <label class="form-label"
-                            >Set as Default Policy</label
-                          >
+                          <label class="form-label">Set as default route</label>
                           <div
                             style="font-size: var(--sl-font-size-x-small); color: var(--sl-color-neutral-600); margin-top: var(--sl-spacing-2x-small);"
                           >
-                            The default policy will be used when no specific
-                            policy is selected
+                            The default route will be used when no specific
+                            route is selected
                           </div>
                         </div>
                         <sl-switch
-                          aria-label="Default approval policy"
+                          aria-label="Default approval route"
                           ?checked=${this.newPolicyIsDefault}
                           @sl-change=${(e: any) => {
                             e.stopPropagation();
@@ -2562,9 +2560,9 @@ DENY if:
           ${
             this.isCreatingPolicy
               ? this.editingPolicyId
-                ? 'Update Policy'
+                ? 'Update route'
                 : 'Create & Apply'
-              : 'Apply Policy'
+              : 'Apply route'
           }
         </sl-button>
       </sl-dialog>

@@ -78,7 +78,7 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
   },
   {
     legacy: 'tools',
-    path: 'rules/approval-workflows',
+    path: 'inbox/approval-routes',
     component: 'tools-view',
     panel: 'workflows',
   },
@@ -422,6 +422,13 @@ export function consolePanel(
   return params.get('tab') ?? undefined;
 }
 
+export const approvalRouteTabs = [
+  { label: 'Waiting', href: '/console/inbox' },
+  { label: 'Routed to me', href: '/console/inbox?routed=me' },
+  { label: 'Decided', href: '/console/inbox?state=decided' },
+  { label: 'Approval routes', href: '/console/inbox/approval-routes' },
+];
+
 // Redirect-only bookmarks have no reusable route of their own.
 const previousDestinations: Readonly<Record<string, string>> = {
   '/console/runners': '/console/flows/runners',
@@ -528,6 +535,22 @@ export function directoryAliasTarget(
 /** New paths that only redirect, keeping the query and the hash. */
 function redirectAliases(): Route[] {
   return [
+    {
+      path: 'rules/approval-workflows',
+      action: (context, commands) =>
+        commands.redirect(
+          '/console/inbox/approval-routes' + context.search + context.hash
+        ),
+    },
+    {
+      path: 'tools',
+      matchesSearch: (params) =>
+        consolePanel('/console/tools', params) === 'workflows',
+      action: (context, commands) =>
+        commands.redirect(
+          '/console/inbox/approval-routes' + context.search + context.hash
+        ),
+    },
     {
       // The session case. With the new console off it hands the address to
       // today's reader, keeping the position and the fragment.

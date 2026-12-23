@@ -747,7 +747,7 @@ class PolicyGenerationService:
                         rule.approval_workflow = None
                         if destination and rule.condition.action == "require_approval":
                             if destination not in plan.workflows:
-                                raise RuleEditError("Unknown approval workflow.")
+                                raise RuleEditError("Unknown approval route.")
                             rule.condition.approval_workflow = destination
                 result = assemble(current, scope, proposal, plan.workflows)
                 problems = find_reference_problems(
@@ -1348,7 +1348,7 @@ class PolicyGenerationService:
                 "\n\n--- CURRENT ACCOUNT CONFIGURATION ---",
                 (
                     f"The account currently has {n_servers} MCP server(s), "
-                    f"{n_policies} approval workflow/ies, {n_tools} tool "
+                    f"{n_policies} approval routes, {n_tools} tool "
                     f"configuration(s), and {n_model_io} model I/O rule(s)."
                 ),
                 "",
@@ -1358,7 +1358,7 @@ class PolicyGenerationService:
                     "asks to remove them. Reference existing "
                     "approval_workflows by name instead of creating "
                     "duplicates. Carry forward existing tool conditions, "
-                    "model_io rules, MCP servers, and workflows that are "
+                    "model_io rules, MCP servers, and routes that are "
                     "compatible with the user's request."
                 ),
                 "",
@@ -1428,7 +1428,7 @@ No markdown fences, no explanation.
 - A tool rule with conditions only affects calls that match a condition;
   other calls keep their current behaviour. Do not add a catch-all
   condition unless the user asks for it.
-- For approvals, reference an existing approval workflow by name (the
+- For approvals, reference an existing approval route by name (the
   default one when the user does not name one). Put it in the tool's
   `approval_workflow`.
 - Give each new condition a short `description` in plain words.
@@ -1448,9 +1448,9 @@ If a "CURRENT ACCOUNT CONFIGURATION" block is provided below, you MUST
 follow these rules:
 1. Preserve existing MCP servers. Include them unchanged in
    `mcp_servers` unless the user says to remove or replace one.
-2. Reuse existing approval workflows. If the account already has
-   suitable approval workflows, reference them by name instead of
-   creating new ones. Only create a new workflow when no existing one
+2. Reuse existing approval routes. If the account already has
+   suitable approval routes, reference them by name instead of
+   creating new ones. Only create a new route when no existing one
    satisfies the request.
 3. Keep existing tool rules. For tools already configured with access
    rules or conditions, carry those rules forward unless they
@@ -1520,7 +1520,7 @@ Output ONLY the raw YAML. No fences, no explanation.
 
 ### REUSE EXISTING CONFIGURATION
 If a "CURRENT ACCOUNT CONFIGURATION" block is provided below:
-1. **Reuse existing approval workflows** by name when they fit. Only
+1. **Reuse existing approval routes** by name when they fit. Only
    create new ones when the audit patterns require different behaviour.
 2. **Keep existing MCP servers** unchanged in the output.
 3. **Merge with existing tool configs** — add or tighten rules based

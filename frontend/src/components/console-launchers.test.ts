@@ -398,7 +398,7 @@ describe('Add descriptors', () => {
       executions: '/console/runs',
       budget: '/console/spend/budgets',
       'tool set': '/console/tools/tool-sets',
-      'approval workflow': '/console/rules/approval-workflows',
+      'approval route': '/console/inbox/approval-routes',
       extension: '/console/agents/extensions',
       sso: '/console/settings/account?tab=sso',
       'sign-on': '/console/settings/account?tab=sso',
@@ -471,7 +471,7 @@ describe('Add descriptors', () => {
       }));
     const pages = pageResults(restricted, foot, a, true);
     for (const href of [
-      '/console/rules/approval-workflows',
+      '/console/inbox/approval-routes',
       '/console/agents/connections',
     ])
       expect(pages.map((row) => row.href)).not.to.include(href);
@@ -543,7 +543,7 @@ describe('Add descriptors', () => {
       executions: 'runs',
       budget: 'spend/budgets',
       'tool set': 'tools/tool-sets',
-      'approval workflow': 'rules/approval-workflows',
+      'approval route': 'inbox/approval-routes',
       extension: 'agents/extensions',
       'sign-on': 'settings/account?tab=sso',
       sso: 'settings/account?tab=sso',

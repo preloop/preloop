@@ -801,7 +801,7 @@ export class ToolsView extends LitElement {
   @state() private hasDefaultAIModel = false;
   @state() private toolUsageStats: GatewayUsageByTool[] = [];
 
-  // Approval workflow dialog
+  // Approval route dialog
   @state() private showPolicyDialog = false;
   @state() private editingPolicy: ApprovalWorkflow | null = null;
 
@@ -1362,7 +1362,8 @@ export class ToolsView extends LitElement {
       }
     }
 
-    if (!isNewConsole()) this._rememberTab(this.activeTab);
+    if (!isNewConsole() && this.activeTab !== 'workflows')
+      this._rememberTab(this.activeTab);
     this._syncFilterLocation();
     void this._loadOnEntry(entry);
   }
@@ -1419,7 +1420,7 @@ export class ToolsView extends LitElement {
     if (isNewConsole() || params.get('setup') === 'mcp') return 'mcp';
     try {
       const remembered = window.localStorage.getItem(TAB_STORAGE_KEY);
-      if (isToolsTab(remembered)) {
+      if (isToolsTab(remembered) && remembered !== 'workflows') {
         this._tabFromMemory = true;
         return remembered;
       }
@@ -2350,7 +2351,7 @@ export class ToolsView extends LitElement {
           ${
             this.presetSaved
               ? 'Preset saved. Check the current rules before making another change.'
-              : 'Could not verify the tools and approval workflows.'
+              : 'Could not verify the tools and approval routes.'
           }
         </p>
         <sl-button @click=${() => this._reloadPreset(server)}
@@ -3400,16 +3401,16 @@ export class ToolsView extends LitElement {
     const session = this.directorySession;
     const confirmed = await confirmDialog({
       title: 'Apply this configuration?',
-      message: `Importing ${file.name} replaces the matching MCP servers, approval workflows and access rules with the ones in the file. This page applies it without a preview.`,
+      message: `Importing ${file.name} replaces the matching MCP servers, approval routes and access rules with the ones in the file. This page applies it without a preview.`,
       detail:
-        'To see a diff before anything changes, cancel and use Import YAML on the Policies page.',
+        'To see a diff before anything changes, cancel and use Import YAML on the Rules page.',
       confirmLabel: 'Apply file',
       variant: 'danger',
     });
     if (session && !this.canChangeTool(session)) return;
     if (!confirmed) {
       showToast('Nothing was imported.', 'neutral', {
-        label: 'Preview on Policies',
+        label: 'Preview on Rules',
         onClick: () => Router.go(consoleHref('/console/policies')),
       });
       return;
@@ -3442,11 +3443,11 @@ export class ToolsView extends LitElement {
     }
   }
 
-  // ─── Approval Workflow handlers ────────────────────────
+  // ─── Approval Route handlers ────────────────────────
 
   private _openPolicyDialog(policy: ApprovalWorkflow | null = null) {
     if (!this.can('manage_approval_workflows')) {
-      this.error = 'You need permission to manage approval workflows.';
+      this.error = 'You need permission to manage approval routes.';
       return;
     }
     this.editingPolicy = policy;
@@ -3468,13 +3469,13 @@ export class ToolsView extends LitElement {
       this._toolUsesWorkflow(tool, policy.id)
     ).length;
     const confirmed = await confirmDialog({
-      title: 'Delete this approval workflow?',
+      title: 'Delete this approval route?',
       message: `"${policy.name}" will be deleted. This cannot be undone.`,
       detail:
         usedBy > 0
           ? `${usedBy} ${usedBy === 1 ? 'tool uses' : 'tools use'} it for approvals. Their rules are unlinked from it, so check that each still routes approvals where you expect.`
           : 'No tool on this page uses it.',
-      confirmLabel: 'Delete workflow',
+      confirmLabel: 'Delete route',
       variant: 'danger',
     });
     if (!confirmed) {
@@ -3491,7 +3492,7 @@ export class ToolsView extends LitElement {
       }
       await this.loadData();
     } catch (err: any) {
-      this.error = err.message || 'Failed to delete policy';
+      this.error = err.message || 'Failed to delete route';
     }
   }
 
@@ -3695,7 +3696,7 @@ export class ToolsView extends LitElement {
         remove: () => this._setFilterValues({ rules: without(rules, value) }),
       })),
       ...workflows.map((value) => ({
-        label: `Workflow: ${workflowName(value)}`,
+        label: `Route: ${workflowName(value)}`,
         remove: () =>
           this._setFilterValues({ workflows: without(workflows, value) }),
       })),
@@ -3921,7 +3922,7 @@ export class ToolsView extends LitElement {
 
   private _defaultWorkflowLabel(): string {
     const name = this.approvalPolicies.find((p) => p.is_default)?.name;
-    return name ? `Default workflow (${name})` : 'Default workflow';
+    return name ? `Default route (${name})` : 'Default route';
   }
 
   private _nativeWorkflowSelectValue(defaults: {
@@ -4197,7 +4198,7 @@ export class ToolsView extends LitElement {
     if (id === 'new' || workflow) this._openPolicyDialog(workflow || null);
     else
       this.error =
-        'The approval workflow is no longer available. Choose a workflow in the Approval workflows tab.';
+        'This approval route is no longer available. Choose another in Approvals.';
   }
 
   /**
@@ -4218,21 +4219,27 @@ export class ToolsView extends LitElement {
     this.routeTools();
   }
 
+  private _renderWorkflowDialog(): TemplateResult {
+    return html`<approval-workflow-dialog
+      ?open=${this.showPolicyDialog && this.can('manage_approval_workflows')}
+      .viewer=${approvalIntentViewer(this.currentUser, this.features.rbac)}
+      .policy=${this.editingPolicy}
+      .existingPolicies=${this.approvalPolicies}
+      .features=${this.features}
+      @close=${this._closePolicyDialog}
+      @saved=${this._handlePolicySaved}
+    ></approval-workflow-dialog>`;
+  }
+
   private _renderWorkflows() {
     if (!this.can('manage_approval_workflows'))
-      return html`<section
-        aria-label="Approval workflows"
-        class="workflows-list"
-      >
-        <p>Editing requires permission to manage approval workflows.</p>
+      return html`<section aria-label="Approval routes" class="workflows-list">
+        <p>Editing requires permission to manage approval routes.</p>
         ${this.approvalPolicies.map((policy) => html`<div class="workflow-row">${policy.name} ${policy.timeout_decision === 'approve' ? ' · Approves on timeout' : ''}</div>`)}
       </section>`;
-    return html` <section
-      aria-label="Approval workflows"
-      class="workflows-list"
-    >
+    return html` <section aria-label="Approval routes" class="workflows-list">
       <sl-button data-workflow-new @click=${() => this._openPolicyDialog(null)}
-        >New workflow</sl-button
+        >New route</sl-button
       >
       ${this.approvalPolicies.map(
         (policy) =>
@@ -4266,7 +4273,7 @@ export class ToolsView extends LitElement {
                       <sl-menu-item
                         data-workflow-delete=${policy.id}
                         @click=${() => this._handleDeletePolicy(policy)}
-                        >Delete workflow</sl-menu-item
+                        >Delete route</sl-menu-item
                       >
                     </sl-menu>
                   </sl-dropdown>`
@@ -4358,9 +4365,9 @@ export class ToolsView extends LitElement {
             </sl-select>
             <sl-select
               class="workflow-filter"
-              label="Workflow"
+              label="Route"
               clearable
-              placeholder="Any workflow"
+              placeholder="Any route"
               .value=${this.filters.workflows[0] || ''}
               @sl-change=${this._handleWorkflowFilterChange}
             >
@@ -4772,8 +4779,8 @@ export class ToolsView extends LitElement {
       >
         <p>${preset.description}</p>
         <sl-select
-          label="Approval workflow"
-          placeholder="Choose a workflow"
+          label="Approval route"
+          placeholder="Choose a route"
           .value=${this.shellPresetWorkflow}
           @sl-change=${(event: Event) => {
             this.shellPresetWorkflow = (
@@ -4786,7 +4793,7 @@ export class ToolsView extends LitElement {
               html`<sl-option value=${workflow.id}>${workflow.name}</sl-option>`
           )}
         </sl-select>
-        ${this.approvalPolicies.length ? nothing : html`<p>Create a workflow in the Approval workflows tab first.</p>`}
+        ${this.approvalPolicies.length ? nothing : html`<p>Create a route in Approvals first.</p>`}
         ${preset.rules.map(
           (rule) => html`
             <details>
@@ -5230,20 +5237,8 @@ export class ToolsView extends LitElement {
         <sl-tab slot="nav" panel="native" ?active=${this.activeTab === 'native'}
           >Native tools ${count(this._nativeTools().length)}</sl-tab
         >
-        <sl-tab
-          slot="nav"
-          panel="workflows"
-          ?active=${this.activeTab === 'workflows'}
-          >Approval workflows</sl-tab
-        >
         <sl-tab-panel name="clients" ?active=${this.activeTab === 'clients'}>
           ${this.activeTab === 'clients' ? html`<connected-mcp-clients></connected-mcp-clients>` : nothing}
-        </sl-tab-panel>
-        <sl-tab-panel
-          name="workflows"
-          ?active=${this.activeTab === 'workflows'}
-        >
-          ${this.activeTab === 'workflows' ? (this.loading ? placeholder : this._renderWorkflows()) : nothing}
         </sl-tab-panel>
         ${
           isNewConsole() &&
@@ -5572,6 +5567,22 @@ export class ToolsView extends LitElement {
         <div class="column-layout extra-wide">
           <div class="main-column">${retry}</div>
         </div>`;
+    if (this.activeTab === 'workflows')
+      return html`<view-header
+          headerText="Approval routes"
+          width="wide"
+          description="Choose who decides each request, where to notify them and what happens if nobody answers."
+        >
+          <a slot="top" href="/console/approvals">Approval requests</a>
+        </view-header>
+        <div class="column-layout wide">
+          <div class="main-column">
+            ${retry}
+            ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+            ${this.loading ? html`<sl-spinner></sl-spinner>` : this._renderWorkflows()}
+          </div>
+        </div>
+        ${this._renderWorkflowDialog()}`;
     const detail = this.detailId
       ? this.visibleServers.find((s) => s.id === this.detailId)
       : undefined;
@@ -5608,9 +5619,7 @@ export class ToolsView extends LitElement {
                 Clients connect under
                 <a href="/console/agents/connections">Connections</a>; approvals
                 run through
-                <a href="/console/rules/approval-workflows"
-                  >Approval workflows</a
-                >.
+                <a href="/console/inbox/approval-routes">Approval routes</a>.
               </p>`
             : nothing
         }
@@ -5622,6 +5631,7 @@ export class ToolsView extends LitElement {
               </a>`
             : nothing
         }
+        ${!isNewConsole() && !this.detailId && this.can('view_approvals') ? html`<a slot="main-column" href="/console/inbox/approval-routes">Approval routes</a>` : nothing}
         ${connections ? this._renderConnectionsActions() : nothing}
         <div
           slot="main-column"
@@ -5656,7 +5666,7 @@ export class ToolsView extends LitElement {
           ${
             this.can('manage_policies')
               ? html`<sl-tooltip
-                  content="Apply a configuration YAML file (no preview; Policies shows a diff first)"
+                  content="Apply a configuration YAML file (no preview; Rules shows a diff first)"
                 >
                   <sl-button size="small" @click=${this._triggerImport}>
                     <sl-icon slot="prefix" name="upload"></sl-icon>
@@ -5956,17 +5966,8 @@ export class ToolsView extends LitElement {
         <div class="side-column"></div>
       </div>
 
-      <approval-workflow-dialog
-        ?open=${this.showPolicyDialog && this.can('manage_approval_workflows')}
-        .viewer=${approvalIntentViewer(this.currentUser, this.features.rbac)}
-        .policy=${this.editingPolicy}
-        .existingPolicies=${this.approvalPolicies}
-        .features=${this.features}
-        @close=${this._closePolicyDialog}
-        @saved=${this._handlePolicySaved}
-      ></approval-workflow-dialog>
-
-      ${this._renderAccessChoice()} ${this._renderBulkRule()}
+      ${this._renderWorkflowDialog()} ${this._renderAccessChoice()}
+      ${this._renderBulkRule()}
       <sl-dialog
         label=${`Write rules for ${this.suggestRulesFor?.server.name || 'multiple tools'}`}
         data-testid="suggest-rules-dialog"

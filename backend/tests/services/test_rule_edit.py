@@ -53,7 +53,7 @@ version: "1.0"
 metadata:
   name: current
 approval_workflows:
-  - name: Default Approval Workflow
+  - name: Default Approval Route
     timeout_seconds: 300
     is_default: true
 tools:
@@ -345,7 +345,7 @@ class TestSequence:
         assert result["changes"] == []
         assert result["already"] == [
             "When any agent calls stripe stripe_api_write for a refund: ask for "
-            "approval using Default Approval Workflow."
+            "approval using Default Approval Route."
         ]
 
     def test_blocking_cancellations_goes_before_the_live_mode_approval(
@@ -485,11 +485,11 @@ class TestWords:
                 expression="args.file_path.size() > 3 || args.x == 1",
                 action="require_approval",
             ),
-            workflow="Default Approval Workflow",
+            workflow="Default Approval Route",
         )
         assert sentence == (
             "When an agent reads a file that matches the condition under Exact "
-            "rule: ask for approval using Default Approval Workflow."
+            "rule: ask for approval using Default Approval Route."
         )
 
     def test_approval_ask_states_the_amount_in_both_units(self) -> None:

@@ -1470,7 +1470,7 @@ describe('ToolsView (approvals + conditions)', () => {
   for (const [path, panel] of [
     ['agents/connections', 'clients'],
     ['tools/native', 'native'],
-    ['rules/approval-workflows?edit_workflow=policy-2', 'workflows'],
+    ['inbox/approval-routes?edit_workflow=policy-2', 'workflows'],
     ['tools?server=s%2F1', 'mcp'],
   ] as const) {
     it(`places the existing ${panel} panel at ${path}`, async () => {
@@ -1592,7 +1592,7 @@ describe('ToolsView (approvals + conditions)', () => {
       ].map((a) => a.getAttribute('href'));
       expect(hrefs).to.deep.equal([
         '/console/agents/connections',
-        '/console/rules/approval-workflows',
+        '/console/inbox/approval-routes',
       ]);
     } finally {
       resetConsolePreferencesForTest();
@@ -1709,12 +1709,12 @@ describe('ToolsView (approvals + conditions)', () => {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       await waitUntil(() => !el['loading']);
       el['_handleTabShow'](
-        new CustomEvent('sl-tab-show', { detail: { name: 'workflows' } })
+        new CustomEvent('sl-tab-show', { detail: { name: 'native' } })
       );
       setNewConsoleForTest(true);
       await el.updateComplete;
-      expect(el['activeTab']).to.equal('workflows');
-      expect(location.search).to.equal('?scope=all&tab=workflows');
+      expect(el['activeTab']).to.equal('native');
+      expect(location.search).to.equal('?scope=all&tab=native');
       expect(location.hash).to.equal('#section');
     } finally {
       localStorage.removeItem('preloop.tools.tab');
@@ -1723,7 +1723,7 @@ describe('ToolsView (approvals + conditions)', () => {
     }
   });
 
-  it('opens the workflow editor from an approval readiness fix link', async () => {
+  it('opens the route editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');
     try {
@@ -2375,7 +2375,7 @@ describe('ToolsView (approvals + conditions)', () => {
     ).to.equal('off');
   });
 
-  it('shows the resolved default workflow name in the workflow select', async () => {
+  it('shows the resolved default route name in the route select', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -2394,14 +2394,14 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(options.map((option) => option.getAttribute('value'))).to.deep.equal(
       ['', 'policy-2']
     );
-    expect(options[0]?.textContent).to.include('Default workflow (Default)');
+    expect(options[0]?.textContent).to.include('Default route (Default)');
     expect(options[1]?.textContent).to.include('Security');
     for (const option of options) {
       expect(option.textContent).to.not.include('(account default)');
     }
   });
 
-  it('hides the workflow select and shows a notice when approvals are off', async () => {
+  it('hides the route select and shows a notice when approvals are off', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -2543,7 +2543,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect((element as any).error).to.equal(null);
   });
 
-  it('reverts the workflow select when saving fails', async () => {
+  it('reverts the route select when saving fails', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -3118,7 +3118,7 @@ describe('ToolsView – tabs and toolbar', () => {
       el.shadowRoot
         ?.querySelector('sl-select.workflow-filter')
         ?.getAttribute('label')
-    ).to.equal('Workflow');
+    ).to.equal('Route');
     toolbar.dispatchEvent(
       new CustomEvent('search-change', {
         detail: { value: 'alpha' },
@@ -3708,19 +3708,24 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(el.shadowRoot?.querySelector('mcp-server-form')).to.exist;
   });
 
-  it('Approval workflows tab opens the workflow dialog for edit and for new', async () => {
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Still loading');
-    await el.updateComplete;
-
-    expect(
-      el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
-    ).to.contain('Approval workflows');
-    expect(el.shadowRoot?.querySelector('.workflows-list')).to.be.null;
-    el.shadowRoot!.querySelector<HTMLElement>(
-      'sl-tab[panel="workflows"]'
-    )!.click();
-    await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+  it('links from Tools to the Classic approval route editor', async () => {
+    const tools = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !tools['loading']);
+    const link = tools.shadowRoot!.querySelector(
+      'a[href="/console/inbox/approval-routes"]'
+    );
+    expect(link?.textContent?.trim()).to.equal('Approval routes');
+    expect(tools.shadowRoot!.querySelector('sl-tab[panel="workflows"]')).to.be
+      .null;
+    const previous = location.href;
+    history.replaceState({}, '', '/console/inbox/approval-routes');
+    let el: ToolsView;
+    try {
+      el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+    } finally {
+      history.replaceState({}, '', previous);
+    }
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
     expect(menu?.querySelector('sl-button[data-workflow-delete]')).to.be.null;
@@ -4804,7 +4809,7 @@ describe('ToolsView – suggested rules', () => {
     );
     // A concurrent page refresh can report an unrelated error after the scan.
     const reload = sinon.stub(el as any, 'loadData').callsFake(async () => {
-      (el as any).error = 'Approval workflows could not be loaded.';
+      (el as any).error = 'Approval routes could not be loaded.';
     });
     try {
       refresh.click();
@@ -5328,7 +5333,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = accessDialog(el)!;
     expect(dialog.textContent).to.contain('already has tool rules');
     expect(dialog.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Approval rules block calls until a default approval workflow is configured.'
+      'Approval rules block calls until a default approval route is configured.'
     );
     expect(accessButton(dialog, 'Apply preset')).to.exist;
   });
@@ -5592,7 +5597,7 @@ describe('ToolsView – suggested rules', () => {
       const text = dialog.shadowRoot?.textContent ?? '';
       expect(text).to.contain('example-policy.yaml');
       expect(text).to.contain('replaces');
-      expect(text).to.contain('Policies');
+      expect(text).to.contain('Rules');
       expect(uploadCalls()).to.have.length(0);
 
       confirmButton('confirm-dialog-confirm')!.click();
@@ -5708,7 +5713,7 @@ describe('ToolsView – suggested rules', () => {
       );
       expect(
         toast?.querySelector('[data-toast-action]')?.textContent
-      ).to.contain('Preview on Policies');
+      ).to.contain('Preview on Rules');
     });
   });
 

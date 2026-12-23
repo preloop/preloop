@@ -2030,7 +2030,7 @@ export class InboxNeedsYou extends LitElement {
             ? this.policies.render()
             : this.policyHeight
               ? html`<div class="policy-preview" role="status">
-                  Policy reviews updated.
+                  Rule reviews updated.
                 </div>`
               : nothing
         }

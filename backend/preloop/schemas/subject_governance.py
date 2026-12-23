@@ -18,9 +18,9 @@ class SubjectGovernanceConfig(BaseModel):
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Approval workflow that governs this subject's native tool-call "
+            "Approval route that governs this subject's native tool-call "
             "approvals (agents permission-check). Falls back to the account "
-            "default workflow when unset."
+            "default route when unset."
         ),
     )
     native_tool_approvals: Optional[Literal["enforce", "off"]] = Field(
@@ -85,9 +85,9 @@ class AccountGovernanceDefaults(BaseModel):
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Account default approval workflow for native tool-call "
+            "Account default approval route for native tool-call "
             "approvals. Agents and flows without their own pin inherit this; "
-            "absent falls back to the account's default workflow."
+            "absent falls back to the account's default route."
         ),
     )
 

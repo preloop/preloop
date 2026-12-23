@@ -603,12 +603,7 @@ describe('Rules panels in the personal console', () => {
           Array.from(root.querySelectorAll('nav a'), (a) =>
             a.textContent?.trim()
           )
-        ).to.deep.equal([
-          'Rules',
-          'Approval workflows',
-          'Sensitive data',
-          'Policy file',
-        ]);
+        ).to.deep.equal(['Rules', 'Sensitive data', 'Policy file']);
         expect(
           root.querySelectorAll('header [variant=primary]').length
         ).to.equal(1);
@@ -918,9 +913,16 @@ describe('Rules panels in the personal console', () => {
           calls.some((c) => c.pathname.endsWith('/auth/users/me'))
         );
         await new Promise((resolve) => requestAnimationFrame(resolve));
-        expect(node.shadowRoot!.querySelectorAll('nav a').length).to.equal(
-          admin ? 4 : 1
-        );
+        expect(
+          Array.from(node.shadowRoot!.querySelectorAll('nav a'), (a) =>
+            a.textContent?.trim()
+          )
+        ).to.deep.equal([
+          'Waiting',
+          'Routed to me',
+          'Decided',
+          'Approval routes',
+        ]);
         expect(!!node.shadowRoot!.querySelector('header sl-dropdown')).to.equal(
           admin
         );
@@ -954,14 +956,14 @@ describe('Rules panels in the personal console', () => {
     const page = await fixture(html`<policies-view></policies-view>`);
     const root = page.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[data-testid=rule-search]'));
-    expect(root.querySelectorAll('nav a')).to.have.length(4);
+    expect(root.querySelectorAll('nav a')).to.have.length(3);
     expect(
       root.querySelector('sl-tab-group, view-header, #policy-defaults')
     ).to.equal(null);
     expect(button(root, 'Describe a change')).to.exist;
     expect(button(root, 'Import YAML')).to.exist;
     expect(button(root, 'Export YAML')).to.exist;
-    expect(button(root, 'Policy defaults')).to.exist;
+    expect(button(root, 'Rule defaults')).to.exist;
   });
 
   it('keeps unrelated edits and requires a workflow before reviewing first use', async () => {
@@ -1016,7 +1018,7 @@ describe('Rules panels in the personal console', () => {
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[data-testid=unknown-tools]'));
-    expect(root.querySelectorAll('nav a')).to.have.length(4);
+    expect(root.querySelectorAll('nav a')).to.have.length(3);
     expect(
       root.querySelector('nav [aria-current=page]')?.textContent?.trim()
     ).to.equal('Rules');
@@ -1060,12 +1062,12 @@ describe('Rules panels in the personal console', () => {
     expect(writes).to.be.empty;
   });
 
-  it('protects the file draft across Rules, proposals and Approval workflows', async () => {
+  it('protects the file draft across Rules, proposals and Approval routes', async () => {
     session.permissions!.push('view_tools');
     const outlet = await fixture<HTMLElement>(html`<div></div>`);
     const router = new Router(outlet);
     const file = path + '/policy-file';
-    const workflows = path + '/approval-workflows';
+    const workflows = '/console/inbox/approval-routes';
     const visit = (target: string) =>
       router.render(target, { history: 'push' });
     const panel = () =>

@@ -854,8 +854,8 @@ actions:
   body_fields: [previous, ordered]
 
 - id: workflow.create
-  title: Create workflow
-  phrases: [create workflow, add an approval workflow]
+  title: Create approval route
+  phrases: [create route, add an approval route]
   permission: manage_approval_workflows
   requires: [manage_approval_workflows]
   sources: [approval-workflows, write-rule]
@@ -888,8 +888,8 @@ actions:
   body_fields: [name, approver_user_ids, approver_team_ids, approvals_required, timeout_seconds]
 
 - id: workflow.edit
-  title: Edit workflow
-  phrases: [edit workflow, change who approves]
+  title: Edit approval route
+  phrases: [edit route, change who approves]
   permission: manage_approval_workflows
   requires: [manage_approval_workflows]
   sources: [approval-workflows, roles, rule-editor]

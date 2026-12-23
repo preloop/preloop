@@ -5,7 +5,7 @@ for MCP governance. Policies can be defined in YAML/JSON files and imported
 via the API to configure:
 
 - MCP servers
-- Approval workflows
+- Approval routes
 - Tool configurations with conditions
 - Default behaviors
 
@@ -210,7 +210,7 @@ class MCPServerDefinition(BaseModel):
 
 
 class ApprovalWorkflowType(str, Enum):
-    """Types of approval workflows."""
+    """Types of approval routes."""
 
     SIMPLE = "simple"
     MULTI_STAGE = "multi_stage"
@@ -218,7 +218,7 @@ class ApprovalWorkflowType(str, Enum):
 
 
 class ApprovalWorkflowDefinition(BaseModel):
-    """Approval workflow definition in policy YAML.
+    """Approval route definition in policy YAML.
 
     Note: notification_channels is no longer used in the schema. Approvers
     configure their own notification preferences in user settings.
@@ -230,7 +230,7 @@ class ApprovalWorkflowDefinition(BaseModel):
         timeout_seconds: How long to wait for approval before timing out.
         require_reason: Whether approver must provide a reason.
         is_default: Whether this is the default policy for the account.
-        workflow_type: Type of approval workflow.
+        workflow_type: Type of approval route.
         approvals_required: Number of approvals needed (quorum).
         approver_users: List of usernames who can approve.
         approver_teams: List of team names whose members can approve.
@@ -264,7 +264,7 @@ class ApprovalWorkflowDefinition(BaseModel):
     )
     is_default: bool = Field(False, description="Whether this is the default policy")
     workflow_type: ApprovalWorkflowType = Field(
-        ApprovalWorkflowType.SIMPLE, description="Approval workflow type"
+        ApprovalWorkflowType.SIMPLE, description="Approval route type"
     )
     approvals_required: int = Field(
         1, ge=1, le=10, description="Number of approvals required"
@@ -347,7 +347,7 @@ class ApprovalWorkflowDefinition(BaseModel):
 
     @model_validator(mode="after")
     def validate_ai_driven_settings(self) -> "ApprovalWorkflowDefinition":
-        """Validate AI-driven approval workflow settings."""
+        """Validate AI-driven approval route settings."""
         if self.approval_type == "ai_driven":
             if not self.ai_model:
                 raise ValueError(
@@ -492,7 +492,7 @@ class ToolDefinition(BaseModel):
         name: Tool name (must match actual tool name).
         source: Source type or MCP server name.
         enabled: Whether the tool is enabled.
-        approval_workflow: Name of approval workflow to use (reference).
+        approval_workflow: Name of approval route to use (reference).
         conditions: List of conditions for conditional behavior.
         description: Optional custom description override.
         custom_config: Additional tool-specific configuration.
@@ -519,7 +519,7 @@ class ToolDefinition(BaseModel):
 
     enabled: bool = Field(True, description="Whether the tool is enabled")
     approval_workflow: Optional[str] = Field(
-        None, description="Name of approval workflow to use"
+        None, description="Name of approval route to use"
     )
     conditions: Optional[List[ToolCondition]] = Field(
         None, description="Conditions for conditional behavior"
@@ -958,7 +958,7 @@ class SensitiveDataRule(BaseModel):
         ),
     )
     approval_workflow: Optional[str] = Field(
-        None, description="Approval workflow name for require_approval"
+        None, description="Approval route name for require_approval"
     )
     classifiers: Optional[List[str]] = Field(
         None,
@@ -1406,7 +1406,7 @@ class ModelIORule(BaseModel):
         ),
     )
     approval_workflow: Optional[str] = Field(
-        None, description="Approval workflow name for require_approval"
+        None, description="Approval route name for require_approval"
     )
     detectors: Optional[ModelIODetectors] = Field(
         None, description="Detectors to run for this rule"
@@ -1527,7 +1527,7 @@ class DefaultsDefinition(BaseModel):
     )
     default_approval_workflow: Optional[str] = Field(
         None,
-        description="Resolvable workflow name required for approval defaults",
+        description="Resolvable route name required for approval defaults",
     )
     inherit_from_parent: bool = Field(
         True,
@@ -1605,7 +1605,7 @@ class PolicyDocument(BaseModel):
         version: Schema version for compatibility checking.
         metadata: Policy metadata (name, description, etc.).
         mcp_servers: List of MCP server definitions.
-        approval_workflows: List of approval workflow definitions.
+        approval_workflows: List of approval route definitions.
         tools: List of tool configuration definitions.
         model_io: List of model request/response content policy rules.
         sensitive_data: Detector configuration shared by model and tool rules.
@@ -1620,7 +1620,7 @@ class PolicyDocument(BaseModel):
         None, description="MCP server definitions"
     )
     approval_workflows: Optional[List[ApprovalWorkflowDefinition]] = Field(
-        None, description="Approval workflow definitions"
+        None, description="Approval route definitions"
     )
     tools: Optional[List[ToolDefinition]] = Field(
         None, description="Tool configuration definitions"
@@ -1672,7 +1672,7 @@ class PolicyDocument(BaseModel):
     def validate_references(self) -> "PolicyDocument":
         """Validate intra-document consistency (duplicate names and ids).
 
-        Cross-references to MCP servers and approval workflows are not checked
+        Cross-references to MCP servers and approval routes are not checked
         here: they may point at objects already configured in the account, so
         they are resolved by the account-aware check in ``PolicyApplier`` and
         the ``/policies/validate`` endpoint.
@@ -1689,7 +1689,7 @@ class PolicyDocument(BaseModel):
         workflow_names: set[str] = set()
         for workflow in self.approval_workflows or []:
             if workflow.name in workflow_names:
-                raise ValueError(f"Duplicate approval workflow name: '{workflow.name}'")
+                raise ValueError(f"Duplicate approval route name: '{workflow.name}'")
             workflow_names.add(workflow.name)
 
         known_sensitive_types = (
@@ -1782,8 +1782,8 @@ class PolicyImportResult(BaseModel):
     policy_name: str = Field(..., description="Name of the imported policy")
     mcp_servers_created: int = Field(0, description="Number of MCP servers created")
     mcp_servers_updated: int = Field(0, description="Number of MCP servers updated")
-    policies_created: int = Field(0, description="Number of approval workflows created")
-    policies_updated: int = Field(0, description="Number of approval workflows updated")
+    policies_created: int = Field(0, description="Number of approval routes created")
+    policies_updated: int = Field(0, description="Number of approval routes updated")
     tools_created: int = Field(0, description="Number of tool configs created")
     tools_removed: int = Field(0, description="Number of tool configurations pruned")
     tools_updated: int = Field(0, description="Number of tool configs updated")

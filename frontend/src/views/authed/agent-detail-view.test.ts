@@ -3839,7 +3839,7 @@ describe('AgentDetailView', () => {
     expect(refresh?.getAttribute('label')).to.equal('Refresh sessions');
   });
 
-  it('lets the user pick the approval workflow for native tool approvals', async () => {
+  it('lets the user pick the approval route for native tool approvals', async () => {
     const element = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
     );

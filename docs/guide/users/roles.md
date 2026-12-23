@@ -51,7 +51,9 @@ before renaming a role they reference.
 | Create and manage their own agents | `view_agents`, `manage_own_agents` |
 | Connect a new MCP server | `view_mcp_servers`, `create_mcp_servers` |
 | Edit, connect, rescan or delete servers they created | `manage_own_mcp_servers` |
-| Read rules and see approval workflows | `view_tools`, `view_policies`, `view_approvals` |
+| Read rules and see approval routes | `view_tools`, `view_policies`, `view_approvals` |
+
+To let someone edit routes, select **Manage approval routes** (`manage_approval_workflows`) in **Approvals**.
 
 Leave account-wide server and agent management permissions unchecked.
 Servers created before ownership was recorded, or whose creator has left,
@@ -61,21 +63,21 @@ through review before deleting a protected resource.
 ### Request a rule change
 
 Give a custom role **Propose rule changes** (`propose_rule_changes`),
-**View policies** and **View tools**. Include **View requests** to choose
-approval workflows. Leave **Change policies** unchecked to require review.
+**View rules** and **View tools**. Include **View requests** to choose
+approval routes. Leave **Change rules** unchecked to require review.
 The **Applies to** picker offers all callers or one account member, connected
 MCP client or agent. The role can see the names of those callers and their
 tool rules. It grants no ability to manage the callers or apply proposals.
 
-Without the new grant, policy readers keep their existing proposal options.
+Without the new grant, rule readers keep their existing proposal options.
 A personal restriction still requires approval by a different account owner.
 
-In **Policies**, choose
+In **Rules**, choose
 **Propose rule** or **Propose change** on an existing rule. Check the
 proposed edits in the rule editor and submit them. Use **Propose removal**
 to request deletion. Tool management alone does not grant direct rule writes.
 
-A policy manager opens the proposal in the **Inbox** and reviews the diff.
+A rule manager opens the proposal in the **Inbox** and reviews the diff.
 Approval applies the reviewed change if the policy is still current. If it
 has changed, submit a fresh proposal. Declining leaves the policy unchanged.
 The audit log records who submitted the proposal and who decided it.
@@ -120,7 +122,7 @@ Preloop Cloud and Preloop Enterprise provide the following system roles. System 
 - Manage users (invite, remove, change roles)
 - Manage teams
 - Manage all tools and MCP servers
-- Create and manage approval workflows
+- Create and manage approval routes
 - Create and manage flows
 - Manage trackers (GitHub, GitLab, Jira)
 - View all projects and activity
@@ -153,7 +155,7 @@ Preloop Cloud and Preloop Enterprise provide the following system roles. System 
 
 **Permissions:**
 
-- Create and edit flows, tools, policies, and approval workflows
+- Create and edit flows, tools, rules, and approval routes
 - Manage MCP servers and AI models
 - Manage agents and runtime sessions
 - Connect trackers and projects
@@ -231,7 +233,7 @@ Preloop Cloud and Preloop Enterprise provide the following system roles. System 
 - Create flows
 - Manage tools
 - Manage users
-- Access approval workflows
+- Access approval routes
 
 **Use cases:**
 
@@ -451,7 +453,7 @@ three choices.
 Custom roles appear alongside these choices. Expand **More roles** for the
 other built-in roles, including Developer for people onboarding their own
 agents. Each comparison describes one role in isolation. Direct and inherited
-permissions add together, and tool rules and approval workflows still apply.
+permissions add together, and tool rules and approval routes still apply.
 
 In open-source Preloop the same email invitation and team selection are
 available. Every member has full account access and there is no role picker.
@@ -554,7 +556,7 @@ All team members immediately get Editor permissions. See [Manage teams](managing
 
 **Any role can approve IF:**
 
-1. They're listed as approver in the tool's approval workflow
+1. They're listed as approver in the tool's approval route
 2. OR they're in a team that's listed as approver
 3. OR the policy says "Any Admin/Owner"
 
@@ -603,7 +605,7 @@ separate filter for role or membership changes.
 When you create an API key:
 - API key inherits YOUR role
 - API calls have same permissions as you
-- Subject to same approval workflows
+- Subject to same approval routes
 
 **Example:**
 

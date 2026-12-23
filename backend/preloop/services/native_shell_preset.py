@@ -168,7 +168,7 @@ def install_destructive_shell_rules(
     crud_account_halt.lock_account(db, account_id=account_id)
     workflow = crud_approval_workflow.get(db, id=workflow_id, account_id=account_id)
     if workflow is None:
-        raise ValueError("Choose an approval workflow from this account.")
+        raise ValueError("Choose an approval route from this account.")
     created = 0
     updated = 0
     existing = 0

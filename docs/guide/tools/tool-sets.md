@@ -49,8 +49,8 @@ tools on a selected server. For an individual execute tool, you can also deny
 deletes and require approval for other writes. Without an inspection profile,
 conditional presets require approval for every call.
 
-Account rules still apply. A set uses the default workflow when there is no
-stricter account rule. Without a workflow, a call that needs approval is blocked.
+Account rules still apply. A set uses the default route when there is no
+stricter account rule. Without a route, a call that needs approval is blocked.
 Every enabled set includes `get_approval_status` for the caller’s own held calls.
 It checks ownership before returning status or results and rechecks access
 before replay. Starting a new request with `ask_user` or `request_approval`
@@ -132,7 +132,7 @@ tool with sample arguments. **Test a call** on a client row selects that client.
 The result is **Allowed**, **Held**, **Refused** or **Cannot tell yet**.
 It names the controlling check, the tool set assignments (including sets a
 client inherits from its member or teams when it has no binding of its own),
-the Preloop and upstream credential type, and the approval workflow a held call
+the Preloop and upstream credential type, and the approval route a held call
 would use.
 
 The preview runs the runtime checks in order: membership or agent state, the

@@ -1,5 +1,6 @@
 import { expect } from '@open-wc/testing';
 import {
+  canViewApprovalRoutes,
   hasAnyPermission,
   hasPermission,
   humanizePermission,
@@ -9,6 +10,15 @@ import {
 } from './permissions';
 
 describe('permissions helpers', () => {
+  it('shows approval routes only with access to the host and approvals', () => {
+    expect(canViewApprovalRoutes(null)).to.be.true;
+    expect(canViewApprovalRoutes(['view_tools'])).to.be.false;
+    expect(canViewApprovalRoutes(['view_approvals'])).to.be.false;
+    expect(canViewApprovalRoutes(['view_approvals', 'view_tools'])).to.be.true;
+    expect(canViewApprovalRoutes(['view_approvals', 'view_policies'])).to.be
+      .true;
+  });
+
   it('treats null/undefined permissions as RBAC inactive', () => {
     expect(isRbacActive(null)).to.equal(false);
     expect(isRbacActive(undefined)).to.equal(false);

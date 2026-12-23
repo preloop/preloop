@@ -165,8 +165,8 @@ or JSON error body. Configure the server's `auth_config`:
 }
 ```
 
-`approval_workflow` is the UUID of a workflow in the same account. Pair it with
-an [external-link workflow](webhooks.md#external-approval-hand-off). All settings
+`approval_workflow` is the UUID of a route in the same account. Pair it with
+an [external-link route](webhooks.md#external-approval-hand-off). All settings
 are optional. Without the per-server setting, upstream errors pass through as
 before. Other statuses and other 403 errors never trigger this flow. An MCP
 error result can also carry an explicit numeric `status` or `status_code` of
@@ -202,7 +202,7 @@ second retry. The refused attempt and final outcome are separately audited
 under the same correlation ID; the decision audit carries the structured
 external and grant references.
 
-Async workflows use the same checks through `get_approval_status`. The replay
+Async routes use the same checks through `get_approval_status`. The replay
 claim and cached result prevent later polls from executing the call again.
 As with other async approvals, stored arguments are subject to storage
 redaction; a reference-only record without replayable arguments cannot be

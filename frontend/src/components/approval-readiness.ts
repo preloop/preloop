@@ -137,8 +137,8 @@ export class ApprovalReadiness extends LitElement {
       !data.ai_fallback
     )
       return html`<p role="status">
-        This workflow is no longer available. Refresh the rules to see its
-        current assignment.
+        This route is no longer available. Refresh the rules to see its current
+        assignment.
       </p>`;
     const details = html`
       ${data.issues?.map((issue) => html`<p class="issue" role="status">${issue}</p>`)}
@@ -160,13 +160,13 @@ export class ApprovalReadiness extends LitElement {
                   ${data.deciders?.join(', ') || 'No active member with approval permission'}.
                 </p>
                 <p>
-                  Workflow recipients: ${data.recipients?.join(', ') || 'None'}.
+                  Route recipients: ${data.recipients?.join(', ') || 'None'}.
                   Notification destinations:
                   ${data.destinations?.join(', ') || 'None'}.
                 </p>`
       }
       ${this.requestId ? html`<p>Deadline: ${this.expiresAt ? formatLocalDateTime(this.expiresAt) : 'Not provided by the server'}. The request's stored expiry controls this wait.</p>` : data.timeout_seconds ? html`<p>Default approval window: ${data.timeout_seconds} seconds. A specific rule or client deadline can change the wait; each request shows its actual expiry.</p>` : nothing}
-      ${data.issues?.length ? html`<p><a href=${consoleHref(`/console/tools?tab=mcp&edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`)}>Configure approval workflow</a> · <a href=${consoleHref('/console/settings/notification-preferences')}>My notifications</a> · <a href=${consoleHref('/console/settings/users')}>Manage members</a></p>` : nothing}
+      ${data.issues?.length ? html`<p><a href=${consoleHref(`/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(data.workflow_id || 'new')}`)}>Configure approval route</a> · <a href=${consoleHref('/console/settings/notification-preferences')}>My notifications</a> · <a href=${consoleHref('/console/settings/users')}>Manage members</a></p>` : nothing}
       <p>
         Configured destinations do not confirm delivery or that someone is
         online.

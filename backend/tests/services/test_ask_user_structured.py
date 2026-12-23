@@ -380,7 +380,7 @@ class TestRequestApprovalForm:
         assert result == (
             "Approval granted for operation: deploy\n"
             "Caller: User: tester\n"
-            "Workflow used: default"
+            "Route used: default"
         )
 
 

@@ -232,7 +232,7 @@ describe('PoliciesView', () => {
     }
   });
 
-  it('explains who decides on demand and links to the workflow from the rule', async () => {
+  it('explains who decides on demand and links to the route from the rule', async () => {
     fetchStub = createFetchStub({
       tools: [
         { ...sampleTool, config_id: 'cfg-1', approval_workflow_id: 'wf-1' },
@@ -254,7 +254,7 @@ describe('PoliciesView', () => {
     expect(
       (card.querySelector('approval-readiness') as any).workflowId
     ).to.equal('wf-1');
-    const href = '/console/tools?tab=workflows&edit_workflow=wf-1';
+    const href = '/console/inbox/approval-routes?edit_workflow=wf-1';
     expect(card.querySelector('a')?.href).to.include(href);
   });
 
@@ -480,7 +480,7 @@ describe('PoliciesView', () => {
       }
     });
   }
-  it('lets rule readers propose changes without reading approval workflows', async () => {
+  it('lets rule readers propose changes without reading approval routes', async () => {
     const element = await mountWithProfile(['view_policies', 'view_tools'], {
       rbac: true,
     });
@@ -570,7 +570,7 @@ describe('PoliciesView', () => {
           .shadowRoot!.querySelector('view-header')!
           .getAttribute('description')
       ).to.equal(
-        'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the policy defaults.'
+        'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the rule defaults.'
       );
       expect((element as any)._activeTab).to.equal('rules');
       expect(element.shadowRoot!.querySelector('.rule-actions')).not.to.equal(
@@ -599,7 +599,7 @@ describe('PoliciesView', () => {
       governance_review: true,
     });
     const tab = element.shadowRoot!.querySelector('sl-tab[panel="governance"]');
-    expect(tab?.textContent?.trim()).to.equal('AI usage policy');
+    expect(tab?.textContent?.trim()).to.equal('AI usage rules');
     (element as any)._activeTab = 'governance';
     await element.updateComplete;
     const panel = element.shadowRoot!.querySelector('governance-policy-panel');
@@ -631,7 +631,7 @@ describe('PoliciesView', () => {
     ).to.contain('weekly review');
   });
 
-  it('renders the Policies header and tabs after load', async () => {
+  it('renders the Rules header and tabs after load', async () => {
     fetchStub = createFetchStub();
     const element = (await fixture(
       html`<policies-view></policies-view>`
@@ -641,7 +641,7 @@ describe('PoliciesView', () => {
     await element.updateComplete;
 
     const header = element.shadowRoot?.querySelector('view-header');
-    expect(header?.getAttribute('headerText')).to.equal('Policies');
+    expect(header?.getAttribute('headerText')).to.equal('Rules');
     expect(element.shadowRoot?.textContent).to.contain('Describe a change');
     expect(element.shadowRoot?.querySelector('sl-tab-group')).to.exist;
   });
@@ -1193,7 +1193,7 @@ describe('PoliciesView', () => {
     }
   });
 
-  it('loads approval workflows into state', async () => {
+  it('loads approval routes into state', async () => {
     fetchStub = createFetchStub({ workflows: [sampleWorkflow] });
     const element = (await fixture(
       html`<policies-view></policies-view>`
@@ -1649,7 +1649,7 @@ describe('PoliciesView', () => {
       expect((element as any)._yamlDraft).to.include('name: unsaved');
     });
 
-    it('seeds the editor with the exported policy YAML', async () => {
+    it('seeds the editor with the exported policy file', async () => {
       const { stub } = createYamlStub();
       fetchStub = stub;
       const element = (await fixture(
@@ -1816,7 +1816,7 @@ describe('PoliciesView', () => {
       expect((element as any)._showDiffDialog).to.be.true;
 
       const dialog = element.shadowRoot?.querySelector(
-        'sl-dialog[label="Preview policy changes"]'
+        'sl-dialog[label="Preview policy file changes"]'
       ) as HTMLElement;
       dialog.dispatchEvent(
         new CustomEvent('sl-request-close', {
@@ -2038,7 +2038,7 @@ describe('PoliciesView', () => {
       );
       expect(error, 'load error').to.exist;
       expect(error!.textContent).to.contain(
-        'Could not load the current policy as YAML.'
+        'Could not load the current policy file.'
       );
       expect(error!.getAttribute('role')).to.equal('alert');
       expect(root.querySelector('[data-testid="policy-yaml-editor"]')).to.equal(
@@ -2132,7 +2132,7 @@ describe('PoliciesView', () => {
     await element.updateComplete;
     expect(
       element.shadowRoot?.querySelector(
-        'sl-select[label="Default approval workflow"]'
+        'sl-select[label="Default approval route"]'
       )
     ).to.exist;
   });
@@ -2189,7 +2189,7 @@ describe('PoliciesView', () => {
         element
           .shadowRoot!.querySelector('view-header')!
           .getAttribute('description')
-      ).to.contain('follow the policy defaults');
+      ).to.contain('follow the rule defaults');
       expect(element.shadowRoot!.textContent).not.to.contain(
         'Traffic is allowed when no rule matches'
       );

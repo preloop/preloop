@@ -311,16 +311,14 @@ describe('Shared rule page', () => {
         const page = await mount(url + '&rule=review&step=decision');
         const root = page.shadowRoot!;
         expect(root.textContent).to.contain('Who decides?');
-        expect(root.textContent!.includes('Create workflow')).to.equal(allowed);
-        const link = root.querySelector('a[href*="workflows"]');
+        expect(root.textContent!.includes('Create route')).to.equal(allowed);
+        const link = root.querySelector('a[href*="approval-routes"]');
         if (!allowed) {
           expect(link).to.be.null;
           return;
         }
         expect(link?.getAttribute('href')).to.equal(
-          modern
-            ? '/console/rules/approval-workflows?tab=workflows&edit_workflow=finance'
-            : '/console/tools?tab=workflows&edit_workflow=finance'
+          '/console/inbox/approval-routes?edit_workflow=finance'
         );
       });
     }
@@ -709,7 +707,7 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
     expect(page.shadowRoot!.textContent).to.contain('changed');
   });
-  it('preserves direct model editing for a policy manager without tool management', async () => {
+  it('preserves direct model editing for a rule manager without tool management', async () => {
     reader(['manage_policies']);
     overrides['policies/model-io-rules'] = { rules: [textRule] };
     const page = await mount('model=review-response&step=check');
@@ -818,7 +816,7 @@ describe('Shared rule page', () => {
     enter(page, url + '&step=decision');
     await waitUntil(() => !!root.querySelector('button.allow'));
     expect(root.querySelector('approval-intent-setting')).to.be.null;
-    expect(root.textContent).not.to.include('Create workflow');
+    expect(root.textContent).not.to.include('Create route');
     expect(writes()).to.deep.equal([]);
   });
   for (const drift of [
@@ -1021,7 +1019,7 @@ describe('Shared rule page', () => {
     click(page, 'Propose change');
     await waitUntil(() => go.called);
     expect(writes()).to.deep.equal([]);
-    expect(page.shadowRoot!.textContent).to.contain('workflow');
+    expect(page.shadowRoot!.textContent).to.contain('route');
   });
 
   for (const enabled of [false, true]) {
@@ -1868,7 +1866,7 @@ describe('Shared rule page', () => {
         await settled(page);
         expect(root.textContent).to.include('Pending review');
         expect(root.textContent).to.include('proposal-one');
-        expect(root.textContent).to.include('The live policy is unchanged');
+        expect(root.textContent).to.include('The live rules are unchanged');
         expect(go.called).to.be.false;
         expect(proposalBody()).to.include({
           op: 'add',

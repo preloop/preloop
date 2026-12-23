@@ -313,7 +313,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         include: list[str] | None = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Apply the configured approval policy before reading an issue."""
+        """Check the approval rules before reading an issue."""
         # Models often send a bare issue number as a JSON integer.
         issue = str(issue)
         # Get user context for approval checking
@@ -421,7 +421,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         readiness_label: str | None = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Apply the configured approval policy before updating an issue."""
+        """Check the approval rules before updating an issue."""
         issue = str(issue)
         # Get user context for approval checking
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
@@ -732,7 +732,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, account_id=account_id, name=approval_workflow
                 )
                 if not workflow:
-                    return f"Error: Approval workflow '{approval_workflow}' not found for your account"
+                    return f"Error: Approval route '{approval_workflow}' not found for your account"
                 workflow_id = str(workflow.id)
             else:
                 # No workflow specified, use the default workflow
@@ -740,7 +740,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, account_id=account_id
                 )
                 if not default_workflow:
-                    return "Error: No default approval workflow found for your account. Please create an approval workflow first."
+                    return "Error: No default approval route found for your account. Please create an approval route first."
                 workflow_id = str(default_workflow.id)
         finally:
             db.close()
@@ -813,7 +813,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         granted = (
             f"Approval granted for operation: {operation}\n"
             f"Caller: {caller}\n"
-            f"Workflow used: {approval_workflow or 'default'}"
+            f"Route used: {approval_workflow or 'default'}"
         )
         if not normalized_schema:
             return granted
@@ -1279,7 +1279,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     "ok": False,
                     "error": {
                         "code": "note_scope_grant_unavailable",
-                        "message": "The note rule requires approval but has no workflow.",
+                        "message": "The note rule requires approval but has no route.",
                     },
                 }
             from preloop.services.dynamic_fastmcp import (
@@ -2276,7 +2276,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         ] = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Read a pull or merge request after the approval policy allows it."""
+        """Read a pull or merge request when the rules allow it."""
         # Models often send a bare number as a JSON integer.
         pull_request = str(pull_request)
         # Get user context for approval checking
@@ -2505,7 +2505,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to track the progress of the approval workflow. Poll periodically
+        to follow the request through its approval route. Poll periodically
         using poll_interval_seconds while pending or executing. Stop on a
         terminal decision or error.
         """

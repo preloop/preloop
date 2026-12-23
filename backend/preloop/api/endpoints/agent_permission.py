@@ -736,7 +736,7 @@ class AgentPermissionCheckRequest(BaseModel):
         max_length=64,
         description=(
             "Persistent flow execution the session runs for, from "
-            "PRELOOP_FLOW_EXECUTION_ID. Lets that flow's approval policy "
+            "PRELOOP_FLOW_EXECUTION_ID. Lets that flow's auto-approval rule "
             "apply to this session only."
         ),
     )
@@ -814,7 +814,7 @@ class AgentPermissionCheckResponse(BaseModel):
         default=False,
         description=(
             "Defer to host permissions: an operator released this local hook, "
-            "or no approval workflow exists for an escalated call."
+            "or no approval route exists for an escalated call."
         ),
     )
     decision: str = Field(..., description="'allow' or 'deny'")

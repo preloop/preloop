@@ -1,12 +1,12 @@
-# Tool Configuration and Approval Workflow
+# Tool Configuration and Approval Routes
 
 Editions: Preloop (open source). Contributor documentation for this repository.
 
 For setup and usage, see [Timeout decisions](../guide/approvals/timeout-decisions.md), [AI approvals](../guide/approvals/ai-approvals.md) and [Approval notifications](../guide/approvals/notifications.md).
 
-![The Tools page, where each tool's approval workflow is configured](../images/reference/console-tools.png)
+![The Tools page, where each tool's approval route is configured](../images/reference/console-tools.png)
 
-Tool configuration records which tools are enabled and whether they need a human in the loop. This chapter covers approval workflows, the permission-check path for native tools, and `ask_user`.
+Tool configuration records which tools are enabled and whether they need a human in the loop. This chapter covers approval routes, the permission-check path for native tools, and `ask_user`.
 
 Native approval requests record the hook's originating session and turn model in
 reserved `_preloop_origin` metadata. The console list and detail, CLI pending
@@ -44,14 +44,14 @@ agent escalations when no explicit rule requires approval. Existing accounts
 keep their current setting and the enforcement fallback for an unset value.
 
 The Tools native-mode control and agent page read `/account/approval-readiness`
-before a run. This read follows the native workflow resolver's agent pin,
-account pin, default and first-existing fallback without creating a workflow.
+before a run. This read follows the native route resolver's agent pin,
+account pin, default and first-existing fallback without creating a route.
 CRUD reads expand team recipients, current active membership, role permissions,
 notification preferences and configured delivery channels. Missing destinations
 are separate from the ability to decide in the console. Readiness does not
 confirm delivery or operator presence and never changes enforcement.
 
-Pending native requests read their stored workflow, including any AI escalation,
+Pending native requests read their stored route, including any AI escalation,
 and display the request's `expires_at`. The preview window uses the same
 account-capped resolver as request creation; a client or specific rule can choose
 a different window. The AI evaluator applies approve/deny decisions when
@@ -66,7 +66,7 @@ is unknown. Decommissioned agents retain their report history.
 
 ## How tool configuration and approvals fit together
 
-Preloop includes comprehensive infrastructure for managing tool configurations and implementing human-in-the-loop approval workflows for sensitive tool operations.
+Preloop includes comprehensive infrastructure for managing tool configurations and implementing human-in-the-loop approval routes for sensitive tool operations.
 
 ### Tool configuration models
 
@@ -80,7 +80,7 @@ Preloop includes comprehensive infrastructure for managing tool configurations a
   - `approval_type` selects the delivery mechanism (`manual`, `slack`, `mattermost`, `webhook`)
   - `timeout_decision` sets what happens when the request expires (`decline` by default, or `approve`)
   - Optional webhook integration for external approval systems
-  - Supports workflow-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
+  - Supports route-specific settings (for example `timeout_seconds`, `approver_user_ids`, `approver_team_ids`, `approvals_required`, `close_on_decline`)
 
 ### Approval request lifecycle
 
@@ -145,8 +145,8 @@ graph TD
 - `GET /api/v1/tool-configurations/{id}` - Read one tool configuration
 - `PUT /api/v1/tool-configurations/{id}` - Update tool configuration
 - `DELETE /api/v1/tool-configurations/{id}` - Delete tool configuration
-- `GET /api/v1/approval-workflows` - List approval workflows
-- `POST /api/v1/approval-workflows` - Create approval workflow
+- `GET /api/v1/approval-workflows` - List approval routes
+- `POST /api/v1/approval-workflows` - Create approval route
 - `GET /api/v1/approval-requests` - List approval requests
 - `GET /api/v1/approval-requests/{id}/history` - Workflow-history timeline for one request (events for request creation, per-channel notification fan-outs, opens, votes with actor, escalations, resolution/expiry)
 - `GET /approval/{id}/data` - Public endpoint for getting approval request details (token-based; includes the same timeline without actor identities)
@@ -164,7 +164,7 @@ output can read both. Asynchronous or resumed calls use
 `get_approval_status`, which returns `approval_outcome` alongside the existing
 status and tool result. The decision gives the request ID, terminal state,
 approver display label, UTC resolution time, and the number of seconds between
-request and resolution. A comment or decline reason follows the workflow's
+request and resolution. A comment or decline reason follows the route's
 agent-visibility settings. Calls that skip approval keep their original result.
 
 Native permission checks and the hook expiry endpoint return the same
@@ -177,13 +177,13 @@ same session.
 
 **Repository identity on the permission hook.** The CLI hook observes its own `cwd` and resolves the repository it sits in before calling the endpoint: `git rev-parse --show-toplevel`, then `git remote get-url origin`, normalized to `host/owner/repo` with scheme, userinfo, credentials, a trailing `.git` and a trailing slash stripped (the host is lowercased; the owner and repository keep their case). This is a trusted observation of the hook's working directory, not a policy input, it adds no repository or path scope to rule evaluation. The endpoint stores it as a `_preloop_repository` marker beside `_preloop_source`, so approval cards can name the repository the call ran in. Native-hook approvals store the marker on the approval request; they do not write a tool-call activity in this slice: the timeline chip renders when a tool-call activity's metadata carries the marker. Identity is only ever derived from `cwd`, never from tool arguments, because MCP paths are caller-supplied. A work tree with no `origin`, and an origin that is not a host/owner/repo identity (a local path or a `file://` remote), is recorded as `no_remote` with an empty remote; outside a git work tree, or when git does not answer within a 500 ms budget, the field is omitted and the call proceeds (fail open). Linked worktrees resolve to the worktree root, and a nested `cwd` carries the path relative to that root.
 
-**Agent questions (`ask_user`).** Beyond allow/deny gating, the built-in `ask_user` MCP tool lets an agent ask the operator a question with multiple-choice `options` and/or a free-text answer, routed through the same approval workflow, notification, and audit pipeline. The question payload (`is_question`, `question`, `options`, `allow_free_text`) rides in the approval request's `tool_args` JSONB (no schema migration) and is surfaced on `ApprovalRequestResponse` as computed fields. The operator's reply is submitted via the same decision endpoints, where `ApprovalDecision` now accepts `selected_option`/`answer_text` (precedence: `answer_text` > `selected_option` > `comment`); the resulting text is returned to the agent as the tool result. Mobile/watch render options as buttons plus an answer field. When the question was resolved through a synchronous approval, `ask_user`'s return carries an approval audit trailer (`[approval_id: ...; answered_by: ...; answered_at: ...; status: ...]`) so an agent transcribing the human's decision (e.g. interactive waiver collection in the security-audit presets) can cite the governed approval record instead of asserting one. `answered_by` is resolved to the approver's display name, with an unidentified-approver label if the account user is unavailable; the metadata is scoped to the current `require_approval` call (cleared on entry, consumed once) so a stale approval can never be misattributed to a later question, and runs without an approval record keep the legacy return format unchanged.
+**Agent questions (`ask_user`).** Beyond allow/deny gating, the built-in `ask_user` MCP tool lets an agent ask the operator a question with multiple-choice `options` and/or a free-text answer, routed through the same approval route, notification, and audit pipeline. The question payload (`is_question`, `question`, `options`, `allow_free_text`) rides in the approval request's `tool_args` JSONB (no schema migration) and is surfaced on `ApprovalRequestResponse` as computed fields. The operator's reply is submitted via the same decision endpoints, where `ApprovalDecision` now accepts `selected_option`/`answer_text` (precedence: `answer_text` > `selected_option` > `comment`); the resulting text is returned to the agent as the tool result. Mobile/watch render options as buttons plus an answer field. When the question was resolved through a synchronous approval, `ask_user`'s return carries an approval audit trailer (`[approval_id: ...; answered_by: ...; answered_at: ...; status: ...]`) so an agent transcribing the human's decision (e.g. interactive waiver collection in the security-audit presets) can cite the governed approval record instead of asserting one. `answered_by` is resolved to the approver's display name, with an unidentified-approver label if the account user is unavailable; the metadata is scoped to the current `require_approval` call (cleared on entry, consumed once) so a stale approval can never be misattributed to a later question, and runs without an approval record keep the legacy return format unchanged.
 
 **Approval window and parked executions.** How long a human has is a
 setting, not a constant. `resolve_approval_window` (`services/approval_window.py`)
 picks the most specific of: the `timeout_seconds` argument passed to
 `ask_user` / `request_approval`, the running flow's `approval_window_seconds`,
-the approval workflow's `timeout_seconds`, and
+the approval route's `timeout_seconds`, and
 `settings.approval_default_window_seconds` (300, unchanged for interactive tool
 calls). Every candidate is clamped to at least 60 seconds and at most the
 account cap (`account.meta_data["approval_window_max_seconds"]`, which may only
@@ -281,20 +281,20 @@ the read-only sandbox, whose shell is disabled, excepted).
 
 **Structured answers (`input_schema` / `items`).** A question that needs more than a word gets a shape instead of a text box. Both `ask_user` and `request_approval` accept an `input_schema` (a documented JSON Schema subset: `string`, `number`, `boolean`, `enum`, `array` of enums or of objects, `object` with named properties) and `items` (the rows the question is about: `id`, `title` (or its alias `label`; `title` wins), `description`, optional `severity`, `badges` and `href`). Both are normalized and validated when the tool is called, so a malformed schema fails at the source rather than in the browser. Extra string-valued keys on a row (`linkedin`, `lead_file`) are kept under `fields` (at most 12 keys, keys up to 64 characters, values up to 1000) and shown under the row before it is picked; other extra keys are dropped (and recorded in `tool_args.dropped_item_keys`). Neither refuses the question. The console renders a row's title, description and fields as escaped text with every http(s) URL linked (`target=_blank`, `rel=noopener noreferrer`, via `frontend/src/utils/linkify.ts`); no other scheme becomes a link. Item `id` values longer than 200 characters are refused by name. `severity` is display metadata: known values are lowercased, unknown values pass through. An enum is cross-checked against item ids only when at least one value overlaps; a plain multi-select next to a separate item table is allowed. The console renders the schema as a form (`frontend/src/components/answer-form.ts`): an item array becomes a table with a checkbox and per-row fields, booleans become switches, enums become radios or a select, scalars become typed inputs. The filled-in form is submitted as `ApprovalDecision.answer`, validated again server-side (422 with per-field `{path, message}` errors), stored in the new `approval_requests.structured_answer` JSONB column, and returned to the agent as JSON (`{"status", "answer", "answer_text", "approval_id", "answered_by", "answered_at"}`). Fields marked `x-autofill: author | date` are never typed by a human: the client drops them and the server stamps them from the decision record, so attribution stays a platform fact. Requests carrying a form are excluded from batch approval on both the client and the `POST /approval-requests/batch-approve` endpoint, because one shared comment cannot fill several forms. The legacy `options` / `allow_free_text` path is unchanged for callers that do not pass a schema; the mobile apps read the same `question_schema` / `question_items` / `has_answer_form` fields and can post `answer` when they add form rendering. A parked resume carries the same validated JSON in the `_answers_prompt` block, because there is no in-process tool result to return it on.
 
-**Human items ("Needs you").** Behind the per-account flag `meta_data.human_items_enabled`, an `ask_user` question becomes a human item: the same `ApprovalRequest` row (same workflow, quorum, notifications and audit) with nullable item columns (`item_kind` decide/act/provide, declared `urgency`, `due_at`, `repo_key`, `last_polled_at`, `answered_via`, `dialog_shown`, `picked_up_at`, `defaulted_at`, `held_at`, `delivery_stale_at`, `terminal_token_hash`), all NULL for approvals and legacy rows. Model-supplied text (`blocks`, `source`, `continuation`, `default_option`, `apply_default_at_due`) stays in `tool_args`. The extra `ask_user` parameters are not part of the registered tool signature: a flagged account's `tools/list` advertises them and `DynamicFastMCP.call_tool` lifts them out of the arguments (as it does `justification`), so an unflagged account sees today's schema and description byte for byte (pinned by `tests/services/test_ask_user_backcompat.py`). A `continuation` of `resume` or `record` files the item and returns at once (`require_approval(file_only=True)`); such rows have no window deadline. Effective urgency is `now` only while a waiter read the item in the last 45 seconds (a token-bearing `GET /agents/items/{id}`, or the server-side wait loop, each stamping at most every 15 s), otherwise `today` (or `whenever` when declared); `ApprovalRequestResponse` exposes `effective_urgency` and `last_polled_at`. The CLI's local MCP bridge sends `X-Preloop-Ask-User: bridge` on `tools/list`, which then omits `ask_user` for a flagged account (filtered after the per-request cache read; `call_tool` is untouched), and uses `/agents/items` (agent credential, refused for unflagged accounts): `POST` files without blocking and returns a one-time token (only its hash is stored) and `terminal_answer_allowed` (false for a workflow requiring more than one approval, a form question, or `meta_data.human_items_terminal_answers: false`); `POST /{id}/terminal-answer` decides under the row lock with `answered_via="terminal"`, unverified, and is limited in `ApprovalService.record_terminal_answer` to one-approval `ask_user` rows because it skips the requester-credential rule and step-up; a loser gets `409` with the recorded answer and surface. There is no quorum bypass anywhere. An answered `resume` item, a `waiting` item whose caller is gone, and every applied default or correction get an `agent_control_command` row of kind `answer` (alive until acknowledged or 14 days); `/agents/notes/pending` offers it to every session of the item's user in the item's repository until `POST /{id}/ack` sets `picked_up_at`, the single truth for pickup, and flags it stale after 14 days. The delivered text carries exactly one provenance ("answered in Preloop by ...", which alone uses the operator-note framing; "answered in terminal, unverified"; or "default applied on ...; the person can still overrule it until ...") and the asking session's own brief, labelled as its own earlier plan. `POST /agents/items/expire` applies a permitted default to a past-due decide item (never under a workflow requiring more than one approval or to a form question; overrulable for 7 days; a later answer is delivered as a correction), leaves a decide item without one open and overdue, and holds act and provide items. The permission check denies agent tool calls that run `preloop answer`, an answering form of `preloop needs ack`, `preloop mcp-bridge`, or reach `/agents/items` directly; this is pattern based and best effort, not a security boundary.
+**Human items ("Needs you").** Behind the per-account flag `meta_data.human_items_enabled`, an `ask_user` question becomes a human item: the same `ApprovalRequest` row (same route, quorum, notifications and audit) with nullable item columns (`item_kind` decide/act/provide, declared `urgency`, `due_at`, `repo_key`, `last_polled_at`, `answered_via`, `dialog_shown`, `picked_up_at`, `defaulted_at`, `held_at`, `delivery_stale_at`, `terminal_token_hash`), all NULL for approvals and legacy rows. Model-supplied text (`blocks`, `source`, `continuation`, `default_option`, `apply_default_at_due`) stays in `tool_args`. The extra `ask_user` parameters are not part of the registered tool signature: a flagged account's `tools/list` advertises them and `DynamicFastMCP.call_tool` lifts them out of the arguments (as it does `justification`), so an unflagged account sees today's schema and description byte for byte (pinned by `tests/services/test_ask_user_backcompat.py`). A `continuation` of `resume` or `record` files the item and returns at once (`require_approval(file_only=True)`); such rows have no window deadline. Effective urgency is `now` only while a waiter read the item in the last 45 seconds (a token-bearing `GET /agents/items/{id}`, or the server-side wait loop, each stamping at most every 15 s), otherwise `today` (or `whenever` when declared); `ApprovalRequestResponse` exposes `effective_urgency` and `last_polled_at`. The CLI's local MCP bridge sends `X-Preloop-Ask-User: bridge` on `tools/list`, which then omits `ask_user` for a flagged account (filtered after the per-request cache read; `call_tool` is untouched), and uses `/agents/items` (agent credential, refused for unflagged accounts): `POST` files without blocking and returns a one-time token (only its hash is stored) and `terminal_answer_allowed` (false for a route requiring more than one approval, a form question, or `meta_data.human_items_terminal_answers: false`); `POST /{id}/terminal-answer` decides under the row lock with `answered_via="terminal"`, unverified, and is limited in `ApprovalService.record_terminal_answer` to one-approval `ask_user` rows because it skips the requester-credential rule and step-up; a loser gets `409` with the recorded answer and surface. There is no quorum bypass anywhere. An answered `resume` item, a `waiting` item whose caller is gone, and every applied default or correction get an `agent_control_command` row of kind `answer` (alive until acknowledged or 14 days); `/agents/notes/pending` offers it to every session of the item's user in the item's repository until `POST /{id}/ack` sets `picked_up_at`, the single truth for pickup, and flags it stale after 14 days. The delivered text carries exactly one provenance ("answered in Preloop by ...", which alone uses the operator-note framing; "answered in terminal, unverified"; or "default applied on ...; the person can still overrule it until ...") and the asking session's own brief, labelled as its own earlier plan. `POST /agents/items/expire` applies a permitted default to a past-due decide item (never under a route requiring more than one approval or to a form question; overrulable for 7 days; a later answer is delivered as a correction), leaves a decide item without one open and overdue, and holds act and provide items. The permission check denies agent tool calls that run `preloop answer`, an answering form of `preloop needs ack`, `preloop mcp-bridge`, or reach `/agents/items` directly; this is pattern based and best effort, not a security boundary.
 
 **Desktop control (`desktop_control`).** Taking control of a live desktop view (`POST /api/v1/desktop/views/{view_id}/control`) raises an approval with `tool_name="desktop_control"` when the account has another active user holding `decide_approvals`. `tool_args` carries the view, endpoint, agent, reason and `requested_by`. It is created with `create_approval_request` plus `send_notifications`, not `create_and_notify`, so no AI or bypass decision can stand in for a person, and `approve_request` (and the auto-approve paths) refuse it without a named user or from the requester. `update_approval_request` hands every settled request to `apply_control_decision` in `api/endpoints/desktop.py`: approved grants control for `min(view expiry, now + 600 s)` and publishes the relay's `mode` message; declined, cancelled or expired writes `desktop.control.denied`. Approvals expire lazily, so the requester's `GET /desktop/views/{view_id}` poll expires an overdue one. A single-admin account keeps the self-confirm with a reason.
 
 **Local native defaults and lifecycle:** CLI onboarding installs permission hooks only with
 `--approvals`. With no matching rule, recognized native reads return allow before
 creating an approval; subject rules are evaluated even without a tool configuration.
-The auto-created native workflow is not a first-use policy or a starter rule.
-When the account has no approval workflow at all, an escalated call from a
+The auto-created native route is not a first-use policy or a starter rule.
+When the account has no approval route at all, an escalated call from a
 Claude Code or Codex hook is not held: the endpoint answers
 `native_hook_released` and the agent's own permission prompt decides, so a
 fresh setup does not decline every shell command after the timeout. Matching
 `require_approval` rules, flow executions and runtime plugins still create the
-workflow and wait.
+route and wait.
 A pending native approval remains actionable in the console when email is the
 only notification channel or no channel is configured. The hook waits for a
 decision until its deadline. Decline and expiry deny the call. The request
@@ -308,7 +308,7 @@ access. Unknown keys and outages continue to fail closed. See
 
 **Managed-agent linkage:** `ApprovalRequest` carries optional `managed_agent_id`, `runtime_session_id`, and `managed_agent_name` fields, populated from the runtime token context so approval surfaces can show which agent is asking. The endpoint and these identity columns are part of the open-source core. The per-agent native-tool interception adapters (Claude Code, Codex CLI, Cursor, OpenCode, OpenClaw, Hermes) and any future central per-agent/global policy UI live in Preloop Enterprise / the CLI.
 
-**Workflow resolution.** Every account gets a default approval workflow seeded at signup with the account owner as approver (a startup repair pass heals legacy defaults and seeds accounts that missed it). Operators can additionally pin a specific approval workflow per managed agent from the Console's agent detail view (Tools & Governance → Native tool approvals); the pin is stored in the agent's subject-governance config (`approval_workflow_id`) and wins over the account default when the permission-check endpoint resolves a workflow.
+**Route resolution.** Every account gets a default approval route seeded at signup with the account owner as approver (a startup repair pass heals legacy defaults and seeds accounts that missed it). Operators can additionally pin a specific approval route per managed agent from the Console's agent detail view (Tools & Governance → Native tool approvals); the pin is stored in the agent's subject-governance config (`approval_workflow_id`) and wins over the account default when the permission-check endpoint resolves a route.
 
 **Account governance defaults.** `GET/PUT /api/v1/account/governance-defaults` stores account-wide native tool-approval defaults in the account's subject-governance metadata. Per-agent settings resolve through an explicit chain: explicit per-agent value → account default → enforce (fail-closed). Overrides are bidirectional: an agent can opt out of a permissive account default or relax a strict one, and the defaults response lists the per-agent override ids so the Console (Tools view: account panel; agent detail: inherit/override controls) can render effective state without N+1 lookups. When no native access rule matches, those defaults still decide whether the call is recorded and sent to a human.
 
@@ -325,14 +325,14 @@ Coverage depends on the host actually invoking `before_tool_call` (OpenClaw) or
 approvals off only disables human escalation, so a matching require-approval rule
 still applies.
 
-Runtime workflow wait budgets default to 86400 seconds and accept integers from
+Runtime route wait budgets default to 86400 seconds and accept integers from
 30 to 86400 (`tool_approval_timeout_seconds` for OpenClaw,
 `tool_approval.timeout_seconds` for Hermes). The maximum default accommodates
-rule-selected workflows whose timeout is not known before the blocking response.
+rule-selected routes whose timeout is not known before the blocking response.
 HTTP waits add 15 seconds; Hermes' synchronous bridge adds another 15. Both
 bundled nginx deployments give the exact permission-check endpoint 86460 seconds,
-leaving ordinary API and gateway timeouts scoped separately. Workflow expiration
+leaving ordinary API and gateway timeouts scoped separately. Route expiration
 still determines the decision; these are transport ceilings, not changes to
-workflow settings. Shorter configured waits may interrupt a pending decision and
-follow the configured failure policy. Workflows beyond 24 hours, external proxies
+route settings. Shorter configured waits may interrupt a pending decision and
+follow the configured failure policy. Routes beyond 24 hours, external proxies
 and host-level hook deadlines require separate deployment consideration.

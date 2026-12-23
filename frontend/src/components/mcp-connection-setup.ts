@@ -780,8 +780,8 @@ export class McpConnectionSetup extends LitElement {
                           <strong>Require approval</strong> on tools that can
                           make changes.`
                   }
-                  Approval requires a working approval workflow. Assign the set
-                  to the caller to restrict access across endpoints.
+                  Approval requires a working approval route. Assign the set to
+                  the caller to restrict access across endpoints.
                 </p>
                 <a
                   href=${this.toolSetsHref || '#mcp-setup-tool-sets'}

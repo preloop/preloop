@@ -400,7 +400,7 @@ describe('Write a rule · inspection and account settings', () => {
     );
     expect(panel()!.textContent).to.include('known-pure');
     expect(panel()!.textContent).to.include('Blocked');
-    expect(panel()!.textContent).to.include('No default workflow');
+    expect(panel()!.textContent).to.include('No default route');
     panel()!.querySelector('summary')!.click();
     click(node, 'Continue');
     await node.updateComplete;

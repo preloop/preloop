@@ -22,7 +22,7 @@ rule overrides it.
 
 ## Review a rule before saving
 
-In **Policies**, choose **Add rule** and select a model request or response.
+In **Rules**, choose **Add rule** and select a model request or response.
 Select **Only matching calls** and enter a condition to limit the rule.
 Choose **Every call** only when the rule should apply without a condition.
 
@@ -70,7 +70,7 @@ The guided Add rule form includes:
 - target (`model.request` or `model.response`)
 - action (`allow`, `deny`, `require_approval`, `notify`; tool rules do not
   offer `notify`)
-- the existing approval-workflow picker (not needed for `notify`)
+- the existing approval route picker (not needed for `notify`)
 - a condition field
 - detector toggles for PII, injection, and moderation
 
@@ -354,7 +354,7 @@ OpenAI-compatible clients can surface that message.
 
 ## Approvals
 
-`require_approval` uses the existing tool-approval workflow
+`require_approval` uses the existing tool-approval route
 (`require_approval` / `approval_service`). The hold appears in the
 existing approvals inbox. The ticket includes rule id, detector
 summary, and a SHA-256 of the scanned text. It does not store the full
@@ -407,7 +407,7 @@ Policy owners are told about a notify hit through:
 
 - email, for owners whose notification preferences leave email on
 - mobile push, for owners with `enable_mobile_push` on
-- the rule's approval workflow (or the account default) when that
+- the rule's approval route (or the account default) when that
   workflow is of type Slack, Mattermost or webhook
 
 Owners are active users who are the account's primary user, a

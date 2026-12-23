@@ -70,7 +70,9 @@ More ways in: [CLI quickstart](docs/guide/quickstart-cli.md) · [scripted and un
 
 **1. Look at what your agents spend.** After onboarding, open the console. The Overview shows tokens and estimated spend per agent, and **Cost** breaks it down by model, session, API key and flow. Set a monthly budget there. [Cost and budgets](docs/guide/concepts/cost-analytics.md)
 
-**2. Hold a risky command for approval.** This policy pauses any shell command that deploys to production and makes the agent say why it wants to run it:
+**2. Hold a risky command for approval.** Rules decide what agents can do. [Approval routes](docs/guide/concepts/safety-layer.md#approval-routes) decide who reviews a request and what happens if nobody answers. Flows are automations Preloop runs.
+
+In **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**), create a route and select it under **Who decides?** in the rule editor. You can also use a policy file. This example holds deployment commands for review and asks the agent to explain why it needs to run them.
 
 ```yaml
 version: "1.0"

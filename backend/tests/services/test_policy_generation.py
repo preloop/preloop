@@ -1658,7 +1658,7 @@ def test_explicit_write_grants(prompt: str) -> None:
         "Allow writes for review moderation",
         "Allow writes to consent forms",
         "Allow writes to authorization records",
-        "Allow writes to the approval workflow",
+        "Allow writes to the approval route",
         "Allow writes to permission mappings",
         "Allow writes without needing approval",
         "Allow writes without prior approval",
@@ -1776,7 +1776,7 @@ def test_scoped_workflow_stays_on_the_generated_condition(destination: str) -> N
             scope_tool_name="delete_view",
         )
         if destination == "Missing":
-            with pytest.raises(PolicyGenerationError, match="workflow"):
+            with pytest.raises(PolicyGenerationError, match="Unknown approval route"):
                 service.run_prompt(plan)
             return
         result = service.finish_prompt(plan, service.run_prompt(plan))

@@ -64,7 +64,7 @@ export function reviewModelRule(
           ? 'Rewrite the provider request and redact stored copies.'
           : 'Redact stored copies only.';
       case 'require_approval':
-        return `Use ${rule.approval_workflow || defaultWorkflow || 'the default workflow'}.`;
+        return `Use ${rule.approval_workflow || defaultWorkflow || 'the default route'}.`;
       case 'deny':
         return rule.target === 'model.request'
           ? 'Stop the prompt before it reaches the provider.'

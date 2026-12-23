@@ -292,7 +292,7 @@ describe('PolicyGenerateDialog', () => {
     expect(save.disabled).to.be.false;
   });
 
-  it('requires confirmation for a new workflow without explicit conditions', async () => {
+  it('requires confirmation for a new route without explicit conditions', async () => {
     const draft = {
       tools: [{ name: 'pay', source: 'Billing', approval_workflow: 'Finance' }],
     };
@@ -430,13 +430,13 @@ describe('PolicyGenerateDialog', () => {
         server_label: 'Stripe',
         tool: 'stripe_api_write',
         sentences: [
-          'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
+          'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Route.',
         ],
         rules: [
           {
             expression: 'args.stripe_api_operation_id in ["PostRefunds"]',
             action: 'require_approval',
-            approval_workflow: 'Default Approval Workflow',
+            approval_workflow: 'Default Approval Route',
             new: true,
             summary: '',
           },
@@ -727,7 +727,7 @@ describe('PolicyGenerateDialog', () => {
         tool: 'stripe_api_write',
         sentences: [
           'Changes: refunds up to 50.00 no longer need approval.',
-          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Workflow.",
+          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Route.",
         ],
         rules: [],
       },
@@ -806,7 +806,7 @@ describe('PolicyGenerateDialog', () => {
             {
               expression: 'args.parameters.amount > 5000',
               action: 'require_approval',
-              approval_workflow: 'Default Approval Workflow',
+              approval_workflow: 'Default Approval Route',
               new: true,
               summary: '',
             },
@@ -821,7 +821,7 @@ describe('PolicyGenerateDialog', () => {
         .workflows=${[
           {
             id: 'wf-1',
-            name: 'Default Approval Workflow',
+            name: 'Default Approval Route',
             approval_type: 'standard',
             is_default: true,
             notification_channels: ['email'],
@@ -836,12 +836,12 @@ describe('PolicyGenerateDialog', () => {
       '[data-testid="generate-destination"]'
     )!;
     expect(line.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Approvals go to Default Approval Workflow: the console and email.'
+      'Approvals go to Default Approval Route: the console and email.'
     );
     const link = line.querySelector('a')!;
     expect(link.textContent!.trim()).to.equal('Add Slack');
     expect(link.getAttribute('href')).to.equal(
-      '/console/tools?edit_workflow=wf-1'
+      '/console/inbox/approval-routes?edit_workflow=wf-1'
     );
     expect(
       el.shadowRoot!.querySelector('sl-switch')!.textContent!.trim()
@@ -882,7 +882,7 @@ describe('PolicyGenerateDialog', () => {
       warnings: [],
       changes: [],
       already: [
-        'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
+        'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Route.',
       ],
       unchanged_elsewhere: true,
     });
@@ -1194,7 +1194,7 @@ describe('PolicyGenerateDialog', () => {
   });
 });
 
-describe('Generated policy review lifetime', () => {
+describe('Generated rule review lifetime', () => {
   const yaml =
     'tools:\n  - name: archive_record\n    approval_workflow: Review';
   const proposal = {

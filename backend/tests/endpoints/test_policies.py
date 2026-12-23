@@ -923,7 +923,7 @@ tools:
             "$.tools[0].approval_workflow",
         }
         assert "Available MCP servers: [my-server]" in result.warnings
-        assert "Available approval workflows: [my-workflow]" in result.warnings
+        assert "Available approval routes: [my-workflow]" in result.warnings
 
     async def test_workflow_references_outside_tools_are_resolved(
         self, db_session, account_objects, mock_upload_file

@@ -1,30 +1,30 @@
 # Approval timeout decisions
 
-On the **Tools** page, open the **Workflows** menu, choose **Edit** on a workflow, and set **If nobody answers in
+Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**), choose **Edit** on a route, and set **If nobody answers in
 time**. **Decline** is the default. An unanswered request expires and the tool
 call stops. **Approve** gives approvers until the deadline to respond. If the
 request is still unanswered, Preloop records an automatic approval and releases
 the waiting call. When a request is set to approve at timeout, any decline
 closes it immediately.
 
-For workflows that decline at timeout, **One decline closes the request**
-controls what happens before the deadline. New workflows enable it. Existing
-workflows keep their voting behavior until edited. For example, with the
+For routes that decline at timeout, **One decline closes the request**
+controls what happens before the deadline. New routes enable it. Existing
+routes keep their voting behavior until edited. For example, with the
 setting off and one approval required from two named approvers, the first
 decline leaves the request pending. The other approver can still approve. A
 second decline closes the request.
 
-The workflow menu marks workflows that approve on timeout. When a request is
+The route list marks routes that approve on timeout. When a request is
 pending, its notifications tell approvers when it will run automatically unless
 declined. The approval history and audit trail identify Preloop as the decider.
 The API and agent outcome include `auto_approved_reason: timeout`.
 
 ## Where automatic approval is available
 
-An administrator with permission to manage approval workflows can opt in for a
-standard, single-approver workflow. A single-approver workflow can notify several
+An administrator with permission to manage approval routes can opt in for a
+standard, single-approver route. A single-approver route can notify several
 eligible people. Any eligible approver can decline. Quorum and multi-stage
-workflows, AI decisions, and external decision hand-offs require their own
+routes, AI decisions, and external decision hand-offs require their own
 approval paths. Desktop control, owner consent, payment calls named `pay`,
 Stripe writes, sensitive-data rules, agent questions and answer forms keep
 their existing controls.
@@ -35,7 +35,7 @@ floor. Its minimum is 60 seconds. If an account cap, flow, or tool argument
 gives a specific request less time than the floor, that request expires.
 Pending requests cannot approve at timeout while the setting is off. Turning
 it on applies to newly created requests. An opted-in request settles on its first
-deadline, including on workflows with escalation recipients.
+deadline, including on routes with escalation recipients.
 
 Blocking callers can observe the decision on their next poll. The approval
 sweep resolves unattended requests and resumes parked flows on its 30-second
@@ -46,11 +46,11 @@ waiting for a poll.
 ## Native tool hooks
 
 Install or refresh the Preloop approval hooks on each agent. When setting a
-workflow timeout, use the smaller of the configured local hook budget and the
+route timeout, use the smaller of the configured local hook budget and the
 limit below. A reverse proxy or other intermediary also needs to allow the
 permission-check connection to stay open through that window.
 
-| Harness | Maximum workflow wait supported by the Preloop hook | Hook deadlines at that maximum |
+| Harness | Maximum route wait supported by the Preloop hook | Hook deadlines at that maximum |
 | --- | ---: | --- |
 | Claude Code | 570 seconds (9m 30s) | Preloop HTTP deadline 585 seconds, Claude hook timeout 600 seconds |
 | Codex CLI | 86,400 seconds (24h) | Preloop HTTP deadline 86,415 seconds, Codex hook timeout 86,430 seconds |
@@ -59,7 +59,7 @@ If the hook already has a shorter cap, set `timeout_seconds` in the agent's
 Preloop `permission_hook.json` to the desired wait in seconds. Refresh the
 agent's approval hooks so its harness timeout is updated too. The CLI prints the
 effective budget when installing hooks. If the hook stops waiting before the
-workflow timeout, the native call stops. Issue a new call to request a new
+route timeout, the native call stops. Issue a new call to request a new
 decision.
 
 ## MCP client timeouts
@@ -74,9 +74,9 @@ The cancelled call cannot deliver a result or execute the tool.
 ## Policy as code
 
 Set `timeout_decision` and `close_on_decline` beside `timeout_seconds`.
-Omitting `close_on_decline` on import preserves an existing workflow’s value
-and defaults to `true` for a new workflow. Export carries both settings, and
-apply uses the same workflow permission and validation as the editor.
+Omitting `close_on_decline` on import preserves an existing route’s value
+and defaults to `true` for a new route. Export carries both settings, and
+apply uses the same route permission and validation as the editor.
 
 ```yaml
 approval_workflows:
@@ -88,7 +88,7 @@ approval_workflows:
 ## Destructive shell preset
 
 On the **Tools** page, open the **Native tools** tab, choose **Destructive shell commands need
-approval**, pick a workflow, and choose **Add rules**. The preset covers native
+approval**, pick a route, and choose **Add rules**. The preset covers native
 shell calls in Claude Code, Codex CLI, and Cursor. Expand a rule to see the
 commands it was checked against. The rules cover discarding Git work,
 force-pushing, deleting branches or tags, recursive force-removal using absolute
@@ -97,9 +97,9 @@ Terraform destruction, and disk or permission sweeps.
 
 Codex CLI can report either `exec_command` or `functions.exec_command`. The
 preset checks both `cmd` and `command` on these tools. If you installed the
-older preset, select the intended workflow and choose **Add rules** again to
+older preset, select the intended route and choose **Add rules** again to
 update the original rules and add missing ones. This can re-enable disabled
-preset rules and rebind them to the selected workflow. Review custom rules
+preset rules and rebind them to the selected route. Review custom rules
 separately, including their order. A server upgrade alone leaves policies unchanged.
 
 Treat these patterns as a safety net. They cannot enforce a security boundary.

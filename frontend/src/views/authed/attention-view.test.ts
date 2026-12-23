@@ -1252,7 +1252,7 @@ describe('AttentionView', () => {
     const el = await mount();
 
     const section = el.shadowRoot!.querySelector('#policy-notices')!;
-    expect(section, 'policy notices section').to.exist;
+    expect(section, 'rule notices section').to.exist;
     const rows = section.querySelectorAll('.attention-row');
     expect(rows).to.have.length(1);
     expect(rows[0].textContent).to.contain('Mentions of the codename');

@@ -14,7 +14,7 @@ const REFUND = {
   description: 'large refunds',
   ticked: false,
   sentence:
-    'When any agent calls billing create_refund when amount is over 5000: ask for approval using Default Approval Workflow.',
+    'When any agent calls billing create_refund when amount is over 5000: ask for approval using Default Approval Route.',
 };
 
 const SUGGESTIONS = {
@@ -35,7 +35,7 @@ const SUGGESTIONS = {
   ],
   reads_line: 'Reads run without approval: list_invoices',
   otherwise_line: 'Everything else runs without approval.',
-  workflow: 'Default Approval Workflow',
+  workflow: 'Default Approval Route',
   message: null,
 };
 
@@ -50,7 +50,7 @@ const REVISED = {
       expression: 'args.amount > 1000',
       ticked: true,
       sentence:
-        'When any agent calls billing create_refund when amount is over 1000: ask for approval using Default Approval Workflow.',
+        'When any agent calls billing create_refund when amount is over 1000: ask for approval using Default Approval Route.',
     },
   ],
   checks: [

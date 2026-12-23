@@ -29,8 +29,8 @@ CASES = {
     "restored_profile": (200, "deny", False, False),
 }
 SKIPPED = {
-    "approval_allow": "No real backend approval workflow; allow only tests terminal hook response.",
-    "approval_deny": "No real backend approval workflow; deny only tests terminal hook response.",
+    "approval_allow": "No real backend approval route; allow only tests terminal hook response.",
+    "approval_deny": "No real backend approval route; deny only tests terminal hook response.",
     "approvals_off": "Requires actual backend inherited policy, absent in synthetic service.",
     "no_matching_rule": "Requires actual backend policy evaluation, absent in synthetic service.",
     "revoked_credential": "401 fixture tests hook behavior, not actual credential lifecycle revocation.",

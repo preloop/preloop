@@ -38,7 +38,7 @@ preloop flow webhook-secret rotate <flow-id-or-name> --json
 
 The API action is `POST /api/v1/flows/{flow_id}/webhook-secret/rotate` and
 requires `edit_flows` permission. It returns the flow with a top-level
-`webhook_secret` once, following the approval workflow rotation convention.
+`webhook_secret` once, following the approval route rotation convention.
 Save it and update the sender URL. The old secret is rejected immediately;
 other flow settings stay unchanged. Each rotation records the actor, time
 and flow in the audit trail without the secret.

@@ -131,7 +131,7 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
         },
         {
             "name": "manage_approval_workflows",
-            "description": "Create and configure approval workflows",
+            "description": "Create and configure approval routes",
         },
     ],
     "mcp_servers": [

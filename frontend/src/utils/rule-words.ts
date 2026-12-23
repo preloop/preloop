@@ -3,7 +3,7 @@
  *
  * The rule editor builds conditions from the tool's input schema and shows
  * the rule as one sentence ("When any agent calls Stripe stripe_api_write
- * for a refund: ask for approval using Default Approval Workflow."). The
+ * for a refund: ask for approval using Default Approval Route."). The
  * same sentence comes back from the AI rule author, so a person reads one
  * shape whichever way the rule was made.
  */
@@ -178,7 +178,7 @@ export function describeCondition(
 /** Plain words for a rule action. */
 export function describeAction(action: string, workflowName?: string | null) {
   if (action === 'require_approval') {
-    return `ask for approval using ${workflowName || 'the default approval workflow'}`;
+    return `ask for approval using ${workflowName || 'the default approval route'}`;
   }
   if (action === 'deny') return 'block the call';
   return 'let it run without approval';
@@ -188,7 +188,7 @@ export function describeAction(action: string, workflowName?: string | null) {
  * The whole rule as one sentence.
  *
  * @returns e.g. "When any agent calls Stripe stripe_api_write for a refund:
- *   ask for approval using Default Approval Workflow."
+ *   ask for approval using Default Approval Route."
  */
 export function describeRuleSentence(options: {
   serverLabel?: string;

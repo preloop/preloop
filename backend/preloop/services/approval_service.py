@@ -2329,7 +2329,7 @@ class ApprovalService:
                 detail=(
                     "Approval request declined before automatic approval"
                     if timeout_veto
-                    else "One decline closes this workflow"
+                    else "One decline closes this request"
                     if single_decline
                     else f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))"
                 ),
@@ -2813,7 +2813,7 @@ class ApprovalService:
         target = resolve_webhook_target(approval_workflow)
 
         if target is None:
-            error_msg = "No webhook URL configured in approval workflow"
+            error_msg = "No webhook URL configured in approval route"
             await self.update_approval_request(
                 approval_request.id,
                 ApprovalRequestUpdate(webhook_error=error_msg),
@@ -3041,7 +3041,7 @@ class ApprovalService:
         try:
             endpoint = await sync_shim_endpoint_async(self.db, approval_workflow)
             if endpoint is None:
-                raise RuntimeError("approval workflow webhook endpoint unavailable")
+                raise RuntimeError("approval route webhook endpoint unavailable")
             result = await outbox.enqueue_raw_delivery_async(
                 self.db,
                 endpoint=endpoint,

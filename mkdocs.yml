@@ -181,7 +181,7 @@ nav:
       - Per-tool justification: guide/approvals/justification.md
       - Conditional approval (CEL): guide/approvals/cel-expressions.md
       - Multi-channel notifications: guide/approvals/notifications.md
-      - Teams in approval workflows: guide/approvals/teams.md
+      - Teams in approval routes: guide/approvals/teams.md
       - Built-in tools: guide/tools/builtin.md
       - External MCP tools: guide/tools/external-mcp.md
       - Upstream connection modes: guide/tools/upstream-connection-modes.md

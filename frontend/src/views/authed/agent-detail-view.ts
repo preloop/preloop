@@ -4405,11 +4405,11 @@ export class AgentDetailView extends LitElement {
     try {
       this.approvalWorkflows = await getApprovalWorkflows();
     } catch (error) {
-      console.error('Failed to refresh approval workflows:', error);
+      console.error('Failed to refresh approval routes:', error);
       this.error =
         error instanceof Error
           ? error.message
-          : 'Failed to refresh approval workflows';
+          : 'Failed to refresh approval routes';
     }
   }
 
@@ -6959,8 +6959,8 @@ export class AgentDetailView extends LitElement {
                         <div class="meta-line">
                           Whether this agent's native tool calls (e.g. shell
                           commands, file edits) require human approval, and
-                          which workflow decides. The account default is
-                          configured in
+                          which route decides. The account default is configured
+                          in
                           ${
                             isNewConsole()
                               ? html`<a href="/console/tools/native"
@@ -7006,7 +7006,7 @@ export class AgentDetailView extends LitElement {
                           </sl-option>
                         </sl-select>
                         <sl-select
-                          aria-label="Approval workflow"
+                          aria-label="Approval route"
                           id="agent-approval-workflow-select"
                           size="small"
                           hoist
@@ -7024,9 +7024,7 @@ export class AgentDetailView extends LitElement {
                             this.saveApprovalWorkflowSelection(value || null);
                           }}
                         >
-                          <sl-option value=""
-                            >Account default workflow</sl-option
-                          >
+                          <sl-option value="">Account default route</sl-option>
                           ${this.approvalWorkflows.map(
                             (workflow: any) => html`
                               <sl-option value=${workflow.id}>

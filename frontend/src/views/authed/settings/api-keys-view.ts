@@ -956,11 +956,11 @@ export class ApiKeysView extends LitElement {
     try {
       this.approvalWorkflows = await getApprovalWorkflows();
     } catch (error) {
-      console.error('Failed to refresh approval workflows:', error);
+      console.error('Failed to refresh approval routes:', error);
       this.governanceError =
         error instanceof Error
           ? error.message
-          : 'Failed to refresh approval workflows';
+          : 'Failed to refresh approval routes';
     }
   }
 

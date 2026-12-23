@@ -246,8 +246,8 @@ export function approvalDecisionCause(request: ApprovalRequest): {
     },
     bypass: { label: 'Time-boxed bypass', decider: 'a time-boxed bypass' },
     flow_approval_policy: {
-      label: 'Policy rule',
-      decider: "the flow's approval policy",
+      label: 'Rule',
+      decider: "the flow's auto-approval rule",
     },
   };
   if (request.auto_approved_reason) {

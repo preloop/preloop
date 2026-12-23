@@ -2,6 +2,8 @@ import { callLabel } from '../../utils/tool-label';
 import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
+import { currentConsoleSession } from '../../console-session';
+import { canViewApprovalRoutes } from '../../permissions';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleAction } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
@@ -544,6 +546,11 @@ export class ApprovalsView extends AuthedElement {
         text-align: start;
       }
 
+      .approval-header-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-small);
+      }
       .request-title {
         font-weight: 500;
       }
@@ -1950,41 +1957,52 @@ export class ApprovalsView extends AuthedElement {
     return html`
       <view-header
         headerText="Approval requests"
-        description="Tool calls that waited for a human decision, and what happened to them. Approval rules live in Tools; per-agent overrides live on each agent's detail page."
+        description="Review requests and their outcomes. Approval routes determine who decides each request."
         width="wide"
       >
-        <sl-dropdown>
-          <sl-button slot="trigger" size="small" caret>
-            <sl-icon slot="prefix" name="gear"></sl-icon>
-            Configure approvals
-          </sl-button>
-          <sl-menu>
-            <!-- The tools view honours ?tab=, so each item lands on the
+        <div slot="main-column" class="approval-header-actions">
+          ${
+            canViewApprovalRoutes(currentConsoleSession()?.permissions)
+              ? html`<sl-button
+                  size="small"
+                  href="/console/inbox/approval-routes"
+                  >Approval routes</sl-button
+                >`
+              : nothing
+          }
+          <sl-dropdown>
+            <sl-button slot="trigger" size="small" caret>
+              <sl-icon slot="prefix" name="gear"></sl-icon>
+              Configure approvals
+            </sl-button>
+            <sl-menu>
+              <!-- The tools view honours ?tab=, so each item lands on the
                  tab it names instead of on whichever one was open last.
                  The destination lives on the item so it can be read. -->
-            <sl-menu-item
-              data-href=${consoleHref('/console/tools?tab=mcp')}
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="tools"></sl-icon>
-              MCP tool access rules
-            </sl-menu-item>
-            <sl-menu-item
-              data-href=${consoleHref('/console/tools?tab=native')}
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="shield-lock"></sl-icon>
-              Native tool approvals (account default)
-            </sl-menu-item>
-            <sl-menu-item
-              data-href="/console/agents"
-              @click=${this.openConfigLink}
-            >
-              <sl-icon slot="prefix" name="robot"></sl-icon>
-              Per-agent overrides
-            </sl-menu-item>
-          </sl-menu>
-        </sl-dropdown>
+              <sl-menu-item
+                data-href=${consoleHref('/console/tools?tab=mcp')}
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="tools"></sl-icon>
+                MCP tool access rules
+              </sl-menu-item>
+              <sl-menu-item
+                data-href=${consoleHref('/console/tools?tab=native')}
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="shield-lock"></sl-icon>
+                Native tool approvals (account default)
+              </sl-menu-item>
+              <sl-menu-item
+                data-href="/console/agents"
+                @click=${this.openConfigLink}
+              >
+                <sl-icon slot="prefix" name="robot"></sl-icon>
+                Per-agent overrides
+              </sl-menu-item>
+            </sl-menu>
+          </sl-dropdown>
+        </div>
       </view-header>
       <div class="column-layout wide">
         <div class="main-column">

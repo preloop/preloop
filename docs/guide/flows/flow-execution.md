@@ -316,7 +316,7 @@ All agents connect to the Preloop MCP server for tool access. The connection is 
 | `PRELOOP_MCP_URL` | Preloop MCP server URL (set automatically) |
 | `PRELOOP_API_TOKEN` | Short-lived runtime token for authenticated MCP and gateway access |
 
-Tools available to the agent are restricted to the flow's configured tool list. Approval policies and justification requirements are enforced server-side by the MCP server.
+Tools available to the agent are restricted to the flow's configured tool list. Approval rules and justification requirements are enforced server-side by the MCP server.
 
 ### Model Gateway Access
 
@@ -370,7 +370,7 @@ If the flow uses a gateway-enabled model, also review the execution's gateway ev
 ```
 [WARNING] Approval declined by approver: Reason: Budget exceeded
 ```
-**Fix:** Adjust approval workflow or amount
+**Fix:** Adjust approval route or amount
 
 ### Step 3: Check Tool Calls
 

@@ -22,7 +22,7 @@ export interface PolicyPreview {
 }
 
 export function policyReviewLabel({ count, partial }: PolicyPreview): string {
-  return `${partial ? 'At least ' : ''}${count} policy review${count === 1 ? '' : 's'}`;
+  return `${partial ? 'At least ' : ''}${count} rule review${count === 1 ? '' : 's'}`;
 }
 
 export function canPreviewPolicies(

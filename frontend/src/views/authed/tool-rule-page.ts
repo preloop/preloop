@@ -430,7 +430,7 @@ export class ToolRulePage extends LitElement {
       !(await confirmDialog({
         title: this.proposing ? 'Propose removal' : 'Delete rule',
         message: this.proposing
-          ? 'This rule will stay active until a policy manager approves its removal.'
+          ? 'This rule will stay active until a rule manager approves its removal.'
           : 'Delete this rule? This cannot be undone.',
         confirmLabel: this.proposing ? 'Propose removal' : 'Delete rule',
         variant: 'danger',
@@ -668,7 +668,7 @@ export class ToolRulePage extends LitElement {
       )
         throw new Error(
           modelId
-            ? 'You need permission to view and manage policies.'
+            ? 'You need permission to view and manage rules.'
             : 'You need permission to manage tools.'
         );
       const allowModelFallback =
@@ -715,7 +715,7 @@ export class ToolRulePage extends LitElement {
       if (this.workflowsUnavailable && !this.proposing && this.canTools) {
         if (name || approvalId || activityId || !this.canModels)
           throw new Error(
-            'Approval workflows are unavailable. Reopen the rule to try again.'
+            'Approval routes are unavailable. Reopen the rule to try again.'
           );
         this.canTools = false;
       }
@@ -735,7 +735,7 @@ export class ToolRulePage extends LitElement {
         )
       )
         throw new Error(
-          'This rule requires approval. Reopen it when you can verify the workflow.'
+          'This rule requires approval. Reopen it when you can verify the route.'
         );
       this.workflows = flows;
       this.models = models;
@@ -978,7 +978,7 @@ export class ToolRulePage extends LitElement {
       channel: joinWords(destinations) + (w.channel ? ' · ' + w.channel : ''),
       limit: w.timeout_seconds
         ? formatCallDuration(w.timeout_seconds * 1000)
-        : 'Workflow default',
+        : 'Route default',
     };
   }
   private get tools(): Tool[] {
@@ -1222,15 +1222,15 @@ export class ToolRulePage extends LitElement {
         this.storedModel?.approval_workflow &&
         !uniqueWorkflow(this.workflows, this.storedModel.approval_workflow)
       )
-        return 'The original workflow is unavailable. Reopen this rule when you can verify it.';
+        return 'The original route is unavailable. Reopen this rule when you can verify it.';
       if (
         this.sharedWorkflow &&
         (!this.workflow ||
           this.workflow.name !== this.storedModel?.approval_workflow)
       )
-        return 'This workflow also applies to other conditions. Keep the original workflow.';
+        return 'This route also applies to other conditions. Keep the original route.';
       if (d.action === 'require_approval' && !this.workflow)
-        return 'Choose an approval workflow.';
+        return 'Choose an approval route.';
       if (
         this.model &&
         d.detectors.classifier &&
@@ -1590,8 +1590,7 @@ export class ToolRulePage extends LitElement {
     }
     if (!fresh() || !this.current(version)) return false;
     if (!remove && this.needsWorkflow) {
-      if (!this.workflow)
-        throw new ReviewChanged('Choose an approval workflow.');
+      if (!this.workflow) throw new ReviewChanged('Choose an approval route.');
       await checkWorkflow(this.workflow);
     }
     return this.current(version);
@@ -1698,7 +1697,7 @@ export class ToolRulePage extends LitElement {
             }),
           };
     const unconfirmed =
-      'Could not confirm submission. Check with a policy manager before trying again.';
+      'Could not confirm submission. Check with a rule manager before trying again.';
     const response = await fetchWithAuth(
       REST_API_PREFIX + '/policies/proposals',
       {
@@ -1876,7 +1875,7 @@ export class ToolRulePage extends LitElement {
 
   private get backLabel(): string {
     if (this.back.startsWith('/console/rules')) return 'Rules';
-    if (this.back.startsWith('/console/policies')) return 'Policies';
+    if (this.back.startsWith('/console/policies')) return 'Rules';
     if (this.back.split(/[?#]/, 1)[0] === '/console/audit') return 'All events';
     if (this.params.has('from_activity')) return 'Activity';
     if (this.params.has('from_approval')) return 'Approvals';
@@ -2520,24 +2519,24 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 >Who decides?<select
                   @change=${(e: Event) => this.patch({ workflow: valueOf(e) })}
                 >
-                  <option value="">Choose a workflow</option>
+                  <option value="">Choose a route</option>
                   ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
                 </select></label
               >
-              ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval workflow or a different decision.</p>` : nothing}
-              ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s workflow. Keep the original destination.</p>` : nothing}
+              ${!this.workflow && !(d.mode === 'words' && d.proposedWorkflow) ? html`<p class="help">Choose an available approval route or a different decision.</p>` : nothing}
+              ${this.sharedWorkflow ? html`<p class="help">Other conditions also use this rule’s route. Keep the original destination.</p>` : nothing}
               ${facts ? html`<p class="help">${facts.people} · ${facts.channel} · ${facts.limit}</p>` : nothing}
               ${!this.model && !this.proposing && this.intentViewer !== undefined ? html`<approval-intent-setting .viewer=${this.intentViewer}></approval-intent-setting>` : nothing}
               ${
                 this.canWorkflows && !this.proposing
                   ? html`<button class="link" @click=${this.openWorkflow}>
-                        Create workflow
+                        Create route
                       </button>
                       <a
-                        href=${consoleHref('/console/tools?tab=workflows' + (this.workflow ? '&edit_workflow=' + encodeURIComponent(this.workflow.id) : ''))}
+                        href=${'/console/inbox/approval-routes' + (this.workflow ? '?edit_workflow=' + encodeURIComponent(this.workflow.id) : '')}
                         target="_blank"
                         rel="noopener"
-                        >Manage workflows ↗</a
+                        >Manage routes ↗</a
                       >`
                   : nothing
               }`
@@ -2748,7 +2747,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
         d.action === 'require_approval' && d.proposedWorkflow && !this.workflow
           ? html`<p class="warning">
               The generated rule names “${d.proposedWorkflow}”. Choose an
-              available workflow before continuing.
+              available route before continuing.
             </p>`
           : nothing
       }
@@ -2804,11 +2803,11 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       <p class="sentence">
         ${!d.enabled ? 'This rule is disabled. ' : nothing}<b class=${d.action}
           >${this.decisionLabel}</b
-        >${d.action === 'require_approval' ? ' to approve ' : d.action === 'notify' ? ' policy owners about ' : ' '}${subject}${condition}.
+        >${d.action === 'require_approval' ? ' to approve ' : d.action === 'notify' ? ' rule owners about ' : ' '}${subject}${condition}.
       </p>
       ${
         this.model
-          ? html`<h3>Model policy</h3>
+          ? html`<h3>Model rules</h3>
               <p>
                 Checks ${this.scopeLabel.toLowerCase()} across all models.
                 Recorded tool calls do not apply.
@@ -2890,7 +2889,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           <h2 tabindex="-1">Pending review</h2>
           <p>Proposal <code>${this.receipt}</code> was sent to the Inbox.</p>
           <p>
-            The live policy is unchanged. A policy manager can review this
+            The live rules are unchanged. A rule manager can review this
             proposal.
           </p>
         </section>
@@ -2906,8 +2905,8 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       <div class="layout">
         <section class="editor">
           <h2 tabindex="-1" data-motion=${active}>${titles[active]}</h2>
-          ${this.proposing ? html`<p class="help">A policy manager must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
-          ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval workflows are unavailable. Check your access before choosing Ask.</p>` : nothing}
+          ${this.proposing ? html`<p class="help">A rule manager must approve your proposal in the Inbox before the rule changes.</p>` : nothing}
+          ${this.workflowsUnavailable && this.needsWorkflow && (active === 'decision' || active === 'check') ? html`<p role="status">Approval routes are unavailable. Check your access before choosing Ask.</p>` : nothing}
           <fieldset ?disabled=${this.saving}>
             ${active === 'scope' ? this.scope() : active === 'when' ? this.when() : active === 'decision' ? this.decision() : this.check()}
           </fieldset>

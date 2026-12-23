@@ -321,7 +321,7 @@ class Routing:
         """A missing destination is never a reason to allow a held call."""
         flow = self.flows.get(workflow_id) if workflow_id else None
         if flow is None:
-            raise ValueError("Choose an approval workflow.")
+            raise ValueError("Choose an approval route.")
         route = self.describe(flow)
         if not route["ready"]:
             raise ValueError("Choose an available destination with eligible reviewers.")

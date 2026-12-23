@@ -571,7 +571,7 @@ def apply_mcp_server_starter_rules(
 
     Args:
         server_id: The account's MCP server id.
-        request: Rule ids and an optional approval workflow.
+        request: Rule ids and an optional approval route.
         current_user: The signed-in user.
         db: Database session.
 
@@ -838,7 +838,7 @@ def save_mcp_server_suggested_rules(
 
     Args:
         server_id: The account's MCP server id.
-        request: The rules and an optional approval workflow.
+        request: The rules and an optional approval route.
         current_user: The signed-in user.
         db: Database session.
 

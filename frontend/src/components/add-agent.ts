@@ -1402,7 +1402,7 @@ export class AddAgent extends LitElement {
               <strong>Writes held for approval</strong>
               ${this.renderToolRows('writes', writes)}
               <label class="field"
-                >Approval workflow
+                >Approval route
                 <select
                   name="workflow"
                   @change=${(e: Event) => {
@@ -1411,7 +1411,7 @@ export class AddAgent extends LitElement {
                   }}
                 >
                   <option value="" ?selected=${!this.workflowId}>
-                    Choose a workflow
+                    Choose a route
                   </option>
                   ${this.workflows.map(
                     (flow) =>
@@ -1426,7 +1426,7 @@ export class AddAgent extends LitElement {
                 ${
                   this.workflowsFailed
                     ? html`<small role="alert"
-                        >Could not load workflows.
+                        >Could not load approval routes.
                         <button
                           type="button"
                           class="link"
@@ -1437,9 +1437,9 @@ export class AddAgent extends LitElement {
                       >`
                     : !this.workflows.length
                       ? html`<small
-                          >No workflow yet. Keep read only or
-                          <a href="/console/rules/approval-workflows"
-                            >create a workflow</a
+                          >No route yet. Keep read only or
+                          <a href="/console/inbox/approval-routes"
+                            >create a route</a
                           >.</small
                         >`
                       : nothing

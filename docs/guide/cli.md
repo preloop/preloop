@@ -605,7 +605,7 @@ preloop tools list [-f table|json|yaml]
 preloop tools describe <tool-name>
 preloop tools exec <tool-name> --args '{"key": "value"}' [--timeout 60s]
 
-preloop approvals list                 # approval workflows
+preloop approvals list                 # approval routes
 preloop approvals pending [-l 20]
 preloop approvals approve <request-id> [-r "reason"]
 preloop approvals deny <request-id> [-r "reason"]

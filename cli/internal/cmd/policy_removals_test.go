@@ -127,7 +127,7 @@ func setPolicyTestTerminal(t *testing.T, terminal bool) {
 func assertRemovalLines(t *testing.T, output string) {
 	t.Helper()
 	for _, want := range []string{
-		`! REMOVES approval workflow "high-risk" from tool Bash`,
+		`! REMOVES approval route "high-risk" from tool Bash`,
 		`! REMOVES condition from tool Bash: args.command == 'deploy' (require_approval)`,
 	} {
 		if !strings.Contains(output, want) {

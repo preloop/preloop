@@ -1066,7 +1066,7 @@ describe('ConsoleShell', () => {
       return el;
     }
 
-    it('hides the Policies link when the flag is off', async () => {
+    it('hides the Rules link when the flag is off', async () => {
       stubShell();
       const el = await mountShell();
 
@@ -1074,7 +1074,7 @@ describe('ConsoleShell', () => {
         .exist;
     });
 
-    it('shows the Policies link when policies_console is on', async () => {
+    it('shows the Rules link when policies_console is on', async () => {
       stubShell({ policiesConsole: true });
       const el = await mountShell();
 
@@ -1082,10 +1082,10 @@ describe('ConsoleShell', () => {
         'a[href="/console/policies"]'
       );
       expect(policiesLink).to.exist;
-      expect(policiesLink?.textContent).to.contain('Policies');
+      expect(policiesLink?.textContent).to.contain('Rules');
     });
 
-    it('shows the Policies link to an instance admin with the flag off', async () => {
+    it('shows the Rules link to an instance admin with the flag off', async () => {
       stubShell({ isSuperuser: true });
       const el = await mountShell();
 
@@ -1268,7 +1268,7 @@ describe('ConsoleShell', () => {
       'Flows',
       'Models',
       'Tools',
-      'Policies',
+      'Rules',
       'Trackers',
       'Cost',
       'Audit',

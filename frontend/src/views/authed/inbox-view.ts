@@ -114,7 +114,11 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
-import { hasPermission, type UserPermissions } from '../../permissions';
+import {
+  canViewApprovalRoutes,
+  hasPermission,
+  type UserPermissions,
+} from '../../permissions';
 import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -645,7 +649,8 @@ export class InboxView extends LitElement {
       }
       nav.tabs {
         display: flex;
-        gap: var(--sl-spacing-large);
+        flex-wrap: wrap;
+        gap: 0 var(--sl-spacing-large);
         margin-top: var(--sl-spacing-large);
         border-bottom: 1px solid var(--console-hairline);
       }
@@ -1775,7 +1780,7 @@ export class InboxView extends LitElement {
           this.reviewEnd = false;
           this.reviewedPolicy = policy.id;
           this.reviewShown = false;
-          this.reviewSaid = 'Reviewing a proposed policy change.';
+          this.reviewSaid = 'Reviewing a proposed rule change.';
           link.focus({
             preventScroll: true,
             focusVisible: true,
@@ -1842,9 +1847,9 @@ export class InboxView extends LitElement {
           }
           this.reviewEnd = true;
           this.reviewSaid = remaining
-            ? 'Open all policy reviews to continue.'
+            ? 'Open all rule reviews to continue.'
             : this.policies.visible && !this.policies.preview?.first
-              ? 'No more routed items. Check policy reviews separately.'
+              ? 'No more routed items. Check rule reviews separately.'
               : 'No more items to review.';
           return;
         }
@@ -2221,7 +2226,7 @@ export class InboxView extends LitElement {
 
   private sentence(): unknown {
     if (this.showPolicyReviews && this.proposalId !== null)
-      return 'Policy reviews are separate from the Inbox count.';
+      return 'Rule reviews are separate from the Inbox count.';
     const counts = this.counts;
     if (!counts)
       return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
@@ -2371,6 +2376,12 @@ export class InboxView extends LitElement {
       ${tab('waiting', 'Waiting')}
       ${tab('waiting', toMe ? `Routed to me (${toMe.toLocaleString()})` : 'Routed to me', true)}
       ${tab('decided', 'Decided')}
+      ${
+        this.permissions !== undefined &&
+        canViewApprovalRoutes(this.permissions)
+          ? html`<a href="/console/inbox/approval-routes">Approval routes</a>`
+          : nothing
+      }
     </nav>`;
   }
 

@@ -477,7 +477,7 @@ describe('Exact rule proposal routing', () => {
     const page = await enter(
       new URL('/console/rules/edit?model=output&step=check', location.origin)
     );
-    expect(page.shadowRoot!.textContent).to.contain('verify the workflow');
+    expect(page.shadowRoot!.textContent).to.contain('verify the route');
     expect(!!page.shadowRoot!.querySelector('fieldset,button')).to.be.false;
     expect(writes).to.be.empty;
   });
@@ -516,6 +516,6 @@ describe('Exact rule proposal routing', () => {
     await waitUntil(() => go.called || !!writes.length);
     expect(go.called).to.be.true;
     expect(writes).to.be.empty;
-    expect(root.textContent).to.contain('workflow');
+    expect(root.textContent).to.contain('route');
   });
 });

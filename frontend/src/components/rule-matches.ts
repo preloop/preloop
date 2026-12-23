@@ -40,8 +40,8 @@ export interface Destination {
 export function workflowUsage(count: number | null): string {
   if (count == null) return 'Rule count unavailable.';
   return count === 1
-    ? '1 rule uses this workflow.'
-    : count.toLocaleString() + ' rules use this workflow.';
+    ? '1 rule uses this route.'
+    : count.toLocaleString() + ' rules use this route.';
 }
 
 export interface Tool {

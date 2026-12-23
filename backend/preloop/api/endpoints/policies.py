@@ -421,7 +421,7 @@ async def validate_policy(
         description=(
             "If true, validate that MCP server references resolve to a server "
             "defined in the file or configured in your account. If false, MCP "
-            "server references are not checked. Approval workflow references "
+            "server references are not checked. Approval route references "
             "are always resolved against the file and your account."
         ),
     ),
@@ -435,7 +435,7 @@ async def validate_policy(
     checking for:
     - Valid YAML/JSON syntax
     - Required fields
-    - Approval workflow references (tools, model_io rules, defaults and
+    - Approval route references (tools, model_io rules, defaults and
       escalation), resolved against the file and the account
     - Expression syntax
     - MCP server references, resolved against the file and the account
@@ -507,8 +507,8 @@ async def validate_policy(
                 PolicyValidationError(
                     path=path,
                     message=(
-                        f"{owner} references approval workflow '{name}' which "
-                        f"is not defined. Either add the workflow to your "
+                        f"{owner} references approval route '{name}' which "
+                        f"is not defined. Either add the route to your "
                         f"policy file under 'approval_workflows', or configure "
                         f"it in the console first."
                     ),
@@ -602,7 +602,7 @@ async def validate_policy(
             ):
                 _workflow_error(
                     f"$.approval_workflows[{idx}].escalation_workflow",
-                    f"Approval workflow '{wf.name}'",
+                    f"Approval route '{wf.name}'",
                     wf.escalation_workflow,
                 )
 
@@ -620,7 +620,7 @@ async def validate_policy(
             )
         if missing_workflow_seen and all_available_workflows:
             result.warnings.append(
-                "Available approval workflows: "
+                "Available approval routes: "
                 f"[{', '.join(sorted(all_available_workflows))}]"
             )
 
@@ -729,7 +729,7 @@ async def upload_policy(
     This endpoint:
     1. Parses and validates the policy file
     2. Creates/updates MCP servers defined in the policy
-    3. Creates/updates approval workflows
+    3. Creates/updates approval routes
     4. Creates/updates tool configurations
     5. Applies default behavior settings
 
@@ -1275,7 +1275,7 @@ def remove_model_io_rule(
         }
     },
     description=(
-        "Export your current MCP servers, approval workflows, and tool "
+        "Export your current MCP servers, approval routes, and tool "
         "configurations as a YAML or JSON policy file."
     ),
 )
@@ -1293,7 +1293,7 @@ def export_policy(
 
     This endpoint exports:
     - MCP server configurations (without auth credentials) - optional
-    - Approval policies
+    - Approval routes
     - Tool configurations with approval conditions
 
     Args:
@@ -1460,7 +1460,7 @@ async def get_policy_schema() -> dict:
     schema["title"] = "Preloop Policy Schema"
     schema["description"] = (
         "Schema for Preloop policy-as-code YAML/JSON files. "
-        "Define MCP servers, approval workflows, tool configurations, "
+        "Define MCP servers, approval routes, tool configurations, "
         "model I/O content rules, and defaults."
     )
 
@@ -2274,7 +2274,7 @@ async def create_policy_version(
 ) -> PolicyVersionFull:
     """Create a new policy version snapshot.
 
-    Takes a snapshot of the current MCP servers, approval workflows,
+    Takes a snapshot of the current MCP servers, approval routes,
     tool configurations, and defaults.
 
     Args:
@@ -2430,7 +2430,7 @@ async def rollback_to_version(
     """Rollback to a previous policy version.
 
     This endpoint applies the snapshot from a previous version, restoring
-    MCP servers, approval workflows, and tool configurations to that state.
+    MCP servers, approval routes, and tool configurations to that state.
 
     If preview_only is True, returns the diff without making changes.
 

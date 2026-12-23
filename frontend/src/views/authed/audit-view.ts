@@ -42,7 +42,7 @@ import {
  * Audit Log View - Unified Timeline
  *
  * Displays a single filterable timeline where tool call attempts are primary rows
- * and related events (policy decisions, approval lifecycle) appear as indented
+ * and related events (rule decisions, approval lifecycle) appear as indented
  * sub-rows, correlated by a shared correlation_id.
  */
 
@@ -231,7 +231,7 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'runtime_session_ended', label: 'Sessions ended' },
   { value: 'config:tool_configuration', label: 'Tool enabled or disabled' },
   { value: 'config:tool_rule', label: 'Rule changes' },
-  { value: 'config:approval_workflow', label: 'Approval workflow changes' },
+  { value: 'config:approval_workflow', label: 'Approval route changes' },
   { value: 'config:mcp_server', label: 'MCP server changes' },
   { value: 'config:tracker', label: 'Tracker changes' },
   { value: 'config:flow', label: 'Flow changes' },
@@ -269,10 +269,10 @@ const HEADER_OFFSET_PX = 60;
 
 // Outcome filter options. Approval outcomes use the Approvals page words
 // (utils/approvals.ts), so a request reads the same on both pages; a policy
-// `deny` is "Blocked by policy" so it never reads as a reviewer's denial.
+// `deny` is "Blocked by rule" so it never reads as a reviewer's denial.
 const OUTCOME_OPTIONS = [
   { value: 'allow', label: 'Allowed' },
-  { value: 'deny', label: 'Blocked by policy' },
+  { value: 'deny', label: 'Blocked by rule' },
   { value: 'require_approval', label: 'Approval required' },
   { value: 'approved', label: approvalStatusLabel('approved') },
   { value: 'declined', label: approvalStatusLabel('declined') },
@@ -824,7 +824,7 @@ export class AuditView extends AuthedElement {
       !hasPermission(permissions, 'view_tools')
     ) {
       return html`<span class="meta"
-        >You need permission to manage policies to create a rule.</span
+        >You need permission to manage rules to create a rule.</span
       >`;
     }
 
@@ -2121,7 +2121,7 @@ export class AuditView extends AuthedElement {
   private _notAppliedReasonSentence(reason: unknown): string {
     switch (reason) {
       case 'legacy_tool_approval_not_applied_to_native_checks':
-        return 'the tool approval workflow is not applied to native checks';
+        return 'the tool approval route is not applied to native checks';
       case 'rule_source_not_agent':
         return 'the rule is not for native agent tools';
       case 'rule_source_not_mcp':
@@ -2383,7 +2383,7 @@ export class AuditView extends AuthedElement {
           label: approvalStatusLabel(outcome),
         };
       case 'deny':
-        return { variant: 'danger', label: 'Blocked by policy' };
+        return { variant: 'danger', label: 'Blocked by rule' };
       case 'require_approval':
         return { variant: 'warning', label: 'Approval required' };
       case 'created':
@@ -2463,16 +2463,16 @@ export class AuditView extends AuthedElement {
     switch (sub.action) {
       case 'policy_allow': {
         const note = this._evaluatedDecisionNote(d);
-        if (note) return `Policy: Allow — ${note}`;
-        return `Policy: Allow${d.rule_description ? ` — ${d.rule_description}` : ''}`;
+        if (note) return `Rule: Allow — ${note}`;
+        return `Rule: Allow${d.rule_description ? ` — ${d.rule_description}` : ''}`;
       }
       case 'policy_deny':
-        return `Policy: Deny${d.rule_description ? ` — ${d.rule_description}` : ''}`;
+        return `Rule: Deny${d.rule_description ? ` — ${d.rule_description}` : ''}`;
       case 'policy_require_approval': {
         const desc = d.rule_description?.includes('Rule matched: None')
           ? 'Default Rule'
           : d.rule_description;
-        return `Policy: require approval${desc ? ` — ${desc}` : ''}`;
+        return `Rule: require approval${desc ? ` — ${desc}` : ''}`;
       }
       case 'approval_created': {
         const timeout = d.timeout_seconds
@@ -2563,11 +2563,11 @@ export class AuditView extends AuthedElement {
           event.resource_id || 'Unknown tool'
         );
       case 'policy_deny':
-        return `Blocked by policy: ${this._policyToolName(event)}`;
+        return `Blocked by rule: ${this._policyToolName(event)}`;
       case 'policy_require_approval':
         return `Approval required: ${this._policyToolName(event)}`;
       case 'policy_allow':
-        return `Allowed by policy: ${this._policyToolName(event)}`;
+        return `Allowed by rule: ${this._policyToolName(event)}`;
       case 'approval_notification_sent':
         return this._getSubEventLabel(event);
       case 'authentication':
@@ -2599,10 +2599,10 @@ export class AuditView extends AuthedElement {
           mcp_server: 'MCP Server',
           tool_configuration: 'Tool',
           tool_rule: 'Tool Rule',
-          approval_workflow: 'Approval Workflow',
+          approval_workflow: 'Approval Route',
           tracker: 'Tracker',
           flow: 'Flow',
-          policy: 'Policy',
+          policy: 'Policy file',
         };
         const pretty = labels[ct] || ct;
         const name = event.details?.new_value
@@ -2724,7 +2724,7 @@ export class AuditView extends AuthedElement {
     return html`
       <view-header
         headerText="Audit timeline"
-        description="The permanent record of governed activity: tool calls, approvals, and policy decisions, with outcomes and timestamps."
+        description="The permanent record of governed activity: tool calls, approvals, and rule decisions, with outcomes and timestamps."
         width="wide"
       >
         <span slot="meta" class="header-meta">
@@ -2743,7 +2743,7 @@ export class AuditView extends AuthedElement {
         </span>
         <div slot="main-column">
           <sl-tooltip
-            content="Agents, tools, MCP servers, models, providers and runner hosts, with owners and attached policies. Feeds a DORA Art. 8 inventory and Art. 28 register."
+            content="Agents, tools, MCP servers, models, providers and runner hosts, with owners and attached rules. Feeds a DORA Art. 8 inventory and Art. 28 register."
           >
             <sl-button
               size="small"
@@ -2829,7 +2829,7 @@ export class AuditView extends AuthedElement {
                                 kind="empty"
                                 icon="shield-check"
                                 heading="No audit events yet"
-                                message="Governed tool calls, approvals, and policy decisions are recorded here as your agents work."
+                                message="Governed tool calls, approvals, and rule decisions are recorded here as your agents work."
                               ></table-state>`
                           : html`
                               <div class="timeline">
@@ -3385,7 +3385,7 @@ export class AuditView extends AuthedElement {
         (rd.includes('Rule matched: None') ||
           rd.includes('No specific rule matched') ||
           rd.includes('No access rules defined'));
-      const ruleDesc = isNone ? 'Default fallback policy' : rd || 'Policy';
+      const ruleDesc = isNone ? 'Default rule' : rd || 'Rule';
 
       if (policySubevent.action === 'policy_allow') {
         const note = this._evaluatedDecisionNote(policySubevent.details);

@@ -47,7 +47,7 @@ spreadsheet and filtered. Six record types:
 Every line carries an owner where one is recorded, `first_seen` and
 `last_seen` with a `last_seen_source` column saying which record dated it, and
 `attached_policies` listing the controls attached to that asset: budget
-policies, tool access rules, approval workflows. `parent_asset_id` links a
+policies, tool access rules, approval routes. `parent_asset_id` links a
 tool to its MCP server and a model to its provider.
 
 A provider is not a table in Preloop. It is the third party your models point

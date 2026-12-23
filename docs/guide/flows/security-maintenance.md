@@ -22,7 +22,7 @@ prior baseline result, and published SHA on the existing workspace/trigger
 contracts. After human approval, a rebuilt SBOM for that published commit
 must be submitted (`POST /api/v1/security-maintenance/items/{id}/build`); the controller does not rebuild
 the product. Recheck then checks out the verified published commit. Human
-decisions go through the platform approval workflow (owner, escalation, quorum,
+decisions go through the platform approval route (owner, escalation, quorum,
 expiry); approving the linked request in the console advances the item without
 a second maintenance-specific call. Background reconciliation retries dispatch
 and expired approvals without requiring a GET. GET returns the stored item.

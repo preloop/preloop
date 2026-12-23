@@ -295,9 +295,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                     str(account.primary_user_id) if account.primary_user_id else None
                 )
             if actor_id is None:
-                raise ValueError(
-                    "A human approval workflow requires an account approver"
-                )
+                raise ValueError("A human approval route requires an account approver")
             resolved["approver_user_ids"] = [str(actor_id)]
         self.validate_configuration_references(db, account_id=account_id, data=resolved)
         return resolved
@@ -442,7 +440,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 raise ValueError("Approval recipients must belong to this account")
         escalation = data.get("escalation_workflow_id")
         if escalation and self.get(db, id=escalation, account_id=account_id) is None:
-            raise ValueError("Escalation workflow must belong to this account")
+            raise ValueError("Escalation route must belong to this account")
 
     def create(
         self,

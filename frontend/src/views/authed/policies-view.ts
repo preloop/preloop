@@ -1056,7 +1056,7 @@ export class PoliciesView extends LitElement {
       if (this._renderErrorReported !== message) {
         this._renderErrorReported = message;
         showToast(
-          'The policies page could not finish drawing. Reload to try again, and tell us if it keeps happening.',
+          'The rules page could not finish drawing. Reload to try again, and tell us if it keeps happening.',
           'danger'
         );
       }
@@ -1280,7 +1280,7 @@ export class PoliciesView extends LitElement {
       showToast(
         toolTarget
           ? 'You need permission to manage tools.'
-          : 'You need permission to manage policies.',
+          : 'You need permission to manage rules.',
         'warning'
       );
       return;
@@ -1496,7 +1496,7 @@ export class PoliciesView extends LitElement {
       return;
     if (!loaded) {
       this._error =
-        'Could not load the current policy YAML, so there is nothing to ' +
+        'Could not load the current policy file, so there is nothing to ' +
         'describe a change against. Try again in a moment.';
       return;
     }
@@ -1630,7 +1630,9 @@ export class PoliciesView extends LitElement {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.detail?.message || 'Failed to preview policy');
+        throw new Error(
+          error.detail?.message || 'Failed to preview the policy file'
+        );
       }
 
       // The endpoint answers with a flat change list; the dialog renders
@@ -1673,7 +1675,9 @@ export class PoliciesView extends LitElement {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.detail?.message || 'Failed to apply policy');
+        throw new Error(
+          error.detail?.message || 'Failed to apply the policy file'
+        );
       }
 
       const fromYamlEditor = this._pendingYamlSave;
@@ -1694,7 +1698,7 @@ export class PoliciesView extends LitElement {
 
       await this.loadData();
       if (fromYamlEditor) {
-        this._yamlNotice = 'Policy saved and applied.';
+        this._yamlNotice = 'Policy file saved and applied.';
       }
       if (fromSensitive) {
         await this.updateComplete;
@@ -1723,7 +1727,7 @@ export class PoliciesView extends LitElement {
 
       if (!response.ok) {
         const error = await response.json();
-        throw new Error(error.detail || 'Failed to export policies');
+        throw new Error(error.detail || 'Failed to export the policy file');
       }
 
       const blob = await response.blob();
@@ -1736,7 +1740,7 @@ export class PoliciesView extends LitElement {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
     } catch (err: any) {
-      this._reportError(err, 'Failed to export policies');
+      this._reportError(err, 'Failed to export the policy file');
     } finally {
       this._isExporting = false;
     }
@@ -2011,7 +2015,7 @@ export class PoliciesView extends LitElement {
         defaults.unknown_tools === 'require_approval' ||
         defaults.require_approval_for_new_tools
           ? html` <sl-select
-              label="Default approval workflow"
+              label="Default approval route"
               data-testid="defaults-workflow"
               .value=${encodeURIComponent(String(defaults.default_approval_workflow || ''))}
               ?disabled=${disabled}
@@ -2022,7 +2026,7 @@ export class PoliciesView extends LitElement {
           : nothing
       }
       <p class="model-io-hint">
-        ${this._yamlDirty ? 'Unsaved policy changes.' : 'Changes use the policy YAML draft.'}
+        ${this._yamlDirty ? 'Unsaved policy file changes.' : 'Changes use the policy file draft.'}
         <sl-button
           size="small"
           variant="text"
@@ -2182,7 +2186,7 @@ export class PoliciesView extends LitElement {
     this._error = null;
     if (!this._yamlDraft.trim()) {
       this._yamlErrors = [
-        { path: '', message: 'The policy YAML is empty. Nothing to save.' },
+        { path: '', message: 'The policy file is empty. Nothing to save.' },
       ];
       await this._focusYamlErrors();
       return;
@@ -2340,7 +2344,7 @@ export class PoliciesView extends LitElement {
       title: 'Delete version',
       message: `Delete ${label}?`,
       detail:
-        'The snapshot is removed for good. The active policy is not changed.',
+        'The snapshot is removed for good. The active policy file is unchanged.',
       confirmLabel: 'Delete version',
       variant: 'danger',
     });
@@ -3023,7 +3027,7 @@ export class PoliciesView extends LitElement {
         Who decides? ·
         ${workflow.name}${
           workflow.timeout_seconds
-            ? ` · ${formatCallDuration(workflow.timeout_seconds * 1000)} workflow window`
+            ? ` · ${formatCallDuration(workflow.timeout_seconds * 1000)} route window`
             : ''
         }
       </summary>
@@ -3035,16 +3039,16 @@ export class PoliciesView extends LitElement {
             ></approval-readiness>`
           : nothing
       }
-      ${this._canManageWorkflows ? html`<a href=${this._workflowEditorHref(workflow)}> Edit workflow </a>` : nothing}
+      ${this._canManageWorkflows ? html`<a href=${this._workflowEditorHref(workflow)}> Edit route </a>` : nothing}
     </details>`;
   }
 
   private _workflowEditorHref(workflow?: ApprovalWorkflow): string {
     return workflow
       ? consoleHref(
-          `/console/tools?tab=workflows&edit_workflow=${encodeURIComponent(workflow.id)}`
+          `/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(workflow.id)}`
         )
-      : consoleHref('/console/tools?tab=workflows');
+      : '/console/inbox/approval-routes';
   }
 
   private renderPolicyFilesTab() {
@@ -3085,10 +3089,10 @@ export class PoliciesView extends LitElement {
           }
 
           <div class="yaml-editor-intro">
-            <h3 class="yaml-editor-title">Active policy</h3>
+            <h3 class="yaml-editor-title">Active policy file</h3>
             <p class="model-io-hint">
-              This is the policy running right now. Edit it, validate it, then
-              save. Saving shows a diff before anything is applied.
+              This policy file defines the active rules. Edit it, validate it,
+              then save. Saving shows a diff before anything is applied.
             </p>
           </div>
           <div class="yaml-editor-actions">
@@ -3171,7 +3175,7 @@ export class PoliciesView extends LitElement {
                 role="alert"
                 data-testid="policy-yaml-load-error"
               >
-                <span>Could not load the current policy as YAML.</span>
+                <span>Could not load the current policy file.</span>
                 <sl-button
                   size="small"
                   data-testid="policy-yaml-load-retry"
@@ -3183,7 +3187,7 @@ export class PoliciesView extends LitElement {
             : html`<sl-textarea
                 class="yaml-editor"
                 data-testid="policy-yaml-editor"
-                label="Policy YAML"
+                label="Policy file"
                 rows="22"
                 resize="vertical"
                 spellcheck="false"
@@ -3217,14 +3221,14 @@ export class PoliciesView extends LitElement {
         <sl-details summary="Policy file format and example">
           <p class="model-io-hint">
             Preloop supports declarative policy-as-code. One file defines MCP
-            servers, approval workflows, tool rules, and model I/O rules.
+            servers, approval routes, tool rules, and model I/O rules.
           </p>
           <pre
             style="background: var(--sl-color-neutral-100); padding: var(--sl-spacing-medium); border-radius: var(--sl-border-radius-medium); font-size: var(--sl-font-size-small); overflow-x: auto;"
           ><code>version: "1.0"
 metadata:
   name: "Production Safeguards"
-  description: "Safety policies for production environment"
+  description: "Safety rules for production environment"
 
 approval_workflows:
   - name: "Critical Operations"
@@ -3433,7 +3437,7 @@ defaults:
                       <sl-icon name="shield-check"></sl-icon>
                       <span>
                         ${version.snapshot_summary?.policies_count ?? 0}
-                        policies
+                        approval routes
                       </span>
                     </div>
                   </div>
@@ -3453,8 +3457,8 @@ defaults:
         @sl-request-close=${() => (this._showSaveVersionDialog = false)}
       >
         <p style="margin-top: 0;">
-          Create a snapshot of your current policy configuration. You can
-          rollback to this version later if needed.
+          Create a snapshot of your current policy file. You can rollback to
+          this version later if needed.
         </p>
 
         <div class="form-field">
@@ -3671,10 +3675,9 @@ defaults:
                           <sl-icon name="exclamation-triangle"></sl-icon>
                           <div>
                             <strong>Warning:</strong> Rolling back will replace
-                            your current policy configuration with the snapshot
-                            from version
-                            ${this._versionToRollback.version_number}. This
-                            action cannot be automatically undone.
+                            your current policy file with the snapshot from
+                            version ${this._versionToRollback.version_number}.
+                            This action cannot be automatically undone.
                           </div>
                         </div>
                       `
@@ -3853,7 +3856,7 @@ defaults:
     const removed = this._diffResult?.changes?.removed ?? [];
     return html`
       <sl-dialog
-        label="Preview policy changes"
+        label="Preview policy file changes"
         ?open=${this._showDiffDialog}
         @sl-request-close=${this._cancelDiffPreview}
         style="--width: 700px;"
@@ -4092,7 +4095,7 @@ defaults:
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}
-        ${this._workflowLookupFailed ? html`<p role="status">Approval workflows are unavailable. Reload to check routing.</p>` : nothing}
+        ${this._workflowLookupFailed ? html`<p role="status">Approval routes are unavailable. Reload to check routing.</p>` : nothing}
       </div>
     </div>`;
   }
@@ -4137,7 +4140,7 @@ defaults:
                 panel="governance"
                 ?active=${this._activeTab === 'governance'}
               >
-                AI usage policy
+                AI usage rules
               </sl-tab>`
             : ''
         }
@@ -4214,12 +4217,12 @@ defaults:
   private classicHeader(): unknown {
     return html`
       <view-header
-        headerText="Policies"
+        headerText="Rules"
         description=${
           this._activeTab === 'governance' &&
           hasCapability(this._features, 'governance_review')
-            ? 'The AI usage policy the weekly review checks sessions against. It reports and never blocks work.'
-            : 'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the policy defaults.'
+            ? 'The weekly review checks sessions against these rules. It reports findings without blocking work.'
+            : 'Instance rules for tool calls and model input and output. Unlisted MCP tools follow the rule defaults.'
         }
         width="extra-wide"
       >
@@ -4246,9 +4249,7 @@ defaults:
                   <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                   ${this.proposing ? 'Propose rule' : 'Add rule'}
                 </sl-button>
-                <sl-tooltip
-                  content="Apply a policy YAML file, with a diff first"
-                >
+                <sl-tooltip content="Apply a policy file, with a diff first">
                   <sl-button
                     size="small"
                     ?loading=${this._isUploading}
@@ -4258,7 +4259,7 @@ defaults:
                     Import YAML
                   </sl-button>
                 </sl-tooltip>
-                <sl-tooltip content="Download the active policy as YAML">
+                <sl-tooltip content="Download the active policy file">
                   <sl-button
                     size="small"
                     ?loading=${this._isExporting}

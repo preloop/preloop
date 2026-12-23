@@ -2318,6 +2318,17 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
             routes=app.routes,
         )
 
+        # FastAPI derives display titles from the stable wire keys.
+        route_titles = {
+            "approval_workflow": "Approval route",
+            "approval_workflow_id": "Approval route ID",
+            "approval_policy_id": "Approval route ID",
+        }
+        for schema in openapi_schema["components"]["schemas"].values():
+            for key, field in schema.get("properties", {}).items():
+                if key in route_titles:
+                    field["title"] = route_titles[key]
+
         # Add security schemes and requirements
         openapi_schema["components"]["securitySchemes"] = {
             "bearerAuth": {
@@ -2394,6 +2405,14 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
                     "OPTIONS",
                 }:
                     continue
+                if path.startswith("/api/v1/approval-workflows"):
+                    operation["summary"] = operation["summary"].replace(
+                        "Approval Workflow", "Approval Route"
+                    )
+                    response = operation["responses"].get("200", {})
+                    content = response.get("content", {}).get("application/json", {})
+                    if "title" in content.get("schema", {}):
+                        content["schema"]["title"] = operation["summary"] + " Response"
                 action = CI_ROUTE_POLICIES.get((method.upper(), path))
                 operation["x-restricted-ci"] = action.value if action else "deny"
                 if (

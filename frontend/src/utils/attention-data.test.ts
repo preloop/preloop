@@ -188,7 +188,7 @@ describe('loadAttentionInputs', () => {
     ).to.be.true;
     expect(
       urls.some((url) => url.startsWith('/api/v1/budget/policies')),
-      'budget policies'
+      'budget rules'
     ).to.be.true;
     expect(
       urls.some((url) =>

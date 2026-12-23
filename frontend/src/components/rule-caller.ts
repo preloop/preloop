@@ -181,7 +181,7 @@ export function approvalChoice(
       >Approval behavior<select
         @change=${(event: Event) => change(((event.target as HTMLSelectElement).value as ApprovalBehavior) || null)}
       >
-        <option value="" ?selected=${!behavior}>Use workflow defaults</option>
+        <option value="" ?selected=${!behavior}>Use route defaults</option>
         ${Object.entries(approvalLabels).map(([id, label]) => html`<option value=${id} ?selected=${id === behavior}>${label}</option>`)}
       </select></label
     >

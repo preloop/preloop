@@ -1,4 +1,4 @@
-# Testing Your Approval Workflow
+# Testing Your Approval Route
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
@@ -17,7 +17,7 @@ These tests use the hosted demo MCP server at `https://example-mcp.preloop.ai/mc
 
 ---
 
-## Test 1: Basic Approval Workflow
+## Test 1: Basic Approval Route
 
 ![Audit > Approvals with a pending request waiting for Approve or Deny](../../assets/screenshots/guide/approvals.png)
 
@@ -45,7 +45,7 @@ If you haven't already:
 
 1. Find the `pay` tool on the **Tools** page and expand it
 2. Click **Add rule** and choose **Require approval**
-3. Select an approval workflow, or create one with yourself as the approver
+3. Select an approval route, or create one with yourself as the approver
 4. Leave the condition empty so every call needs approval
 5. Click **Add rule**
 
@@ -105,7 +105,7 @@ In the dashboard, the request moves to **History** under **Audit > Approvals**.
 
 ---
 
-## Test 2: Decline Workflow
+## Test 2: Decline Route
 
 ### Goal
 
@@ -190,8 +190,8 @@ Expected: approval request sent, client waits, tool executes after you approve.
 
 Once tests 1-3 pass, the core Safety Layer works. Run through these quicker checks as needed:
 
-- **Team-based approval with quorum** (needs 2 or more users; Preloop Cloud and Preloop Enterprise): create a team under **Settings > Teams**, set it as the approver of the `pay` workflow with **Approvals Required** 2, and trigger a call. The tool must wait for the second approval before executing, and the audit log should show both approvers. See [Team-Based Approvals](../approvals/teams.md).
-- **Timeout and escalation** (Preloop Cloud and Preloop Enterprise): on the `pay` approval workflow, set a short **Timeout in seconds** (for example 120) and add a contact under **Escalation (Optional)**. Trigger a call and don't respond. Escalation recipients are notified when the timeout is reached. What the client then gets depends on the workflow's timeout decision; with the default, the tool does NOT execute.
+- **Team-based approval with quorum** (needs 2 or more users; Preloop Cloud and Preloop Enterprise): create a team under **Settings > Teams**, set it as the approver of the `pay` route with **Approvals Required** 2, and trigger a call. The tool must wait for the second approval before executing, and the audit log should show both approvers. See [Team-Based Approvals](../approvals/teams.md).
+- **Timeout and escalation** (Preloop Cloud and Preloop Enterprise): on the `pay` approval route, set a short **Timeout in seconds** (for example 120) and add a contact under **Escalation (Optional)**. Trigger a call and don't respond. Escalation recipients are notified when the timeout is reached. What the client then gets depends on the route's timeout decision; with the default, the tool does NOT execute.
 - **Multiple notification channels:** enable email, web, Slack, and mobile for the `pay` policy and trigger a call. All configured channels should notify within ~30 seconds, and approving from one channel should update the others.
 - **Non-prelooped tool:** call `get_random_number` from the example server, which has no rule. It should execute immediately with no notification, but still appear in the audit trail.
 - **Error handling:** trigger a call with invalid arguments (e.g. `pay invalid-email $-100`) and approve it: the execution failure should be reported clearly. Then point the example server at an invalid URL and confirm you get a clean "server unavailable" error instead of a silent failure; restore the URL to `https://example-mcp.preloop.ai/mcp` afterwards.

@@ -36,7 +36,7 @@ CONFIG_SECRET_KEY = "webhook_secret"
 #: webhook destination; the first configured channel wins.
 WEBHOOK_CHANNELS: Tuple[str, ...] = ("webhook", "slack", "mattermost", "teams")
 
-SHIM_DESCRIPTION = "Approval workflow webhook (compatibility)"
+SHIM_DESCRIPTION = "Approval route webhook (compatibility)"
 
 
 def _clean_str(value: Any) -> Optional[str]:

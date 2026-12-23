@@ -18,7 +18,7 @@ describe('ApprovalWorkflowDialog', () => {
     localStorage.clear();
   });
 
-  it('saves only the account intent field from the workflow', async () => {
+  it('saves only the account intent field from the route', async () => {
     fetchStub.callsFake(
       async (url: string, init?: RequestInit) =>
         new Response(
@@ -115,7 +115,7 @@ describe('ApprovalWorkflowDialog', () => {
         .policy=${
           {
             id: 'wf-legacy',
-            name: 'Default Approval Workflow',
+            name: 'Default Approval Route',
             approval_type: 'manual',
             is_default: true,
           } as any
@@ -185,7 +185,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect((el as any)._approverTeamIds).to.deep.equal(['team-1']);
   });
 
-  it('loads connected Slack destinations only when the workflow dialog opens', async () => {
+  it('loads connected Slack destinations only when the route dialog opens', async () => {
     fetchStub.callsFake(
       async () => new Response(JSON.stringify({ connections: [] }))
     );
@@ -319,7 +319,7 @@ describe('ApprovalWorkflowDialog', () => {
       dms: true,
     });
   });
-  it('submits webhook_url for Slack workflows', async () => {
+  it('submits webhook_url for Slack approval routes', async () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
@@ -403,7 +403,7 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => fetchStub.called);
     await el.updateComplete;
     expect(el.shadowRoot!.textContent).to.include(
-      'One person approves this workflow'
+      'One person decides each request.'
     );
     expect(el.shadowRoot!.querySelector('notify-recipients-field')).to.not
       .exist;

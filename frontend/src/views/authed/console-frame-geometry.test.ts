@@ -499,12 +499,7 @@ describe('console frame in the shell', () => {
       [...tabs.querySelectorAll<HTMLAnchorElement>(':scope > a')].map((a) =>
         a.textContent?.trim()
       )
-    ).to.deep.equal([
-      'Rules',
-      'Approval workflows',
-      'Sensitive data',
-      'Policy file',
-    ]);
+    ).to.deep.equal(['Rules', 'Sensitive data', 'Policy file']);
     expect(
       header.shadowRoot!.querySelector('h1')!.textContent!.trim()
     ).to.equal('Rules');
@@ -541,9 +536,9 @@ describe('console frame in the shell', () => {
     await el.updateComplete;
     await header.updateComplete;
     expect(tabs.querySelector('[aria-current]')?.getAttribute('href')).to.equal(
-      '/console/rules/approval-workflows'
+      '/console/inbox/approval-routes'
     );
-    expect(nav(el).owner).to.equal('rules');
+    expect(nav(el).owner).to.equal('inbox');
     await setNewConsole(false);
     await el.updateComplete;
     await header.updateComplete;
@@ -1223,7 +1218,7 @@ describe('console frame in the shell', () => {
     const summary = (): string | undefined =>
       header.querySelector('sl-dialog .no-items')?.textContent?.trim();
     header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
-    await waitUntil(() => summary() === '1 policy review waiting.');
+    await waitUntil(() => summary() === '1 rule review waiting.');
     expect(nav(el).waiting).to.equal(1);
     expect(session.waiting).to.equal(0);
     expect(inboxBreakdown(session.cache)).to.eql({ decisions: 0, others: 0 });
@@ -1249,7 +1244,7 @@ describe('console frame in the shell', () => {
     header.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
     const summary = (): string | undefined =>
       header.querySelector('sl-dialog .no-items')?.textContent?.trim();
-    const warning = '1 other item waiting. Could not check policy reviews.';
+    const warning = '1 other item waiting. Could not check rule reviews.';
     await waitUntil(() => summary() === warning);
     expect(nav(el).partial).to.be.true;
 

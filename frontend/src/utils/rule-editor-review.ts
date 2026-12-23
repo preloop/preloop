@@ -135,7 +135,7 @@ export async function checkWorkflow(workflow: ApprovalWorkflow): Promise<void> {
   const current = uniqueWorkflow(flows, workflow.name);
   if (!current || JSON.stringify(current) !== JSON.stringify(workflow))
     throw new ReviewChanged(
-      'The approval workflow changed. Reopen the editor to review the destination.'
+      'The approval route changed. Reopen the editor to review the destination.'
     );
 }
 

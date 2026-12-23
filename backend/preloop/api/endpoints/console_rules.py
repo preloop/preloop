@@ -803,7 +803,7 @@ def review(
         and change.workflow_id
         and change.workflow_id not in routing.flows
     ):
-        raise HTTPException(409, "The selected workflow is no longer available.")
+        raise HTTPException(409, "The selected route is no longer available.")
     if change.rule_id and len(chosen) != 1:
         raise HTTPException(409, "Edit a single rule on its original tool.")
     if change.case_id:
@@ -1385,7 +1385,7 @@ def remove_workflow(
     routing = rules.Routing(db, current_user, account, lock=True)
     workflow = routing.flows.get(workflow_id)
     if not workflow or routing.describe(workflow)["revision"] != change.revision:
-        raise HTTPException(409, "Routing changed. Review the workflow again.")
+        raise HTTPException(409, "Routing changed. Review the route again.")
     if any(
         w.escalation_workflow_id == workflow_id for w in routing.flows.values()
     ) or str(workflow_id) in str(
@@ -1393,7 +1393,7 @@ def remove_workflow(
     ):
         raise HTTPException(
             409,
-            "Choose another workflow on the dependent agent, default or escalation first.",
+            "Choose another route on the dependent agent, default or escalation first.",
         )
     bindings = routing.dependencies.get(workflow_id)
     if bindings or workflow.is_default:
@@ -1408,7 +1408,7 @@ def remove_workflow(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         if replacement["unanswered"] == "Approve":
-            raise HTTPException(409, "Choose a workflow that refuses unanswered calls.")
+            raise HTTPException(409, "Choose a route that refuses unanswered calls.")
         if bindings:
             store.replace_bindings(db, account.id, workflow_id, change.replacement)
         if workflow.is_default:
@@ -1449,12 +1449,12 @@ def check_routing(
     routing = rules.Routing(db, user, account, lock=bool(change.revision))
     old = routing.flows.get(change.workflow_id) if change.workflow_id else None
     if change.workflow_id and old is None:
-        raise HTTPException(404, "Workflow unavailable.")
+        raise HTTPException(404, "Approval route unavailable.")
     data = change.settings.model_dump(exclude_unset=True)
     if not data.get("timeout_seconds") or data["timeout_seconds"] <= 0:
         raise HTTPException(422, "Enter a positive timeout.")
     if not (data.get("name") or "").strip():
-        raise HTTPException(422, "Enter a workflow name.")
+        raise HTTPException(422, "Enter a route name.")
     try:
         validate_timeout_decision(
             data,

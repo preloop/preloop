@@ -78,11 +78,11 @@ export class InboxPolicyReview {
     const preview = this.preview;
     if (!preview)
       return html`<div class="policy-preview" aria-busy="true" role="status">
-        Checking policy reviews…
+        Checking rule reviews…
       </div>`;
     if (preview.failed)
       return html`<div class="policy-preview" role="status">
-        Could not check policy reviews.
+        Could not check rule reviews.
         <button
           type="button"
           data-policy-retry
@@ -116,7 +116,7 @@ export class InboxPolicyReview {
         </span>
         <span>${count > 1 ? 'Review latest' : 'Review change'}</span>
       </a>
-      ${count > 1 && all ? html`<a data-policy-all href=${all}>All policy reviews</a>` : nothing}
+      ${count > 1 && all ? html`<a data-policy-all href=${all}>All rule reviews</a>` : nothing}
     </div>`;
   }
 }

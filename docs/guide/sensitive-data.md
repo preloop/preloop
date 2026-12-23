@@ -68,7 +68,7 @@ validate and upload reject anything else. "Before it leaves the team" holds
 only when the Preloop gateway itself runs inside your network: on Preloop
 Cloud a runner-local classifier keeps text away from the model provider, but
 the prompt has already reached the Cloud gateway. Configuration, the
-evaluation workflow and the hardware table are in
+evaluation route and the hardware table are in
 [Classifier detector with a local model](policies/local-classifier.md).
 
 #### Local model setup for classifiers
@@ -116,7 +116,7 @@ classifier deny (approving the hold would let the content through).
 | `action: notify` (detect only) | Records a notice when the notice/audit services are available and continues. It does not redact or block. |
 | `action: redact` | Replaces detected spans in stored string values with `[REDACTED:<type>]`. Default: original upstream, redacted at rest. |
 | `action: deny` (block) | Refuses tool arguments before forwarding; a result rule replaces the result after the tool has already run. Model-request rules block before the provider call. |
-| `action: require_approval` | Pauses arguments/results or model content for a configured human workflow/account default; fails closed without a usable workflow. |
+| `action: require_approval` | Pauses arguments/results or model content for a configured human workflow/account default; fails closed without a usable route. |
 
 `redact_upstream: true` additionally rewrites arguments sent to a tool, a tool
 result returned to the agent, or a model request sent to the provider. It can
@@ -213,7 +213,7 @@ metadata. Set `approver_view: redacted` to show metadata only. A classifier-boun
 hold inherits the classifier setting unless the rule overrides it.
 
 Protected tool calls and results wait on the original call, including with
-a workflow configured for asynchronous replay. Keeping the caller waiting
+a route configured for asynchronous replay. Keeping the caller waiting
 lets it continue with the exact payload once approved. If the caller
 disconnects, another call is needed and the policy is evaluated again.
 
@@ -431,7 +431,7 @@ already downloaded, provider logs or other copies outside Preloop.
    review **Generated YAML**. The screenshots use local synthetic fixtures.
 2. Use **Test it** with synthetic data and verify found types and stored preview.
 3. Validate/diff before applying the complete policy. Tool/server names must
-   match your configured account; bind real approval workflows where used.
+   match your configured account; bind real approval routes where used.
 4. Inspect new tool/model/approval records and the kept metadata. Re-test field
    formats, locale choices and downstream compatibility when a tool changes.
 

@@ -1,4 +1,4 @@
-# Teams In Approval Workflows
+# Teams In Approval Routes
 
 Editions: Preloop (open source) for team membership; Preloop Cloud and Preloop Enterprise for team approval routing.
 
@@ -6,9 +6,9 @@ Teams in Preloop are reusable groups of users. They matter in three places:
 
 - **membership and organization** inside your account
 - **inherited RBAC roles** for users
-- **approval workflow routing** when a workflow should notify a group instead of a single person
+- **approval routes** when a route should notify a group instead of a single person
 
-Preloop (open source) includes teams and membership management. Team role inheritance, team-based approval routing, multi-approver quorum and escalations require Preloop Cloud or Preloop Enterprise. In open-source Preloop, a basic workflow has one approver and **Approvals Required** stays at 1.
+Preloop (open source) includes teams and membership management. Team role inheritance, team-based approval routing, multi-approver quorum and escalations require Preloop Cloud or Preloop Enterprise. In open-source Preloop, a basic route has one approver and **Approvals Required** stays at 1.
 
 
 ## How The Data Model Fits Together
@@ -20,9 +20,9 @@ flowchart LR
     Users[Users] --> Teams[Teams]
     Teams --> TeamRoles[Team Roles]
     Users --> DirectRoles[Direct Roles]
-    Teams --> ApprovalWorkflows[Approval Workflows]
+    Teams --> ApprovalWorkflows[Approval Routes]
     Users --> ApprovalWorkflows
-    ApprovalWorkflows --> Policies[Tool Policies And Access Rules]
+    ApprovalWorkflows --> Policies[Tool Access Rules]
 ```
 
 Key points:
@@ -30,8 +30,8 @@ Key points:
 - Users can have **direct roles**.
 - Users can also inherit permissions through **team roles**.
 - Invitations can automatically add a new user to one or more teams.
-- Approval workflows can include **users**, **teams**, or both as approvers.
-- The **quorum** belongs to the approval workflow, not to the team.
+- Approval routes can include **users**, **teams**, or both as approvers.
+- The **quorum** belongs to the approval route, not to the team.
 
 ---
 
@@ -58,7 +58,7 @@ That means teams are intentionally lightweight. They do **not** currently have t
 - team hierarchy
 - on-call rotation
 - analytics dashboard
-- workflow stages or delegation rules
+- route stages or delegation rules
 
 ### Recommended Team Structure
 
@@ -70,7 +70,7 @@ Create teams that match real approval or permission boundaries, for example:
 - `Security`
 - `Platform`
 
-Keep team names stable so they remain meaningful when reused in multiple approval workflows.
+Keep team names stable so they remain meaningful when reused in multiple approval routes.
 
 ---
 
@@ -126,11 +126,11 @@ form. Each person gets that role plus any permissions inherited from the teams.
 
 ---
 
-## Using Teams In Approval Workflows
+## Using Teams In Approval Routes
 
 Teams earn their keep as approver groups.
 
-An approval workflow can include:
+An approval route can include:
 
 - specific users
 - one or more teams
@@ -138,15 +138,15 @@ An approval workflow can include:
 
 ### Example: Single Team Approver
 
-If a workflow uses the `Support` team with **Approvals Required = 1**, any one eligible member of that team can approve the request.
+If a route uses the `Support` team with **Approvals Required = 1**, any one eligible member of that team can approve the request.
 
 ### Example: Team Plus Quorum
 
-If a workflow uses the `Finance` team with **Approvals Required = 2**, the request is routed to the workflow's approver pool and two approvals are needed before execution continues.
+If a route uses the `Finance` team with **Approvals Required = 2**, the request is routed to the route's approver pool and two approvals are needed before execution continues.
 
 ### Example: Mixed Approvers
 
-A workflow can combine:
+A route can combine:
 
 - the `Finance` team
 - one named CFO user
@@ -158,12 +158,12 @@ Preloop then counts approvals across that configured approver set.
 
 ## How Quorum Actually Works
 
-Quorum in Preloop is a **single workflow-level integer**: **Approvals Required**.
+Quorum in Preloop is a **single route-level integer**: **Approvals Required**.
 
 That means:
 
-- quorum is defined on the workflow
-- quorum is counted across the workflow's approver pool
+- quorum is defined on the route
+- quorum is counted across the route's approver pool
 - the team itself does not carry its own quorum rule
 
 For example:
@@ -171,7 +171,7 @@ For example:
 - Approvers: `Finance Team` + `cto@company.com`
 - Approvals Required: `2`
 
-This means any two valid approvals across that combined set satisfy the workflow.
+This means any two valid approvals across that combined set satisfy the route.
 
 ---
 
@@ -182,13 +182,13 @@ Notification delivery is configured primarily per user.
 That means:
 
 - users receive email and mobile notifications based on their own settings
-- workflow-level Slack / Mattermost / webhook integrations belong to the workflow configuration
+- route-level Slack / Mattermost / webhook integrations belong to the route configuration
 - teams themselves do not have a dedicated notification-settings page
 
 So the right mental model is:
 
 - **team** = who belongs together
-- **workflow** = who should be asked
+- **route** = who should be asked
 - **user notification preferences** = how each person gets notified
 
 For notification-channel details, see [Multi-Channel Notifications](notifications.md).
@@ -199,15 +199,15 @@ For notification-channel details, see [Multi-Channel Notifications](notification
 
 ### Pattern 1: Functional Approver Group
 
-Use a team like `Support` or `Finance` as the approver group for a workflow that many tools share.
+Use a team like `Support` or `Finance` as the approver group for a route that many tools share.
 
-### Pattern 2: Group Permissions Plus Workflow Routing
+### Pattern 2: Group Permissions Plus Route Routing
 
-Assign the team a role for the permissions they need in the console, then reuse the same team inside approval workflows.
+Assign the team a role for the permissions they need in the console, then reuse the same team inside approval routes.
 
-### Pattern 3: Multiple Teams, One Workflow
+### Pattern 3: Multiple Teams, One Route
 
-Use multiple teams in a single workflow when more than one group is allowed to respond and a shared quorum is sufficient.
+Use multiple teams in a single route when more than one group is allowed to respond and a shared quorum is sufficient.
 
 ---
 
@@ -217,4 +217,4 @@ Use multiple teams in a single workflow when more than one group is allowed to r
 - [Managing Teams](../users/managing-teams.md)
 - [Multi-Channel Notifications](notifications.md)
 - [Conditional Approval (CEL)](cel-expressions.md)
-- [Native Tool Approvals](ai-approvals.md#native-tool-approvals): route agents' shell and file operations to the same team-based workflows
+- [Native Tool Approvals](ai-approvals.md#native-tool-approvals): route agents' shell and file operations to the same team-based routes

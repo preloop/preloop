@@ -172,9 +172,9 @@ def _check_workflow(
 ) -> None:
     """Reject a renamed or recreated destination for an explicit approval."""
     if not isinstance(name, str) or not name or not workflow_id:
-        raise HTTPException(422, "Choose an approval workflow.")
+        raise HTTPException(422, "Choose an approval route.")
     if origins.workflows.get(name) != workflow_id:
-        raise HTTPException(409, "Approval workflow changed. Review the destination.")
+        raise HTTPException(409, "Approval route changed. Review the destination.")
 
 
 @router.post("", status_code=201)
@@ -311,7 +311,7 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
             db, current_user, "manage_approval_workflows"
         ):
             queue.record_attempt(db, account, actor, pid)
-            raise HTTPException(403, "Permission to manage approval workflows required")
+            raise HTTPException(403, "Permission to manage approval routes required")
     queue.lock_policy(db, account)
     live = export_current_policy(db, account_id=account, include_credentials=False)
     if base_digest(live) != row.base_digest:

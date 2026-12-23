@@ -269,7 +269,7 @@ describe('Reviewed console rules', () => {
     );
     return node.shadowRoot!;
   }
-  it('opens the exact policy review in Rules and drops it on scope loss', async () => {
+  it('opens the exact rule review in Rules and drops it on scope loss', async () => {
     history.replaceState(null, '', '/console/policies?proposal=example');
     const page = await fixture(html`<policies-view></policies-view>`);
     const rules = page.shadowRoot!.querySelector('rule-directory')!;
@@ -373,10 +373,10 @@ describe('Reviewed console rules', () => {
       undefined,
     ]);
     expect(values[0].querySelector('a')?.getAttribute('href')).to.equal(
-      '/console/rules/approval-workflows?edit_workflow=chosen'
+      '/console/inbox/approval-routes?edit_workflow=chosen'
     );
     expect(values[4].textContent).to.contain('Review');
-    expect(values[5].textContent).to.contain('No workflow');
+    expect(values[5].textContent).to.contain('No route');
     expect(values[6].textContent).not.to.contain('Review');
     expect(values[7].textContent).to.contain('Unavailable');
     expect(values[7].textContent).not.to.contain('Review');
@@ -397,7 +397,7 @@ describe('Reviewed console rules', () => {
     await waitUntil(() => list.rows.length === 1);
     expect(
       list.shadowRoot!.querySelector('.fact a')?.getAttribute('href')
-    ).to.equal('/console/rules/approval-workflows?tool=one');
+    ).to.equal('/console/inbox/approval-routes?tool=one');
     denied = true;
     const cached = await mount();
     await waitUntil(() => session.cache.disposed);
@@ -426,11 +426,11 @@ describe('Reviewed console rules', () => {
     await list.updateComplete;
     expect(list.shadowRoot!.textContent).not.to.include('Private review');
     expect(
-      list.shadowRoot!.querySelector('a[href*="approval-workflows"]')
+      list.shadowRoot!.querySelector('a[href*="approval-routes"]')
     ).to.equal(null);
     button(root, 'Filters').click();
     await (root.host as RuleDirectory).updateComplete;
-    expect(root.querySelector('[aria-label="Workflow"]')).to.equal(null);
+    expect(root.querySelector('[aria-label="Route"]')).to.equal(null);
   });
 
   it('wraps long rule and workflow names without widening the phone view', async () => {
@@ -681,13 +681,13 @@ describe('Reviewed console rules', () => {
     await node.updateComplete;
     button(root, 'Review rule').click();
     await node.updateComplete;
-    expect(root.textContent).to.contain('Choose who will be asked');
+    expect(root.textContent).to.contain('Choose an approval route');
     button(root, 'Open editor').click();
     await node.updateComplete;
     expect(root.querySelector<HTMLInputElement>('[inputmode]')?.value).to.equal(
       '100'
     );
-    expect(root.textContent).to.contain('Create workflow');
+    expect(root.textContent).to.contain('Create route');
     expect(writes).to.be.empty;
   });
   for (const lost of ['manage_tools', 'manage_policies', 'view_approvals'])
@@ -721,9 +721,9 @@ describe('Reviewed console rules', () => {
       .shadowRoot!.querySelector<HTMLButtonElement>('.action button')!
       .click();
     await list.updateComplete;
-    expect(list.shadowRoot!.textContent).to.contain('Edit workflow');
+    expect(list.shadowRoot!.textContent).to.contain('Edit route');
     expect(list.shadowRoot!.textContent).not.to.contain('Delete');
-    expect(root.textContent).to.contain('Create workflow');
+    expect(root.textContent).to.contain('Create route');
     expect(writes).to.be.empty;
   });
 
@@ -1062,7 +1062,7 @@ describe('Reviewed console rules', () => {
     expect(location.search).to.contain('keep=1');
     expect(location.hash).to.equal('#where');
     expect(location.search).not.to.contain('edit_workflow');
-    expect(location.pathname).to.equal('/console/rules/approval-workflows');
+    expect(location.pathname).to.equal('/console/inbox/approval-routes');
     // A fast read can consume the query before the host finishes entering.
     const host = root.host as RuleDirectory;
     host.address = location.href;
@@ -1124,13 +1124,13 @@ describe('Reviewed console rules', () => {
     expect(writes[writes.length - 1]?.path).to.equal('/verify');
     expect(writes[writes.length - 1]?.body.sample_id).to.equal(tool.id);
   });
-  it('keeps new workflows in review until confirmation', async () => {
+  it('keeps new routes in review until confirmation', async () => {
     const root = await mount('workflows');
-    button(root, 'Create workflow').click();
+    button(root, 'Create route').click();
     await waitUntil(() => !!root.querySelector('approval-workflow-dialog'));
     const form = root.querySelector('approval-workflow-dialog')!.shadowRoot!;
     const name = form.querySelector<HTMLInputElement>(
-      '[aria-label="Workflow name"]'
+      '[aria-label="Route name"]'
     )!;
     name.value = 'Review';
     name.dispatchEvent(new CustomEvent('sl-input'));

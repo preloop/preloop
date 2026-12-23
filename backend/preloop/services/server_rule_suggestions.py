@@ -182,7 +182,7 @@ class RuleSuggestions(BaseModel):
     reads_line: Optional[str] = None
     otherwise_line: str = OTHERWISE_LINE
     workflow: Optional[str] = Field(
-        None, description="Approval workflow approval rules use"
+        None, description="Approval route approval rules use"
     )
     message: Optional[str] = Field(
         None, description="Why a suggestion or revision is unavailable"

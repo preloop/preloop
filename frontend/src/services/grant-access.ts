@@ -162,7 +162,7 @@ export function withReadMode(
 /**
  * Locally derived tool decisions for a scope. This is a plan, not the
  * authoritative effective-access result: per-caller policy, conditions and
- * approval workflows are only summarised.
+ * approval routes are only summarised.
  */
 export function scopeDecisions(
   scope: SetInput,

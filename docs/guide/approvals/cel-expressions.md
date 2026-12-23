@@ -69,7 +69,7 @@ Each condition has three fields:
 | `condition_type` | `simple` (default), `cel` | Which evaluator runs the expression |
 
 !!! warning "The only variable is `args`"
-    Expressions are evaluated against the tool call's arguments, bound as `args`. There is no `user`, `tool`, `now()`, or `timestamp()`: conditions cannot reference the calling user, tool metadata, or the current time. If a decision depends on who is calling, use approval workflow routing and RBAC instead.
+    Expressions are evaluated against the tool call's arguments, bound as `args`. There is no `user`, `tool`, `now()`, or `timestamp()`: conditions cannot reference the calling user, tool metadata, or the current time. If a decision depends on who is calling, use approval routes and RBAC instead.
 
 ---
 
@@ -181,7 +181,7 @@ tools:
 
 ### Tiered Payment Approval
 
-Route the same tool to different workflows by amount, put each tier in its own condition and workflow:
+To choose a different route for each amount, give each tier its own condition and route.
 
 ```yaml
 approval_workflows:

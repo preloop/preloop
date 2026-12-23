@@ -41,7 +41,7 @@
     },
     "approval_workflow": {
       "type": "string",
-      "description": "Optional name of the approval workflow to route the question to"
+      "description": "Optional name of the approval route for this question"
     },
     "timeout_seconds": {
       "type": "integer",

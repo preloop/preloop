@@ -1,4 +1,8 @@
-import { consolePanel, legacyConsolePath } from '../console-route-aliases';
+import {
+  approvalRouteTabs,
+  consolePanel,
+  legacyConsolePath,
+} from '../console-route-aliases';
 import {
   navigationFoot,
   navigationTree,
@@ -45,6 +49,11 @@ export function consolePage(
       break;
     case 'inbox':
       if (legacy === 'attention') page.title = 'Inbox';
+      if (legacy === 'tools' && panel === 'workflows') {
+        page.title = page.current = 'Approval routes';
+        if (allowed('tools') && access.can(['view_approvals']))
+          page.tabs = approvalRouteTabs;
+      }
       break;
     case 'sessions':
       if (legacy === 'sessions' || legacy === 'runtime-sessions')
@@ -125,29 +134,25 @@ export function consolePage(
       break;
     case 'rules': {
       if (legacy === 'rule-editor') break;
-      if (allowed('rules')) page.tabs.push(link('Rules', 'rules'));
-      if (allowed('tools'))
-        page.tabs.push(link('Approval workflows', 'rules/approval-workflows'));
       if (allowed('rules'))
         page.tabs.push(
+          link('Rules', 'rules'),
           link('Sensitive data', 'rules/sensitive-data'),
           link('Policy file', 'rules/policy-file')
         );
       page.current =
-        legacy === 'tools'
-          ? 'Approval workflows'
-          : panel === 'sensitive-data'
-            ? 'Sensitive data'
-            : panel === 'files'
-              ? 'Policy file'
-              : 'Rules';
+        panel === 'sensitive-data'
+          ? 'Sensitive data'
+          : panel === 'files'
+            ? 'Policy file'
+            : 'Rules';
       page.title = page.current;
       if (allowed('rules')) {
         const more: NavLink[] = [];
         if (access.capability('abac_rules'))
           more.push(link('Access rules', 'rules/access-rules'));
         if (access.capability('governance_review'))
-          more.push(link('AI usage policy', 'rules/governance'));
+          more.push(link('AI usage rules', 'rules/governance'));
         more.push(link('Tools seen', 'rules/tools-seen'));
         page.more = more;
         if (page.current === 'Rules') {

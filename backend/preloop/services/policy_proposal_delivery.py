@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 def message(summary: dict[str, Any]) -> tuple[str, str]:
     """Describe impact without including agent-supplied policy text."""
-    title = "Policy change for review"
+    title = "Rule change for review"
     warning = "May loosen access" if summary["loosens"] else "No loosening detected"
     noun = "rule" if summary["added"] == 1 else "rules"
     return (
@@ -50,7 +50,7 @@ def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
                 payload: dict[str, Any] = {"text": text}
                 if target[0] == "teams":
                     payload = approval_card(
-                        title, "Policy change", "pending", url, rows=[("Diff", body)]
+                        title, "Rule change", "pending", url, rows=[("Diff", body)]
                     )
                 elif target[0] == "slack":
                     payload["blocks"] = [

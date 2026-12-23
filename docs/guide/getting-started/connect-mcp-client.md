@@ -324,7 +324,7 @@ curl -X POST https://preloop.ai/mcp/v1 \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"request_approval","arguments":{"operation":"Test call","context":"Custom MCP client","reasoning":"Testing my custom MCP client"}}}'
 ```
 
-`request_approval` requires `operation`, `context` and `reasoning`. If a tool has an approval policy, the call blocks until the approval is granted or declined: approval enforcement happens server-side, and your client just sees the final tool result (or an error if declined).
+`request_approval` requires `operation`, `context` and `reasoning`. If a tool has an approval route, the call blocks until the approval is granted or declined: approval enforcement happens server-side, and your client just sees the final tool result (or an error if declined).
 
 ## Next Steps
 

@@ -888,7 +888,7 @@ export class BudgetHealthCard extends LitElement {
                       }
                     )
                   )
-                : html`<div class="empty">No additional budget policies.</div>`
+                : html`<div class="empty">No additional budget rules.</div>`
             }
           </div>
           ${
