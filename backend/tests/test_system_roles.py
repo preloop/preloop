@@ -79,6 +79,8 @@ def test_system_role_matrix_matches_permission_vocabulary() -> None:
         assert set(role["permissions"]) <= permission_names
 
     assert _role_permissions("owner") == permission_names
+    assert "propose_rule_changes" in _role_permissions("admin")
+    assert "propose_rule_changes" not in _role_permissions("viewer")
     assert "close_account" not in _role_permissions("admin")
     assert "manage_billing" not in _role_permissions("admin")
 

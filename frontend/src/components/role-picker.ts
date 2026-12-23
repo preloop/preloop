@@ -20,6 +20,7 @@ export const permissionGroups: Record<string, Record<string, string>> = {
   },
   Rules: {
     manage_tools: 'Manage tools (writes also require Change policies)',
+    propose_rule_changes: 'Propose rule changes',
     manage_policies: 'Change policies',
     manage_approval_workflows: 'Change approval workflows',
     view_policies: 'View policies',
@@ -93,6 +94,7 @@ const highlights = [
   'manage_account',
   'manage_tools',
   'manage_policies',
+  'propose_rule_changes',
   'manage_agents',
   'manage_own_agents',
   'manage_own_mcp_servers',

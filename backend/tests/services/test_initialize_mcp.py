@@ -202,10 +202,12 @@ class TestRegisteredToolBehaviour:
             ) as other_replay,
             patch(
                 "preloop.services.approval_service._log_approval_tool_executed_async"
-            ),
+            ) as audit,
         ):
             result = json.loads(await tool.fn(request_id=str(request_id)))
 
+        assert audit.call_args.kwargs["extra_details"]["tool_source"] == source
+        assert audit.call_args.kwargs["tool_name"] == "get_issue"
         assert result["tool_result"] == {"text": "Replay completed"}
         assert result["approval_outcome"]["required"] is True
         assert result["approval_outcome"]["status"] == "approved"

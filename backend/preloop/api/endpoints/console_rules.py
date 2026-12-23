@@ -344,6 +344,14 @@ def rule_directory(
             and scope != item["id"]
         ):
             return False
+        if (
+            q
+            and account.prefix_builtin_tools
+            and item.get("source") == "builtin"
+            and not item["name"].startswith("preloop_")
+            and q.casefold() in "preloop_" + item["name"].casefold()
+        ):
+            return True
         return not q or any(
             q.casefold() in str(item.get(key) or "").casefold()
             for key in (
@@ -373,6 +381,70 @@ def rule_directory(
         )
     except ValueError as exc:
         raise HTTPException(409, "Refresh to see the current list.") from exc
+
+
+CallerKind = Literal["agent", "client", "member"]
+
+
+@scoped_router.get("/proposal-callers/{kind}")
+def proposal_callers(
+    kind: CallerKind, db: Database, current_user: User
+) -> list[dict[str, str]]:
+    """Expose just the account-local identities needed to propose a restriction."""
+    for permission in ("view_tools", "view_policies", "propose_rule_changes"):
+        require(db, current_user, permission)
+    account = current_user.account_id
+    if kind == "agent":
+        return [dict(id=str(key), name=name) for key, name in store.agents(db, account)]
+    if kind == "client":
+        return [
+            dict(
+                id=f"{row['user_id']}:{row['client_id']}",
+                name=" · ".join(
+                    (
+                        row["client_name"] or "MCP client",
+                        row["user_name"],
+                        row["client_id"][-8:],
+                    )
+                ),
+            )
+            for row in oauth_mcp_connection.proposal_clients(db, account)
+        ]
+    return [
+        dict(id=str(member.id), name=member.full_name or member.username)
+        for member in approval_readiness.members(db, account_id=account)
+    ]
+
+
+def proposal_subject(
+    db: Session, user: models.User, change: rules.RuleChange
+) -> tuple[str, str]:
+    """Bind the draft to one active caller without granting direct management."""
+    kind: CallerKind
+    if (
+        change.member_only
+        and change.member_id
+        and not (change.agent_only or change.agent_id or change.client_id)
+    ):
+        kind = "member"
+    elif (
+        change.agent_only
+        and change.agent_id
+        and not (change.member_only or change.member_id or change.client_id)
+    ):
+        kind = "agent"
+    elif change.client_id and not (
+        change.member_id or change.member_only or change.agent_id or change.agent_only
+    ):
+        kind = "client"
+    else:
+        raise HTTPException(422, "Choose one caller.")
+    choices = proposal_callers(kind, db, user)
+    key = change.subject[1]
+    for choice in choices:
+        if choice["id"] == key:
+            return kind, choice["name"]
+    raise HTTPException(404, "Caller unavailable.")
 
 
 def caller_rules(
@@ -427,6 +499,18 @@ def caller_rules(
                     if not approvals:
                         entry["approval_workflow_id"] = None
                 index.setdefault((source, name), []).append(entry)
+
+    if propose and may(db, user, "propose_rule_changes"):
+        buckets: dict[str, CallerKind] = {
+            SUBJECT_TYPE_MCP_CLIENTS: "client",
+            SUBJECT_TYPE_MANAGED_AGENTS: "agent",
+            SUBJECT_TYPE_MEMBERS: "member",
+        }
+        for bucket, kind in buckets.items():
+            if store_data[bucket]:
+                for choice in proposal_callers(kind, db, user):
+                    include(bucket, kind, choice["id"], choice["name"])
+        return index
 
     if write and store_data[SUBJECT_TYPE_MCP_CLIENTS]:
         own = None if viewer_is_account_admin(db, user) else user.id
@@ -664,15 +748,17 @@ def review(
     change: rules.RuleChange,
     *,
     lock: bool = False,
-    proposal: bool = False,
+    proposal: Literal["personal", "scoped"] | None = None,
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
     if proposal:
         require(db, user, "view_policies")
         require(db, user, "view_tools")
         if (
-            not change.member_only
-            or change.member_id != user.id
+            (
+                proposal == "personal"
+                and (not change.member_only or change.member_id != user.id)
+            )
             or not change.ids
             or change.pattern
             or change.case_id
@@ -680,14 +766,17 @@ def review(
             or (change.remove and not change.rule_id)
             or change.exclude
         ):
-            raise HTTPException(403, "Propose a rule change for yourself only.")
+            raise HTTPException(403, "Choose a permitted caller and explicit tools.")
         if change.workflow_id and not change.remove:
             require(db, user, "view_approvals")
     else:
         require_rule_write(db, user)
     account = account_for(db, user, lock)
-    check_caller(db, user, change)
-    if change.agent_only:
+    if proposal == "scoped":
+        proposal_subject(db, user, change)
+    else:
+        check_caller(db, user, change)
+    if change.agent_only and proposal != "scoped":
         require(db, user, "manage_own_agents")
         if not change.agent_id:
             raise HTTPException(422, "Choose an agent for this override.")

@@ -1,3 +1,4 @@
+import { inboxToolLabel } from '../../utils/tool-label';
 import '../../components/browser-alerts';
 import '../../components/pin-view';
 import {
@@ -198,13 +199,25 @@ function canDecideByKey(row: InboxRow): boolean {
   );
 }
 
+/** Reformat generated titles only. A supplied summary is user content. */
+function rowTitle(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (
+    row.kind === 'approvals' &&
+    evidence?.agent &&
+    row.title === evidence.agent + ' asks to run ' + evidence.tool
+  )
+    return evidence.agent + ' asks to run ' + inboxToolLabel(evidence);
+  return row.title;
+}
+
 /** The second line: for a request, who asked and why it was held. */
 function rowDetail(row: InboxRow): string {
   if (row.kind !== 'approvals' && row.kind !== 'questions') return row.detail;
   const evidence = row.evidence as unknown as ApprovalEvidence;
   if (!evidence?.agent) return row.detail;
   const why = row.kind === 'approvals' ? whyHeld(evidence) : '';
-  return [askedBy(evidence), evidence.tool, why || row.detail]
+  return [askedBy(evidence), inboxToolLabel(evidence), why || row.detail]
     .filter(Boolean)
     .join(' · ');
 }
@@ -2679,7 +2692,7 @@ export class InboxView extends LitElement {
                     ? html`<input
                         type="checkbox"
                         .checked=${picked}
-                        aria-label=${`Select ${row.title}`}
+                        aria-label=${`Select ${rowTitle(row)}`}
                         @change=${() => this.toggleSelected(row)}
                       />`
                     : nothing
@@ -2706,7 +2719,7 @@ export class InboxView extends LitElement {
                     ><span class="sr-only">New. </span></span
                   >`
                 : nothing
-            }<span class="title">${row.title}</span><br />
+            }<span class="title">${rowTitle(row)}</span><br />
             <span class="detail">${rowDetail(row)}</span>
           </span>
           <span class="meta">${rowMeta(row)}</span>
@@ -3009,7 +3022,7 @@ export class InboxView extends LitElement {
         ${this.dismissed.map(
           (row) =>
             html`<li>
-              ${row.title} ·
+              ${rowTitle(row)} ·
               ${
                 row.reason === 'snoozed'
                   ? `Snoozed until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`

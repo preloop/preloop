@@ -1,3 +1,4 @@
+import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
 import { currentConsoleSession } from '../console-session';
@@ -35,6 +36,7 @@ export interface ApprovalEvidence {
   /** The person whose credential made the call, when one did. */
   requester?: string | null;
   tool: string;
+  tool_source?: string | null;
   server?: string | null;
   arguments: Record<string, unknown>;
   reasoning?: string | null;
@@ -109,8 +111,8 @@ export function decidedText(
     return `Answered${asked}: ${clip(given)}`;
   }
   if (recorded === 'pending')
-    return `Your ${approved ? 'approval' : 'denial'} of ${evidence.tool} is recorded. Waiting on others.`;
-  return `${approved ? 'Approved' : 'Denied'} ${evidence.tool}.`;
+    return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
+  return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
 }
 
 /** One literal chip per decision state; the chip check reads each variant. */
@@ -678,7 +680,7 @@ export class InboxDecision extends LitElement {
     const who = /^an agent$/i.test(evidence.agent)
       ? 'an agent'
       : evidence.agent;
-    const approving = `Approving lets ${who} run ${evidence.tool}${what ? ` with ${what}` : ''} once.`;
+    const approving = `Approving lets ${who} run ${inboxToolLabel(evidence)}${what ? ` with ${what}` : ''} once.`;
     const denying = 'Denying prevents this call.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
@@ -726,7 +728,7 @@ export class InboxDecision extends LitElement {
       <div class="fact">
         <dt>Tool</dt>
         <dd>
-          ${evidence.tool}${evidence.server ? ` · ${evidence.server}` : ''}
+          ${inboxToolLabel(evidence)}${evidence.server ? ` · ${evidence.server}` : ''}
         </dd>
       </div>
       ${

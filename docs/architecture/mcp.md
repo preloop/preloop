@@ -64,6 +64,12 @@ member key comes from the authenticated user ID. A member can propose a
 restriction for themselves. Owner approval rechecks the member, tools and
 workflow under lock before saving the decision and rule together.
 
+With `propose_rule_changes`, a policy and tool reader can also choose any
+active account member, connected MCP client or account agent. These drafts
+use the policy proposal queue. A policy manager can apply them after the
+server rechecks the proposer's grants, caller and reviewed revision.
+The queue audits submission and decision in their respective transactions.
+
 A tool rule's optional `approval_behavior` can be `every_call`, which
 prevents issuing and consuming scope grants, or `attended_only`, which
 denies unattended calls during evaluation. Both are stored on scoped rules
@@ -73,7 +79,9 @@ The account column `prefix_builtin_tools` defaults to false. DynamicFastMCP
 projects names from the caller's filtered catalogue for listing and discovery.
 Only a visible built-in can supply a prefixed alias. The gateway resolves that
 alias before tool set, justification and policy checks. The cache, approval
-records and tool configurations retain canonical names.
+records and tool configurations retain canonical names. The signed-in
+profile carries the preference so both consoles can display the exposed
+spelling without granting access to account governance settings.
 
 ## What happens on a tool call
 

@@ -1,3 +1,4 @@
+import { setBuiltinPrefix } from './utils/tool-label';
 import {
   getConsoleAuthIdentity,
   getConsoleReaderIdentity,
@@ -319,6 +320,7 @@ export async function cachedCostRead<T>(
 }
 
 export function invalidateApiCaches(reason?: 'refresh'): void {
+  if (reason !== 'refresh') setBuiltinPrefix(false);
   resetConsoleSnapshotScopes();
   for (const reset of apiCacheResetHooks) reset(reason);
   clearCostReadCache();
@@ -4071,6 +4073,7 @@ export async function getAccountGovernanceDefaults(): Promise<AccountGovernanceD
 export async function updateAccountGovernanceDefaults(
   defaults: AccountGovernanceDefaults
 ): Promise<AccountGovernanceDefaultsResponse> {
+  const reader = getConsoleReaderIdentity();
   const response = await fetchWithAuth(
     REST_API_PREFIX + '/account/governance-defaults',
     {
@@ -4082,7 +4085,18 @@ export async function updateAccountGovernanceDefaults(
   if (!response.ok) {
     throw new Error('Failed to update account governance defaults');
   }
-  return response.json();
+  const result: AccountGovernanceDefaultsResponse = await response.json();
+  if (
+    defaults.prefix_builtin_tools !== undefined &&
+    result.defaults?.prefix_builtin_tools === defaults.prefix_builtin_tools &&
+    reader &&
+    reader === getConsoleReaderIdentity()
+  ) {
+    // A confirmed save can outlive the settings dialog. Discard older profile reads.
+    invalidateUserProfileCache();
+    setBuiltinPrefix(defaults.prefix_builtin_tools);
+  }
+  return result;
 }
 
 export async function getAgentGovernance(
@@ -5338,6 +5352,7 @@ export async function commitIssueDependencies(
 }
 
 export interface UserProfile {
+  prefix_builtin_tools?: boolean;
   enroll_only?: boolean;
   is_account_owner?: boolean;
   /** The caller's user id. Matches an approval workflow's approver_user_ids. */
@@ -5456,6 +5471,7 @@ export async function getUserProfile(): Promise<UserProfile> {
         epoch === userProfileEpoch &&
         identity === getConsoleReaderIdentity()
       ) {
+        setBuiltinPrefix(data.prefix_builtin_tools === true);
         userProfileCache = {
           data,
           expiresAt: Date.now() + USER_PROFILE_CACHE_TTL_MS,

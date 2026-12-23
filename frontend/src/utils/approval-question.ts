@@ -1,3 +1,4 @@
+import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import type { ApprovalRequest } from '../types';
 import { approvalRequesterName } from './approval-identity';
@@ -30,11 +31,11 @@ export function approvalQuestion(request: ApprovalRequest): string {
       : undefined
   );
   const summary = request.rule_context?.detector_summary;
-  let action = `run ${request.tool_name}`;
+  let action = `run ${callLabel(request)}`;
   if (target === 'model.request') action = `send a prompt to ${model}`;
   if (target === 'model.response') action = `receive a response from ${model}`;
   if (target === 'tool.result')
-    action = `receive the result from ${request.tool_name}`;
+    action = `receive the result from ${callLabel(request)}`;
 
   let reason = '';
   if (summary?.['classifier.flagged']) {

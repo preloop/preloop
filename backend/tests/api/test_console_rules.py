@@ -1457,7 +1457,13 @@ def test_builtin_prefix_default(client: TestClient) -> None:
     """The account setting is opt-in and survives unrelated partial updates."""
     path = "/api/v1/account/governance-defaults"
     assert client.get(path).json()["defaults"]["prefix_builtin_tools"] is False
+    profile = "/api/v1/auth/users/me"
+    assert client.get(profile).json()["prefix_builtin_tools"] is False
     assert client.put(path, json={"prefix_builtin_tools": True}).status_code == 200
+    assert client.get(profile).json()["prefix_builtin_tools"] is True
+    for route in ("tools", "tools/summary", "tools/rules"):
+        names = {row["name"] for row in client.get(f"/api/v1/{route}").json()}
+        assert "search" in names and "preloop_search" not in names
     assert (
         client.put(path, json={"justification_mode": "optional"}).json()["defaults"][
             "prefix_builtin_tools"

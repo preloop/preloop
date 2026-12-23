@@ -579,6 +579,29 @@ function groupTitles(editor: ToolsEditorComponent): string[] {
   );
 }
 
+describe('Built-in server settings', () => {
+  for (const mode of ['global', 'scoped']) {
+    it(
+      'offers server editing only in the global built-in group in ' + mode,
+      async () => {
+        const el = await fixture<ToolsEditorComponent>(
+          html` <tools-editor-component
+            .mode=${mode}
+            .permissions=${['manage_policies', 'view_policies']}
+            .tools=${[makeTool({ name: 'search' })]}
+          >
+          </tools-editor-component>`
+        );
+        expect(
+          !!el.shadowRoot!.querySelector(
+            '.section-header builtin-server-settings'
+          )
+        ).to.equal(mode === 'global');
+      }
+    );
+  }
+});
+
 describe('ToolsEditorComponent – tool name collisions (#1135)', () => {
   it('shows the server warnings and a Shadowed badge on the tool row', async () => {
     const warning =

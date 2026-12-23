@@ -1,3 +1,7 @@
+import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
+import { setBuiltinPrefix } from '../utils/tool-label';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
@@ -41,15 +45,25 @@ export class BuiltinPrefixSetting extends LitElement {
     super.connectedCallback();
     void this.load();
   }
+  disconnectedCallback(): void {
+    this.generation++;
+    super.disconnectedCallback();
+  }
   private async load(): Promise<void> {
+    const reader = getConsoleReaderIdentity();
     const generation = ++this.generation;
     this.enabled = undefined;
     this.message = '';
     this.saving = false;
     try {
       const { defaults } = await getAccountGovernanceDefaults();
-      if (generation === this.generation)
+      if (
+        generation === this.generation &&
+        reader === getConsoleReaderIdentity()
+      ) {
         this.enabled = defaults.prefix_builtin_tools ?? false;
+        setBuiltinPrefix(this.enabled);
+      }
     } catch {
       if (generation === this.generation)
         this.message = 'Could not load the account setting.';
@@ -93,5 +107,30 @@ export class BuiltinPrefixSetting extends LitElement {
         rules keep their tool names.</small
       >
       ${this.message ? html`<small role="status">${this.message} ${this.enabled === undefined ? html`<button @click=${this.load}>Retry</button>` : nothing}</small>` : nothing}`;
+  }
+}
+
+/** The built-in server has no external MCP server record or credentials. */
+@customElement('builtin-server-settings')
+export class BuiltinServerSettings extends LitElement {
+  @state() private open = false;
+
+  render(): unknown {
+    return html`<sl-button
+        size="small"
+        aria-label="Edit built-in server"
+        @click=${() => (this.open = true)}
+        >Edit server</sl-button
+      >
+      <sl-dialog
+        label="Built-in server settings"
+        ?open=${this.open}
+        @sl-after-hide=${() => (this.open = false)}
+      >
+        ${this.open ? html`<builtin-prefix-setting></builtin-prefix-setting>` : nothing}
+        <sl-button slot="footer" @click=${() => (this.open = false)}
+          >Done</sl-button
+        >
+      </sl-dialog>`;
   }
 }

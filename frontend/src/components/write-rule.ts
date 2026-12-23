@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { approvalChoice, approvalLabels } from './rule-caller';
 import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
@@ -856,7 +857,7 @@ export class WriteRule extends LitElement {
                 .session=${this.session}
                 .source=${this.params.get('server') || ''}
                 .selected=${this.selected?.id || ''}
-                .selectedName=${this.selected?.name || ''}
+                .selectedName=${this.selected ? toolLabel(this.selected) : ''}
                 @choose=${(e: CustomEvent<Tool>) => this.choose(e.detail)}
               ></rule-picker>
               <details ?open=${!!d.pattern}>
@@ -896,7 +897,8 @@ export class WriteRule extends LitElement {
           : html`<div>
               <small>Tool</small
               ><strong
-                >${this.selected?.source_name} · ${this.selected?.name}</strong
+                >${this.selected?.source_name} ·
+                ${this.selected && toolLabel(this.selected)}</strong
               >
             </div>`
       }
@@ -1166,7 +1168,8 @@ export class WriteRule extends LitElement {
               </p>`
             : html` <p>
                   ${this.data.remove ? 'Delete' : this.data.is_enabled ? 'Save' : 'Disable'}
-                  ${this.data.description} · ${review.sample}
+                  ${this.data.description} ·
+                  ${toolLabel({ name: review.sample, source: review.sample_id?.split('/')[0] })}
                 </p>
                 <small
                   >${this.caller ? 'Only ' + this.caller.label + ' · Before general rules' : this.data.agent_id ? 'All callers · Testing as the selected agent' : this.data.member_id ? 'All callers · Testing as ' + this.memberName : 'All callers · Testing as you'}

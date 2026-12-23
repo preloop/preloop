@@ -384,6 +384,7 @@ describe('Shared rule page', () => {
   function proposalBody(): {
     rule: { description?: string };
     operations: unknown[];
+    scoped_rule: Record<string, unknown>;
     expected_targets: { rule: { id: string } }[];
   } {
     const post = fetch
@@ -1422,6 +1423,61 @@ describe('Shared rule page', () => {
       remove: true,
     });
   });
+
+  for (const kind of ['member', 'client', 'agent']) {
+    it(
+      'queues a built-in rule for a selected ' +
+        kind +
+        ' with canonical identity',
+      async () => {
+        reader(['propose_rule_changes']);
+        overrides['auth/users/me'] = {
+          ...(overrides['auth/users/me'] as object),
+          prefix_builtin_tools: true,
+        };
+        overrides.tools = [
+          {
+            ...tool,
+            name: 'search',
+            source: 'builtin',
+            source_name: 'Built-in',
+            source_id: null,
+            access_rules: [],
+          },
+        ];
+        overrides['scoped-rules/proposal-callers/' + kind] = [
+          { id: 'target', name: 'Selected caller' },
+        ];
+        const route = 'tool=search&source=builtin&intent=propose';
+        const page = await mount(route + '&step=scope');
+        const root = page.shadowRoot!;
+        expect(root.textContent).to.contain('preloop_search');
+        const field = root.querySelector('rule-caller')!.shadowRoot!;
+        const select = field.querySelector('select')!;
+        select.value = kind;
+        select.dispatchEvent(new Event('change'));
+        await waitUntil(() => !!field.querySelector('option[value="target"]'));
+        const target = field.querySelectorAll('select')[1];
+        target.value = 'target';
+        target.dispatchEvent(new Event('change'));
+        await page.updateComplete;
+        enter(page, route + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Deny');
+        enter(page, route + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        expect(root.textContent).to.contain('Only Selected caller');
+        click(page, 'Propose change');
+        await settled(page);
+        expect(writes()).to.deep.equal(['policies/proposals']);
+        expect(proposalBody().scoped_rule).to.deep.include({
+          [kind + '_id']: 'target',
+          ids: ['builtin/search'],
+          action: 'deny',
+        });
+      }
+    );
+  }
 
   it('lets a reader propose a member rule for owner review', async () => {
     reader();

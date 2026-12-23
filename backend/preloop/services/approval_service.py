@@ -15,6 +15,7 @@ from urllib.parse import urljoin
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models import models
 from preloop.models.db.session import (
@@ -1185,6 +1186,7 @@ class ApprovalService:
             pass
         from preloop.utils.redaction import redact_dict
 
+        tool_source = recorded_tool_source(rule_context)
         await self._enqueue_lifecycle(
             account_id=account_id,
             approval_id=approval_request.id,
@@ -1199,6 +1201,7 @@ class ApprovalService:
                 "tool_args": redact_dict(stored_tool_args or {}),
                 "timeout_seconds": timeout,
                 **({"rule_context": rule_context} if rule_context else {}),
+                **({"tool_source": tool_source} if tool_source else {}),
             },
         )
 
@@ -1343,6 +1346,8 @@ class ApprovalService:
                     **(audit_details or {}),
                     "external_reference": external_reference,
                 }
+            if tool_source := recorded_tool_source(approval_request.rule_context):
+                audit_details = {**(audit_details or {}), "tool_source": tool_source}
             await self._enqueue_lifecycle(
                 account_id=str(approval_request.account_id),
                 approval_id=approval_request.id,
@@ -5202,6 +5207,9 @@ class ApprovalService:
                         )
                         approval_request.expires_at = new_expires_at
 
+                        tool_source = recorded_tool_source(
+                            approval_request.rule_context
+                        )
                         await poll_service._enqueue_lifecycle(
                             account_id=str(approval_request.account_id),
                             approval_id=approval_request.id,
@@ -5209,7 +5217,8 @@ class ApprovalService:
                             tool_name=approval_request.tool_name,
                             execution_id=approval_request.execution_id,
                             extra_details={
-                                "new_expires_at": utc_isoformat(new_expires_at)
+                                "new_expires_at": utc_isoformat(new_expires_at),
+                                **({"tool_source": tool_source} if tool_source else {}),
                             },
                         )
                         await poll_db.commit()

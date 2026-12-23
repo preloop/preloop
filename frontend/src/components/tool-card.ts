@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import './tool-description';
 import { REST_API_PREFIX } from '../api-path';
@@ -1623,7 +1624,7 @@ export class ToolCard extends LitElement {
       <sl-card class="tool-card ${isSupported ? '' : 'unsupported'}">
         <div class="card-content">
           <div class="tool-header">
-            <h3 class="tool-name" title=${this.tool.name}>${this.tool.name}</h3>
+            <h3 class="tool-name" title=${this.tool.name}>${toolLabel(this.tool)}</h3>
             <p class="tool-source">
               <sl-badge
                 variant=${
@@ -1835,7 +1836,7 @@ export class ToolCard extends LitElement {
       >
         <div class="dialog-content">
           <p>
-            Configure approval workflow for <strong>${this.tool.name}</strong>
+            Configure approval workflow for <strong>${toolLabel(this.tool)}</strong>
           </p>
           <p
             style="color: var(--sl-color-neutral-600); font-size: var(--sl-font-size-small); margin-top: 0;"

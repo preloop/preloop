@@ -1,4 +1,4 @@
-import '../../components/builtin-prefix-setting';
+import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
 import { editorIdentity } from '../../utils/rule-editor-review';
 import {
@@ -1189,6 +1189,11 @@ export class ToolsView extends LitElement {
   private initialized = false;
   private _tabFromMemory = false;
   private disposed = false;
+
+  constructor() {
+    super();
+    observeToolLabels(this);
+  }
 
   /** Wait for the shell's choice before consulting the classic remembered tab. */
   connectedCallback(): void {
@@ -4549,7 +4554,6 @@ export class ToolsView extends LitElement {
         server you add.
       </p>
       ${this.personalConnections()} ${this._renderSummaryStrip()}
-      ${this.can('view_policies') && this.can('manage_policies') ? html`<builtin-prefix-setting></builtin-prefix-setting>` : nothing}
       ${this._renderMcpToolbar()} ${this._renderMcpEditor()}
     `;
   }

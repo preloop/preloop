@@ -112,6 +112,10 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "description": "View policy-as-code versions and diffs",
         },
         {
+            "name": "propose_rule_changes",
+            "description": "Propose rule changes for any caller for policy manager review",
+        },
+        {
             "name": "manage_policies",
             "description": "Upload, save, rollback, and prune policy versions",
         },

@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import './tool-description';
 import './tool-rule-ladder';
@@ -844,7 +845,7 @@ export class ToolListItem extends LitElement {
             type="button"
             class="expand-toggle"
             aria-expanded=${this.expanded ? 'true' : 'false'}
-            aria-label=${`${this.detailView ? 'Details' : 'Rules'} for ${this.tool.name}`}
+            aria-label=${`${this.detailView ? 'Details' : 'Rules'} for ${toolLabel(this.tool)}`}
             @click=${(e: Event) => {
               e.stopPropagation();
               this._toggleExpanded();
@@ -857,7 +858,7 @@ export class ToolListItem extends LitElement {
             ></sl-icon>
           </button>
 
-          <span class="tool-name">${this._marked(this.tool.name)}</span>
+          <span class="tool-name">${this._marked(toolLabel(this.tool))}</span>
 
           <div class="tool-badges">
             ${
@@ -982,7 +983,7 @@ export class ToolListItem extends LitElement {
                   // status and was wrong for every disabled tool.
                   this._isNativeTool() ? 'Block' : 'Enabled'
                 }</span
-              ><span class="sr-only"> ${this.tool.name}</span></sl-switch
+              ><span class="sr-only"> ${toolLabel(this.tool)}</span></sl-switch
             >
           </div>
 
@@ -1055,9 +1056,9 @@ export class ToolListItem extends LitElement {
         ${
           modern
             ? html`<p>
-                This setting applies only to <strong>${this.tool.name}</strong>.
-                Choose <strong>Use account default</strong> to remove the
-                override.
+                This setting applies only to
+                <strong>${toolLabel(this.tool)}</strong>. Choose
+                <strong>Use account default</strong> to remove the override.
               </p>`
             : html`<p>
                 Configure whether agents must provide justification when calling

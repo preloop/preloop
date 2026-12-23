@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { Router } from '../router';
 import { isNewConsole } from '../utils/console-preferences';
 import {
@@ -558,7 +559,7 @@ export class ToolSetsPanel extends LitElement {
         if (isApprovalPoller(tool)) continue;
         builtins.push({
           tool,
-          label: tool.name,
+          label: toolLabel(tool),
           group: 'Built-in',
           mcp_server_id: null,
           tool_name: tool.name,
@@ -572,7 +573,7 @@ export class ToolSetsPanel extends LitElement {
         const rows = groups.get(tool.source_id) ?? [];
         rows.push({
           tool,
-          label: tool.name,
+          label: toolLabel(tool),
           group: tool.source_name || '',
           mcp_server_id: tool.source_id,
           tool_name: tool.upstream_name,
