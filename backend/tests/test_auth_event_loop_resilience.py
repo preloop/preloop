@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine, event, select, text
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.jwt import get_password_hash, get_user_from_token_if_valid
@@ -57,10 +57,10 @@ def committed_auth_identity(db_engine: Engine) -> Iterator[tuple[UUID, UUID, str
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["login", "gateway", "manual_token"])
-async def test_auth_row_lock_does_not_block_loop(
+async def test_auth_db_contention_does_not_block_loop(
     db_engine: Engine, committed_auth_identity: tuple[UUID, UUID, str, str], kind: str
 ) -> None:
-    """A timer on the request loop can release a competing auth-row writer."""
+    """The request loop can release a lock contending with authentication."""
     user_id, key_id, username, token = committed_auth_identity
     locked = threading.Event()
     release = threading.Event()
@@ -69,11 +69,16 @@ async def test_auth_row_lock_does_not_block_loop(
     def hold_lock() -> None:
         try:
             with Session(db_engine) as db:
-                row = models.User if kind == "login" else models.ApiKey
-                row_id = user_id if kind == "login" else key_id
-                db.execute(select(row).where(row.id == row_id).with_for_update())
+                if kind == "login":
+                    db.execute(
+                        select(models.User)
+                        .where(models.User.id == user_id)
+                        .with_for_update()
+                    )
+                else:
+                    db.execute(text("LOCK TABLE api_key IN ACCESS EXCLUSIVE MODE"))
                 locked.set()
-                if not release.wait(3):
+                if not release.wait(15):
                     raise AssertionError("Lock owner did not receive release")
                 db.rollback()
         except Exception as exc:
@@ -82,10 +87,10 @@ async def test_auth_row_lock_does_not_block_loop(
 
     holder = threading.Thread(target=hold_lock)
     holder.start()
-    assert await asyncio.to_thread(locked.wait, 3)
+    assert await asyncio.to_thread(locked.wait, 10)
     assert not errors
     loop_released = False
-    write_started = threading.Event()
+    query_started = threading.Event()
     loop_thread = threading.get_ident()
     loop_statements: list[str] = []
 
@@ -99,10 +104,12 @@ async def test_auth_row_lock_does_not_block_loop(
     ) -> None:
         if threading.get_ident() == loop_thread:
             loop_statements.append(statement.split()[0])
-        if statement.startswith(
-            'UPDATE "user"' if kind == "login" else "UPDATE api_key"
+        if (
+            statement.startswith('UPDATE "user"')
+            if kind == "login"
+            else statement.startswith("SELECT") and "FROM api_key" in statement
         ):
-            write_started.set()
+            query_started.set()
 
     event.listen(db_engine, "before_cursor_execute", observe_write)
 
@@ -111,16 +118,15 @@ async def test_auth_row_lock_does_not_block_loop(
         loop_released = True
         release.set()
 
-    async def release_when_writer_waits() -> None:
-        assert await asyncio.to_thread(write_started.wait, 3)
+    async def release_when_query_waits() -> None:
+        assert await asyncio.to_thread(query_started.wait, 10)
         await asyncio.sleep(0.05)
         release_from_loop()
 
-    timer = asyncio.create_task(release_when_writer_waits())
+    timer = asyncio.create_task(release_when_query_waits())
     # A blocked loop never sets loop_released, so the assertion still fails.
-    # The timer only unblocks the row lock. It stays under the holder's 3s
-    # wait, and above a slow checkout, so the update can still reach the loop.
-    watchdog = threading.Timer(2.5, release.set)
+    # Keep the watchdog below the holder's timeout but allow slow CI checkouts.
+    watchdog = threading.Timer(10, release.set)
     watchdog.start()
     try:
         with Session(db_engine) as db:
