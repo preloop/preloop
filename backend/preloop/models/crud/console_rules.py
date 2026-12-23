@@ -9,22 +9,26 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import access_request, console_inbox, tool_inventory
+from preloop.models.crud.approval_workflow import MEMBER_RULE
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
 
-def _visible_rules(db: Session, user: models.User, *, routing: bool) -> Any:
+def _visible_rules(
+    db: Session, user: models.User, *, routing: bool, include_pins: bool = False
+) -> Any:
     """Share the exact visibility and assignment predicate across both directories."""
     c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
     w = models.ApprovalWorkflow
     name = func.coalesce(func.nullif(r.description, ""), c.tool_name)
     server = func.coalesce(s.name, c.tool_source)
     fields = [
-        r.id,
+        func.coalesce(r.id, c.id).label("id"),
         name.label("name"),
-        r.action,
-        r.priority,
-        r.is_enabled,
+        func.coalesce(r.action, "require_approval").label("action"),
+        func.coalesce(r.priority, 0).label("priority"),
+        func.coalesce(r.is_enabled, c.is_enabled).label("is_enabled"),
+        r.id.is_(None).label("tool_default"),
         c.tool_name,
         c.tool_source,
         c.mcp_server_id,
@@ -34,11 +38,14 @@ def _visible_rules(db: Session, user: models.User, *, routing: bool) -> Any:
     ]
     query = (
         select(*fields)
-        .select_from(r)
-        .join(c, c.id == r.tool_configuration_id)
+        .select_from(c)
+        .join(r, c.id == r.tool_configuration_id, isouter=include_pins)
         .outerjoin(s, s.id == c.mcp_server_id)
         .where(
-            r.account_id == user.account_id,
+            or_(
+                r.account_id == user.account_id,
+                and_(r.id.is_(None), c.approval_workflow_id.is_not(None)),
+            ),
             c.account_id == user.account_id,
             or_(
                 c.mcp_server_id.is_(None),
@@ -60,7 +67,7 @@ def _visible_rules(db: Session, user: models.User, *, routing: bool) -> Any:
         .correlate(None)
         .scalar_subquery()
     )
-    hold = r.action == "require_approval"
+    hold = or_(r.id.is_(None), r.action == "require_approval")
     flow = func.coalesce(r.approval_workflow_id, c.approval_workflow_id, fallback)
     return query.outerjoin(
         w, and_(hold, w.id == flow, w.account_id == user.account_id)
@@ -123,7 +130,7 @@ def rule_index(
     c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
     w = models.ApprovalWorkflow
     server = func.coalesce(s.name, c.tool_source)
-    query = _visible_rules(db, user, routing=routing)
+    query = _visible_rules(db, user, routing=routing, include_pins=True)
     filters = []
     if q:
         filters.append(
@@ -153,9 +160,9 @@ def rule_index(
             or_(c.tool_source == source, c.mcp_server_id.cast(String) == source)
         )
     if state:
-        filters.append(r.is_enabled.is_(state == "on"))
+        filters.append(func.coalesce(r.is_enabled, c.is_enabled).is_(state == "on"))
     if action:
-        filters.append(r.action == action)
+        filters.append(func.coalesce(r.action, "require_approval") == action)
     if workflow and routing:
         filters.append(
             or_(
@@ -249,7 +256,11 @@ def workflows(
 ) -> list[models.ApprovalWorkflow]:
     """Resolve only workflows belonging to this account."""
     w = models.ApprovalWorkflow
-    query = select(w).where(w.account_id == account_id).order_by(w.id)
+    query = (
+        select(w)
+        .where(w.account_id == account_id, w.workflow_type != MEMBER_RULE)
+        .order_by(w.id)
+    )
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return list(db.scalars(query))

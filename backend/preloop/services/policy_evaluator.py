@@ -295,6 +295,8 @@ class PolicyDecision(tuple):
         )
         decision.matched = matched
         decision.stored_source = stored_source
+        decision.scoped_rule_id = None
+        decision.scoped_expression = None
         return decision
 
     @property
@@ -738,7 +740,7 @@ def _evaluate_rule_candidates(
     correlation_id: Optional[str] = None,
     extra_details: Optional[Dict[str, Any]] = None,
     default_approval_workflow_id: Optional[Any] = None,
-    defer_hold_audit: bool = False,
+    defer_scoped_audit: bool = False,
     record: bool = True,
     trace: Optional[list[dict[str, Any]]] = None,
 ) -> Optional[PolicyDecision]:
@@ -804,7 +806,7 @@ def _evaluate_rule_candidates(
                 description or condition_expression or f"Scoped rule {index + 1}"
             )
             stored_source = _scoped_rule_stored_source(rule)
-            if record and not (defer_hold_audit and action == "require_approval"):
+            if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
                     account_id=account_id,
                     tool_name=tool_name,
@@ -854,6 +856,10 @@ def _evaluate_rule_candidates(
                 matched_expression=condition_expression,
                 stored_source=stored_source,
             )
+            decision.scoped_rule_id = str(
+                rule.get("id") if isinstance(rule, dict) else rule.id
+            )
+            decision.scoped_expression = condition_expression
             if not record:
                 decision.also_matched_rule_ids = _also_matched_rule_ids(
                     rules,
@@ -880,7 +886,7 @@ def _evaluate_rule_candidates(
                     }
                 )
             error_desc = f"Rule evaluation error: {e} (failing closed)"
-            if record and not (defer_hold_audit and action == "require_approval"):
+            if record and not (defer_scoped_audit and action != "deny"):
                 _log_policy_decision_async(
                     account_id=account_id,
                     tool_name=tool_name,
@@ -936,7 +942,7 @@ def _evaluate_loaded_access_rules(
     record: bool = True,
     trace: Optional[list[dict[str, Any]]] = None,
     native_check_tool_source: Optional[str] = None,
-    scoped_hold: PolicyDecision | None = None,
+    scoped_decision: PolicyDecision | None = None,
 ) -> PolicyDecision:
     """Evaluate already-loaded ToolAccessRule rows.
 
@@ -948,32 +954,34 @@ def _evaluate_loaded_access_rules(
         f"tool_config.approval_workflow_id={tool_config.approval_workflow_id}"
     )
 
-    def keep_hold(hold: PolicyDecision, behavior: str | None = None) -> PolicyDecision:
-        """Audit a scoped hold only after checking for an account refusal."""
-        details = getattr(hold, "rule_context", None) or {}
+    def keep_scoped(
+        chosen: PolicyDecision, behavior: str | None = None
+    ) -> PolicyDecision:
+        """Audit the winning scoped decision once, after checking general denials."""
+        details = chosen.rule_context or {}
         if behavior == "every_call":
             details["approval_behavior"] = behavior
         if record:
             _log_policy_decision_async(
                 account_id=account_id,
                 tool_name=tool_name,
-                action=hold.action,
-                rule_description=hold.rule_description,
-                condition_matched=details.get("expression"),
+                action=chosen.action,
+                rule_description=chosen.rule_description,
+                condition_matched=details.get("expression") or chosen.scoped_expression,
                 tool_args=tool_args,
                 user_id=user_id,
                 execution_id=execution_id,
                 correlation_id=correlation_id,
                 extra_details={
                     **(extra_details or {}),
-                    "rule_id": details.get("rule_id"),
+                    "rule_id": details.get("rule_id") or chosen.scoped_rule_id,
                 },
             )
-        return hold
+        return chosen
 
     if not rules:
-        if scoped_hold is not None:
-            return keep_hold(scoped_hold)
+        if scoped_decision is not None:
+            return keep_scoped(scoped_decision)
         if tool_config.approval_workflow_id:
             logger.warning(
                 f"LEGACY PATH: tool '{tool_name}' has approval_workflow_id="
@@ -1049,8 +1057,12 @@ def _evaluate_loaded_access_rules(
             logger.info(f"Rule {rule.id} evaluated: matches={matches}")
 
             if matches:
-                if scoped_hold is not None and action != "deny":
-                    return keep_hold(scoped_hold, behavior)
+                if scoped_decision is not None and action != "deny":
+                    # An earlier general Ask or Allow cannot mask a later
+                    # matching Deny when granting a caller exception.
+                    if scoped_decision.action == "allow":
+                        continue
+                    return keep_scoped(scoped_decision, behavior)
                 logger.info("Rule matched: id=%s action=%s", rule.id, action)
 
                 approval_workflow_id = None
@@ -1133,8 +1145,12 @@ def _evaluate_loaded_access_rules(
                 type(e).__name__,
                 action,
             )
-            if scoped_hold is not None and action != "deny":
-                return keep_hold(scoped_hold, behavior)
+            if (
+                scoped_decision is not None
+                and scoped_decision.action == "require_approval"
+                and action != "deny"
+            ):
+                return keep_scoped(scoped_decision, behavior)
             error_desc = f"Rule evaluation error: {e} (failing closed)"
             if record:
                 _log_policy_decision_async(
@@ -1172,8 +1188,8 @@ def _evaluate_loaded_access_rules(
                 error_context,
             )
 
-    if scoped_hold is not None:
-        return keep_hold(scoped_hold)
+    if scoped_decision is not None:
+        return keep_scoped(scoped_decision)
     return PolicyDecision(
         "allow", None, "No rules matched (default allow)", matched=False
     )
@@ -1524,7 +1540,7 @@ def evaluate_policy(
             context, extra_bindings, profile, inspect_arguments(profile, tool_args)
         )
         scoped_decision = _evaluate_rule_candidates(
-            defer_hold_audit=tool_config is not None,
+            defer_scoped_audit=tool_config is not None,
             record=record,
             trace=trace,
             rules=scoped_rules,
@@ -1540,7 +1556,7 @@ def evaluate_policy(
             ),
         )
         if scoped_decision is not None and (
-            scoped_decision.action != "require_approval" or tool_config is None
+            scoped_decision.action == "deny" or tool_config is None
         ):
             return scoped_decision
 
@@ -1578,7 +1594,7 @@ def evaluate_policy(
             )
 
             decision = _evaluate_loaded_access_rules(
-                scoped_hold=scoped_decision,
+                scoped_decision=scoped_decision,
                 record=record,
                 trace=trace,
                 rules=rules,
@@ -2318,7 +2334,7 @@ async def evaluate_policy_async(
         )
         _install_code_bindings(context, extra_bindings, profile, binding)
         scoped_decision = _evaluate_rule_candidates(
-            defer_hold_audit=tool_config is not None,
+            defer_scoped_audit=tool_config is not None,
             record=record,
             trace=trace,
             rules=scoped_rules,
@@ -2336,7 +2352,7 @@ async def evaluate_policy_async(
             ),
         )
         if scoped_decision is not None and (
-            scoped_decision.action != "require_approval" or tool_config is None
+            scoped_decision.action == "deny" or tool_config is None
         ):
             return scoped_decision
 
@@ -2370,7 +2386,7 @@ async def evaluate_policy_async(
             )
 
             decision = _evaluate_loaded_access_rules(
-                scoped_hold=scoped_decision,
+                scoped_decision=scoped_decision,
                 record=record,
                 trace=trace,
                 rules=rules,

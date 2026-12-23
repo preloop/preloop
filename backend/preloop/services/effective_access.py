@@ -1177,6 +1177,20 @@ def preview_access(
             )
             workflow_id = workflows.get((server_id, tool_name))
         route = _workflow_route(db, account_id, workflow_id)
+        # A proposed personal destination is only materialized on apply.
+        if (
+            workflow_id
+            and preview_scoped
+            and any(
+                row.get("member_decides")
+                and row.get("approval_workflow_id") == str(workflow_id)
+                for row in preview_scoped
+            )
+        ):
+            route = {
+                "workflow_id": str(workflow_id),
+                "workflow_name": "The member this rule applies to",
+            }
     return Preview(
         outcome=outcome,
         scope="proposed"

@@ -77,6 +77,8 @@ type Kind = 'rules' | 'workflows' | 'native';
 interface Entry extends Tool, Destination {
   tool_name: string;
   tool_source?: string;
+  mcp_server_id?: string;
+  tool_default?: boolean;
   source: string;
   action: Action;
   priority: number;
@@ -260,7 +262,8 @@ export class RuleDirectory extends LitElement {
       this.kind === 'rules' &&
       this.features.rbac === true &&
       this.can('view_policies') &&
-      !this.can('manage_policies')
+      (!this.can('manage_policies') ||
+        (this.can('view_tools') && !this.canWriteRule))
     );
   }
   private get manage(): boolean {
@@ -957,12 +960,19 @@ export class RuleDirectory extends LitElement {
   private row = (row: Entry): ConsoleRow => {
     if (this.workflows) return this.workflowRow(row);
     if (this.native) return this.nativeRow(row);
-    const href =
-      '/console/rules/edit?' +
-      new URLSearchParams({
-        rule: row.id,
-        back: location.pathname + location.search,
-      });
+    const advanced = row.tool_default || this.proposing;
+    const params = new URLSearchParams({
+      back: location.pathname + location.search,
+    });
+    if (advanced) {
+      params.set('tool', row.tool_name);
+      params.set('source', row.mcp_server_id || row.tool_source || row.source);
+      params.set('editor', 'advanced');
+      if (this.proposing) params.set('intent', 'propose');
+    }
+    if (row.tool_default) params.set('caller', 'member');
+    else params.set('rule', row.id);
+    const href = '/console/rules/edit?' + params;
     const label = toolLabel({
       name: row.tool_name,
       source: row.tool_source ?? row.source,
@@ -975,23 +985,29 @@ export class RuleDirectory extends LitElement {
           : row.source;
     return {
       id: row.id,
-      name: row.name === row.tool_name ? label : row.name,
-      href: this.manage
-        ? href
-        : '/console/rules?tool=' + encodeURIComponent(row.id),
-      warm: this.manage
-        ? () => {
-            const filters = { rule_id: row.id };
-            const saved = this.session.cache.read<Detail>(
-              { resource: root + '/detail', filters },
-              (signal) =>
-                request(root + '/detail?' + new URLSearchParams(filters), {
-                  signal,
-                })
-            );
-            void saved.refresh.catch(() => {});
-          }
-        : undefined,
+      name: row.tool_default
+        ? label + ' · Tool default (workflow only)'
+        : row.name === row.tool_name
+          ? label
+          : row.name,
+      href:
+        this.proposing || this.manage
+          ? href
+          : '/console/rules?tool=' + encodeURIComponent(row.id),
+      warm:
+        this.manage && !row.tool_default
+          ? () => {
+              const filters = { rule_id: row.id };
+              const saved = this.session.cache.read<Detail>(
+                { resource: root + '/detail', filters },
+                (signal) =>
+                  request(root + '/detail?' + new URLSearchParams(filters), {
+                    signal,
+                  })
+              );
+              void saved.refresh.catch(() => {});
+            }
+          : undefined,
       facts: [
         statusBadge(
           row.is_enabled ? 'On' : 'Off',
@@ -1000,7 +1016,7 @@ export class RuleDirectory extends LitElement {
         html`<span class="rule-tool">${label}</span> (${source})`,
         result(row.action),
         this.workflowFact(row),
-        row.priority + 1,
+        row.tool_default ? '—' : row.priority + 1,
         row.case && this.can('view_approvals')
           ? html`<a
               href=${'/console/approvals/' + row.case.id}
@@ -1009,11 +1025,22 @@ export class RuleDirectory extends LitElement {
             >`
           : '—',
       ],
-      compactSummary: ` · ${result(row.action)} · Order ${row.priority + 1} for this tool`,
-      actions: html`<section>
-        ${this.manage ? html`<a href=${href}>Compare and edit</a><a href=${href + '&operation=toggle'}>${row.is_enabled ? 'Disable' : 'Enable'}</a>` : nothing}
-        ${this.manage ? html`<sl-button variant="danger" outline class="danger" size="small" href=${href + '&operation=delete'}>Delete</sl-button>` : nothing}
-      </section>`,
+      compactSummary: row.tool_default
+        ? ' · Require approval'
+        : ` · ${result(row.action)} · Order ${row.priority + 1} for this tool`,
+      actions:
+        row.tool_default || this.proposing
+          ? html`<sl-button
+              size="small"
+              ?disabled=${!this.proposing && !this.manage}
+              title=${!this.proposing && !this.manage ? 'Requires Change policies, Manage tools and View requests.' : ''}
+              href=${href}
+              >${row.tool_default ? (this.proposing ? 'Propose rule' : 'Add member rule') : 'Propose change'}</sl-button
+            >`
+          : html`<section>
+              ${this.manage ? html`<a href=${href}>Compare and edit</a><a href=${href + '&operation=toggle'}>${row.is_enabled ? 'Disable' : 'Enable'}</a>` : nothing}
+              ${this.manage ? html`<sl-button variant="danger" outline class="danger" size="small" href=${href + '&operation=delete'}>Delete</sl-button>` : nothing}
+            </section>`,
     };
   };
   private navigation(): unknown {
@@ -1035,7 +1062,8 @@ export class RuleDirectory extends LitElement {
       this.kind === 'rules' &&
       this.session.enabled &&
       this.can('view_policies') &&
-      this.can('manage_policies') &&
+      (this.can('manage_policies') ||
+        (this.proposing && this.can('view_tools'))) &&
       this.draftError !== 'denied'
     );
   }
@@ -1048,6 +1076,10 @@ export class RuleDirectory extends LitElement {
       reader === getConsoleReaderIdentity() &&
       this.canDescribe;
     if (!reader || !current()) return;
+    if (!this.can('manage_policies')) {
+      this.draft = { yaml: '', workflows: [] };
+      return;
+    }
     this.busy = true;
     this.draftError = undefined;
     try {
@@ -1108,6 +1140,7 @@ export class RuleDirectory extends LitElement {
       ${this.draftError ? html`<p role="alert">Could not load the current policy. Try Describe a change again.</p>` : nothing}
       <policy-generate-dialog
         .open=${!!this.draft}
+        .proposalOnly=${!this.can('manage_policies')}
         .currentYaml=${this.draft?.yaml ?? ''}
         .workflows=${this.draft?.workflows ?? []}
         @sl-initial-focus=${(event: Event) => {
@@ -1599,7 +1632,7 @@ export class RuleDirectory extends LitElement {
             </details>`
           : nothing
       }
-      ${this.proposing ? html`<small>You can propose tool and model rules for a policy manager to review.</small>` : !this.manage ? html`<small>${this.kind === 'rules' ? 'The rule list is read only.' : 'Read only.'} An account admin can review your access.</small>` : nothing}
+      ${this.proposing ? html`<small>${this.can('manage_policies') ? 'You can edit model rules and propose tool rules. Direct tool edits require Manage tools (manage_tools) and View requests (view_approvals).' : 'You can propose tool and model rules for review.'}</small>` : !this.manage ? html`<small>${this.kind === 'rules' ? 'The rule list is read only.' : 'Read only.'} An account admin can review your access.</small>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${
         this.error && !this.dialog

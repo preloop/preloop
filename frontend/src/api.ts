@@ -8769,6 +8769,7 @@ export interface AccessRule {
   caller?: import('./utils/rule-journey').CallerScope;
   rule_revision?: string;
   proposal_only?: boolean;
+  member_decides?: boolean;
   approval_behavior?: ApprovalBehavior | null;
   id: string;
   account_id: string;
@@ -10067,7 +10068,7 @@ export async function getTeams(
     { isCurrent }
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch teams');
+    throw new ApiError('Failed to fetch teams', response.status);
   }
   return response.json();
 }

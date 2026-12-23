@@ -543,6 +543,50 @@ describe('Write a rule · inspection and account settings', () => {
     }
   }
 
+  it('offers personal delivery for a member Ask without workflow management', async () => {
+    session.permissions = session.permissions!.filter(
+      (p) => p !== 'manage_approval_workflows'
+    );
+    const node = await mount();
+    const root = node.shadowRoot!;
+    await waitUntil(() => !!root.querySelector('rule-caller'));
+    choose(node, tool);
+    const field = root.querySelector('rule-caller')!.shadowRoot!;
+    const set = (select: HTMLSelectElement, value: string): void => {
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+    };
+    const destination = () =>
+      root.querySelector<HTMLSelectElement>(
+        'select:has(option[value="member"])'
+      );
+    expect(destination()).to.be.null;
+    set(field.querySelector('select')!, 'member');
+    await waitUntil(() => !!field.querySelector('option[value="self"]'));
+    set(field.querySelectorAll('select')[1], 'self');
+    await node.updateComplete;
+    set(
+      root.querySelector<HTMLSelectElement>(
+        'label > select:has(option[value="deny"])'
+      )!,
+      'require_approval'
+    );
+    await node.updateComplete;
+    set(destination()!, 'member');
+    await node.updateComplete;
+    expect(root.querySelector('rule-picker[kind="workflows"]')).to.be.null;
+    click(node, 'Review rule');
+    await waitUntil(() => !!root.querySelector('rule-matches'));
+    const body = calls.find((c) => c.path.endsWith('/review'))!.body;
+    expect(body).to.include({
+      action: 'require_approval',
+      member_id: 'self',
+      member_decides: true,
+    });
+    expect(body).not.to.have.property('workflow_id');
+    expect(root.textContent).to.contain('Decided by you');
+  });
+
   it('reviews a specific registration and clears both identifiers on All callers', async () => {
     session.permissions!.push('manage_own_agents', 'view_agents');
     const node = await mount();
@@ -573,7 +617,8 @@ describe('Write a rule · inspection and account settings', () => {
       const decision = node.shadowRoot!.querySelector<HTMLSelectElement>(
         'label > select:has(option[value="deny"])'
       )!;
-      set(decision, 'deny');
+      set(decision, 'allow');
+      expect(decision.value).to.equal('allow');
       const count = calls.length;
       await node.updateComplete;
       click(node, 'Review rule');
@@ -583,6 +628,7 @@ describe('Write a rule · inspection and account settings', () => {
       const body = calls
         .slice(count)
         .find((c) => c.path.endsWith('/review'))!.body;
+      expect(body.action).to.equal('allow');
       expect(body.client_id).to.equal(
         kind === 'client' ? 'member:second' : undefined
       );
@@ -591,6 +637,10 @@ describe('Write a rule · inspection and account settings', () => {
       expect(body.member_only).to.equal(kind === 'member');
       expect(body.member_id).to.equal(kind === 'member' ? 'self' : undefined);
       await waitUntil(() => !!node.shadowRoot!.querySelector('rule-matches'));
+      if (kind !== 'all')
+        expect(node.shadowRoot!.textContent).to.contain(
+          'general Deny still wins'
+        );
       if (kind === 'client')
         expect(node.shadowRoot!.textContent).to.contain(
           'Only Desktop · Member · second'

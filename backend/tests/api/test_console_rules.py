@@ -278,7 +278,7 @@ def test_case_suggestion_authority(
         assert editor.post(path + "/proposal").status_code == 403
 
 
-def test_workflow_only_and_policy_only(
+def test_tool_default_and_policy_only(
     editor: TestClient, db_session: Session, test_user: models.User, veto: set[str]
 ) -> None:
     """Changing the default or deleting an unused workflow creates no tool rule."""
@@ -1190,6 +1190,29 @@ def test_private_consent_is_never_a_rule_source(
         )
 
 
+def test_tool_default_index(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A pinned tool appears as a default, with no editable rule identity."""
+    pin = workflow(db_session, test_user, users=[test_user.id])
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="builtin",
+            tool_name="search",
+            approval_workflow_id=pin.id,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    url = ROOT + "/index?action=require_approval&state=on"
+    (entry,) = editor.get(url).json()["items"]
+    assert entry["tool_default"] and entry["id"] == entry["config_id"]
+    assert entry["workflow_source"] == "tool"
+    assert editor.get(url + "&count=true").json()["matched"] == 1
+    assert editor.get(ROOT + "/index?action=deny").json()["items"] == []
+
+
 def test_effective_workflow_index(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
@@ -1556,7 +1579,62 @@ def test_save_approval_behavior(
         assert result.rule_context["approval_behavior"] == "every_call"
 
 
-def test_account_refusal_after_member_hold(
+@pytest.mark.parametrize("pinned", [True, False])
+def test_allow_only_for_the_selected_member(
+    editor: TestClient, test_user: models.User, db_session: Session, pinned: bool
+) -> None:
+    """A scoped exception leaves the approval path intact for misses and peers."""
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="builtin",
+            tool_name="search",
+            approval_workflow_id=route.id if pinned else None,
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    ask = dict(
+        ids=["builtin/search"], action="require_approval", workflow_id=str(route.id)
+    )
+    exception = dict(
+        ids=["builtin/search"],
+        action="allow",
+        member_only=True,
+        member_id=str(test_user.id),
+        condition_expression="args.quantity == 1",
+    )
+    for draft in [exception] if pinned else [ask, exception]:
+        response = editor.post(ROOT + "/review", json=draft)
+        assert response.status_code == 200, response.text
+        save = dict(draft, revision=response.json()["revision"])
+        assert editor.post(ROOT + "/apply", json=save).status_code == 200
+
+    for member, quantity, expected in (
+        (test_user.id, 1, "allow"),
+        (test_user.id, 2, "require_approval"),
+        (uuid4(), 1, "require_approval"),
+    ):
+        result = evaluate_policy(
+            db_session,
+            tool_name="search",
+            tool_source="builtin",
+            user_id=member,
+            account_id=test_user.account_id,
+            tool_args={"quantity": quantity},
+            record=False,
+        )
+        assert result.action == expected
+        if expected == "require_approval":
+            assert str(result.approval_workflow_id) == str(route.id)
+
+
+@pytest.mark.parametrize("action", ["require_approval", "allow"])
+def test_account_refusal_after_member_rule(
+    action: str,
     editor: TestClient,
     test_user: models.User,
     db_session: Session,
@@ -1569,8 +1647,8 @@ def test_account_refusal_after_member_hold(
         ids=["agent/Bash"],
         member_id=str(test_user.id),
         member_only=True,
-        action="require_approval",
-        workflow_id=str(route.id),
+        action=action,
+        workflow_id=str(route.id) if action == "require_approval" else None,
     )
     refusal = dict(ids=["agent/Bash"], action="deny", samples=[{"value": 1}])
     for draft in (hold, refusal):
@@ -1591,7 +1669,13 @@ def test_account_refusal_after_member_hold(
     )
     assert result.action == "deny"
     second = editor.post(
-        ROOT + "/review", json=dict(hold, condition_expression="args.value > 1")
+        ROOT + "/review",
+        json=dict(
+            hold,
+            action="require_approval",
+            workflow_id=str(route.id),
+            condition_expression="args.value > 1",
+        ),
     )
     assert second.status_code == 409
     assert "refusal" in second.json()["detail"]
@@ -1662,11 +1746,18 @@ def test_caller_rule_lifecycle(
     assert row["caller"]["kind"] == kind
     assert row["caller"]["id"] == scope[kind + "_id"]
     assert row["caller"]["label"]
+    if kind == "member":
+        veto.update({"manage_tools", "propose_rule_changes"})
+        assert listed()[0]["proposal_only"]
+        veto.clear()
     detail = editor.get(ROOT + "/detail", params={"rule_id": key})
     assert detail.status_code == 200
     assert detail.json()["rules"][0]["caller"] == row["caller"]
-    edit = dict(create, rule_id=key, condition_expression="args.quantity > 1")
+    edit = dict(
+        create, rule_id=key, action="allow", condition_expression="args.quantity > 1"
+    )
     assert save(edit) == key
+    assert listed()[0]["action"] == "allow"
     assert listed()[0]["condition_expression"] == "args.quantity > 1"
     stale = dict(edit, rule_revision=row["rule_revision"], remove=True)
     assert editor.post(path + "/review", json=stale).status_code == 409
@@ -1823,3 +1914,154 @@ def test_agent_removal_previews_owner_restriction(
     actual = verified.json()["results"][0]
     assert actual["outcome"] == proposed["outcome"]
     assert actual["reason"] == proposed["reason"]
+
+
+def test_member_decides_without_a_managed_workflow(
+    editor: TestClient, test_user: models.User, db_session: Session, veto: set[str]
+) -> None:
+    """Only the chosen member can receive this route, even with no named workflow."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    key = member_route_id(account, test_user.id)
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=account,
+            tool_source="builtin",
+            tool_name="search",
+            is_enabled=True,
+        )
+    )
+    db_session.commit()
+    data = dict(
+        ids=["builtin/search"],
+        action="require_approval",
+        member_only=True,
+        member_id=str(test_user.id),
+        member_decides=True,
+        samples=[{"query": "example"}],
+    )
+    veto.add("manage_approval_workflows")
+    for invalid in (
+        dict(member_only=False),
+        dict(action="allow"),
+        dict(action="deny"),
+        dict(workflow_id=str(uuid4())),
+        dict(agent_only=True, agent_id=str(uuid4())),
+    ):
+        assert (
+            editor.post(ROOT + "/review", json={**data, **invalid}).status_code == 422
+        )
+    veto.add("decide_approvals")
+    assert editor.post(ROOT + "/review", json=data).status_code == 409
+    veto.remove("decide_approvals")
+    with _no_writes(db_session):
+        review = editor.post(ROOT + "/review", json=data)
+        assert review.status_code == 200, review.text
+        check = review.json()
+        assert check["route"]["id"] == str(key)
+        assert check["comparison"][0]["proposed"]["workflow"]["id"] == str(key)
+        assert not crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+    result = editor.post(ROOT + "/apply", json=dict(data, revision=check["revision"]))
+    assert result.status_code == 200, result.text
+    decision = evaluate_policy(
+        db_session,
+        tool_name="search",
+        tool_args={},
+        tool_source="builtin",
+        user_id=test_user.id,
+        account_id=account,
+        record=False,
+    )
+    assert decision.action == "require_approval"
+    assert str(decision.approval_workflow_id) == str(key)
+    route = crud_approval_workflow.get(
+        db_session, id=key, account_id=str(account), include_member=True
+    )
+    assert (
+        crud_approval_workflow.get(db_session, id=key, account_id=str(account)) is None
+    )
+    assert route and route.approver_user_ids == [test_user.id]
+    assert not (route.is_default or route.channel_configs or route.approver_team_ids)
+    assert route.timeout_decision == "decline"
+    assert route not in crud_approval_workflow.get_multi_by_account(
+        db_session, account_id=str(account)
+    )
+    assert str(key) not in editor.get(ROOT + "/directory?kind=workflows").text
+    saved = editor.get(
+        ROOT + "/detail", params={"rule_id": result.json()["ids"][0]}
+    ).json()
+    assert saved["rules"][0]["member_decides"]
+    assert saved["rules"][0]["approval_workflow_id"] is None
+    veto.clear()
+    url = f"/api/v1/approval-workflows/{key}"
+    assert editor.get(url).status_code == 404
+    assert editor.put(url, json={"is_default": True}).status_code == 404
+    assert editor.delete(url).status_code == 404
+
+
+def test_two_personal_destinations(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Different members on one tool retain independent approval destinations."""
+    from preloop.models.crud import agent_access, crud_approval_workflow, crud_user
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    peer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account,
+            username="member",
+            email="member@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, peer, "view_approvals", "decide_approvals")
+    for member in (test_user, peer):
+        change = dict(
+            ids=["agent/Bash"],
+            action="require_approval",
+            member_only=True,
+            member_id=str(member.id),
+            member_decides=True,
+        )
+        review = editor.post(ROOT + "/review", json=change)
+        assert review.status_code == 200, review.text
+        assert review.json()["route"]["name"] == "The member this rule applies to"
+        applied = editor.post(
+            ROOT + "/apply", json=dict(change, revision=review.json()["revision"])
+        )
+        assert applied.status_code == 200, applied.text
+    for member in (test_user, peer):
+        key = member_route_id(account, member.id)
+        decision = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member.id,
+            account_id=account,
+            record=False,
+        )
+        assert str(decision.approval_workflow_id) == str(key)
+        route = crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+        assert route and route.approver_user_ids == [member.id]
+        assert (
+            agent_access.workflow_label(db_session, account, key)["workflow_name"]
+            == "The member this rule applies to"
+        )
+        assert not agent_access.review_workflows(db_session, account, key, lock=False)
+        readiness = editor.get(
+            "/api/v1/account/approval-readiness", params={"workflow_id": str(key)}
+        )
+        assert readiness.status_code == 200 and readiness.json()["workflow_id"] != str(
+            key
+        )

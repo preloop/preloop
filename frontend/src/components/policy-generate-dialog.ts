@@ -1,3 +1,5 @@
+import { callerIntent } from '../utils/caller-intent';
+import { openRuleEditor } from '../utils/rule-motion';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
@@ -172,6 +174,8 @@ export class PolicyGenerateDialog extends LitElement {
     }
   }
 
+  /** A reader can hand off a scoped proposal without exporting account policy. */
+  @property({ type: Boolean }) proposalOnly = false;
   @property({ type: String }) currentYaml = '';
   /** MCP server the request starts from (a server's "Describe a rule"). */
   @property({ type: String }) scopeServer = '';
@@ -604,16 +608,23 @@ export class PolicyGenerateDialog extends LitElement {
     this._invalidateEditedReview();
   }
 
+  private get _callerIntent() {
+    return this.scopeTool || this._activeTab === 'prompt'
+      ? callerIntent(this._prompt)
+      : undefined;
+  }
+
   private _renderPrompt() {
     return html`<div class="form-group">
       <sl-textarea
         label="What should happen?"
-        placeholder=${this.scopeTool ? 'e.g. Require approval for every call.' : 'e.g. Require approval for refunds.'}
+        placeholder=${this.proposalOnly ? 'Allow search for my user only' : this.scopeTool ? 'e.g. Require approval for every call.' : 'e.g. Require approval for refunds.'}
         rows="4"
         .value=${this._prompt}
         @sl-input=${(e: Event) => this._editText('_prompt', e)}
         ?disabled=${this._loading || this._saving}
       ></sl-textarea>
+      ${this._callerIntent && !this.proposalOnly ? html`<p role="status">Open a scoped rule to confirm the caller, tools and conditions. A general policy would apply to everyone.</p>` : ''}
     </div>`;
   }
 
@@ -628,7 +639,7 @@ export class PolicyGenerateDialog extends LitElement {
         @sl-after-hide=${this._handleAfterHide}
       >
         <p class="description ${this.freeFormCode ? 'code-guidance' : ''}">
-          ${this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
+          ${this.proposalOnly ? 'Describe a tool and who the rule applies to. Include “for my user only” for a personal rule. Confirm the caller and conditions before sending the proposal for review.' : this.freeFormCode ? CODE_RULE_GUIDANCE : 'Describe what should happen when a tool is called. You can review the proposed rule before saving.'}
         </p>
         ${
           this.scopeServer
@@ -641,7 +652,7 @@ export class PolicyGenerateDialog extends LitElement {
             : ''
         }
         ${
-          this.scopeTool
+          this.scopeTool || this.proposalOnly
             ? this._renderPrompt()
             : html`<sl-tab-group @sl-tab-show=${this._handleTabChange}>
                 <sl-tab
@@ -911,12 +922,14 @@ export class PolicyGenerateDialog extends LitElement {
                     @click=${() => this._generate()}
                     ?loading=${this._loading}
                     ?disabled=${
-                      (this.scopeTool || this._activeTab === 'prompt') &&
-                      !this._prompt.trim()
+                      this.proposalOnly
+                        ? !this._callerIntent
+                        : (this.scopeTool || this._activeTab === 'prompt') &&
+                          !this._prompt.trim()
                     }
                   >
                     <sl-icon slot="prefix" name="magic"></sl-icon>
-                    Suggest a rule
+                    ${this.proposalOnly ? 'Open scoped proposal' : this._callerIntent ? 'Open scoped rule' : 'Suggest a rule'}
                   </sl-button>
                 `
           }
@@ -1278,6 +1291,17 @@ export class PolicyGenerateDialog extends LitElement {
     if (!this.isConnected || !this.open || this._loading || this._saving)
       return;
     this._discard();
+    const intent = this._callerIntent;
+    if (intent) {
+      openRuleEditor(this, undefined, undefined, {
+        editor: this.proposalOnly ? 'proposal' : 'advanced',
+        caller: intent.caller,
+        intent: { ...intent, server: this.scopeServer, tool: this.scopeTool },
+      });
+      this._handleClose();
+      return;
+    }
+    if (this.proposalOnly) return;
     const review = this._review;
     this._inputs = this._reviewInputs();
     this._loading = true;
@@ -1368,6 +1392,7 @@ export class PolicyGenerateDialog extends LitElement {
   private async _applyPolicy(): Promise<void> {
     const review = this._review;
     if (
+      this.proposalOnly ||
       !this._isCurrent(review) ||
       !this._generatedYaml ||
       this._saving ||
