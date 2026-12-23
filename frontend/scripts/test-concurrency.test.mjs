@@ -126,6 +126,18 @@ test('browser startup or loopback transport failures qualify for a session retry
   assert.equal(sessionOutcome(failedRoute), 'failed');
   assert.equal(sessionOutcome({
     ...failedRoute,
+    errors: [{ message: 'TypeError: Failed to fetch dynamically imported module: http://localhost:4321/route.ts' }],
+  }), 'retry');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    errors: [{ message: 'TypeError: Failed to fetch dynamically imported module: https://example.com/route.ts' }],
+  }), 'failed');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
+    errors: [{ message: 'AssertionError: expected a message containing Failed to fetch dynamically imported module: http://localhost:4321/route.ts' }],
+  }), 'failed');
+  assert.equal(sessionOutcome({
+    ...failedRoute,
     logs: [['Failed to load route module', 'TypeError: Failed to fetch dynamically imported module: http://localhost:4321/route.ts']],
   }), 'retry');
   assert.equal(sessionOutcome({
