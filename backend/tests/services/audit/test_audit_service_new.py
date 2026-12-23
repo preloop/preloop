@@ -86,6 +86,7 @@ class TestLogToolCall:
             account_id=test_account.id,
             user_id=test_audit_user.id,
             tool_name="bash",
+            tool_source="builtin",
             tool_args={"command": "ls -la"},
             result="executed",
         )
@@ -97,6 +98,7 @@ class TestLogToolCall:
         assert tool_logs[0].resource_id == "bash"
         assert tool_logs[0].status == "executed"
         assert tool_logs[0].details["tool_name"] == "bash"
+        assert tool_logs[0].details["tool_source"] == "builtin"
         assert tool_logs[0].details["tool_args"]["command"] == "ls -la"
 
     def test_log_tool_call_with_duration(
@@ -404,12 +406,14 @@ class TestLogApprovalLifecycle:
             approval_id=approval_id,
             event="created",
             tool_name="deploy",
+            extra_details={"tool_source": "builtin"},
         )
 
         logs = crud_audit_log.get_by_account(db_session, account_id=test_account.id)
         approval_logs = [l for l in logs if l.action == "approval_created"]
         assert len(approval_logs) == 1
         assert approval_logs[0].status == "created"
+        assert approval_logs[0].details["tool_source"] == "builtin"
         assert approval_logs[0].details["tool_name"] == "deploy"
 
     def test_log_approval_denied(
@@ -537,6 +541,7 @@ class TestLogApprovalToolExecuted:
             status="executed",
             duration_ms=1234,
             result_preview="Deployment ok",
+            extra_details={"tool_source": "builtin"},
             correlation_id="corr-xyz",
         )
 
@@ -546,6 +551,7 @@ class TestLogApprovalToolExecuted:
         log = exec_logs[0]
         assert log.status == "executed"
         assert log.details["duration_ms"] == 1234
+        assert log.details["tool_source"] == "builtin"
         assert "result_preview" not in log.details
         assert log.details["result_preview_length"] == len("Deployment ok")
         assert len(log.details["result_preview_sha256"]) == 64

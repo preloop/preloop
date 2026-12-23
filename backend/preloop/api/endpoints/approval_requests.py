@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.services.authentication_policy import require_account_step_up
 from preloop.api.auth import get_current_active_user
 from preloop.api.permission_dependencies import permission_checked
@@ -649,7 +650,7 @@ def get_approval_request(
         current_user,
         has_vote_event=approval_request.id in voted_ids,
     )
-    item.tool_source = (
+    item.tool_source = recorded_tool_source(approval_request.rule_context) or (
         crud_approval_request.tool_sources(
             db, current_user.account_id, [approval_request]
         ).get(approval_request.tool_configuration_id)
@@ -1005,8 +1006,11 @@ def list_approval_requests(
     sources = crud_approval_request.tool_sources(db, current_user.account_id, rows)
     for row in attach_attribution(db, rows):
         item = _for_caller(row, current_user, has_vote_event=row.id in voted_ids)
-        if row.tool_configuration_id:
-            item.tool_source = sources.get(row.tool_configuration_id)
+        item.tool_source = recorded_tool_source(row.rule_context) or (
+            sources.get(row.tool_configuration_id)
+            if row.tool_configuration_id
+            else None
+        )
         item.chat_delivery_status = delivery_states.get(row.id)
         if crud_approval_request.is_stale_pending(
             row, now=now, halt_cutoff=halt_cutoff

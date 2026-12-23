@@ -182,6 +182,29 @@ class TestCreateApprovalRequest:
         assert mock_db.commit.called
         assert mock_db.refresh.called
 
+    async def test_builtin_approval_audit_without_configuration(
+        self,
+        approval_service: ApprovalService,
+        mock_db: AsyncMock,
+        sample_approval_workflow: MagicMock,
+    ) -> None:
+        """A tool-set approval retains its origin without a per-tool config."""
+        self._setup_mock_db_for_create(mock_db, sample_approval_workflow)
+        with (
+            patch.object(approval_service, "_enqueue_lifecycle") as audit,
+            patch("preloop.services.approval_service.get_task_publisher"),
+        ):
+            await approval_service.create_approval_request(
+                account_id="test_account",
+                tool_configuration_id=None,
+                approval_workflow_id=sample_approval_workflow.id,
+                tool_name="get_issue",
+                tool_args={},
+                rule_context={"source": "tool_set", "tool_source": "builtin"},
+            )
+        assert audit.await_args.kwargs["tool_name"] == "get_issue"
+        assert audit.await_args.kwargs["extra_details"]["tool_source"] == "builtin"
+
     @pytest.mark.parametrize("withheld", ["source", "computed_path", "neither"])
     async def test_inspection_respects_storage_visibility(
         self,

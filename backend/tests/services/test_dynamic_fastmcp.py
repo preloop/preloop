@@ -1299,6 +1299,9 @@ class TestMCPCallTool:
             "preloop-mcp" if builtin_enabled else "Remote"
         )
         assert audit.log_tool_call_async.call_args.kwargs["tool_name"] == name
+        assert audit.log_tool_call_async.call_args.kwargs["tool_source"] == (
+            "builtin" if builtin_enabled else "mcp"
+        )
 
     async def test_builtin_replay_skips_shadowed_member_connection(
         self,

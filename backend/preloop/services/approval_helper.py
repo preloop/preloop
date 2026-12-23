@@ -965,7 +965,10 @@ async def require_approval(
                         runtime_session_id=caller.runtime_session_id,
                         managed_agent_name=caller.managed_agent_name,
                         api_key_id=caller.api_key_id,
-                        rule_context=rule_context,
+                        rule_context={
+                            **(rule_context or {}),
+                            "tool_source": tool_source,
+                        },
                         timeout_seconds=window.seconds,
                         server_name=server_name,
                         **(

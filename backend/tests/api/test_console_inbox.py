@@ -896,8 +896,9 @@ def test_api_routed_to_me_filter(
     assert {"decisions", "routed_to_me"} <= set(body)
 
 
+@pytest.mark.parametrize("configured", [True, False])
 def test_builtin_approval_labels(
-    client: TestClient, db_session: Session, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User, configured: bool
 ) -> None:
     """Inbox, approval lists and detail identify built-ins without renaming calls."""
     from preloop.models import schemas
@@ -918,7 +919,10 @@ def test_builtin_approval_labels(
         test_user,
         workflow(db_session, test_user),
         tool_name="search",
-        tool_configuration_id=config.id,
+        tool_configuration_id=config.id if configured else None,
+        rule_context=None
+        if configured
+        else {"source": "tool_set", "tool_source": "builtin"},
     )
     evidence = page(db_session, test_user)[0]["evidence"]
     assert evidence["tool"] == "search"

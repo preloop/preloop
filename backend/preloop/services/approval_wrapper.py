@@ -199,7 +199,12 @@ def with_approval(tool_func: Callable) -> Callable:
                             # getattr: a patched evaluator may return a plain
                             # tuple, and a missing snapshot must read as
                             # "not recorded" rather than raise here.
-                            rule_context=getattr(policy_decision, "rule_context", None),
+                            rule_context={
+                                **(
+                                    getattr(policy_decision, "rule_context", None) or {}
+                                ),
+                                "tool_source": "builtin",
+                            },
                         )
                     except Exception as e:
                         logger.error(

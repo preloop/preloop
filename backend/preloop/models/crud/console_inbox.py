@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session
 
+from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
 from preloop.models.crud import budget_notice, owner_consent, price_gap
 from preloop.models.crud.approval_request import crud_approval_request
@@ -1757,9 +1758,12 @@ def read_page(
                         expired=expired,
                         state=state,
                         now=moment,
-                        tool_source=sources.get(row.tool_configuration_id)
-                        if row.tool_configuration_id
-                        else None,
+                        tool_source=recorded_tool_source(row.rule_context)
+                        or (
+                            sources.get(row.tool_configuration_id)
+                            if row.tool_configuration_id
+                            else None
+                        ),
                         requester=names.get(row.api_key_id) if row.api_key_id else None,
                     )
                 )

@@ -1303,28 +1303,24 @@ def _audit_error_kwargs(
     error_code: Optional[str],
     error_reason: Optional[str],
     upstream_identity: dict[str, str] | None = None,
+    tool_source: str | None = None,
 ) -> dict[str, Any]:
-    """Pass error_code/error_reason only to audit services that accept them."""
-    if error_code is None and error_reason is None and upstream_identity is None:
+    """Pass optional call metadata only to audit services that accept it."""
+    fields = (
+        ("error_code", error_code),
+        ("error_reason", error_reason),
+        ("upstream_identity", upstream_identity),
+        ("tool_source", tool_source),
+    )
+    if all(value is None for _, value in fields):
         return {}
     try:
         params = inspect.signature(audit_service.log_tool_call_async).parameters
     except (TypeError, ValueError):
-        for key, value in (
-            ("error_code", error_code),
-            ("error_reason", error_reason),
-            ("upstream_identity", upstream_identity),
-        ):
-            if value is not None:
-                _warn_dropped_audit_field(key)
-        return {}
+        params = {}
     accepts_any = any(p.kind is p.VAR_KEYWORD for p in params.values())
     out: dict[str, Any] = {}
-    for key, value in (
-        ("error_code", error_code),
-        ("error_reason", error_reason),
-        ("upstream_identity", upstream_identity),
-    ):
+    for key, value in fields:
         if value is not None and (accepts_any or key in params):
             out[key] = value
         elif value is not None:
@@ -4642,6 +4638,7 @@ async def proxied_tool_wrapper({params_str}):
                             audit_error_code,
                             audit_error_reason,
                             snapshot.identity if snapshot else None,
+                            tool_source="mcp" if is_proxied else "builtin",
                         ),
                     )
                     if not outbox_enabled():
@@ -5671,7 +5668,14 @@ async def proxied_tool_wrapper({params_str}):
                 "arguments_withheld": True,
                 "arg_keys": sorted(str(k) for k in (arguments or {})),
             }
+            tool_source = None
             if server_name is not None:
+                proxies = getattr(user_context, "mcp_proxy_server_names", None) or {}
+                builtin = (
+                    server_name == BUILTIN_SERVER_NAME
+                    and client_tool_name not in proxies
+                )
+                tool_source = "builtin" if builtin else "mcp"
                 try:
                     if storage_module.has_cached_config(account_id):
                         config = storage_module.cached_config(account_id)
@@ -5718,7 +5722,11 @@ async def proxied_tool_wrapper({params_str}):
                 api_key_name=user_context.api_key_name,
                 **_audit_grant_kwargs(audit_service, grant),
                 **_audit_error_kwargs(
-                    audit_service, error_code, _short_reason(reason), upstream_identity
+                    audit_service,
+                    error_code,
+                    _short_reason(reason),
+                    upstream_identity,
+                    tool_source=tool_source,
                 ),
             )
             if not outbox_enabled():

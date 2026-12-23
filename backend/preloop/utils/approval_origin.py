@@ -24,6 +24,12 @@ HOOK_ONLY_MARKERS = (
 )
 
 
+def recorded_tool_source(context: dict[str, Any] | None) -> str | None:
+    """Read the gateway route captured even for requests without a tool config."""
+    source = context.get("tool_source") if isinstance(context, dict) else None
+    return source if isinstance(source, str) and source in ("builtin", "mcp") else None
+
+
 def strip_hook_markers(arguments: dict[str, Any]) -> dict[str, Any]:
     """Drop the keys only the permission hook may store on an approval.
 

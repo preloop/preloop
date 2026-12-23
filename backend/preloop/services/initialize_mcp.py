@@ -2923,6 +2923,9 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                     result_preview=result_preview,
                                     error=exec_error,
                                     extra_details={
+                                        "tool_source": "mcp"
+                                        if is_proxied
+                                        else "builtin",
                                         **(
                                             {"grant": replay_grant}
                                             if replay_grant is not None
@@ -2933,8 +2936,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                                             if replay_identity
                                             else {}
                                         ),
-                                    }
-                                    or None,
+                                    },
                                     execution_id=str(approval_request.execution_id)
                                     if approval_request.execution_id
                                     else None,
