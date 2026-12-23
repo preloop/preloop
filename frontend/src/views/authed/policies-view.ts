@@ -239,6 +239,15 @@ export class PoliciesView extends LitElement {
       !this._canManageTools
     );
   }
+  private get canDescribe(): boolean {
+    return this._canManagePolicies || this.proposeTools;
+  }
+  private get describeHelp(): string {
+    if (this.canDescribe) return '';
+    return this.proposing
+      ? 'To describe a tool proposal, ask for View tools (view_tools).'
+      : 'Describe a change requires Change policies (manage_policies).';
+  }
   @state() private _canManageWorkflows = false;
   @state() private _canManageTools = false;
   @state() private _canManageAccount = false;
@@ -1098,7 +1107,7 @@ export class PoliciesView extends LitElement {
     // Check the final grants and focus before Shoelace disables its native button.
     if (
       changed.get('_canManagePolicies') === true &&
-      !this._canManagePolicies &&
+      !this.canDescribe &&
       this._canReadPolicies &&
       !this._showGenerateDialog &&
       this.shadowRoot?.activeElement?.matches('view-header #generate-policy')
@@ -1145,7 +1154,11 @@ export class PoliciesView extends LitElement {
       this._toolAccessRules = [];
     }
     if (workflows && !this._canReadWorkflows) this._approvalPolicies = [];
-    if (this._permissionDenied || (manager && !this._canManagePolicies)) {
+    if (
+      this._permissionDenied ||
+      manager !== this._canManagePolicies ||
+      !this.canDescribe
+    ) {
       this._exportRequest?.abort();
       void this._closeGenerateDialog();
     }
@@ -1487,11 +1500,16 @@ export class PoliciesView extends LitElement {
   };
 
   /**
-   * Describe a change always works against the policy that is live right now,
-   * so the model diffs against reality rather than a stale export.
+   * Readers draft a scoped proposal locally. Managers need the current
+   * policy for the full generator's diff.
    */
   private _openGenerateDialog = async () => {
-    if (this._showGenerateDialog || !this._canManagePolicies) return;
+    if (this._showGenerateDialog || !this.canDescribe) return;
+    if (!this._canManagePolicies) {
+      this._exportIdentity = getConsoleAuthIdentity();
+      this._showGenerateDialog = true;
+      return;
+    }
     const cache = currentConsoleSession()?.cache;
     this._error = null;
     const request = new AbortController();
@@ -1532,7 +1550,7 @@ export class PoliciesView extends LitElement {
       (!this.shadowRoot?.activeElement ||
         this.shadowRoot.activeElement === dialog)
     ) {
-      if (this._canManagePolicies) {
+      if (this.canDescribe) {
         this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
       } else if (this._canReadPolicies) {
         this.focusPolicyHeading();
@@ -4109,7 +4127,7 @@ defaults:
           </div>
           <div class="actions">
             ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this._canManagePolicies ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+            ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}
@@ -4252,7 +4270,9 @@ defaults:
                 <sl-button
                   size="small"
                   variant="primary"
-                  ?disabled=${this._loading || !this._canManagePolicies}
+                  ?disabled=${this._loading || !this.canDescribe}
+                  title=${this.describeHelp}
+                  aria-description=${this.describeHelp}
                   id="generate-policy"
                   @click=${this._openGenerateDialog}
                 >
@@ -4374,8 +4394,9 @@ defaults:
                   ${this.renderRollbackConfirmDialog()}
                   <policy-generate-dialog
                     .open=${this._showGenerateDialog}
-                    .currentYaml=${this._currentExportYaml}
-                    .workflows=${this._approvalPolicies}
+                    .proposalOnly=${!this._canManagePolicies}
+                    .currentYaml=${this._canManagePolicies ? this._currentExportYaml : ''}
+                    .workflows=${this._canManagePolicies ? this._approvalPolicies : []}
                     @policy-saved=${this._closeGenerateDialog}
                     @closed=${this._closeGenerateDialog}
                   ></policy-generate-dialog>

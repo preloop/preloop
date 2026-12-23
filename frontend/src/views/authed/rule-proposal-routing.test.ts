@@ -353,7 +353,9 @@ describe('Exact rule proposal routing', () => {
         grants(access);
         const root = await rules('/console/rules?q=items#list');
         expect(root.textContent).not.to.contain('Write a rule');
-        expect(root.textContent).not.to.contain('Describe a change');
+        expect(root.textContent!.includes('Describe a change')).to.equal(
+          access.includes('view_tools')
+        );
         const action = root.querySelector<HTMLElement>(
           'header [variant=primary]'
         );
@@ -374,6 +376,60 @@ describe('Exact rule proposal routing', () => {
         expect(choices[1].disabled || choices[2].disabled).to.be.false;
         expect(page.shadowRoot!.textContent).to.contain('proposal');
         expect(writes).to.be.empty;
+      }
+    );
+  }
+
+  for (const path of ['/console/rules', coverage]) {
+    it(
+      'sends only a scoped proposal from a reader description on ' + path,
+      async () => {
+        const root = await rules(path);
+        reads = []; // Classic loads the policy summary with the page.
+        root.querySelector<HTMLElement>('#generate-policy')!.click();
+        const dialog = root.querySelector('policy-generate-dialog')!;
+        await waitUntil(() => dialog.open);
+        const input = dialog.shadowRoot!.querySelector('sl-textarea')!;
+        const submit = dialog.shadowRoot!.querySelector(
+          'sl-button[variant=primary]'
+        ) as HTMLElementTagNameMap['sl-button'];
+        input.value = 'Allow list_items';
+        input.dispatchEvent(new Event('sl-input'));
+        await dialog.updateComplete;
+        expect(submit.disabled).to.be.true;
+        expect(dialog.shadowRoot!.querySelector('sl-tab-group')).to.be.null;
+        input.value += ' for my user only';
+        input.dispatchEvent(new Event('sl-input'));
+        await dialog.updateComplete;
+        expect(submit.disabled).to.be.false;
+        submit.click();
+        const address = await destination();
+        expect(address.searchParams.get('intent')).to.equal('propose');
+        expect(address.searchParams.get('caller')).to.equal('me');
+        expect(reads.some((p) => p.startsWith('/policies/export'))).to.be.false;
+        const page = await enter(address);
+        const editor = page.shadowRoot!;
+        for (const step of ['when', 'decision', 'check']) {
+          editor.querySelector<HTMLElement>('footer .primary')!.click();
+          const next = await destination();
+          expect(next.searchParams.get('step')).to.equal(step);
+          await enter(next, page);
+          await waitUntil(
+            () => !!editor.querySelector('h2[data-motion="' + step + '"]')
+          );
+        }
+        expect(writes).to.be.empty;
+        editor.querySelector<HTMLElement>('footer .primary')!.click();
+        await waitUntil(() => editor.textContent!.includes('Pending review'));
+        expect(writes.map((w) => w.path)).to.eql(['/policies/proposals']);
+        expect(
+          (writes[0].body as { member_rule: unknown }).member_rule
+        ).to.deep.include({
+          member_id: 'reader',
+          member_only: true,
+          action: 'allow',
+          ids: ['store/list_items'],
+        });
       }
     );
   }

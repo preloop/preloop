@@ -1062,7 +1062,8 @@ export class RuleDirectory extends LitElement {
       this.kind === 'rules' &&
       this.session.enabled &&
       this.can('view_policies') &&
-      this.can('manage_policies') &&
+      (this.can('manage_policies') ||
+        (this.proposing && this.can('view_tools'))) &&
       this.draftError !== 'denied'
     );
   }
@@ -1075,6 +1076,10 @@ export class RuleDirectory extends LitElement {
       reader === getConsoleReaderIdentity() &&
       this.canDescribe;
     if (!reader || !current()) return;
+    if (!this.can('manage_policies')) {
+      this.draft = { yaml: '', workflows: [] };
+      return;
+    }
     this.busy = true;
     this.draftError = undefined;
     try {
@@ -1135,6 +1140,7 @@ export class RuleDirectory extends LitElement {
       ${this.draftError ? html`<p role="alert">Could not load the current policy. Try Describe a change again.</p>` : nothing}
       <policy-generate-dialog
         .open=${!!this.draft}
+        .proposalOnly=${!this.can('manage_policies')}
         .currentYaml=${this.draft?.yaml ?? ''}
         .workflows=${this.draft?.workflows ?? []}
         @sl-initial-focus=${(event: Event) => {
