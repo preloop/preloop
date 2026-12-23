@@ -33,16 +33,6 @@ export function hasPermission(
   return permissions!.includes(permission);
 }
 
-/**
- * Both frames open the existing Tools host, then read the approval directory.
- */
-export function canViewApprovalRoutes(permissions: UserPermissions): boolean {
-  return (
-    hasPermission(permissions, 'view_approvals') &&
-    hasAnyPermission(permissions, ['view_tools', 'view_policies'])
-  );
-}
-
 /** Session list, managed control, runner picker and runner start. */
 export function canStartRunnerSession(permissions: UserPermissions): boolean {
   return [

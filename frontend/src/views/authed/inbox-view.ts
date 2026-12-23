@@ -114,11 +114,7 @@ import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { currentConsoleSession } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
-import {
-  canViewApprovalRoutes,
-  hasPermission,
-  type UserPermissions,
-} from '../../permissions';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -2378,7 +2374,7 @@ export class InboxView extends LitElement {
       ${tab('decided', 'Decided')}
       ${
         this.permissions !== undefined &&
-        canViewApprovalRoutes(this.permissions)
+        hasPermission(this.permissions, 'view_approvals')
           ? html`<a href="/console/inbox/approval-routes">Approval routes</a>`
           : nothing
       }

@@ -3,7 +3,7 @@ import '../../components/conversation-activity';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import { consoleHref } from '../../console-route-aliases';
 import { currentConsoleSession } from '../../console-session';
-import { canViewApprovalRoutes } from '../../permissions';
+import { hasPermission } from '../../permissions';
 import { argumentInspection } from '../../utils/argument-language';
 import { approvalRuleAction } from '../../utils/approval-question';
 import { testedArguments } from '../../utils/rule-words';
@@ -1962,7 +1962,10 @@ export class ApprovalsView extends AuthedElement {
       >
         <div slot="main-column" class="approval-header-actions">
           ${
-            canViewApprovalRoutes(currentConsoleSession()?.permissions)
+            hasPermission(
+              currentConsoleSession()?.permissions,
+              'view_approvals'
+            )
               ? html`<sl-button
                   size="small"
                   href="/console/inbox/approval-routes"

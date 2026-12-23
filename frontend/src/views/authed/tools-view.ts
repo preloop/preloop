@@ -1409,6 +1409,8 @@ export class ToolsView extends LitElement {
   private _resolveInitialTab(): ToolsTab {
     this._tabFromMemory = false;
     const params = new URLSearchParams(window.location.search);
+    if (consolePanel(location.pathname, new URLSearchParams()) === 'workflows')
+      return 'workflows';
     if (params.get('connect')) return 'mcp';
     const fromUrl =
       !isNewConsole() && location.pathname === '/console/tools'
@@ -1645,9 +1647,10 @@ export class ToolsView extends LitElement {
     // critical path for showing the configured servers.
     // Share only this load's first page with the override list, even if it
     // settles before the governance defaults arrive.
-    const agents = getAccountAgents({ limit: 100 });
+    const routesOnly = this.activeTab === 'workflows';
+    const agents = routesOnly ? undefined : getAccountAgents({ limit: 100 });
     void agents
-      .then((response) => {
+      ?.then((response) => {
         if (
           fresh() &&
           generation === this.toolsLoadGeneration &&
@@ -1661,14 +1664,17 @@ export class ToolsView extends LitElement {
     try {
       const selection = this.selectedToolSet;
       if (cache) invalidateUserProfileCache();
-      const summary = getToolsSummary(cache).catch((error: unknown) => {
-        if (
-          (error instanceof ApiError && [401, 403].includes(error.status)) ||
-          !localStorage.getItem('accessToken')
-        )
-          throw error;
-        return null;
-      });
+      const summary = routesOnly
+        ? Promise.resolve(null)
+        : getToolsSummary(cache).catch((error: unknown) => {
+            if (
+              (error instanceof ApiError &&
+                [401, 403].includes(error.status)) ||
+              !localStorage.getItem('accessToken')
+            )
+              throw error;
+            return null;
+          });
       const [
         tools,
         servers,
@@ -1717,22 +1723,31 @@ export class ToolsView extends LitElement {
           }
           return tools;
         }),
-        getMCPServers({ cache, signal, passive: true }).catch(() => null),
-        getApprovalWorkflows(cache).catch(() => null),
+        routesOnly
+          ? null
+          : getMCPServers({ cache, signal, passive: true }).catch(() => null),
+        getApprovalWorkflows(cache, signal).catch(() => null),
         getFeatures().catch(() => ({ features: this.features })),
         request<UserProfile>('/auth/users/me', {
           signal,
           cache: 'no-store',
         }).catch(() => null),
-        toolSetRequest<MemberAccess>('/mine', 'GET', undefined, cache).catch(
-          () => null
-        ),
-        (
-          setRead ??
-          (selection
-            ? toolSetRequest<ToolSet[]>('', 'GET', undefined, cache)
-            : undefined)
-        )?.catch(() => null),
+        routesOnly
+          ? null
+          : toolSetRequest<MemberAccess>(
+              '/mine',
+              'GET',
+              undefined,
+              cache
+            ).catch(() => null),
+        routesOnly
+          ? undefined
+          : (
+              setRead ??
+              (selection
+                ? toolSetRequest<ToolSet[]>('', 'GET', undefined, cache)
+                : undefined)
+            )?.catch(() => null),
       ]);
 
       if (!fresh() || generation !== this.toolsLoadGeneration) return;
@@ -1749,6 +1764,29 @@ export class ToolsView extends LitElement {
             session.cache.scope.person)
       ) {
         this.retireTools();
+        return;
+      }
+      if (routesOnly) {
+        this.clearTools();
+        this.toolsDenied = false;
+        this.setupError = '';
+        if (
+          !hasPermission(currentUser.permissions, 'view_approvals') ||
+          (session?.permissions != null &&
+            !Array.isArray(currentUser.permissions))
+        ) {
+          this.setupError = 'You don’t have access to approval routes.';
+          return;
+        }
+        if (!Array.isArray(policies)) {
+          this.setupError = 'Could not load approval routes.';
+          return;
+        }
+        this.currentUser = currentUser;
+        this.features = featuresResponse.features || {};
+        this.approvalPolicies = policies;
+        this.toolsContextLoading = false;
+        this._openWorkflowDeepLink();
         return;
       }
       if (
@@ -1886,7 +1924,12 @@ export class ToolsView extends LitElement {
           !servers?.some((s: MCPServer) => s.id === this.editingMCPServer?.id))
       )
         this.editingMCPServer = null;
-      if (currentUser?.id && !currentUser.enroll_only && servers?.length)
+      if (
+        agents &&
+        currentUser?.id &&
+        !currentUser.enroll_only &&
+        servers?.length
+      )
         void this._checkMcpSetup(agents, generation);
       else this.mcpSetupComplete = false;
       if (Array.isArray(policies)) this.approvalPolicies = policies;
@@ -3474,7 +3517,9 @@ export class ToolsView extends LitElement {
       detail:
         usedBy > 0
           ? `${usedBy} ${usedBy === 1 ? 'tool uses' : 'tools use'} it for approvals. Their rules are unlinked from it, so check that each still routes approvals where you expect.`
-          : 'No tool on this page uses it.',
+          : this.activeTab === 'workflows'
+            ? 'Any rules using this route will be unlinked. Check their approval settings.'
+            : 'No tool on this page uses it.',
       confirmLabel: 'Delete route',
       variant: 'danger',
     });
@@ -3735,8 +3780,14 @@ export class ToolsView extends LitElement {
   private _onFilterPopState = (): void => {
     this._cancelFilterSearch();
     this._readMcpSetupLocation();
+    const previous = this.activeTab;
     this.activeTab = this._resolveInitialTab();
     this._readFilterLocation();
+    if ((previous === 'workflows') !== (this.activeTab === 'workflows')) {
+      this.clearTools();
+      void this.loadData();
+      return;
+    }
     this._openWorkflowDeepLink();
   };
 
@@ -5555,13 +5606,13 @@ export class ToolsView extends LitElement {
             size="small"
             ?loading=${this.loading || this.refreshing}
             @click=${() => this.loadData()}
-            >Refresh tools</sl-button
+            >${this.activeTab === 'workflows' ? 'Refresh routes' : 'Refresh tools'}</sl-button
           >
         </p>`
       : nothing;
     if (this.toolsDenied || (this.setupError && !this.hasLoadedTools))
       return html`<view-header
-          headerText="Tools"
+          headerText=${this.activeTab === 'workflows' ? 'Approval routes' : 'Tools'}
           width="extra-wide"
         ></view-header>
         <div class="column-layout extra-wide">

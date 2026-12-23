@@ -352,7 +352,6 @@ export function pageResults(
       destinations.push('/console/flows/trackers');
     if (
       entry.id === 'inbox' &&
-      tree.some((item) => item.id === 'tools') &&
       entry.links.some((item) => item.href === '/console/inbox/approvals')
     )
       add('Approval routes', '/console/inbox/approval-routes', 'Page · Inbox');

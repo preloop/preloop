@@ -51,7 +51,7 @@ export function consolePage(
       if (legacy === 'attention') page.title = 'Inbox';
       if (legacy === 'tools' && panel === 'workflows') {
         page.title = page.current = 'Approval routes';
-        if (allowed('tools') && access.can(['view_approvals']))
+        if (links.some((item) => item.href === '/console/inbox/approvals'))
           page.tabs = approvalRouteTabs;
       }
       break;

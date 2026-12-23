@@ -762,6 +762,11 @@ describe('Inbox, the routed queue', () => {
     try {
       const view = await mount('/console/inbox/approvals');
       await ready(view);
+      expect(
+        root(view).querySelector(
+          'nav.tabs a[href="/console/inbox/approval-routes"]'
+        )
+      ).to.exist;
       const proposals = () => root(view).querySelector('policy-proposals');
       expect(proposals()).to.exist;
       expect(

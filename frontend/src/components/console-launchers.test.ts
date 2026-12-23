@@ -470,11 +470,17 @@ describe('Add descriptors', () => {
         ),
       }));
     const pages = pageResults(restricted, foot, a, true);
-    for (const href of [
-      '/console/inbox/approval-routes',
-      '/console/agents/connections',
-    ])
-      expect(pages.map((row) => row.href)).not.to.include(href);
+    expect(pages.map((row) => row.href)).not.to.include(
+      '/console/agents/connections'
+    );
+    const routes = '/console/inbox/approval-routes';
+    expect(pages.map((row) => row.href)).to.include(routes);
+    expect(
+      launchers(access(['view_approvals'])).pages.map((row) => row.href)
+    ).to.include(routes);
+    expect(
+      launchers(access(['view_tools'])).pages.map((row) => row.href)
+    ).not.to.include(routes);
     expect(
       addActionsFor(a, restricted, foot).some(
         (row) => row.id === 'person.invite'

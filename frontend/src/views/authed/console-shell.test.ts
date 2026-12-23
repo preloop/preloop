@@ -2112,6 +2112,20 @@ describe('ConsoleShell', () => {
       ).to.have.length(1);
     });
 
+    for (const grant of ['view_approvals', 'view_tools', 'view_policies']) {
+      it('checks approval routes independently of ' + grant, async () => {
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        withPermissions([grant]);
+        const el = await loaded();
+        const denied = el.shadowRoot!.querySelector('permission-denied');
+        if (grant === 'view_approvals') expect(denied).to.be.null;
+        else
+          expect(denied?.getAttribute('required-permission')).to.equal(
+            'view_approvals'
+          );
+      });
+    }
+
     it('gates a single approval on the same permission as the list', async () => {
       window.history.replaceState({}, '', '/console/approval/req-123');
       withPermissions(['view_agents']);

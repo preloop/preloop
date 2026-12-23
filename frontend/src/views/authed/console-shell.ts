@@ -1909,8 +1909,12 @@ export class ConsoleShell extends LitElement {
   }
 
   private _deniedPermissionForPath(path: string): string | null {
-    // A new-navigation path is gated as the page it mounts.
-    const normalized = legacyConsolePath(this._normalizePath(path));
+    // Approval routes share the Tools component, but read the approval directory.
+    const page = this._normalizePath(path);
+    const normalized =
+      page === '/console/inbox/approval-routes'
+        ? '/console/approvals'
+        : legacyConsolePath(page);
     if (
       normalized === '/console/settings/access-grants' &&
       !this.canReadAccessDirectory &&

@@ -3708,6 +3708,39 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(el.shadowRoot?.querySelector('mcp-server-form')).to.exist;
   });
 
+  for (const permissions of [
+    ['view_approvals'],
+    ['view_approvals', 'view_policies'],
+  ]) {
+    it(
+      'loads Classic routes without Tools access for ' + permissions.join(', '),
+      async () => {
+        const previous = location.href;
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () => Response.json({ id: 'user-1', permissions }));
+        fetchStub
+          .withArgs('/api/v1/tools/summary')
+          .callsFake(async () => Response.json({}, { status: 403 }));
+        try {
+          const view = await fixture<ToolsView>(
+            html`<tools-view></tools-view>`
+          );
+          await waitUntil(() => !view['loading']);
+          await view.updateComplete;
+          const list = view.shadowRoot!.querySelector('.workflows-list');
+          expect(list?.textContent).to.contain('Security');
+          expect(list?.querySelector('[data-workflow-new]')).to.be.null;
+          expect(fetchStub.calledWith('/api/v1/tools/summary')).to.be.false;
+          expect(fetchStub.calledWith('/api/v1/mcp-servers')).to.be.false;
+        } finally {
+          history.replaceState({}, '', previous);
+        }
+      }
+    );
+  }
+
   it('links from Tools to the Classic approval route editor', async () => {
     const tools = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => !tools['loading']);
