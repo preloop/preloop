@@ -1352,7 +1352,10 @@ export class PoliciesView extends LitElement {
       // One row per access rule. Tools with a config but no rules keep a
       // derived row so a disabled tool or a workflow-only config still shows.
       this._toolAccessRules = this._tools.flatMap((tool): ToolAccessRule[] => {
-        const accessRules = tool.access_rules ?? [];
+        const accessRules = [
+          ...(tool.caller_rules || []),
+          ...(tool.access_rules || []),
+        ];
         if (accessRules.length > 0) {
           return accessRules.map((rule) => ({
             toolName: tool.name,
@@ -1578,7 +1581,7 @@ export class PoliciesView extends LitElement {
     }
     const confirmed = await confirmDialog({
       title: 'Delete rule',
-      message: `Delete the tool rule for "${rule.toolName}"?`,
+      message: `Delete the tool rule for "${rule.toolName}"${rule.accessRule?.caller ? ' for ' + rule.accessRule.caller.label : ''}?`,
       detail:
         'Calls to this tool follow the remaining rules as soon as it is ' +
         'gone. This cannot be undone.',
@@ -2873,6 +2876,7 @@ export class PoliciesView extends LitElement {
                           <div class="access-rule-name">${rule.id}</div>
                           <div class="access-rule-source">
                             ${rule.toolRule?.sourceName || rule.target}
+                            ${rule.toolRule?.accessRule?.caller ? ' · Only ' + rule.toolRule.accessRule.caller.label : nothing}
                           </div>
                           ${
                             rule.toolRule?.missingTool

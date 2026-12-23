@@ -56660,8 +56660,17 @@ components:
           type: string
           title: Account Id
         tool_configuration_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Tool Configuration Id
+        caller:
+          anyOf:
+          - additionalProperties:
+              type: string
+            type: object
+          - type: 'null'
+          title: Caller
         action:
           type: string
           title: Action
@@ -70957,6 +70966,11 @@ components:
           - type: string
           - type: 'null'
           title: Original Revision
+        rule_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Revision
         before:
           anyOf:
           - type: string
@@ -101538,6 +101552,11 @@ components:
           - type: string
           - type: 'null'
           title: Original Revision
+        rule_revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Rule Revision
         before:
           anyOf:
           - type: string
@@ -113891,6 +113910,12 @@ components:
             type: object
           type: array
           title: Access Rules
+        caller_rules:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Caller Rules
       type: object
       required:
       - name
@@ -114033,6 +114058,12 @@ components:
             type: object
           type: array
           title: Access Rules
+        caller_rules:
+          items:
+            additionalProperties: true
+            type: object
+          type: array
+          title: Caller Rules
         justification_mode:
           anyOf:
           - type: string

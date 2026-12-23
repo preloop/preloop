@@ -914,10 +914,14 @@ def test_member_proposal_requires_owner(
     test_user: models.User,
     db_session: Session,
     app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reader may propose only for themselves and cannot apply the proposal."""
     from preloop.services.policy_evaluator import evaluate_policy
 
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
     reader = crud_user.create(
         db_session,
         obj_in=dict(
@@ -972,3 +976,24 @@ def test_member_proposal_requires_owner(
     assert outcome(reader) == "deny"
     assert outcome(test_user) != "deny"
     assert client.post(url).status_code == 409
+
+    for remove in (False, True):
+        app.dependency_overrides[get_current_active_user] = lambda: reader
+        tools = client.get("/api/v1/tools").json()
+        bash = next(t for t in tools if t["name"] == "Bash")
+        (row,) = bash["caller_rules"]
+        edit = dict(draft, rule_id=row["id"], remove=remove, description="Revised")
+        assert client.delete("/api/v1/access-rules/" + row["id"]).status_code == 403
+        submitted = client.post(ROOT, json={"member_rule": edit})
+        assert submitted.status_code == 201, submitted.text
+        assert outcome(reader) == "deny"
+        app.dependency_overrides[get_current_active_user] = lambda: test_user
+        review = client.get(ROOT).json()[0]
+        diff = review["diff"]["changes"][0]
+        assert diff["operation"] == ("remove" if remove else "replace")
+        assert diff["old_value"]["member_id"] == str(reader.id)
+        if remove:
+            assert diff["old_value"]["description"] == "Revised"
+        approved = client.post(f"{ROOT}/{submitted.json()['id']}/apply")
+        assert approved.status_code == 200, approved.text
+    assert outcome(reader) != "deny"

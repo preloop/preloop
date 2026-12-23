@@ -21,7 +21,7 @@ from preloop.models import models
 @pytest.fixture
 def catalogue(mocker: Any) -> tuple[Any, ...]:
     """Include external, native, configured and agent-scoped tool variants."""
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     servers = [models.MCPServer(id=uuid4(), name=f"Server {i}") for i in range(20)]
     external = [
         models.MCPTool(
@@ -154,7 +154,7 @@ def test_new_account_default_disabled_builtins_carry_no_configuration(
     """
     from preloop.api.endpoints.tools import BUILTIN_TOOLS
 
-    account = SimpleNamespace(id=uuid4())
+    account = SimpleNamespace(id=uuid4(), meta_data={})
     for target in (
         (tools.crud_tool_configuration, "get_multi_by_account"),
         (tools.crud_tool_access_rule, "get_multi_by_account"),
@@ -207,6 +207,7 @@ def test_rules_index_carries_policy_state_without_descriptions(
         "config_id",
         "has_approval_condition",
         "access_rules",
+        "caller_rules",
     }
     assert next(r for r in index if r.name == "external_1").shadowed
     assert row["upstream_name"] == "external_0"

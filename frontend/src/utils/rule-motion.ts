@@ -111,6 +111,7 @@ export function openRuleEditor(
     model?: string;
     back?: string;
     editor?: 'advanced' | 'proposal';
+    operation?: 'delete';
   } = {}
 ): void {
   const params = new URLSearchParams({
@@ -127,6 +128,7 @@ export function openRuleEditor(
   if (options.editor) params.set('editor', 'advanced');
   if (options.editor === 'proposal') params.set('intent', 'propose');
   if (rule) params.set('rule', rule);
+  if (options.operation) params.set('operation', options.operation);
   void transitionRules(
     { page: origin },
     () =>

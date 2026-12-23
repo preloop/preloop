@@ -22,6 +22,16 @@ export function normalizeScopedToolRules(
             typeof rule.id === 'string' && rule.id.trim()
               ? rule.id
               : `scoped:${normalizedToolName}:${index}`,
+          source: typeof rule.source === 'string' ? rule.source : undefined,
+          inherit_on_miss:
+            typeof rule.inherit_on_miss === 'boolean'
+              ? rule.inherit_on_miss
+              : undefined,
+          approval_behavior:
+            rule.approval_behavior === 'attended_only' ||
+            rule.approval_behavior === 'every_call'
+              ? rule.approval_behavior
+              : undefined,
           action: typeof rule.action === 'string' ? rule.action : 'deny',
           condition_expression:
             typeof rule.condition_expression === 'string'
@@ -63,6 +73,14 @@ export function serializeScopedToolRules(
     result[normalizedToolName] = [...rules]
       .sort((left, right) => left.priority - right.priority)
       .map((rule, index) => ({
+        // Keep tool-editor identities while leaving local placeholder IDs out.
+        ...(rule.source ? { id: rule.id, source: rule.source } : {}),
+        ...(rule.inherit_on_miss !== undefined
+          ? { inherit_on_miss: rule.inherit_on_miss }
+          : {}),
+        ...(rule.approval_behavior
+          ? { approval_behavior: rule.approval_behavior }
+          : {}),
         action: rule.action,
         condition_expression: rule.condition_expression,
         condition_type: rule.condition_type,

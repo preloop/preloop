@@ -1381,7 +1381,7 @@ def evaluate_policy(
         resolve_tool_configuration: Look up a configuration by name when no ID is given.
         extra_bindings: Additional condition roots, such as sensitive-data findings.
         record: Emit audit records when True; disable for read-only simulation.
-        preview_scoped: Simulation-only replacement of the selected agent rules.
+        preview_scoped: Replace only the selected caller's rules in a simulation.
         preview_rules: Simulation-only configuration and ordered rules for a draft.
         trace: Optional list populated with condition results in evaluation order.
 
@@ -1437,7 +1437,8 @@ def evaluate_policy(
         scoped_rules = get_scoped_tool_rules(
             account_meta,
             tool_name=tool_name,
-            subject_context=subject_context or {},
+            subject_context=subject_context,
+            preview_first=preview_scoped,
         )
         if not scoped_rules:
             alias = TOOL_NAME_ALIASES.get(tool_name)
@@ -1447,9 +1448,6 @@ def evaluate_policy(
                     tool_name=alias,
                     subject_context=subject_context or {},
                 )
-
-        if preview_scoped is not None:
-            scoped_rules = preview_scoped
 
         # Get tool configuration
         if preview_rules is not None:

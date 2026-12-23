@@ -4,9 +4,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from preloop.models.crud import crud_flow_execution
 from preloop.models.schemas.flow import ReviewPublication
+from preloop.services import flow_orchestrator
 from preloop.services.flow_orchestrator import FlowExecutionOrchestrator
 
 HEAD = "a" * 40
@@ -86,6 +88,22 @@ def test_default_is_strict(retry: FlowExecutionOrchestrator) -> None:
     ).model_dump()
     for state in ("pending", "failure"):
         assert not retry._preserve_review_status(state, "preloop")
+
+
+def test_retry_database_error_logs_no_payload(
+    retry: FlowExecutionOrchestrator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    warning = Mock()
+    monkeypatch.setattr(flow_orchestrator.logger, "warning", warning)
+    monkeypatch.setattr(
+        crud_flow_execution,
+        "get_without_workspace",
+        Mock(side_effect=SQLAlchemyError("sensitive database details")),
+    )
+
+    assert not retry._preserve_review_status("pending", "preloop")
+    retry.db.rollback.assert_called_once_with()
+    warning.assert_called_once_with("Cannot verify the original review status")
 
 
 @pytest.mark.parametrize(

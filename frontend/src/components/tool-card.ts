@@ -63,6 +63,7 @@ export interface Tool {
   has_approval_condition: boolean;
   config_id: string | null;
   access_rules?: AccessRule[];
+  caller_rules?: AccessRule[];
   justification_mode?: string | null;
   /** Estimated tokens for this tool's schema as served (incl. justification). */
   schema_tokens_estimate?: number;

@@ -8544,6 +8544,7 @@ export interface ToolSummary {
   approval_workflow_id: string | null;
   config_id: string | null;
   has_approval_condition: boolean;
+  caller_rules?: AccessRule[];
   access_rules: Omit<AccessRule, 'account_id' | 'tool_configuration_id'>[];
   justification_mode: string | null;
   enabled_for_agents: string[];
@@ -8618,6 +8619,7 @@ export interface ToolRuleIndexRow {
   config_id: string | null;
   has_approval_condition: boolean;
   access_rules: AccessRule[];
+  caller_rules?: AccessRule[];
 }
 
 /**
@@ -8748,6 +8750,9 @@ export async function updateToolApprovalCondition(
 // Access Rules API
 export type ApprovalBehavior = 'every_call' | 'attended_only';
 export interface AccessRule {
+  caller?: import('./utils/rule-journey').CallerScope;
+  rule_revision?: string;
+  proposal_only?: boolean;
   approval_behavior?: ApprovalBehavior | null;
   id: string;
   account_id: string;

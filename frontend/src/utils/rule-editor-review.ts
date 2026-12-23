@@ -92,6 +92,7 @@ export function toolSnapshot(tool: Tool): string {
     tool.destructive_hint,
     tool.free_form_code,
     tool.access_rules,
+    tool.caller_rules,
   ]);
 }
 

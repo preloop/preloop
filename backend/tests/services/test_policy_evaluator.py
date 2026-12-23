@@ -959,6 +959,7 @@ async def test_general_denial_limits_a_scoped_hold(
     monkeypatch.setattr(
         evaluator, "get_multi_by_config_async", AsyncMock(return_value=[refusal])
     )
+    audit = mock_audit_logging
     decision = await evaluate_policy_async(
         db=AsyncMock(),
         tool_name="search",
@@ -971,8 +972,8 @@ async def test_general_denial_limits_a_scoped_hold(
     assert decision.approval_workflow_id == (
         None if quantity > 1 else hold["approval_workflow_id"]
     )
-    mock_audit_logging.assert_called_once()
-    assert mock_audit_logging.call_args.kwargs["action"] == decision.action
-    assert mock_audit_logging.call_args.kwargs["extra_details"]["rule_id"] == (
+    audit.assert_called_once()
+    assert audit.call_args.kwargs["action"] == decision.action
+    assert audit.call_args.kwargs["extra_details"]["rule_id"] == (
         str(refusal.id) if quantity > 1 else hold["id"]
     )

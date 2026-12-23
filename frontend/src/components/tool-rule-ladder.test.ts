@@ -1,5 +1,9 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../utils/console-preferences';
 import { Router } from '../router';
 import './tool-rule-ladder';
 import type { ToolRuleLadder } from './tool-rule-ladder';
@@ -27,6 +31,48 @@ const tool = {
   ],
 };
 describe('Decision ladder', () => {
+  for (const modern of [false, true]) {
+    for (const kind of ['member', 'client', 'agent']) {
+      it(`lists, edits and removes a ${kind} rule (new console ${modern})`, async () => {
+        setNewConsoleForTest(modern);
+        const go = sinon.stub(Router, 'go').returns(false);
+        try {
+          const rule = {
+            ...tool.access_rules[0],
+            id: 'scoped',
+            caller: { kind, id: 'one', label: 'Selected caller' },
+          };
+          const element = await fixture<ToolRuleLadder>(
+            html`<tool-rule-ladder
+              .tool=${{ ...tool, caller_rules: [rule] }}
+            ></tool-rule-ladder>`
+          );
+          const root = element.shadowRoot!;
+          const row = root.querySelector('[data-rule]')!;
+          expect(row.textContent).to.contain('Only Selected caller');
+          expect(row.querySelector('.grip')).to.equal(null);
+          row.querySelector<HTMLButtonElement>('.line')!.click();
+          await waitUntil(() => go.called);
+          expect(String(go.firstCall.args[0])).to.include('rule=scoped');
+          const remove = sinon.spy();
+          element.addEventListener('delete-rule', remove);
+          row
+            .querySelector<HTMLButtonElement>('[aria-label^="Delete rule"]')!
+            .click();
+          if (modern) {
+            await waitUntil(() => go.calledTwice);
+            expect(String(go.lastCall.args[0])).to.include('operation=delete');
+            expect(String(go.lastCall.args[0])).to.include('rule=scoped');
+          } else expect(remove.firstCall.args[0].detail.rule).to.equal(rule);
+          expect(root.querySelectorAll('.grip')).to.have.length(2);
+        } finally {
+          go.restore();
+          resetConsolePreferencesForTest();
+        }
+      });
+    }
+  }
+
   it('opens the selected rule at When, with the original tool', async () => {
     const element = await fixture<ToolRuleLadder>(
       html`<tool-rule-ladder

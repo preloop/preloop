@@ -54,6 +54,8 @@ export interface Tool {
   unavailable: boolean;
 }
 export interface Rule {
+  caller?: import('../utils/rule-journey').CallerScope;
+  rule_revision?: string;
   approval_behavior?: import('../api').ApprovalBehavior | null;
   id: string;
   description: string;
@@ -76,6 +78,7 @@ export interface Draft {
   original_revision?: string;
   before?: string;
   proposal_id?: string;
+  rule_revision?: string;
   rule_id?: string;
   position?: number;
   workflow_id?: string;

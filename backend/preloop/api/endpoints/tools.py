@@ -713,7 +713,7 @@ def list_all_tools(
     db: Session = Depends(get_db_session),
 ) -> List[Dict]:
     """Return full tool definitions, preserving the existing API contract."""
-    return _list_tools(account=account, db=db)
+    return _list_tools(account=account, db=db, current_user=current_user)
 
 
 def _filter_tools(
@@ -822,7 +822,9 @@ def list_tool_summaries(
     from preloop.models.crud import tool_sets
 
     surface = tool_sets.resolve(db, account.id, None, None, user_id=current_user.id)
-    matches = _filter_tools(_list_tools(account, db), query=q, sources=source)
+    matches = _filter_tools(
+        _list_tools(account, db, current_user), query=q, sources=source
+    )
     if limit is not None:
         response.headers["X-Total-Count"] = str(len(matches))
         matches = _page_tools(matches, limit=limit, offset=offset)
@@ -929,11 +931,13 @@ def list_tool_rules(
     fields = ToolRuleIndexRow.model_fields
     return [
         ToolRuleIndexRow.model_validate({key: row[key] for key in fields if key in row})
-        for row in _list_tools(account, db)
+        for row in _list_tools(account, db, current_user)
     ]
 
 
-def _list_tools(account: Account, db: Session) -> List[Dict]:
+def _list_tools(
+    account: Account, db: Session, current_user: User | None = None
+) -> List[Dict]:
     """List all available tools (builtin + external) with their configuration status.
 
     Returns a comprehensive list of:
@@ -946,6 +950,7 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
     Args:
         account: Current user's account (from dependency)
         db: Database session
+        current_user: Viewer whose caller restrictions may be shown.
 
     Returns:
         List of tool dictionaries with metadata and configuration
@@ -1282,6 +1287,22 @@ def _list_tools(account: Account, db: Session) -> List[Dict]:
         f"{native_count} native)"
     )
 
+    if current_user is None:
+        return tools
+    overrides = console_rules.caller_rules(db, current_user, account)
+    shared_ids = {
+        str(server.id)
+        for server in mcp_servers
+        if has_shared_servers and str(server.account_id) != str(account.id)
+    }
+    for item in tools:
+        item["caller_rules"] = (
+            []
+            if item.get("shadowed")
+            or item.get("missing_tool")
+            or item.get("source_id") in shared_ids
+            else overrides.get((item["source"], item["name"]), [])
+        )
     return tools
 
 
@@ -2855,7 +2876,8 @@ class AccessRuleResponse(BaseModel):
 
     id: str
     account_id: str
-    tool_configuration_id: str
+    tool_configuration_id: str | None
+    caller: dict[str, str] | None = None
     action: str
     condition_expression: Optional[str]
     condition_type: str
@@ -2893,7 +2915,15 @@ def list_access_rules(
         db, config_id=str(config_id), account_id=str(account.id)
     )
 
+    scoped = console_rules.caller_rules(db, current_user, account).get(
+        (config.tool_source, config.tool_name), []
+    )
     return [
+        AccessRuleResponse(
+            account_id=str(account.id), tool_configuration_id=str(config_id), **row
+        )
+        for row in scoped
+    ] + [
         AccessRuleResponse(
             id=str(r.id),
             account_id=str(r.account_id),
@@ -3148,6 +3178,14 @@ async def update_access_rule(
     await run_db_off_loop(lambda: _ensure_rule_write(db, current_user))
     account_id = str(account.id)
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=account_id)
+    if not rule:
+        return AccessRuleResponse.model_validate(
+            await run_db_off_loop(
+                lambda: console_rules.change_caller_rule(
+                    db, current_user, rule_id, rule_in.model_dump(exclude_unset=True)
+                )
+            )
+        )
     config = (
         crud_tool_configuration.get(
             db,
@@ -3274,10 +3312,10 @@ async def delete_access_rule(
     rule = crud_tool_access_rule.get(db, id=rule_id, account_id=str(account.id))
 
     if not rule:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Access rule not found",
+        await run_db_off_loop(
+            lambda: console_rules.change_caller_rule(db, current_user, rule_id, None)
         )
+        return
 
     try:
         rule_snapshot = {
