@@ -27,7 +27,11 @@ The tool configuration system has been expanded with a **ToolAccessRule** model 
 | `is_enabled` | Toggle individual rules on/off |
 | `approval_workflow_id` | Links to an ApprovalWorkflow for "require_approval" rules |
 
-**Evaluation:** Rules are evaluated at runtime in `DynamicFastMCP._evaluate_policy()`: the first matching enabled rule determines the action. If no rules match, the tool call is allowed by default and audited in every edition.
+The policy evaluator checks enabled caller rules in order before general rules. A member, connected MCP client or managed agent can have an Allow, Ask or Deny rule. A matching scoped Allow skips general approval rules and the tool’s default workflow for that caller only. A matching general Deny still blocks the call, even if an earlier general rule asks for approval. When no caller rule matches, rules added through the console fall through to the general policy. General rules use the first enabled match.
+
+For a member’s Ask rule, the member can decide their own calls through the Inbox and their personal notification preferences. They need permission to view and decide approvals. Preloop keeps a private, single-recipient destination for approval history. It cannot become a tool default. A different reviewer must still approve a proposal to create or change the rule.
+
+An attended-only Ask denies Preloop flows and executions and calls with an explicit unattended signal. External MCP clients can send scheduled and interactive calls with the same identity. Without a trusted signal, both follow the same approval path.
 
 A native permission check records the decision that took effect, one row per check. A pre-tool check that evaluates a tool configuration with an approval workflow and no access rules, then allows the command without creating an approval, records `policy_allow` / `allow`. `details.evaluated_decision` keeps `require_approval` and `details.not_applied_reason` is `legacy_tool_approval_not_applied_to_native_checks`. A permission request that still asks for approval, and a permission prompt, keep that row as `policy_require_approval`. A permission request whose client already allowed the command records allow and creates no approval. A subject-scoped rule stored for a different tool source is dropped before evaluation, so it does not produce an approval-required row. A result that creates an approval or parks the run is recorded as `policy_require_approval`, as before. Existing rows are not rewritten.
 

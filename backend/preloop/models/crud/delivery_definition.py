@@ -8,6 +8,7 @@ from sqlalchemy import String, func, select
 
 from preloop.models import models
 from preloop.models.crud import briefing_inventory, overview_pulse
+from preloop.models.crud.approval_workflow import MEMBER_RULE
 from preloop.models.crud.console_briefing import Read, StalePageError
 from preloop.models.crud.tracker import visible_projects
 
@@ -74,7 +75,10 @@ def _selectors(read: Read, kind: str) -> Any:
             select(
                 workflow.id.cast(String).label("target"), workflow.name.label("label")
             )
-            .where(workflow.account_id == read.account)
+            .where(
+                workflow.account_id == read.account,
+                workflow.workflow_type != MEMBER_RULE,
+            )
             .subquery()
         )
     # The audit contract records the exposed name, including any tool prefix.

@@ -71023,6 +71023,10 @@ components:
           type: boolean
           title: Member Only
           default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -101608,6 +101612,10 @@ components:
         member_only:
           type: boolean
           title: Member Only
+          default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
           default: false
         member_id:
           anyOf:

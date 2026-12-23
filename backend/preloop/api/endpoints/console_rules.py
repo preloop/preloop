@@ -24,6 +24,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_workflow import stage_member_route
 from preloop.models.db.session import get_db_session
 from preloop.models.schemas.tool_configuration import (
     ApprovalWorkflowCreate,
@@ -467,7 +468,7 @@ def caller_rules(
     if not may(db, user, "view_policies") or not may(db, user, "view_tools"):
         return index
     write = may_write_rules(db, user)
-    propose = not write and not may(db, user, "manage_policies")
+    propose = not write
     approvals = write or may(db, user, "view_approvals")
 
     def include(bucket: str, kind: str, key: str, label: str) -> None:
@@ -492,6 +493,9 @@ def caller_rules(
                         "approval_workflow_id",
                     )
                 }
+                if row.get("member_decides"):
+                    entry["member_decides"] = True
+                    entry["approval_workflow_id"] = None
                 entry["caller"] = dict(kind=kind, id=key, label=label)
                 entry["rule_revision"] = digest(row)
                 if not write:
@@ -751,6 +755,16 @@ def review(
     proposal: Literal["personal", "scoped"] | None = None,
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
+    if change.member_decides and (
+        not change.member_only
+        or not change.member_id
+        or change.agent_only
+        or change.agent_id
+        or change.client_id
+        or change.workflow_id
+        or change.action != "require_approval"
+    ):
+        raise HTTPException(422, "Only a member Ask can route directly to that member.")
     if proposal:
         require(db, user, "view_policies")
         require(db, user, "view_tools")
@@ -835,13 +849,17 @@ def review(
             raise HTTPException(409, "Confirm the wider permission for future calls.")
     reviewing_tool = ""
     try:
-        route = (
-            routing.require(change.workflow_id)
-            if change.action == "require_approval"
+        route = None
+        if (
+            change.action == "require_approval"
             and change.is_enabled
             and not change.remove
-            else None
-        )
+        ):
+            route = (
+                routing.member_destination(change.member_id)
+                if change.member_decides and change.member_id
+                else routing.require(change.workflow_id)
+            )
         if change.condition_expression and not change.remove:
             from celpy import Environment
             from celpy.celparser import CELParseError
@@ -1028,6 +1046,8 @@ def stage_scoped(
     ).copy()
     tools = config.setdefault("tool_rules", {})
     remaining = rules.scoped_rules(account, target, change, draft)
+    if change.member_decides and change.member_id and not change.remove:
+        stage_member_route(db, account.id, change.member_id)
     if remaining:
         tools[target["name"]] = remaining
     else:
@@ -1135,6 +1155,11 @@ def change_caller_rule(
             is_enabled=values["is_enabled"],
             description=values["description"],
             condition_expression=values["condition_expression"],
+            member_decides=bool(
+                row.get("member_decides")
+                and values["action"] == "require_approval"
+                and not values["approval_workflow_id"]
+            ),
             workflow_id=values["approval_workflow_id"]
             if values["action"] == "require_approval" and updates is not None
             else None,

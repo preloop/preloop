@@ -327,6 +327,15 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
     actor = current_user.id
     if "member_rule" in row.patch or "scoped_rule" in row.patch:
         return _apply_scoped(db, current_user, row)
+    if (
+        row.proposer.get("user_id") == str(actor)
+        and row.patch.get("tools")
+        and not editor.may_write_rules(db, current_user)
+    ):
+        queue.record_attempt(db, account, actor, pid)
+        raise HTTPException(
+            403, "A different policy manager must approve this tool proposal."
+        )
     if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(403, "Permission to manage tool sets required")
@@ -419,7 +428,9 @@ def _propose_scoped(
                 "enabled": previous.get("is_enabled", True),
                 "approval_behavior": previous.get("approval_behavior"),
                 "description": previous.get("description"),
-                "workflow": previous.get("approval_workflow_id"),
+                "workflow": "The member this rule applies to"
+                if previous.get("member_decides")
+                else previous.get("approval_workflow_id"),
             }
         if not change.remove:
             item["new_value"] = {
@@ -429,7 +440,9 @@ def _propose_scoped(
                 "enabled": change.is_enabled,
                 "approval_behavior": change.approval_behavior,
                 "description": change.description,
-                "workflow": routing.flows[change.workflow_id].name
+                "workflow": "The member this rule applies to"
+                if change.member_decides
+                else routing.flows[change.workflow_id].name
                 if change.workflow_id
                 else None,
             }
@@ -451,7 +464,7 @@ def _propose_scoped(
                 "added": len(changes) if operation == "add" else 0,
                 "removed": int(change.remove),
                 "changed": int(operation == "replace"),
-                "loosens": bool(change.rule_id) or change.action == "require_approval",
+                "loosens": bool(change.rule_id) or change.action != "deny",
             },
             "checks": {
                 "schema": "passed",
@@ -522,7 +535,13 @@ def _apply_scoped(
     for target in targets:
         if editor.rules.match(target, change) == "Matched":
             _, draft, _ = editor.rules.ordered(target, change, member)
-            editor.stage_scoped(db, account, target, change, draft)
+            try:
+                editor.stage_scoped(db, account, target, change, draft)
+            except ValueError as exc:
+                db.rollback()
+                raise HTTPException(
+                    409, "Review the member destination again."
+                ) from exc
             ids.append(str(draft.id))
     queue.finish(db, row, "applied", reviewer.id)
     editor.invalidate_account_governance_cache(str(account.id))

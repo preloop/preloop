@@ -923,7 +923,13 @@ async def test_approval_behavior_across_member_calls(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("quantity", [1, 2])
-async def test_general_denial_limits_a_scoped_hold(
+@pytest.mark.parametrize("scoped_action", ["allow", "require_approval", "deny"])
+@pytest.mark.parametrize(
+    "general", ["deny", "require_approval", "allow", "default", "ask_then_deny"]
+)
+async def test_general_denial_limits_a_scoped_decision(
+    scoped_action: str,
+    general: str,
     quantity: int,
     monkeypatch: pytest.MonkeyPatch,
     mock_audit_logging: MagicMock,
@@ -932,8 +938,8 @@ async def test_general_denial_limits_a_scoped_hold(
     from preloop.services import policy_evaluator as evaluator
 
     hold = {
-        "id": "member-hold",
-        "action": "require_approval",
+        "id": "member-rule",
+        "action": scoped_action,
         "approval_workflow_id": str(uuid4()),
         "inherit_on_miss": True,
         "condition_expression": "true",
@@ -956,8 +962,26 @@ async def test_general_denial_limits_a_scoped_hold(
     monkeypatch.setattr(
         evaluator, "get_tool_config_for_route_async", AsyncMock(return_value=config)
     )
+    config.approval_workflow_id = str(uuid4())
+    general_rules = [refusal]
+    if general == "default":
+        general_rules = []
+    elif general == "ask_then_deny":
+        general_rules.insert(
+            0,
+            MagicMock(
+                id=uuid4(),
+                condition_expression="true",
+                condition_type="cel",
+                action="require_approval",
+                priority=0,
+                approval_behavior=None,
+            ),
+        )
+    else:
+        refusal.action = general
     monkeypatch.setattr(
-        evaluator, "get_multi_by_config_async", AsyncMock(return_value=[refusal])
+        evaluator, "get_multi_by_config_async", AsyncMock(return_value=general_rules)
     )
     audit = mock_audit_logging
     decision = await evaluate_policy_async(
@@ -968,14 +992,18 @@ async def test_general_denial_limits_a_scoped_hold(
         account_id=uuid4(),
         user_id=uuid4(),
     )
-    assert decision.action == ("deny" if quantity > 1 else "require_approval")
+    blocked = quantity > 1 and (
+        (general == "deny" and scoped_action != "deny")
+        or (general == "ask_then_deny" and scoped_action == "allow")
+    )
+    assert decision.action == ("deny" if blocked else scoped_action)
     assert decision.approval_workflow_id == (
-        None if quantity > 1 else hold["approval_workflow_id"]
+        hold["approval_workflow_id"] if decision.action == "require_approval" else None
     )
     audit.assert_called_once()
     assert audit.call_args.kwargs["action"] == decision.action
     assert audit.call_args.kwargs["extra_details"]["rule_id"] == (
-        str(refusal.id) if quantity > 1 else hold["id"]
+        str(refusal.id) if blocked else hold["id"]
     )
 
 

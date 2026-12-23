@@ -15,6 +15,7 @@ import {
 export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
+    manage_approval_workflows: 'Change approval workflows',
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
   },
@@ -22,7 +23,6 @@ export const permissionGroups: Record<string, Record<string, string>> = {
     manage_tools: 'Manage tools (writes also require Change policies)',
     propose_rule_changes: 'Propose rule changes',
     manage_policies: 'Change policies',
-    manage_approval_workflows: 'Change approval workflows',
     view_policies: 'View policies',
   },
   'Servers and tool sets': {
