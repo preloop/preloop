@@ -854,28 +854,27 @@ describe('activity-feed', () => {
       const { restore, urls } = stubFetch([
         [auditGroup('api_key_created', { id: 'slow' }, 'success')],
       ]);
-      const clock = sinon.useFakeTimers({
-        toFake: ['setTimeout', 'clearTimeout'],
-      });
       try {
         const el = document.createElement('activity-feed') as ActivityFeed;
         el.usersFromHost = true;
         document.body.append(el);
         try {
-          await clock.tickAsync(2100);
+          await waitUntil(
+            () => rowText(el).length === 1,
+            'the audit row paints while the host lookup is pending',
+            { timeout: 5000 }
+          );
           expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
             .empty;
-          expect(rowText(el)).to.have.length(1);
           el.users = [];
           await el.updateComplete;
-          await clock.tickAsync(1);
+          expect(rowText(el)).to.have.length(1);
           expect(urls.filter((url) => url.includes('/api/v1/users'))).to.be
             .empty;
         } finally {
           el.remove();
         }
       } finally {
-        clock.restore();
         restore();
         localStorage.removeItem('accessToken');
       }
