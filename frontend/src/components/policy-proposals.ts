@@ -560,23 +560,27 @@ export class PolicyProposals extends LitElement {
         ${simulation.sampled - simulation.compared} skipped
       </div>
       ${
-        pending
-          ? html`<div class="actions">
-              <sl-button
-                variant="primary"
-                ?disabled=${this.disabled}
-                @click=${(event: Event) => this.decide(row, true, event.currentTarget as HTMLElement)}
-                >Apply</sl-button
-              >
-              <sl-button
-                variant="danger"
-                outline
-                ?disabled=${this.disabled}
-                @click=${(event: Event) => this.decide(row, false, event.currentTarget as HTMLElement)}
-                >Decline</sl-button
-              >
-            </div>`
-          : nothing
+        pending && row.own_proposal
+          ? html`<p>
+              You submitted this proposal. Another reviewer must decide it.
+            </p>`
+          : pending
+            ? html`<div class="actions">
+                <sl-button
+                  variant="primary"
+                  ?disabled=${this.disabled}
+                  @click=${(event: Event) => this.decide(row, true, event.currentTarget as HTMLElement)}
+                  >Apply</sl-button
+                >
+                <sl-button
+                  variant="danger"
+                  outline
+                  ?disabled=${this.disabled}
+                  @click=${(event: Event) => this.decide(row, false, event.currentTarget as HTMLElement)}
+                  >Decline</sl-button
+                >
+              </div>`
+            : nothing
       }
     </details>`;
   }

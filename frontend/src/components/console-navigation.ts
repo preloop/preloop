@@ -431,6 +431,11 @@ const FOOT: readonly EntrySpec[] = [
         allowed: always,
       },
       {
+        label: 'My access',
+        href: '/console/settings/personal/access',
+        allowed: always,
+      },
+      {
         label: 'Security',
         href: '/console/settings/personal/security',
         allowed: always,

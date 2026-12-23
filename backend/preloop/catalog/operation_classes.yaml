@@ -680,6 +680,8 @@
   read_users_me_api_v1_auth_users_me_get
 - P PUT /api/v1/auth/users/me
   update_user_me_api_v1_auth_users_me_put
+- R GET /api/v1/auth/users/me/access
+  read_my_access_api_v1_auth_users_me_access_get
 - P PUT /api/v1/auth/users/me/password
   change_current_user_password_api_v1_auth_users_me_password_put
 - P POST /api/v1/auth/verify-email

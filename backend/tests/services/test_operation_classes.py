@@ -291,6 +291,7 @@ def test_ambiguous_operation_or_missing_type() -> None:
         (Kind.READ, "POST sessions/query"),
         (Kind.READ, "GET sessions/resolve"),
         (Kind.READ, "POST effective-access/preview"),
+        (Kind.READ, "GET auth/users/me/access"),
         (Kind.READ, "GET actions"),
         (Kind.READ, "GET console/me"),
         (Kind.PERSON_ONLY, "PATCH console/me"),

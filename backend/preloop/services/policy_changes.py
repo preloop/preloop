@@ -6,6 +6,7 @@ from difflib import SequenceMatcher
 from typing import Any, cast
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from preloop.schemas.management_tools import Change, RuleOperation
@@ -203,8 +204,23 @@ def prepare(
     """Return effective policy, minimal import and immutable review evidence."""
     inventory = inventory_for_review(db, account)
     data = current.model_dump(mode="json", exclude_none=True)
-    for operation in change.operations or []:
-        edit(data, operation, inventory)
+    operations = change.operations or []
+    for index, operation in enumerate(operations, 1):
+        try:
+            if operation.tool and not operation.tool_set and operation.rule is not None:
+                ToolCondition.model_validate(operation.rule)
+            edit(data, operation, inventory)
+        except (PolicyDraftError, ValidationError) as exc:
+            if isinstance(exc, ValidationError):
+                issue = exc.errors()[0]
+                field = ".".join(map(str, issue["loc"]))
+                detail = f"{field} — {issue['msg']}"
+            else:
+                detail = str(exc)
+            source = operation.server or "builtin"
+            raise PolicyDraftError(
+                f"Rule {index} ({source}/{operation.tool or '*'}). {detail}"
+            ) from exc
     # Only the incoming draft is caller input. Failure to validate the
     # merged policy or the generated import is an operational error.
     incoming = parse(change.yaml or canonical(data), draft=True)
@@ -298,7 +314,7 @@ def prepare(
                     expression=condition.expression,
                 )
                 if error := rule_problem(draft, server, inventory):
-                    raise PolicyDraftError(error)
+                    raise PolicyDraftError(f"{source}/{tool.name}. {error}")
         scope = EditScope(server, [(source.lower(), t.name) for t in tools], broad=True)
         # A non-catalogue tool still gets a sample from its input schema.
         covered = {item.tool for item in server.examples()}

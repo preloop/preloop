@@ -127,6 +127,8 @@ def review_change(
     simulation = replay(db, account, actor, current, effective, limit)
     if simulate:
         return simulation
+    if len(change.operations or []) > 1:
+        review["bulk"] = True
     review["simulation"] = simulation
     if any(RANK[c["before"]] > RANK.get(c["after"], 0) for c in simulation["changes"]):
         review["summary"]["loosens"] = True

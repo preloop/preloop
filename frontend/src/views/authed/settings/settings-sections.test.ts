@@ -2,6 +2,7 @@ import '../hierarchy/shared-resource-view';
 import '../notification-preferences-view';
 import '../support-conversation-view';
 import './appearance-view';
+import './profile-view';
 import type { SharedResourceView } from '../hierarchy/shared-resource-view';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -104,6 +105,7 @@ describe('Settings in the new console', () => {
     ]);
     expect(page('personal').sections?.map((item) => item.label)).to.eql([
       'Profile',
+      'My access',
       'Security',
       'Appearance',
       'Notifications',
@@ -119,6 +121,36 @@ describe('Settings in the new console', () => {
         access(false)
       ).sections?.map((item) => item.label)
     ).to.eql(['API keys']);
+  });
+
+  it('describes My access without loading grants on the Personal landing', async () => {
+    const original = location.href;
+    try {
+      history.replaceState(null, '', '/console/settings/personal');
+      const fetch = sinon
+        .stub(window, 'fetch')
+        .callsFake(async () => response({}));
+      const page = consolePage(location.pathname, '', access(false));
+      const host = await fixture(
+        html`<div .pageNavigation=${page}><profile-view></profile-view></div>`
+      );
+      const row = host
+        .querySelector('profile-view')!
+        .shadowRoot!.querySelector(
+          'a[href="/console/settings/personal/access"]'
+        )!;
+      expect(row.textContent).to.contain(
+        'Roles, teams, permissions and caller rules'
+      );
+      expect(row.querySelector('sl-badge')?.textContent).to.contain(
+        'Read only'
+      );
+      expect(row.querySelector('sl-skeleton')).not.to.exist;
+      expect(fetch.calledWithMatch(sinon.match(/users\/me\/access/))).to.be
+        .false;
+    } finally {
+      history.replaceState(null, '', original);
+    }
   });
 
   it('returns the Security summary first even with a similarly named agent', () => {

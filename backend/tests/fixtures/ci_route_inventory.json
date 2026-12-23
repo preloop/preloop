@@ -226,6 +226,7 @@
   "GET /api/v1/auth/register/challenge": "deny",
   "GET /api/v1/auth/sessions/cli": "deny",
   "GET /api/v1/auth/users/me": "deny",
+  "GET /api/v1/auth/users/me/access": "deny",
   "GET /api/v1/auth/webauthn/credentials": "deny",
   "GET /api/v1/auth/webauthn/passkey-only": "deny",
   "GET /api/v1/billing/cost/runtime-sessions/example/optimization": "deny",

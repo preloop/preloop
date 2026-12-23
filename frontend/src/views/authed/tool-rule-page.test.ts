@@ -397,7 +397,7 @@ describe('Shared rule page', () => {
   }
   function proposalBody(): {
     rule: { description?: string };
-    operations: unknown[];
+    operations: { tool: string }[];
     scoped_rule: Record<string, unknown>;
     member_rule: Record<string, unknown>;
     expected_targets: { rule: { id: string } }[];
@@ -644,6 +644,72 @@ describe('Shared rule page', () => {
     await page.updateComplete;
     expect(page.shadowRoot!.querySelector('fieldset')).to.be.null;
     expect(writes()).to.deep.equal([]);
+  });
+
+  for (const modern of [false, true]) {
+    it(`selects filtered tools for one proposal (new frame ${modern})`, async () => {
+      startTestSession(modern);
+      try {
+        reader(['view_approvals']);
+        overrides.tools = ['list_records', 'edit_record', 'edit_label'].map(
+          (name) => ({
+            ...tool,
+            name,
+            config_id: null,
+            access_rules: [],
+          })
+        );
+        const route = 'draft=batch&intent=propose';
+        const page = await mount(route + '&step=scope');
+        const root = page.shadowRoot!;
+        input(
+          root.querySelector<HTMLInputElement>('input[type=search]')!,
+          'edit'
+        );
+        await page.updateComplete;
+        click(page, 'Select all 2 matches');
+        await page.updateComplete;
+        expect(root.textContent).to.contain('2 selected');
+        enter(page, route + '&step=decision');
+        await waitUntil(() => !!root.querySelector('button.deny'));
+        click(page, 'Deny');
+        enter(page, route + '&step=check');
+        await waitUntil(() => !!root.querySelector('.summary'));
+        click(page, 'Propose 2 rules');
+        await settled(page);
+        expect(writes()).to.deep.equal(['policies/proposals']);
+        expect(
+          proposalBody()
+            .operations.map((op) => op.tool)
+            .sort()
+        ).to.deep.equal(['edit_label', 'edit_record']);
+        expect(proposalBody().expected_targets).to.have.length(2);
+      } finally {
+        endTestSession();
+      }
+    });
+  }
+
+  it('identifies the affected tool in a validation response', async () => {
+    reader(['view_approvals']);
+    overrides['policies/proposals'] = Response.json(
+      {
+        detail: [
+          {
+            loc: ['body', 'ToolEdits', 'operations', 0, 'rule'],
+            msg: 'Check the condition.',
+          },
+        ],
+      },
+      { status: 422 }
+    );
+    const page = await mount(url + '&step=check');
+    click(page, 'Propose change');
+    await settled(page);
+    expect(page.shadowRoot!.querySelector('[role=alert]')!.textContent)
+      .to.include('Rule 1')
+      .and.include('issue_refund')
+      .and.include('Check the condition.');
   });
 
   it('sends one request and rejects an unexpected proposal status', async () => {

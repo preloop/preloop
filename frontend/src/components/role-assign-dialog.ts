@@ -48,7 +48,10 @@ export function roleChange(
 }
 
 /** "Adds Admin. Removes Member (Executor)." or "No change yet." */
-export function changeSentence(change: RoleChange, title = roleTitle): string {
+export function changeSentence(
+  change: RoleChange,
+  title: (role: Role) => string = roleTitle
+): string {
   const names = (list: Role[]) => list.map(title).join(', ');
   const parts = [
     change.add.length ? `Adds ${names(change.add)}.` : '',
