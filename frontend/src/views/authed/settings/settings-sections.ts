@@ -160,6 +160,7 @@ export const settingsStyles = css`
 
 const descriptions: Record<string, [string, string]> = {
   Profile: ['Personal', 'Display name, picture and email'],
+  'My access': ['This account', 'Roles, teams, permissions and caller rules'],
   Security: ['Personal', 'Second factor, sign-in and sessions'],
   Appearance: ['This device', 'Theme and Your plan'],
   Notifications: ['Personal', 'Inbox, email and paired devices'],
@@ -320,6 +321,7 @@ export class SettingsSections implements ReactiveController {
     });
   };
   private state(label: string): string | undefined {
+    if (label === 'My access') return 'Read only';
     if (label === 'Appearance') return deviceTheme();
     if (label === 'Webhooks' || label === 'Inference hooks') return 'Available';
     return this.facts.get(label);

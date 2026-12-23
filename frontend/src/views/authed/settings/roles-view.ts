@@ -12,7 +12,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '../../../components/view-header';
 import { confirmDialog, showToast } from '../../../components/confirm-dialog';
 import {
-  permissionGroups,
+  groupPermissions,
   permissionNames,
   renderRoles,
   roleStyles,
@@ -33,7 +33,7 @@ import { hasPermission, type UserPermissions } from '../../../permissions';
 import type { Role, RoleListResponse } from '../../../types';
 import { EditorSession, type EditorCheck } from '../../../utils/editor-session';
 import { editorIdentity } from '../../../utils/rule-editor-review';
-import { roleLabel, roleTitle } from '../../../utils/role-label';
+import { roleTitle } from '../../../utils/role-label';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 
 type Choice = { name: string; label: string };
@@ -337,20 +337,7 @@ export class RolesView extends LitElement {
   }
 
   private get groups(): Map<string, Choice[]> {
-    const groups = new Map<string, Choice[]>();
-    for (const p of this.catalog?.permissions ?? []) {
-      const entry = Object.entries(permissionGroups).find(([, labels]) =>
-        Object.prototype.hasOwnProperty.call(labels, p.name)
-      );
-      const title = entry?.[0] ?? roleLabel(p.category);
-      const choices = groups.get(title) ?? [];
-      choices.push({
-        name: p.name,
-        label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
-      });
-      groups.set(title, choices);
-    }
-    return groups;
+    return groupPermissions(this.catalog?.permissions ?? []);
   }
 
   private open(role?: Role): void {

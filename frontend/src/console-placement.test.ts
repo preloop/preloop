@@ -333,6 +333,13 @@ const cases: [string, string, string, string | null, string?][] = [
     'Integrations',
   ],
   [
+    'settings/my-access',
+    'settings/personal/access',
+    'my-access-view',
+    'settings',
+    'Personal',
+  ],
+  [
     'settings/profile',
     'settings/personal/profile',
     'profile-view',

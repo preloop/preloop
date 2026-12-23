@@ -43,6 +43,25 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('shows the proposer the full diff without decision controls', async () => {
+    const row = {
+      ...proposal,
+      own_proposal: true,
+      diff: {
+        changes: [
+          ...proposal.diff.changes,
+          { ...proposal.diff.changes[0], path: 'second tool' },
+        ],
+      },
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    expect(view.shadowRoot!.querySelectorAll('.diff')).to.have.length(2);
+    expect(view.shadowRoot!.textContent).to.include('Another reviewer');
+    expect(view.shadowRoot!.querySelector('.actions')).not.to.exist;
+  });
+
   describe('review deadlines', () => {
     const start = Date.UTC(2030, 0, 1);
     const expires = (ms: number): string => new Date(start + ms).toISOString();

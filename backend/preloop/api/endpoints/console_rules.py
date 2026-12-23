@@ -797,7 +797,10 @@ def review(
     routing = rules.Routing(db, user, account, lock=lock)
     targets = inventory(db, user, lock=lock)
     chosen = [t for t in targets if rules.match(t, change) == "Matched"]
-    if not chosen or set(change.ids) - set(change.exclude) - {t["id"] for t in chosen}:
+    missing = set(change.ids) - set(change.exclude) - {t["id"] for t in chosen}
+    if proposal and missing:
+        raise HTTPException(409, "Unavailable tools: " + ", ".join(sorted(missing)))
+    if not chosen or missing:
         raise HTTPException(
             409, "Choose available tools and check their matches again."
         )
@@ -844,6 +847,7 @@ def review(
                 )
         if change.action == "allow" and not change.widen:
             raise HTTPException(409, "Confirm the wider permission for future calls.")
+    reviewing_tool = ""
     try:
         route = None
         if (
@@ -867,6 +871,8 @@ def review(
                 except CELParseError as exc:
                     raise ValueError("Check the condition expression.") from exc
         for t in chosen:
+            if proposal:
+                reviewing_tool = f"{t['id']}. "
             ordered, draft, existing = rules.ordered(t, change, user)
             if change.scoped:
                 if len([item for item in targets if item["name"] == t["name"]]) > 1:
@@ -890,7 +896,7 @@ def review(
                     "An active rule already has this condition and decision."
                 )
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, reviewing_tool + str(exc)) from exc
     return (
         account,
         targets,

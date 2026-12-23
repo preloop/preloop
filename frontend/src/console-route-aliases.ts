@@ -325,6 +325,11 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     component: 'profile-view',
   },
   {
+    legacy: 'settings/my-access',
+    path: 'settings/personal/access',
+    component: 'my-access-view',
+  },
+  {
     legacy: 'settings/security',
     path: 'settings/personal/security',
     component: 'security-view',

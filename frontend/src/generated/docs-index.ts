@@ -3178,6 +3178,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Users and teams',
     url: 'https://docs.preloop.ai/guide/accounts-and-profiles/',
     headings: [
+      'My access',
       'CLI profiles and accounts',
       'Which session a command uses',
       'Commands',

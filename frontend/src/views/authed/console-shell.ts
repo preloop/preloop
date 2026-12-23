@@ -1918,7 +1918,8 @@ export class ConsoleShell extends LitElement {
     if (
       normalized === '/console/settings/access-grants' &&
       !this.canReadAccessDirectory &&
-      !this.personalRequest
+      !this.personalRequest &&
+      (window.location.search || window.location.hash)
     )
       return 'manage_users';
     // Flag-hidden Policies page: same permission-denied surface as an RBAC
@@ -3425,6 +3426,7 @@ export class ConsoleShell extends LitElement {
                               // and people and teams get access to them from the
                               // Users and Teams pages. This page is the overview
                               // of every grant.
+                              this.canReadAccessGrants &&
                               hasCapability(this.features, 'account_hierarchy')
                                 ? this._renderNavLink(
                                     '/console/settings/access-grants',
@@ -3488,6 +3490,10 @@ export class ConsoleShell extends LitElement {
                               this._renderNavLink(
                                 '/console/settings/profile',
                                 html`<span class="nav-row">Profile</span>`
+                              ),
+                              this._renderNavLink(
+                                '/console/settings/my-access',
+                                html`<span class="nav-row">My access</span>`
                               ),
                               this._renderNavLink(
                                 '/console/settings/security',

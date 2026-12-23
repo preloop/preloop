@@ -2752,7 +2752,7 @@ describe('console frame in the shell', () => {
     '/console/people/access',
     '/console/settings/access-grants',
   ]) {
-    it(`refuses ${path} without reading grants in either frame`, async () => {
+    it(`shows personal access at ${path} without directory reads in either frame`, async () => {
       await import('./hierarchy/access-grants-view');
       choice = true;
       history.replaceState({}, '', path);
@@ -2770,7 +2770,8 @@ describe('console frame in the shell', () => {
       );
       await waitUntil(() => currentConsoleSession()?.enabled);
       await shell.updateComplete;
-      const denied = () => shell.shadowRoot!.querySelector('permission-denied');
+      const personal = () =>
+        shell.firstElementChild!.shadowRoot!.querySelector('my-access-view');
       const reads = () =>
         fetchStub
           .getCalls()
@@ -2778,15 +2779,15 @@ describe('console frame in the shell', () => {
             /\/(access-grants|subaccounts|users|teams)$/.test(String(c.args[0]))
           );
       expect(reads()).to.have.length(0);
-      expect(denied()?.requiredPermission).to.equal('manage_users');
-      expect(shell.shadowRoot!.querySelector('slot:not([name])')).not.to.exist;
+      expect(personal()).to.exist;
+      expect(shell.shadowRoot!.querySelector('slot:not([name])')).to.exist;
       await setNewConsole(false);
       await shell.updateComplete;
       expect(reads()).to.have.length(0);
-      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(personal()).to.exist;
       await setNewConsole(true);
       await shell.updateComplete;
-      expect(denied()?.requiredPermission).to.equal('manage_users');
+      expect(personal()).to.exist;
       expect(shell.firstElementChild!.shadowRoot!.querySelector('form')).not.to
         .exist;
     });
@@ -3043,7 +3044,8 @@ describe('console frame in the shell', () => {
       new CustomEvent('auth-change', { detail: { reason: 'refresh' } })
     );
     await waitUntil(
-      () => !!shell.shadowRoot!.querySelector('permission-denied')
+      () =>
+        !!shell.firstElementChild!.shadowRoot!.querySelector('my-access-view')
     );
     complete(
       json({

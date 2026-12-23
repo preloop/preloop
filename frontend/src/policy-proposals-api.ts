@@ -12,6 +12,7 @@ export interface PolicyProposal {
   kind: 'policy_change';
   id: string;
   proposer: Record<string, string>;
+  own_proposal?: boolean;
   expires_at: string;
   status: string;
   summary: {
