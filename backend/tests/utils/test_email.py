@@ -793,8 +793,10 @@ class TestSendApprovalRequestEmail:
 
     @pytest.mark.asyncio
     @patch("preloop.utils.email.send_email")
-    async def test_a_summary_still_owns_the_subject(self, mock_send_email):
-        """The plain-language ask is the subject; the agent is in the body."""
+    async def test_summary_keeps_the_caller_in_the_subject(
+        self, mock_send_email: MagicMock
+    ) -> None:
+        """Show the caller and the plain-language ask in the inbox."""
         await send_approval_request_email(
             user_email="approver@example.com",
             tool_name="shell_command",
@@ -805,7 +807,7 @@ class TestSendApprovalRequestEmail:
         )
 
         _to, subject, body_text, _body_html = mock_send_email.call_args[0]
-        assert subject == "Deploy to production"
+        assert subject == "Release Bot · Deploy to production"
         assert "Agent: Release Bot" in body_text
 
 
@@ -947,3 +949,22 @@ class TestButtonTextColor:
 
         body_html = mock_send_email.call_args[0][3]
         _assert_button_sets_inline_text_color(body_html, "Review & Respond")
+
+
+@pytest.mark.parametrize("member", ["Member A", "Member B"])
+@patch("preloop.utils.email.send_email")
+def test_escalation_names_the_signed_in_member(
+    mock_send_email: MagicMock, member: str
+) -> None:
+    """Keep the recorded caller in both escalation bodies and the subject."""
+    caller = f"Example client, signed in as {member}"
+    send_escalation_email(
+        user_email="approver@example.com",
+        tool_name="update_record",
+        request_id="example",
+        approval_token="fixture",
+        base_url="https://example.com",
+        agent_name=caller,
+    )
+    _, subject, text, html = mock_send_email.call_args.args
+    assert all(caller in part for part in (subject, text, html))

@@ -142,6 +142,11 @@ def _argument_rows(tool: str, args: dict[str, Any]) -> list[tuple[str, str]]:
     return rows
 
 
+def chat_requester(name: str | None) -> str:
+    """Keep the complete signed-in label within chat limits, including Unicode."""
+    return _display(name, 512) if name else ""
+
+
 def approval_context(
     *,
     tool_name: str | None,
@@ -171,9 +176,10 @@ def approval_context(
     context = rule_context or {}
     runner_flow = _mapping(context.get(RUNNER_FLOW_CONTEXT_KEY))
     if runner_flow:
-        return _display(summary or runner_flow_summary(runner_flow), 360), _runner_rows(
-            runner_flow
-        )
+        rows = _runner_rows(runner_flow)
+        if agent_name:
+            rows.insert(0, ("Asked by", chat_requester(agent_name)))
+        return _display(summary or runner_flow_summary(runner_flow), 360), rows
 
     tool = _display(tool_name or "Unknown tool")
     headline = f"Allow {tool}?" if tool_name else "Preloop approval needs your review."
@@ -182,7 +188,7 @@ def approval_context(
     caller = (
         ("API key", _display(api_key_name))
         if api_key_name and not agent_name
-        else ("Agent", _display(agent_name or "Unidentified agent"))
+        else ("Agent", chat_requester(agent_name) or "Unidentified agent")
     )
     args = omit_preloop_markers(tool_args or {})
     arguments = (
@@ -244,7 +250,9 @@ def approval_context_for_request(
 
     review = policy_review(request)
     if review:
+        caller = chat_requester(getattr(request, "managed_agent_name", None))
         return shorten(review.question, 500), [
+            *([("Asked by", caller)] if caller else []),
             ("Rule", shorten(review.rule, 200)),
             ("Reason", shorten(review.reason, 300)),
         ]

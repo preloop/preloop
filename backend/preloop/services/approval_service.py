@@ -554,6 +554,12 @@ async def _send_delayed_approval_email(
         )
 
 
+def _approval_push_title(title: str, caller: Optional[str]) -> str:
+    """Keep the caller visible on transports without an APNs subtitle."""
+    label = " ".join((caller or "").split())
+    return f"{title} · {label}" if label else title
+
+
 async def _send_android_push_transport(
     *,
     token: str,
@@ -2838,6 +2844,7 @@ class ApprovalService:
         from preloop.services.approval_review import policy_review
         from preloop.services.chat_approval_context import (
             approval_context_for_request,
+            chat_requester,
             escape_chat_markdown,
         )
         from preloop.services.external_approval import uses_external_link
@@ -2883,6 +2890,15 @@ class ApprovalService:
             headline, rows = approval_context_for_request(
                 approval_request, api_key_name=api_key_name
             )
+
+        if chat_webhook and not external and rows is None:
+            caller = chat_requester(
+                getattr(approval_request, "managed_agent_name", None)
+            )
+            if caller:
+                headline = f"{caller} · {headline}"
+                if channel == "teams":
+                    headline = escape_chat_markdown(headline)
 
         if review and chat_webhook and not external:
             review_url = urljoin(
@@ -2932,7 +2948,7 @@ class ApprovalService:
 
                 notice = "Open Preloop for the current status. This webhook message will not update."
                 message = {
-                    "text": f"{headline[:500]} {notice}",
+                    "text": f"{headline[:1000]} {notice}",
                     "mrkdwn": False,
                     "blocks": [
                         {"type": "section", "text": plain(headline[:3000])},
@@ -4870,7 +4886,9 @@ class ApprovalService:
                     result = await send_push_via_proxy(
                         platform="ios",
                         device_token=token,
-                        title=alert["title"],
+                        title=_approval_push_title(
+                            alert["title"], approval_request.managed_agent_name
+                        ),
                         body=alert["body"],
                         data=device_payload["data"],
                         priority="high" if apns_priority == 10 else "normal",
@@ -4920,7 +4938,9 @@ class ApprovalService:
             try:
                 result = await _send_android_push_transport(
                     token=token,
-                    title=alert["title"],
+                    title=_approval_push_title(
+                        alert["title"], approval_request.managed_agent_name
+                    ),
                     body=alert["body"],
                     data=device_payload["data"],
                     priority=fcm_priority,
@@ -5347,6 +5367,7 @@ class ApprovalService:
         request_id = str(approval_request.id)
         tool_name = approval_request.tool_name
         approval_token = approval_request.approval_token
+        agent_name = approval_request.managed_agent_name
         base_url = self.base_url
         escalation_users = tuple(approval_workflow.escalation_user_ids or ())
         escalation_teams = tuple(approval_workflow.escalation_team_ids or ())
@@ -5400,6 +5421,7 @@ class ApprovalService:
                         request_id=request_id,
                         approval_token=approval_token,
                         base_url=base_url,
+                        agent_name=agent_name,
                     )
                     emails_sent += 1
                 except Exception as exc:
@@ -5443,7 +5465,7 @@ class ApprovalService:
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
             external_url=external_url(approval_request),
-            agent_name=approval_request.managed_agent_name,
+            agent_name=agent_name,
             account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
@@ -5456,10 +5478,8 @@ class ApprovalService:
         failed_count = 0
 
         # Extract notification details for FCM
-        notification_title = (
-            payload.get("aps", {})
-            .get("alert", {})
-            .get("title", "ESCALATED: Approval Required")
+        notification_title = _approval_push_title(
+            payload["aps"]["alert"]["title"], agent_name
         )
         notification_body = (
             payload.get("aps", {})

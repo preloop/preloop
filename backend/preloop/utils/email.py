@@ -643,9 +643,9 @@ async def send_approval_request_email(
         EmailError: If email sending fails.
     """
     ask_text = (summary or "").strip() or None
-    asker = (agent_name or "").strip() or None
+    asker = " ".join((agent_name or "").split()) or None
     if ask_text:
-        subject = ask_text[:80]
+        subject = f"{asker} · {ask_text[:80]}" if asker else ask_text[:80]
     elif asker:
         subject = f"{asker} needs approval: {tool_name}"
     else:
@@ -902,6 +902,7 @@ def send_escalation_email(
     request_id: str,
     approval_token: str,
     base_url: str,
+    agent_name: Optional[str] = None,
 ) -> None:
     """Send an escalation email when original approvers don't respond.
 
@@ -911,11 +912,16 @@ def send_escalation_email(
         request_id: The approval request ID.
         approval_token: The secure token for the approval link.
         base_url: The base URL for generating approval links.
+        agent_name: Recorded caller label, including the signed-in member.
 
     Raises:
         EmailError: If email sending fails.
     """
+    asker = " ".join((agent_name or "").split())
     subject = f"🚨 ESCALATED: Approval Required for {tool_name}"
+    if asker:
+        subject = f"🚨 ESCALATED: {asker} needs approval for {tool_name}"
+    caller_line = f"Asked by {asker}\n" if asker else ""
 
     # The approval page lives at /console/approval/<id> (SPA route). The
     # token is preserved so the page can fall back to the public token read
@@ -929,7 +935,7 @@ def send_escalation_email(
 
 An approval request has been escalated to you because the original approvers did not respond in time.
 
-Tool: {tool_name}
+{caller_line}Tool: {tool_name}
 Request ID: {request_id}
 
 To approve or decline this request, please visit:
@@ -968,8 +974,8 @@ Best regards,
         This approval request has been escalated to you because the original approvers did not respond in time.
       </div>
 
-      <p>An AI agent is requesting approval to execute:</p>
-      <p class="tool-name">{tool_name}</p>
+      <p>{html.escape(asker or "An AI agent")} is requesting approval to execute:</p>
+      <p class="tool-name">{html.escape(tool_name)}</p>
 
       <p><strong>Request ID:</strong> {request_id}</p>
 

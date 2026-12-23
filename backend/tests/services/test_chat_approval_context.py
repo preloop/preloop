@@ -467,3 +467,54 @@ def test_sql_statements_before_query() -> None:
             tool_name="execute_sql", tool_args=args, rule_context={**ctx, key: True}
         )
         assert "Statements" not in dict(rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
+@pytest.mark.parametrize("tool", ["update_record", "ask_user"])
+async def test_same_client_different_members(
+    provider: str, delivery: str, tool: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Distinguish two callers of one client in each approval surface."""
+    for member in ("Member A", "Member B"):
+        caller = f"Example client, signed in as {member}"
+        message = await render(
+            provider,
+            delivery,
+            {
+                "managed_agent_name": caller,
+                **(
+                    {
+                        "agent": {"name": "Example client"},
+                        "is_question": tool == "ask_user",
+                    }
+                    if delivery == "bot" and provider != "slack"
+                    else {}
+                ),
+                "tool_name": tool,
+                "tool_args": {"question": "Continue?"} if tool == "ask_user" else {},
+            },
+            monkeypatch,
+        )
+        assert caller in body(provider, delivery, message)
+        if provider == "slack":
+            assert caller in message["text"]
+
+
+def test_private_review_keeps_the_signed_in_member_once() -> None:
+    """Keep the caller on the private Slack message and its review modal."""
+    from preloop.services.slack_approvals import review_modal
+
+    label = "Example client, signed in as Member A"
+    request = models.ApprovalRequest(
+        id=REQUEST_ID,
+        status="pending",
+        managed_agent_name=label,
+        tool_name="update_record",
+        tool_args={},
+        approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
+    )
+    message, _ = approval_message(request, REQUEST_ID, [], requester="Member A")
+    modal = review_modal(request, "receipt", None, None)
+    assert f"Asked by {label}" in message["text"]
+    assert f"Asked by {label}" in str(modal["blocks"])

@@ -111,11 +111,13 @@ def call_blocks(
     """Render the same permitted facts in the message and review form."""
     headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
     facts = dict(rows)
-    if not requester and ", signed in as " in facts.get("Agent", ""):
-        agent_label = facts["Agent"]
-        facts["Agent"] = agent_label.split(", signed in as ", 1)[0]
-        headline = headline.replace(agent_label, facts["Agent"], 1)
+    # The stored client label already identifies the signed-in member.
+    # Only a separate, authorized requester may add another name.
     agent = facts.get("Agent") or "API key " + facts.get("API key", "")
+    if requester and (
+        agent == requester or agent.endswith(", signed in as " + requester)
+    ):
+        requester = None
     who = "Asked by " + (" · ".join(filter(None, [requester, agent])))
     tool = facts.get("Tool", "")
     blocks: list[dict[str, Any]] = [
@@ -398,7 +400,9 @@ def approval_message(
         if shorten(headline, 150) != headline:
             blocks.append({"type": "section", "text": plain(headline)})
         metadata = [
-            f"{label}: {value}" for label, value in rows if label in {"Server", "Rule"}
+            f"{label}: {value}"
+            for label, value in rows
+            if label in {"Server", "Rule", "Asked by"}
         ]
         if metadata:
             blocks.append(
@@ -406,7 +410,7 @@ def approval_message(
             )
         fields = []
         for label, value in rows:
-            if label in {"Agent", "API key", "Tool", "Server", "Rule"}:
+            if label in {"Agent", "API key", "Tool", "Server", "Rule", "Asked by"}:
                 continue
             if label == "Requests":
                 blocks.append({"type": "section", "text": plain(shorten(value, 3000))})
