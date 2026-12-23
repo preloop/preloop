@@ -1992,7 +1992,7 @@ class FlowExecutionOrchestrator:
             )
         except SQLAlchemyError:
             self.db.rollback()
-            logger.warning("Cannot verify the original review status", exc_info=True)
+            logger.warning("Cannot verify the original review status")
             return False
         if (
             original is None
