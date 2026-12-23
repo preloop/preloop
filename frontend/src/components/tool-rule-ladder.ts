@@ -149,9 +149,11 @@ export class ToolRuleLadder extends LitElement {
     const action =
       rule.action === 'require_approval'
         ? 'Ask ' +
-          this.workflow(
-            rule.approval_workflow_id || this.tool.approval_workflow_id
-          )
+          (rule.member_decides
+            ? rule.caller?.label || 'the member'
+            : this.workflow(
+                rule.approval_workflow_id || this.tool.approval_workflow_id
+              ))
         : ruleActionLabel(rule.action);
     const scope = rule.caller && 'Only ' + rule.caller.label;
     const proposal =

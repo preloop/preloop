@@ -166,6 +166,121 @@ describe('Exact rule proposal routing', () => {
     return view;
   }
 
+  for (const extra of [[], ['propose_rule_changes']]) {
+    it(
+      'offers tool proposals while retaining model edits with ' + extra.join(),
+      async () => {
+        grants([...permissions, 'manage_policies', ...extra]);
+        replies['/tools/rules'] = [
+          { ...tool, access_rules: [], approval_workflow_id: flow.id },
+        ];
+        const root = await rules(coverage + '&server=store');
+        expect(root.textContent).to.contain('Tool default (route only)');
+        const action = root.querySelector<HTMLElement>(
+          '.access-rule-card sl-button'
+        )!;
+        expect(action.textContent).to.contain('Propose rule');
+        action.click();
+        const address = await destination();
+        expect(Object.fromEntries(address.searchParams)).to.include({
+          caller: 'member',
+          tool: tool.name,
+          source: tool.source_id,
+          step: 'scope',
+          intent: 'propose',
+        });
+        const page = await enter(address);
+        expect(page['draft'].caller).to.deep.include({
+          kind: 'member',
+          id: '',
+        });
+        expect(page['fullProposal']).to.equal(!!extra.length);
+        expect(page['proposing']).to.be.true;
+        expect(page.shadowRoot!.textContent).to.contain('manage_tools');
+        expect(writes).to.be.empty;
+      }
+    );
+  }
+
+  for (const [description, kind, id, action] of [
+    ['Allow list_items for my user only', 'member', 'reader', 'allow'],
+    ['Ask for agent Runner', 'agent', 'runner', 'require_approval'],
+    ['Deny list_items for client Desktop', 'client', 'reader:desktop', 'deny'],
+  ]) {
+    it('starts a scoped draft from ' + description, async () => {
+      grants([
+        ...permissions,
+        'manage_policies',
+        'manage_tools',
+        'view_agents',
+        'manage_own_agents',
+      ]);
+      replies['/scoped-rules/agents'] = [{ id: 'runner', name: 'Runner' }];
+      replies['/connected-mcp-clients'] = [
+        {
+          client_name: 'Desktop',
+          client_id: 'desktop',
+          user_name: 'Me',
+          user_id: 'reader',
+        },
+      ];
+      const root = await rules('/console/rules');
+      root.querySelector<HTMLElement>('#generate-policy')!.click();
+      const dialog = root.querySelector('policy-generate-dialog')!;
+      await waitUntil(() => dialog.open);
+      const input = dialog.shadowRoot!.querySelector('sl-textarea')!;
+      input.value = description;
+      input.dispatchEvent(new Event('sl-input'));
+      await dialog.updateComplete;
+      dialog
+        .shadowRoot!.querySelector<HTMLElement>('sl-button[variant=primary]')!
+        .click();
+      const address = await destination();
+      expect(address.search).not.to.contain(description.split(' ').pop()!);
+      const page = await enter(address);
+      await waitUntil(() => page['draft'].caller?.id === id);
+      expect(page['draft'].caller?.kind).to.equal(kind);
+      expect(page['draft'].action).to.equal(action);
+      if (description.includes(tool.name))
+        expect(page['draft'].keys).to.have.length(1);
+      expect(page['canModels']).to.be.false;
+      expect(writes).to.be.empty;
+    });
+  }
+
+  for (const direct of [false, true]) {
+    it(
+      'links workflow defaults from the rule directory, direct=' + direct,
+      async () => {
+        grants([
+          ...permissions,
+          'manage_policies',
+          ...(direct ? ['manage_tools'] : []),
+        ]);
+        const root = await rules('/console/rules');
+        const directory = root.host as RuleDirectory;
+        const row = directory['row']({
+          name: tool.name,
+          tool_name: tool.name,
+          tool_source: 'mcp',
+          source: 'Inventory',
+          mcp_server_id: tool.source_id,
+          action: 'require_approval',
+          id: 'config',
+          tool_default: true,
+        } as Parameters<(typeof directory)['row']>[0]);
+        const params = new URL(row.href, location.origin).searchParams;
+        expect(row.name).to.contain('route only');
+        expect(params.has('rule')).to.be.false;
+        expect(params.get('caller')).to.equal('member');
+        expect(params.get('intent')).to.equal(direct ? null : 'propose');
+        const page = await enter(new URL(row.href, location.origin));
+        expect(page['proposing']).to.equal(!direct);
+        expect(page['draft'].caller?.kind).to.equal('member');
+      }
+    );
+  }
+
   it('carries the exact card through the steps and sends one reviewed replacement', async () => {
     const back = coverage + '&server=store#rules';
     const root = await rules(back);
@@ -238,7 +353,9 @@ describe('Exact rule proposal routing', () => {
         grants(access);
         const root = await rules('/console/rules?q=items#list');
         expect(root.textContent).not.to.contain('Write a rule');
-        expect(root.textContent).not.to.contain('Describe a change');
+        expect(root.textContent!.includes('Describe a change')).to.equal(
+          access.includes('view_tools')
+        );
         const action = root.querySelector<HTMLElement>(
           'header [variant=primary]'
         );
@@ -259,6 +376,60 @@ describe('Exact rule proposal routing', () => {
         expect(choices[1].disabled || choices[2].disabled).to.be.false;
         expect(page.shadowRoot!.textContent).to.contain('proposal');
         expect(writes).to.be.empty;
+      }
+    );
+  }
+
+  for (const path of ['/console/rules', coverage]) {
+    it(
+      'sends only a scoped proposal from a reader description on ' + path,
+      async () => {
+        const root = await rules(path);
+        reads = []; // Classic loads the policy summary with the page.
+        root.querySelector<HTMLElement>('#generate-policy')!.click();
+        const dialog = root.querySelector('policy-generate-dialog')!;
+        await waitUntil(() => dialog.open);
+        const input = dialog.shadowRoot!.querySelector('sl-textarea')!;
+        const submit = dialog.shadowRoot!.querySelector(
+          'sl-button[variant=primary]'
+        ) as HTMLElementTagNameMap['sl-button'];
+        input.value = 'Allow list_items';
+        input.dispatchEvent(new Event('sl-input'));
+        await dialog.updateComplete;
+        expect(submit.disabled).to.be.true;
+        expect(dialog.shadowRoot!.querySelector('sl-tab-group')).to.be.null;
+        input.value += ' for my user only';
+        input.dispatchEvent(new Event('sl-input'));
+        await dialog.updateComplete;
+        expect(submit.disabled).to.be.false;
+        submit.click();
+        const address = await destination();
+        expect(address.searchParams.get('intent')).to.equal('propose');
+        expect(address.searchParams.get('caller')).to.equal('me');
+        expect(reads.some((p) => p.startsWith('/policies/export'))).to.be.false;
+        const page = await enter(address);
+        const editor = page.shadowRoot!;
+        for (const step of ['when', 'decision', 'check']) {
+          editor.querySelector<HTMLElement>('footer .primary')!.click();
+          const next = await destination();
+          expect(next.searchParams.get('step')).to.equal(step);
+          await enter(next, page);
+          await waitUntil(
+            () => !!editor.querySelector('h2[data-motion="' + step + '"]')
+          );
+        }
+        expect(writes).to.be.empty;
+        editor.querySelector<HTMLElement>('footer .primary')!.click();
+        await waitUntil(() => editor.textContent!.includes('Pending review'));
+        expect(writes.map((w) => w.path)).to.eql(['/policies/proposals']);
+        expect(
+          (writes[0].body as { member_rule: unknown }).member_rule
+        ).to.deep.include({
+          member_id: 'reader',
+          member_only: true,
+          action: 'allow',
+          ids: ['store/list_items'],
+        });
       }
     );
   }

@@ -70996,6 +70996,10 @@ components:
           type: boolean
           title: Member Only
           default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -101581,6 +101585,10 @@ components:
           type: boolean
           title: Member Only
           default: false
+        member_decides:
+          type: boolean
+          title: Member Decides
+          default: false
         member_id:
           anyOf:
           - type: string
@@ -106713,7 +106721,7 @@ components:
       required:
       - scoped_rule
       title: ScopedEdit
-      description: Request a caller restriction for review by a policy manager.
+      description: Request a caller restriction for review by a rule manager.
     SearchResponse:
       properties:
         results:

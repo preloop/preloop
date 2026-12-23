@@ -15,6 +15,7 @@ from preloop.models.crud import (
     crud_managed_agent,
 )
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_workflow import member_route, member_route_id
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
 from preloop.services.agent_guard import secret_field
 from preloop.services.approval_window import (
@@ -61,6 +62,7 @@ class RuleChange(DraftToolRule):
     )
     approval_behavior: Literal["every_call", "attended_only"] | None = None
     member_only: bool = False
+    member_decides: bool = False
     member_id: UUID | None = None
     case_id: UUID | None = None
     proposal_id: UUID | None = None
@@ -317,6 +319,16 @@ class Routing:
             ),
         )
 
+    def member_destination(self, member_id: UUID) -> dict[str, Any]:
+        """Resolve the member as a single eligible reviewer without a saved workflow."""
+        flow = member_route(self.account.id, member_id)
+        route = self.describe(flow)
+        if not route["ready"]:
+            raise ValueError(
+                "Choose an active member who can view and decide approvals."
+            )
+        return route
+
     def require(self, workflow_id: UUID | None) -> dict[str, Any]:
         """A missing destination is never a reason to allow a held call."""
         flow = self.flows.get(workflow_id) if workflow_id else None
@@ -543,7 +555,9 @@ def ordered(
         approval_behavior=change.approval_behavior
         if change.action == "require_approval"
         else None,
-        approval_workflow_id=change.workflow_id
+        approval_workflow_id=member_route_id(user.account_id, change.member_id)
+        if change.member_decides and change.member_id
+        else change.workflow_id
         if change.action == "require_approval"
         else None,
         is_enabled=change.is_enabled,
@@ -634,6 +648,10 @@ def compare(
         if change.scoped and not saved_only
         else None
     )
+
+    if actor:
+        personal = member_route(account.id, actor)
+        routing.flows[personal.id] = personal
 
     def result(args: dict[str, Any], after: bool) -> dict[str, Any]:
         live = [r for r in proposed if r.is_enabled]
@@ -747,8 +765,8 @@ def scoped_rules(
     """Apply one change within the original caller, source and tool order."""
     if change.client_id and target["source"] == "agent":
         raise ValueError("Connected MCP clients cannot call native tools.")
-    if not change.scoped or (change.action == "allow" and not change.remove):
-        raise ValueError("Choose a caller and a hold or refusal.")
+    if not change.scoped:
+        raise ValueError("Choose a caller.")
     kind, key = change.subject
     config = get_subject_governance(
         account.meta_data,
@@ -788,6 +806,7 @@ def scoped_rules(
     rule = {**previous, **serialize(draft)}
     rule.update(
         id=str(draft.id),
+        member_decides=change.member_decides,
         inherit_on_miss=previous.get("inherit_on_miss", not previous),
         source=previous.get("source") if previous else target["source"],
         priority=previous.get(

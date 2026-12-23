@@ -19,6 +19,7 @@ import {
 import { LitElement, html, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
+  ApiError,
   getUsers,
   getConfigurationCapabilities,
   getTeams,
@@ -126,6 +127,9 @@ export class ApprovalWorkflowDialog extends LitElement {
   @state() private _capabilitiesLoading = true;
   @state() private _loading = false;
   @state() private _error: string | null = null;
+  private directoryLoad = 0;
+  @state() private usersError = '';
+  @state() private teamsError = '';
   @state() private _users: User[] = [];
   @state() private _teams: Team[] = [];
   @state() private _aiModels: AIModel[] = [];
@@ -392,6 +396,7 @@ export class ApprovalWorkflowDialog extends LitElement {
         if (changedProperties.has('open')) void this._loadData();
       }
     } else if (changedProperties.has('open')) {
+      this.directoryLoad++;
       this._slackLoad++;
       this._channelLoad++;
     }
@@ -402,25 +407,47 @@ export class ApprovalWorkflowDialog extends LitElement {
       void focusTitle(this);
   }
 
-  private async _loadData() {
+  private async _loadData(): Promise<void> {
+    const load = ++this.directoryLoad;
+    this._users = [];
+    this._teams = [];
+    this.usersError = this.teamsError = '';
+    const failure = (kind: 'users' | 'teams', error: unknown): string =>
+      error instanceof ApiError && error.status === 403
+        ? `To list ${kind}, ask for view_${kind}.`
+        : `Could not load ${kind}. Reopen the route to retry.`;
     try {
       const capabilities = await getConfigurationCapabilities().catch(() => ({
         advanced_approvals: false,
       }));
+      if (load !== this.directoryLoad) return;
       this._advancedApprovalsAllowed = capabilities.advanced_approvals === true;
       this._capabilitiesLoading = false;
       // Users, teams, and AI models are only needed for multi-user approver
       // selection and AI-driven approvals (EE features).  In OSS the
       // endpoints don't exist, so skip them to avoid 404s.
       if (this._hasAdvancedApprovals()) {
-        const [usersResponse, teamsResponse] = await Promise.all([
-          getUsers(),
-          getTeams(),
+        await Promise.all([
+          getUsers().then(
+            (data) => {
+              if (load === this.directoryLoad) this._users = data.users || [];
+            },
+            (error: unknown) => {
+              if (load === this.directoryLoad)
+                this.usersError = failure('users', error);
+            }
+          ),
+          getTeams().then(
+            (data) => {
+              if (load === this.directoryLoad) this._teams = data.teams || [];
+            },
+            (error: unknown) => {
+              if (load === this.directoryLoad)
+                this.teamsError = failure('teams', error);
+            }
+          ),
+          this._loadAIModels(),
         ]);
-        this._users = usersResponse.users || [];
-        this._teams = teamsResponse.teams || [];
-
-        await this._loadAIModels();
       }
     } catch (error) {
       console.error('Failed to load data:', error);
@@ -862,6 +889,7 @@ export class ApprovalWorkflowDialog extends LitElement {
           Human Approval Settings
         </div>
 
+        ${this.usersError || this.teamsError ? html`<p role="status">${this.usersError} ${this.teamsError}</p>` : ''}
         <notify-recipients-field
           label="Approvers"
           .required=${true}

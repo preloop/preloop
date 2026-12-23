@@ -3165,22 +3165,18 @@ describe('console frame in the shell', () => {
       expect(shell.firstElementChild).to.equal(page);
       expect(dialog.open).to.be.false;
       expect(root().querySelectorAll('policy-proposals')).to.have.length(0);
+      await waitUntil(() => entry()?.disabled === false);
+      expect(root().querySelector('policy-generate-dialog')!.proposalOnly).to.be
+        .true;
       if (choice) {
-        expect(entry()).to.be.null;
         await waitUntil(() =>
           root()
             .querySelector('tool-directory-list')
             ?.shadowRoot?.textContent?.includes('Sample')
         );
-        expect(root().activeElement).to.equal(root().querySelector('h1'));
         expect(root().textContent).to.include('Propose rule');
       } else {
-        expect(entry()!.disabled).to.be.true;
-        await waitUntil(
-          () =>
-            root().querySelector('view-header')?.shadowRoot?.activeElement
-              ?.localName === 'h1'
-        );
+        await waitUntil(() => root().activeElement === entry());
         const search = root().querySelector<HTMLElementTagNameMap['sl-input']>(
           'sl-input[data-testid=rule-search]'
         )!;

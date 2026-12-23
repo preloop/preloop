@@ -10,6 +10,8 @@ type Choice = { id: string; name: string };
 @customElement('rule-caller')
 export class RuleCaller extends LitElement {
   @property({ attribute: false }) caller?: CallerScope;
+  @property({ type: Boolean }) fixedKind = false;
+  @property() hint = '';
   @property({ type: Boolean }) proposing = false;
   @property({ type: Boolean }) fullProposal = false;
   @property({ type: Boolean }) agents = false;
@@ -81,7 +83,15 @@ export class RuleCaller extends LitElement {
                 c.client_id.slice(-8),
               ].join(' · '),
             }));
-      if (generation === this.generation) this.choices = rows;
+      if (generation !== this.generation) return;
+      this.choices = rows;
+      if (this.hint && !this.caller.id) {
+        const matches = rows.filter(
+          (row) =>
+            row.name.split(' · ')[0].toLowerCase() === this.hint.toLowerCase()
+        );
+        if (matches.length === 1) this.choose(this.caller.kind, matches[0]);
+      }
     } catch {
       if (generation === this.generation) this.failed = true;
     }
@@ -110,6 +120,7 @@ export class RuleCaller extends LitElement {
           >Applies to
           <select
             aria-label="Applies to"
+            ?disabled=${this.fixedKind}
             @change=${(event: Event) => {
               const kind = (event.target as HTMLSelectElement).value;
               this.choose(
@@ -167,6 +178,11 @@ export class RuleCaller extends LitElement {
   }
 }
 
+export const memberDestination = 'The member this rule applies to';
+
+export const scopedPrecedence =
+  'A matching general Deny still wins. Allow skips general approval rules and the tool’s default route for this caller only.';
+
 export const approvalLabels: Record<ApprovalBehavior, string> = {
   every_call: 'Ask on every call',
   attended_only: 'Ask, never from unattended runs',
@@ -185,5 +201,5 @@ export function approvalChoice(
         ${Object.entries(approvalLabels).map(([id, label]) => html`<option value=${id} ?selected=${id === behavior}>${label}</option>`)}
       </select></label
     >
-    ${behavior ? html`<small>${behavior === 'every_call' ? 'Ignore remembered approvals and allow only a single call.' : 'Deny calls from flows and unattended runs without sending an approval request.'}</small>` : nothing}`;
+    ${behavior ? html`<small>${behavior === 'every_call' ? 'Ignore remembered approvals and allow only a single call.' : 'Deny without asking only for Preloop flows and executions or an explicit unattended signal. Preloop cannot distinguish scheduled tasks in external MCP clients from interactive calls.'}</small>` : nothing}`;
 }

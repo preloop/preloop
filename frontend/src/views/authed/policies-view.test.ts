@@ -489,9 +489,33 @@ describe('PoliciesView', () => {
     expect(element.shadowRoot!.textContent).to.include('Propose rule');
   });
 
+  it('opens Classic Describe in proposal mode for readers without exporting a policy', async () => {
+    const view = await mountWithProfile(['view_policies', 'view_tools'], {
+      rbac: true,
+    });
+    const root = view.shadowRoot!;
+    const trigger = root.querySelector(
+      'sl-button#generate-policy'
+    ) as HTMLElementTagNameMap['sl-button'];
+    expect(trigger.disabled).to.be.false;
+    fetchStub.resetHistory();
+    trigger.click();
+    await view.updateComplete;
+    const dialog = root.querySelector('policy-generate-dialog')!;
+    await dialog.updateComplete;
+    expect(dialog.open && dialog.proposalOnly).to.be.true;
+    expect(dialog.shadowRoot!.querySelector('sl-tab-group')).to.be.null;
+    expect(dialog.currentYaml).to.equal('');
+    expect(
+      fetchStub
+        .getCalls()
+        .some((c) => String(c.args[0]).includes('/policies/export'))
+    ).to.be.false;
+  });
+
   it('moves focus from Describe a change to the Classic heading on withdrawal', async () => {
-    const read = ['view_policies', 'view_tools'];
-    const manage = [...read, 'manage_policies'];
+    const read = ['view_policies'];
+    const manage = [...read, 'view_tools', 'manage_policies'];
     const view = await mountWithProfile(manage, { rbac: true });
     const root = view.shadowRoot!;
     const heading = root.querySelector('view-header')!.shadowRoot!;
@@ -507,6 +531,7 @@ describe('PoliciesView', () => {
     await view.updateComplete;
     await trigger.updateComplete;
     expect(trigger.disabled).to.be.true;
+    expect(trigger.title).to.include('view_tools');
     expect(heading.activeElement?.localName).to.equal('h1');
     await sendKeys({ press: 'Tab' });
     const proposal = root.activeElement;
@@ -520,8 +545,8 @@ describe('PoliciesView', () => {
   });
 
   it('respects the latest grants and focus before disabling Describe a change', async () => {
-    const read = ['view_policies', 'view_tools'];
-    const manage = [...read, 'manage_policies'];
+    const read = ['view_policies'];
+    const manage = [...read, 'view_tools', 'manage_policies'];
     const view = await mountWithProfile(manage, { rbac: true });
     const root = view.shadowRoot!;
     const trigger =
@@ -1339,6 +1364,9 @@ describe('PoliciesView', () => {
         }
         if (url.includes('/api/v1/policies/export')) {
           return new Response(current, { status: 200 });
+        }
+        if (url.endsWith('/api/v1/auth/users/me')) {
+          return json({ permissions: ['view_policies', 'manage_policies'] });
         }
         if (url.endsWith('/api/v1/policies/generate') && method === 'POST') {
           return json({ yaml: generated, warnings: [] });

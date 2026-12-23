@@ -87,11 +87,7 @@ import type {
 } from '../../api';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import type { RouterCommands, RouterLocation } from '../../router';
-import {
-  canWriteToolRules,
-  hasPermission,
-  type UserPermissions,
-} from '../../permissions';
+import { hasPermission, type UserPermissions } from '../../permissions';
 import type { ApprovalWorkflow } from '../../components/tool-card';
 import '../../components/policy-generate-dialog';
 import '../../components/sensitive-data-panel';
@@ -234,6 +230,23 @@ export class PoliciesView extends LitElement {
       this._canReadPolicies &&
       !this._canManagePolicies
     );
+  }
+  private get proposeTools(): boolean {
+    return (
+      this._features?.rbac === true &&
+      this._canReadPolicies &&
+      this._canReadTools &&
+      !this._canManageTools
+    );
+  }
+  private get canDescribe(): boolean {
+    return this._canManagePolicies || this.proposeTools;
+  }
+  private get describeHelp(): string {
+    if (this.canDescribe) return '';
+    return this.proposing
+      ? 'To describe a tool proposal, ask for View tools (view_tools).'
+      : 'Describe a change requires Change rules (manage_policies).';
   }
   @state() private _canManageWorkflows = false;
   @state() private _canManageTools = false;
@@ -1085,7 +1098,7 @@ export class PoliciesView extends LitElement {
       permissions,
       'manage_approval_workflows'
     );
-    this._canManageTools = canWriteToolRules(permissions);
+    this._canManageTools = canReviewToolRule(permissions);
     this._canManagePolicies = hasPermission(permissions, 'manage_policies');
     this._canManageAccount = hasPermission(permissions, 'manage_account');
   }
@@ -1094,7 +1107,7 @@ export class PoliciesView extends LitElement {
     // Check the final grants and focus before Shoelace disables its native button.
     if (
       changed.get('_canManagePolicies') === true &&
-      !this._canManagePolicies &&
+      !this.canDescribe &&
       this._canReadPolicies &&
       !this._showGenerateDialog &&
       this.shadowRoot?.activeElement?.matches('view-header #generate-policy')
@@ -1141,7 +1154,11 @@ export class PoliciesView extends LitElement {
       this._toolAccessRules = [];
     }
     if (workflows && !this._canReadWorkflows) this._approvalPolicies = [];
-    if (this._permissionDenied || (manager && !this._canManagePolicies)) {
+    if (
+      this._permissionDenied ||
+      manager !== this._canManagePolicies ||
+      !this.canDescribe
+    ) {
       this._exportRequest?.abort();
       void this._closeGenerateDialog();
     }
@@ -1273,8 +1290,10 @@ export class PoliciesView extends LitElement {
     name?: string
   ): void {
     const toolTarget = !!(rule || name);
+    const proposing = toolTarget ? this.proposeTools : this.proposing;
+    const workflowOnly = !!rule && !rule.accessRuleId && !!rule.workflowId;
     if (
-      !this.proposing &&
+      !proposing &&
       !(toolTarget ? this._canManageTools : this._canManagePolicies)
     ) {
       showToast(
@@ -1295,11 +1314,13 @@ export class PoliciesView extends LitElement {
     back.searchParams.delete('rule');
     const session = this.coverageSession;
     const advanced =
-      session &&
-      (this.proposing || model || !canReviewToolRule(session.permissions));
+      workflowOnly ||
+      proposing ||
+      (session && (model || !canReviewToolRule(session.permissions)));
     openRuleEditor(origin, tool, rule?.accessRuleId || undefined, {
       model: model?.id,
-      editor: advanced ? (this.proposing ? 'proposal' : 'advanced') : undefined,
+      editor: advanced ? (proposing ? 'proposal' : 'advanced') : undefined,
+      caller: workflowOnly ? 'member' : undefined,
       back: back.pathname + back.search + back.hash,
     });
   }
@@ -1357,33 +1378,34 @@ export class PoliciesView extends LitElement {
           ...(tool.caller_rules || []),
           ...(tool.access_rules || []),
         ];
-        if (accessRules.length > 0) {
-          return accessRules.map((rule) => ({
-            toolName: tool.name,
-            missingTool: tool.missing_tool,
-            managedAgentName: tool.managed_agent_name,
-            toolValue: toolOptionValue(tool),
-            source: tool.source,
-            sourceId: tool.source_id,
-            sourceName: tool.source_name,
-            action: rule.action,
-            workflowId: rule.approval_workflow_id,
-            condition: rule.condition_expression,
-            isEnabled: rule.is_enabled,
-            configId: tool.config_id,
-            accessRuleId: rule.id,
-            accessRule: rule,
-          }));
-        }
+        const rows: ToolAccessRule[] = accessRules.map((rule) => ({
+          toolName: tool.name,
+          missingTool: tool.missing_tool,
+          managedAgentName: tool.managed_agent_name,
+          toolValue: toolOptionValue(tool),
+          source: tool.source,
+          sourceId: tool.source_id,
+          sourceName: tool.source_name,
+          action: rule.action,
+          workflowId: rule.approval_workflow_id,
+          condition: rule.condition_expression,
+          isEnabled: rule.is_enabled,
+          configId: tool.config_id,
+          accessRuleId: rule.id,
+          accessRule: rule,
+        }));
         if (
+          tool.access_rules?.length ||
+          (rows.length && !tool.approval_workflow_id) ||
           !tool.config_id ||
           (tool.source === 'mcp' &&
             tool.is_enabled &&
             !tool.approval_workflow_id)
         ) {
-          return [];
+          return rows;
         }
         return [
+          ...rows,
           {
             toolName: tool.name,
             missingTool: tool.missing_tool,
@@ -1478,11 +1500,16 @@ export class PoliciesView extends LitElement {
   };
 
   /**
-   * Describe a change always works against the policy that is live right now,
-   * so the model diffs against reality rather than a stale export.
+   * Readers draft a scoped proposal locally. Managers need the current
+   * policy for the full generator's diff.
    */
   private _openGenerateDialog = async () => {
-    if (this._showGenerateDialog || !this._canManagePolicies) return;
+    if (this._showGenerateDialog || !this.canDescribe) return;
+    if (!this._canManagePolicies) {
+      this._exportIdentity = getConsoleAuthIdentity();
+      this._showGenerateDialog = true;
+      return;
+    }
     const cache = currentConsoleSession()?.cache;
     this._error = null;
     const request = new AbortController();
@@ -1523,7 +1550,7 @@ export class PoliciesView extends LitElement {
       (!this.shadowRoot?.activeElement ||
         this.shadowRoot.activeElement === dialog)
     ) {
-      if (this._canManagePolicies) {
+      if (this.canDescribe) {
         this.renderRoot.querySelector<HTMLElement>('#generate-policy')?.focus();
       } else if (this._canReadPolicies) {
         this.focusPolicyHeading();
@@ -2524,7 +2551,11 @@ export class PoliciesView extends LitElement {
   }) {
     const isModel = Boolean(rule.modelRule);
     const isTool = Boolean(rule.toolRule?.accessRuleId);
-    if (this.proposing && (isModel || isTool)) {
+    const workflowOnly = !isTool && !!rule.toolRule?.workflowId;
+    if (
+      workflowOnly ||
+      (isModel ? this.proposing : isTool && this.proposeTools)
+    ) {
       return html`<sl-button
         size="small"
         @click=${(event: Event) => {
@@ -2535,7 +2566,9 @@ export class PoliciesView extends LitElement {
             rule.toolRule
           );
         }}
-        >Propose change</sl-button
+        ?disabled=${workflowOnly && !this._canManageTools && !this.proposeTools}
+        title=${workflowOnly && !this._canManageTools && !this.proposeTools ? 'Requires Change rules, Manage tools and View requests.' : ''}
+        >${workflowOnly ? (this.proposeTools ? 'Propose rule' : 'Add member rule') : 'Propose change'}</sl-button
       >`;
     }
     if (
@@ -2874,13 +2907,14 @@ export class PoliciesView extends LitElement {
                     <div
                       class="access-rule-card ${rule.enabled ? '' : 'is-disabled'}"
                       data-rule-id=${rule.id}
-                      @click=${this.proposing || (rule.modelRule ? this._canManagePolicies : this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
+                      @click=${(rule.modelRule ? this.proposing || this._canManagePolicies : this.proposeTools || this._canManageTools) ? (event: Event) => this.openEditor(event.currentTarget as HTMLElement, rule.modelRule, rule.toolRule) : nothing}
                     >
                       <div class="access-rule-header">
                         <div class="access-rule-info">
                           <div class="access-rule-name">${rule.id}</div>
                           <div class="access-rule-source">
                             ${rule.toolRule?.sourceName || rule.target}
+                            ${rule.toolRule?.workflowId && !rule.toolRule.accessRuleId ? ' · Tool default (route only)' : nothing}
                             ${rule.toolRule?.accessRule?.caller ? ' · Only ' + rule.toolRule.accessRule.caller.label : nothing}
                           </div>
                           ${
@@ -2925,14 +2959,19 @@ export class PoliciesView extends LitElement {
                       </div>
                       ${rule.toolRule?.accessRule?.description ? html`<div class="access-rule-source">${rule.toolRule.accessRule.description}</div>` : nothing}
                       ${
-                        this.canReadRouting
-                          ? this._renderRuleWorkflow(
-                              rule.key,
-                              rule.action,
-                              rule.toolRule?.workflowId,
-                              rule.modelRule?.approval_workflow
-                            )
-                          : nothing
+                        rule.toolRule?.accessRule?.member_decides
+                          ? html`<div>
+                              Decided by
+                              ${rule.toolRule.accessRule.caller?.label}
+                            </div>`
+                          : this.canReadRouting
+                            ? this._renderRuleWorkflow(
+                                rule.key,
+                                rule.action,
+                                rule.toolRule?.workflowId,
+                                rule.modelRule?.approval_workflow
+                              )
+                            : nothing
                       }
                       ${
                         rule.condition && rule.condition !== 'true'
@@ -4091,7 +4130,7 @@ defaults:
           </div>
           <div class="actions">
             ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this._canManagePolicies ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+            ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
           </div>
         </header>
         ${rulesTabs('Rules', session.permissions)}
@@ -4234,7 +4273,9 @@ defaults:
                 <sl-button
                   size="small"
                   variant="primary"
-                  ?disabled=${this._loading || !this._canManagePolicies}
+                  ?disabled=${this._loading || !this.canDescribe}
+                  title=${this.describeHelp}
+                  aria-description=${this.describeHelp}
                   id="generate-policy"
                   @click=${this._openGenerateDialog}
                 >
@@ -4354,8 +4395,9 @@ defaults:
                   ${this.renderRollbackConfirmDialog()}
                   <policy-generate-dialog
                     .open=${this._showGenerateDialog}
-                    .currentYaml=${this._currentExportYaml}
-                    .workflows=${this._approvalPolicies}
+                    .proposalOnly=${!this._canManagePolicies}
+                    .currentYaml=${this._canManagePolicies ? this._currentExportYaml : ''}
+                    .workflows=${this._canManagePolicies ? this._approvalPolicies : []}
                     @policy-saved=${this._closeGenerateDialog}
                     @closed=${this._closeGenerateDialog}
                   ></policy-generate-dialog>

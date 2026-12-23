@@ -22,11 +22,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal, Optional, Tuple, overload
 
-from sqlalchemy import String, and_, cast, func, select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER, strip_hook_markers
 from preloop.models import models
+from preloop.models.crud.approval_workflow import (
+    reusable_workflow_async,
+    subject_workflow_async,
+)
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
     NATIVE_TOOL_APPROVALS_ENFORCE,
@@ -217,15 +221,9 @@ async def _fetch_agent_tool_approvals_workflow(
     db: Any, account_id: str
 ) -> models.ApprovalWorkflow | None:
     """Return the auto-created agent-tool workflow for an account, if present."""
-    result = await db.execute(
-        select(models.ApprovalWorkflow)
-        .where(
-            models.ApprovalWorkflow.account_id == account_id,
-            models.ApprovalWorkflow.name == AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
-        )
-        .limit(1)
+    return await reusable_workflow_async(
+        db, account_id, name=AGENT_TOOL_APPROVALS_WORKFLOW_NAME
     )
-    return result.scalars().first()
 
 
 async def _resolve_agent_configured_workflow(
@@ -258,20 +256,7 @@ async def _resolve_subject_configured_workflow(
         subject_type, subject_id, "approval_workflow_id"
     )
 
-    result = await db.execute(
-        select(models.Account, models.ApprovalWorkflow)
-        .select_from(models.Account)
-        .outerjoin(
-            models.ApprovalWorkflow,
-            and_(
-                models.ApprovalWorkflow.account_id == models.Account.id,
-                cast(models.ApprovalWorkflow.id, String) == pinned_workflow_id,
-            ),
-        )
-        .where(models.Account.id == account_id)
-        .limit(1)
-    )
-    row = result.first()
+    row = await subject_workflow_async(db, account_id, pinned_workflow_id)
     if row is None:
         return None
     account, workflow = row
@@ -370,42 +355,13 @@ async def resolve_workflow(
     # Account-defaults governance pin (Tools page "Native tool approvals"
     # card). Same join-as-text shape as the per-agent pin so malformed JSON
     # never raises a cast error.
-    result = await db.execute(
-        select(models.ApprovalWorkflow)
-        .select_from(models.Account)
-        .join(
-            models.ApprovalWorkflow,
-            and_(
-                models.ApprovalWorkflow.account_id == models.Account.id,
-                cast(models.ApprovalWorkflow.id, String)
-                == _account_defaults_governance_field("approval_workflow_id"),
-            ),
-        )
-        .where(models.Account.id == account_id)
-        .limit(1)
+    workflow = await reusable_workflow_async(
+        db, account_id, pin=_account_defaults_governance_field("approval_workflow_id")
     )
-    workflow = result.scalars().first()
-    if workflow is not None:
-        return workflow
-
-    result = await db.execute(
-        select(models.ApprovalWorkflow)
-        .where(
-            models.ApprovalWorkflow.account_id == account_id,
-            models.ApprovalWorkflow.is_default.is_(True),
-        )
-        .limit(1)
-    )
-    workflow = result.scalars().first()
-    if workflow is not None:
-        return workflow
-
-    result = await db.execute(
-        select(models.ApprovalWorkflow)
-        .where(models.ApprovalWorkflow.account_id == account_id)
-        .limit(1)
-    )
-    workflow = result.scalars().first()
+    if workflow is None:
+        workflow = await reusable_workflow_async(db, account_id, default_only=True)
+    if workflow is None:
+        workflow = await reusable_workflow_async(db, account_id)
     if workflow is not None:
         return workflow
 
@@ -1039,8 +995,10 @@ async def request_agent_permission(
                 if approval is None or str(approval.account_id) != str(account_id):
                     return ("deny", "Registry approval is unavailable", None, False)
             else:
+                # A rule can choose a private destination for this call only.
+                # Any new tool configuration inherits the reusable baseline.
                 config = existing or await resolve_tool_config(
-                    db, account_id, tool_name, workflow.id
+                    db, account_id, tool_name, resolved.id
                 )
                 approval = await service.create_and_notify(
                     account_id=account_id,

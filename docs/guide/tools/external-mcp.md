@@ -355,34 +355,53 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 
 When adding a tool rule, open **Scope → Applies to** in Classic or
 **Applies to** in the new rule editor. Leave **All callers** selected for
-a general rule. To add a restriction, pick **A specific member**, **A specific agent** or
+a general rule. To scope a rule, pick **A specific member**, **A specific agent** or
 **A specific connected MCP client**, then select the caller. Connected clients
 can select MCP tools. Member rules also apply to native calls by agents
 acting for that member. The member follows the signed-in account user
 across clients and agents. **Test as** changes only the preview.
 
-With proposal-only access, choose **A specific member → Me** and
-**Propose change**. An account owner must approve the proposal in the
-policy inbox before it takes effect.
+A **Tool default** row means the tool has a pinned approval route and no
+stored rule. Choose **Add member rule** or **Propose rule** to start a
+caller exception. The default stays in place for other callers.
+
+If you can view tools and rules but cannot edit tool rules directly,
+choose **A specific member → Me** and **Propose change**. A different
+account owner must approve this personal proposal. With **Propose rule
+changes**, you can propose rules for other members, agents and clients.
+A different rule manager reviews proposals on that path. **Change
+rules** alone lets you edit model rules. Direct tool edits also
+require **Manage tools**.
+
+In **Describe a change**, phrases such as “Allow search for my user only”
+open a scoped draft. Confirm the tool, caller and conditions before saving.
 
 For clients with the same name, check the signed-in member and the last
 eight characters of the registration ID. The rule follows that member and
 the full registration ID, even after a token refresh or a rename. A new
 registration needs its own rule.
 
-Choose **Deny** or require approval. Verify the **Only** label before
-saving. Existing rules for this caller run first, followed by the new
-restriction. A miss continues to general rules. When a scoped rule asks for
-approval, a general rule that would deny the call still blocks it. A scoped
-rule cannot grant access to a tool outside the caller's tool sets.
+Choose **Allow**, **Ask** or **Deny**. Verify the **Only** label in
+**Check**. Caller rules run in order before general rules. A miss continues
+to the general rules. A matching **Allow** skips general **Ask** rules and
+the tool’s default route for that caller only. A matching general
+**Deny** still blocks the call, even after an earlier general **Ask**.
+A scoped rule cannot grant access outside the caller’s tool sets.
 
-For an approval rule, choose a route and an **Approval behavior**.
+For **Ask**, choose a route or select **Who decides? → The member this
+rule applies to**. The member needs permission to view and decide requests.
+Their Inbox and personal notification settings handle those requests.
+They can decide their own calls but cannot approve their own rule proposal.
+
+Choose an **Approval behavior**.
 
 - **Use route defaults** keeps the existing approval settings.
 - **Ask on every call** ignores saved session and always grants and prevents
   saving a new grant from the request.
-- **Ask, never from unattended runs** denies flow and unattended calls
-  without sending an approval request. Interactive calls use the route.
+- **Ask, never from unattended runs** denies Preloop flows and executions
+  and calls explicitly marked unattended without sending a request. Preloop
+  cannot distinguish scheduled tasks in external MCP clients from interactive
+  calls unless the client sends an explicit unattended signal.
 
 ### Option 2: Via Policy-as-Code (YAML)
 

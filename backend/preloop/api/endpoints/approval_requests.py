@@ -1590,7 +1590,10 @@ def get_pending_approval_route(
     row = _visible_request(db, request_id, current_user)
     account = crud_account.get(db, id=current_user.account_id)
     workflow = crud_approval_workflow.get(
-        db, id=row.approval_workflow_id, account_id=str(current_user.account_id)
+        db,
+        id=row.approval_workflow_id,
+        account_id=str(current_user.account_id),
+        include_member=True,
     )
     return describe_readiness(
         db,

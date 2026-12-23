@@ -1,5 +1,10 @@
 import { toolLabel } from '../utils/tool-label';
-import { approvalChoice, approvalLabels } from './rule-caller';
+import {
+  approvalChoice,
+  approvalLabels,
+  scopedPrecedence,
+  memberDestination,
+} from './rule-caller';
 import type { CallerScope } from '../utils/rule-journey';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { editorProfile } from '../utils/rule-editor-review';
@@ -430,6 +435,7 @@ export class WriteRule extends LitElement {
         agent_only: rule.caller?.kind === 'agent',
         agent_id: rule.caller?.kind === 'agent' ? rule.caller.id : undefined,
         member_only: rule.caller?.kind === 'member',
+        member_decides: rule.member_decides,
         member_id: rule.caller?.kind === 'member' ? rule.caller.id : undefined,
         client_id: rule.caller?.kind === 'client' ? rule.caller.id : undefined,
         is_enabled: op === 'toggle' ? !rule.is_enabled : rule.is_enabled,
@@ -512,6 +518,7 @@ export class WriteRule extends LitElement {
       d.is_enabled &&
       !d.remove &&
       d.action === 'require_approval' &&
+      !d.member_decides &&
       !d.workflow_id
     )
       throw Error('Choose an approval route.');
@@ -545,7 +552,15 @@ export class WriteRule extends LitElement {
       condition_expression: this.expression,
       approval_behavior:
         d.action === 'require_approval' ? d.approval_behavior : undefined,
-      workflow_id: d.action === 'require_approval' ? d.workflow_id : undefined,
+      member_decides:
+        (d.action === 'require_approval' &&
+          d.member_only &&
+          d.member_decides) ||
+        undefined,
+      workflow_id:
+        d.action === 'require_approval' && !d.member_decides
+          ? d.workflow_id
+          : undefined,
       samples,
     };
   }
@@ -931,12 +946,9 @@ export class WriteRule extends LitElement {
                   agent_id: caller?.kind === 'agent' ? caller.id : undefined,
                   client_id: caller?.kind === 'client' ? caller.id : undefined,
                   member_only: caller?.kind === 'member',
+                  member_decides: undefined,
                   member_id: caller?.kind === 'member' ? caller.id : undefined,
                   position: undefined,
-                  action:
-                    caller && d.action === 'allow'
-                      ? 'require_approval'
-                      : d.action,
                 });
               }}
             ></rule-caller>`
@@ -1037,36 +1049,58 @@ export class WriteRule extends LitElement {
         >Decision<select
           @change=${(e: Event) => this.patch({ action: value(e) as Action })}
         >
-          ${Object.entries(actions)
-            .filter(([id]) => !this.caller || id !== 'allow')
-            .map(
-              ([id, label]) =>
-                html`<option value=${id} ?selected=${d.action === id}>
-                  ${label}
-                </option>`
-            )}
+          ${Object.entries(actions).map(
+            ([id, label]) =>
+              html`<option value=${id} ?selected=${d.action === id}>
+                ${label}
+              </option>`
+          )}
         </select></label
       >
       ${
         d.action === 'require_approval'
           ? !hasPermission(this.session.permissions, 'view_approvals')
             ? html`<p>You need approval access to choose a route.</p>`
-            : html`${approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior }))}<rule-picker
-                  kind="workflows"
-                  label="Who decides?"
-                  placeholder="Choose an approval route"
-                  .session=${this.session}
-                  .selected=${d.workflow_id || ''}
-                  @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
-                ></rule-picker>
-                <div class="links">
-                  ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
-                    href="/console/inbox/approval-routes"
-                    target="_blank"
-                    rel="noopener"
-                    >Approval routes</a
-                  >
-                </div>`
+            : html`${approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior }))}
+              ${
+                d.member_only
+                  ? html`<label
+                      >Who decides?<select
+                        @change=${(event: Event) => this.patch({ member_decides: value(event) === 'member', workflow_id: undefined })}
+                      >
+                        <option value="workflow" ?selected=${!d.member_decides}>
+                          An approval route
+                        </option>
+                        <option value="member" ?selected=${d.member_decides}>
+                          ${memberDestination}
+                        </option>
+                      </select></label
+                    >`
+                  : nothing
+              }
+              ${
+                d.member_decides
+                  ? html`<small
+                      >Sent to this member’s Inbox and personal notifications
+                      according to their preferences.</small
+                    >`
+                  : html`<rule-picker
+                        kind="workflows"
+                        label=${d.member_only ? 'Approval route' : 'Who decides?'}
+                        placeholder="Choose an approval route"
+                        .session=${this.session}
+                        .selected=${d.workflow_id || ''}
+                        @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
+                      ></rule-picker>
+                      <div class="links">
+                        ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
+                          href="/console/inbox/approval-routes"
+                          target="_blank"
+                          rel="noopener"
+                          >Approval routes</a
+                        >
+                      </div>`
+              }`
           : nothing
       }
       ${
@@ -1176,6 +1210,8 @@ export class WriteRule extends LitElement {
                   ·
                   ${this.data.approval_behavior && this.data.action === 'require_approval' ? approvalLabels[this.data.approval_behavior] : actions[this.data.action]}${this.source ? ' · Original case ' + this.source.outcome + ' and unchanged' : ''}</small
                 >
+                ${this.caller ? html`<small>${scopedPrecedence}</small>` : nothing}
+                ${this.data.member_decides && this.data.action === 'require_approval' ? html`<small>Decided by ${this.caller?.label === 'Me' ? review.route?.reviewers || 'you' : this.caller?.label}</small>` : nothing}
                 ${review.route ? html`<small>${review.route.name} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches
                   .draft=${this.data}

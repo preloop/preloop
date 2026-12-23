@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import approval_readiness as crud_readiness
 from preloop.models.crud import crud_approval_workflow, crud_chat
+from preloop.models.crud.approval_workflow import workflow_label
 from preloop.schemas.approval_readiness import ApprovalReadiness
 from preloop.services.approval_workflow_service import new_native_approval_workflow
 from preloop.services.approval_window import resolve_approval_window
@@ -87,7 +88,7 @@ def describe_readiness(
         if pending or fallback_user_id is None:
             return result
         workflow = new_native_approval_workflow(str(account.id), fallback_user_id)
-    result.workflow_name = workflow.name
+    result.workflow_name = workflow_label(workflow)
     result.workflow_id = str(workflow.id) if workflow.id else None
     # create_and_notify passes the workflow timeout as requested_seconds.
     result.timeout_seconds = resolve_approval_window(
@@ -238,7 +239,9 @@ def native_delivery_warning(
 
     with get_session_factory()() as db:
         account = crud_account.get(db, id=account_id)
-        workflow = crud_approval_workflow.get(db, id=workflow_id, account_id=account_id)
+        workflow = crud_approval_workflow.get(
+            db, id=workflow_id, account_id=account_id, include_member=True
+        )
         if account is None or workflow is None:
             return None
         readiness = describe_readiness(

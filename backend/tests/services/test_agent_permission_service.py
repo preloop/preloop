@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.services.agent_permission_service import (
@@ -33,6 +34,26 @@ def mock_native_delivery_readiness() -> Any:
         return_value=None,
     ):
         yield
+
+
+@pytest.mark.asyncio
+async def test_member_destination_is_never_a_native_fallback(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An unrelated prompt can only fall back to a reusable workflow."""
+    from preloop.models.crud.approval_workflow import stage_member_route
+
+    account = test_user.account_id
+    stage_member_route(db_session, account, test_user.id)
+    db = MagicMock(wraps=db_session)
+    db.execute = AsyncMock(side_effect=db_session.execute)
+    db.commit = AsyncMock(side_effect=db_session.commit)
+    db.refresh = AsyncMock(side_effect=db_session.refresh)
+    other = uuid.uuid4()
+    assert await resolve_workflow(db, str(account), other, create=False) is None
+    ordinary = await resolve_workflow(db, str(account), other)
+    assert ordinary.name == AGENT_TOOL_APPROVALS_WORKFLOW_NAME
+    assert list(map(str, ordinary.approver_user_ids)) == [str(other)]
 
 
 @pytest.mark.asyncio
@@ -2526,6 +2547,7 @@ async def _ask_without_workflow(
     rule_outcome: Any = None,
     approvals_off: bool = False,
     workflow: Any = None,
+    configure: AsyncMock | None = None,
     **kwargs: Any,
 ) -> tuple[Any, AsyncMock, AsyncMock]:
     """Escalate a Bash call from ``source``; by default the account has no workflow.
@@ -2535,6 +2557,7 @@ async def _ask_without_workflow(
         rule_outcome: Result of the native access rules, None when none match.
         approvals_off: Whether native tool approvals are switched off.
         workflow: A workflow every lookup returns, None for an empty account.
+        configure: Spy for the workflow pinned on first use.
         **kwargs: Extra ``request_agent_permission`` arguments (flows).
 
     Returns:
@@ -2554,7 +2577,7 @@ async def _ask_without_workflow(
         patch("preloop.services.approval_service.ApprovalService") as mock_service_cls,
         patch(
             "preloop.services.agent_permission_service.resolve_tool_config",
-            new=AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
+            new=configure or AsyncMock(return_value=MagicMock(id=uuid.uuid4())),
         ),
         patch(
             "preloop.services.agent_permission_service.apply_native_access_rules",
@@ -2592,6 +2615,35 @@ async def _ask_without_workflow(
             **kwargs,
         )
     return result, db, mock_service.create_and_notify
+
+
+@pytest.mark.asyncio
+async def test_personal_ask_does_not_set_the_native_tool_default() -> None:
+    """Only this approval should use the matched private destination."""
+    from preloop.models.crud.approval_workflow import member_route
+
+    account = uuid.uuid4()
+    baseline = models.ApprovalWorkflow(id=uuid.uuid4(), account_id=account)
+    personal = member_route(account, uuid.uuid4())
+    configure = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    with (
+        patch(
+            "preloop.models.crud.tool_configuration.get_tool_config_by_name_and_source_async",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "preloop.models.crud.approval_workflow.get_approval_workflow_async",
+            new=AsyncMock(return_value=personal),
+        ),
+    ):
+        _, _, notify = await _ask_without_workflow(
+            "claude_code",
+            workflow=baseline,
+            configure=configure,
+            rule_outcome=("require_approval", "Member rule", personal.id, None),
+        )
+    assert configure.await_args.args[-1] == baseline.id
+    assert notify.await_args.kwargs["approval_workflow"] is personal
 
 
 @pytest.mark.asyncio

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_account, crud_role, oauth_mcp_connection
+from preloop.models.crud.approval_workflow import MEMBER_RULE
 from preloop.models.crud.tool_inventory import page
 
 if TYPE_CHECKING:
@@ -462,6 +463,7 @@ def agent_limit(
             select(workflow.id).where(
                 workflow.account_id == account_id,
                 workflow.id == workflow_id,
+                workflow.workflow_type != MEMBER_RULE,
                 workflow.timeout_decision == "decline",
             )
         ):

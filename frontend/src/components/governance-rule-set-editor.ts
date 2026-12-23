@@ -16,6 +16,7 @@ export interface AccessRuleSummary {
   source?: string;
   inherit_on_miss?: boolean;
   approval_behavior?: AccessRule['approval_behavior'];
+  member_decides?: boolean;
   caller?: AccessRule['caller'];
   proposal_only?: boolean;
   id: string;
