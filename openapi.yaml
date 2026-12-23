@@ -954,6 +954,31 @@ paths:
       security:
       - OAuth2PasswordBearer: []
       x-restricted-ci: deny
+  /api/v1/auth/users/me/access:
+    get:
+      tags:
+      - Auth
+      summary: Read My Access
+      description: Show the signed-in member their own effective access and rule sources.
+      operationId: read_my_access_api_v1_auth_users_me_access_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Read My Access Api V1 Auth Users Me Access Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
   /api/v1/auth/users/me/password:
     put:
       tags:

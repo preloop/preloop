@@ -31,6 +31,7 @@ export const consoleRouteLoaders = {
   'ai-models-view': () => import('../views/authed/settings/ai-models-view'),
   'ai-model-detail-view': () =>
     import('../views/authed/settings/ai-model-detail-view'),
+  'my-access-view': () => import('../views/authed/settings/my-access-view'),
   'profile-view': () => import('../views/authed/settings/profile-view'),
   'security-view': () => import('../views/authed/settings/security-view'),
   'webhooks-view': () => import('../views/authed/settings/webhooks-view'),

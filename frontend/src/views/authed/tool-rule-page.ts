@@ -1160,6 +1160,8 @@ export class ToolRulePage extends LitElement {
           return 'Connected MCP clients cannot call native tools.';
       }
       if (!this.canTools || !d.keys.length) return 'Choose at least one tool.';
+      if (this.proposing && d.keys.length > 100)
+        return 'Select up to 100 tools per proposal.';
       if (this.tools.length !== d.keys.length)
         return 'A selected tool is unavailable. Clear the selection and choose again.';
     }
@@ -1713,6 +1715,31 @@ export class ToolRulePage extends LitElement {
     if (response.status >= 500) throw new Error(unconfirmed);
     if (!response.ok) {
       const detail = (await response.json().catch(() => ({})))?.detail;
+      if (Array.isArray(detail)) {
+        const issues: string[] = [];
+        for (const issue of detail) {
+          const path: unknown[] = Array.isArray(issue?.loc) ? issue.loc : [];
+          const field = path.findIndex(
+            (key) =>
+              key === 'operations' ||
+              key === 'expected_targets' ||
+              key === 'ids'
+          );
+          const index = path[field + 1];
+          if (
+            field < 0 ||
+            typeof index !== 'number' ||
+            typeof issue.msg !== 'string'
+          )
+            continue;
+          const tool = this.tools[index];
+          if (tool)
+            issues.push(
+              `Rule ${index + 1} (${serverName(tool)} / ${toolLabel(tool)}). ${issue.msg}`
+            );
+        }
+        if (issues.length) throw new Error(issues.join(' '));
+      }
       if (response.status === 409)
         throw new ReviewChanged(
           typeof detail === 'string'
@@ -1997,6 +2024,7 @@ export class ToolRulePage extends LitElement {
           .includes(this.search.trim().toLowerCase())
     );
     const selected = new Set(d.keys);
+    const combined = [...new Set([...d.keys, ...matching.map(toolKey)])];
     const writes = classSelection(this.inventory, this.server);
     const unknown = writes.filter(
       (t) => t.read_only_hint !== false && t.destructive_hint !== true
@@ -2057,11 +2085,23 @@ export class ToolRulePage extends LitElement {
                   : nothing
               }
               <div class="split">
-                <b aria-live="polite">${selected.size} selected</b
-                ><button class="link" @click=${() => this.patch({ keys: [] })}>
+                <b aria-live="polite">${selected.size} selected</b>
+                ${
+                  this.proposing && matching.length > 1
+                    ? html`<button
+                        class="link"
+                        ?disabled=${combined.length === selected.size || combined.length > 100}
+                        @click=${() => this.patch({ keys: combined })}
+                      >
+                        Select all ${matching.length} matches
+                      </button>`
+                    : nothing
+                }
+                <button class="link" @click=${() => this.patch({ keys: [] })}>
                   Clear selection
                 </button>
               </div>
+              ${this.proposing ? html`<p class="help">Choose up to 100 tools. One proposal applies the same condition, decision and caller scope to every selected tool.</p>` : nothing}
               <button
                 class="skip"
                 @click=${() => this.renderRoot.querySelector<HTMLElement>('footer .primary')?.focus()}
@@ -2574,7 +2614,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                   </div>
                 </details>
                 <p class="help">
-                  ${this.proposing ? 'Proposes one rule per selected tool.' : 'Saves one independent rule per selected tool, in sequence.'}
+                  ${this.proposing ? 'One proposal covers all selected tools. Another reviewer approves or declines all rules together.' : 'Saves one independent rule per selected tool, in sequence.'}
                   New tools will not be added automatically.
                 </p>`
             : nothing
@@ -2858,6 +2898,15 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
     </aside>`;
   }
 
+  private get nextLabel(): string {
+    if (this.saving) return this.proposing ? 'Submitting…' : 'Saving…';
+    if (this.step === 'decision') return 'Check rule';
+    if (this.step !== 'check') return 'Continue';
+    if (!this.model && this.tools.length > 1)
+      return `${this.proposing ? 'Propose' : 'Save'} ${this.tools.length} rules`;
+    return this.proposing ? 'Propose change' : 'Save rule';
+  }
+
   render() {
     if (this.editorSession && !this.builtin)
       return html`<write-rule
@@ -2929,7 +2978,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
               ?disabled=${this.busy || this.saving}
               @click=${this.next}
             >
-              ${this.saving ? (this.proposing ? 'Submitting…' : 'Saving…') : active === 'check' ? (this.proposing ? 'Propose change' : !this.model && this.tools.length > 1 ? 'Save ' + this.tools.length + ' rules' : 'Save rule') : active === 'decision' ? 'Check rule' : 'Continue'}
+              ${this.nextLabel}
               ${active === 'check' ? nothing : html`<sl-icon name="arrow-right"></sl-icon>`}
             </button>
           </footer>

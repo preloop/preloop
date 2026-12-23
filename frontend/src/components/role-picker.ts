@@ -84,6 +84,32 @@ export const permissionGroups: Record<string, Record<string, string>> = {
   },
 };
 
+type PermissionChoice = { name: string; label: string };
+
+/** Use the same group, label and catalogue fallbacks on both access pages. */
+export function groupPermissions(
+  permissions: readonly {
+    name: string;
+    category: string;
+    description?: string;
+  }[]
+): Map<string, PermissionChoice[]> {
+  const groups = new Map<string, PermissionChoice[]>();
+  for (const p of permissions) {
+    const entry = Object.entries(permissionGroups).find(([, labels]) =>
+      Object.prototype.hasOwnProperty.call(labels, p.name)
+    );
+    const title = entry?.[0] ?? roleLabel(p.category);
+    const choices = groups.get(title) ?? [];
+    choices.push({
+      name: p.name,
+      label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
+    });
+    groups.set(title, choices);
+  }
+  return groups;
+}
+
 const actions = new Map(
   Object.values(permissionGroups).flatMap((group) => Object.entries(group))
 );

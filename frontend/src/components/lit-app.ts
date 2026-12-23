@@ -268,6 +268,7 @@ export function consoleChildRoutes(): Route[] {
         return commands.redirect(target + context.search + context.hash);
       },
     },
+    { path: 'settings/my-access', component: 'my-access-view' },
     { path: 'settings/profile', component: 'profile-view' },
     { path: 'settings/security', component: 'security-view' },
     { path: 'settings/ci-identities', component: 'ci-identities-view' },

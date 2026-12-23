@@ -4,7 +4,7 @@ import logging
 from contextlib import nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -307,6 +307,7 @@ def test_decision_direction(prior: str, after: str, loosens: bool) -> None:
 
 @pytest.mark.asyncio
 async def test_server_and_set(
+    app: FastAPI,
     caller: UserContext,
     db_session: Session,
     test_user: models.User,
@@ -370,7 +371,8 @@ async def test_server_and_set(
         "propose_policy_change", {"operations": [operation, set_rule]}, None
     )
     assert first["summary"]["added"] == 3
-    vars(test_user)["_auth_session_digest"] = "session"
+    reviewer = _reviewer(db_session, test_user)
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
     with monkeypatch.context() as editor:
         editor.setattr(tool_sets, "can_manage", lambda *_: False)
         denied = client.post(f"{ROOT}/{first['id']}/apply")
@@ -1074,7 +1076,14 @@ def test_scoped_rule_proposal(
     app.dependency_overrides[get_current_active_user] = lambda: proposer
     choices = client.get(f"/api/v1/scoped-rules/proposal-callers/{kind}")
     assert key in [row["id"] for row in choices.json()]
-    draft = dict(ids=["builtin/search"], action="deny", **scope)
+    draft = dict(
+        ids=["builtin/search", "builtin/search_audit_log"], action="deny", **scope
+    )
+    rejected = client.post(
+        ROOT,
+        json={"scoped_rule": {**draft, "ids": ["builtin/search", "builtin/missing"]}},
+    )
+    assert rejected.status_code == 409 and "builtin/missing" in rejected.text
     invalid = {**draft, f"{kind}_id": str(uuid4())}
     assert client.post(ROOT, json={"scoped_rule": invalid}).status_code in (
         403,
@@ -1103,12 +1112,16 @@ def test_scoped_rule_proposal(
         config = get_subject_governance(
             row.meta_data, subject_type=bucket, subject_id=key
         )
-        return bool(config.get("tool_rules", {}).get("search"))
+        rules = config.get("tool_rules", {})
+        assert bool(rules.get("search")) == bool(rules.get("search_audit_log"))
+        return bool(rules.get("search"))
 
     assert not live()
     app.dependency_overrides[get_current_active_user] = lambda: manager
-    diff = client.get(ROOT).json()[0]["diff"]["changes"][0]
-    assert diff["new_value"][f"{kind}_id"] == key
+    [review] = client.get(ROOT).json()
+    changes = review["diff"]["changes"]
+    assert len(changes) == 2
+    assert all(diff["new_value"][f"{kind}_id"] == key for diff in changes)
     if decision == "revoke":
         role = crud_user_role.get_user_roles(db_session, user_id=proposer.id)[0]
         crud_user_role.remove_role(db_session, user_id=proposer.id, role_id=role.id)
@@ -1126,3 +1139,92 @@ def test_scoped_rule_proposal(
         ("policy_proposal_proposed", proposer.id),
         ("policy_proposal_" + outcome, manager.id),
     }
+
+
+def _reviewer(db_session: Session, test_user: models.User) -> models.User:
+    """Sign in a second account member for an independent decision."""
+    reviewer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="reviewer",
+            email="reviewer@example.com",
+            is_active=True,
+        ),
+    )
+    vars(reviewer)["_auth_session_digest"] = "review"
+    return reviewer
+
+
+def test_bulk_console_review(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+) -> None:
+    """Reject the entire bad selection and require one independent decision."""
+    vars(test_user)["_auth_session_digest"] = "proposal"
+    second = {**ADD, "server": "agent", "tool": "Bash"}
+    for bad in [dict(second, tool="missing"), dict(second, rule={"action": "unknown"})]:
+        result = client.post(ROOT, json={"operations": [ADD, bad]})
+        assert result.status_code == 422
+        assert "Rule 2" in result.json()["detail"]
+        assert client.get(ROOT).json() == []
+    result = client.post(ROOT, json={"operations": [ADD, second]})
+    assert result.status_code == 201, result.text
+    url = f"{ROOT}/{result.json()['id']}"
+    for action in ("apply", "decline"):
+        assert client.post(f"{url}/{action}").status_code == 403
+    [review] = client.get(ROOT).json()
+    assert len(review["diff"]["changes"]) == 2
+    assert review["own_proposal"]
+    reviewer = _reviewer(db_session, test_user)
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    response = client.post(f"{url}/apply")
+    assert response.status_code == 200, response.text
+    policy = export_current_policy(db_session, account_id=test_user.account_id)
+    assert {t.name for t in policy.tools or [] if t.conditions} == {"Bash", ADD["tool"]}
+
+
+def test_bulk_import_rollback(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failure writing the second tool must undo the first tool's rules."""
+    from preloop.services.policy import PolicyApplier
+    from preloop.services.policy.schema import ToolCondition
+
+    vars(test_user)["_auth_session_digest"] = "proposal"
+    second = {**ADD, "server": "agent", "tool": "Bash"}
+    result = client.post(ROOT, json={"operations": [ADD, second]})
+    assert result.status_code == 201
+    reviewer = _reviewer(db_session, test_user)
+    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    write = PolicyApplier._apply_tool_conditions
+    staged: list[UUID] = []
+
+    def fail_second(
+        self: PolicyApplier,
+        tool_config_id: UUID,
+        conditions: list[ToolCondition],
+        dry_run: bool,
+    ) -> None:
+        """Simulate a late failure after the first real write."""
+        if not dry_run:
+            staged.append(tool_config_id)
+            if len(staged) == 2:
+                raise ValueError("Second write failed")
+        write(self, tool_config_id, conditions, dry_run)
+
+    monkeypatch.setattr(PolicyApplier, "_apply_tool_conditions", fail_second)
+    response = client.post(f"{ROOT}/{result.json()['id']}/apply")
+    assert len(staged) == 2
+    assert response.status_code == 422
+    policy = export_current_policy(db_session, account_id=test_user.account_id)
+    assert not any(t.conditions for t in policy.tools or [])
+    assert client.get(ROOT).json()[0]["status"] == "pending"

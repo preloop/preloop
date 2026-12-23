@@ -126,19 +126,22 @@ def _check_targets(
     body: ToolEdits, live: PolicyDocument, origins: PolicyExportOrigins
 ) -> None:
     """Bind the editor's positions to the same rows the policy export used."""
-    if body.expected_targets is None:
-        return
-    stale = HTTPException(409, "Tool or rule changed. Reopen the editor to review it.")
-    if len(body.expected_targets) != len(body.operations):
-        raise stale
+    if body.expected_targets is not None and len(body.expected_targets) != len(
+        body.operations
+    ):
+        raise HTTPException(409, "Review each selected tool again.")
     seen: set[tuple[str, str]] = set()
-    for op, target in zip(body.operations, body.expected_targets, strict=True):
+    for i, op in enumerate(body.operations):
         source = op.server or "builtin"
         key = (source, op.tool or "")
+        label = f"Rule {i + 1} ({source}/{op.tool})"
         if key in seen:
-            # Earlier operations on this tool could shift the reviewed position.
-            raise stale
+            raise HTTPException(422, f"{label} repeats a selected tool.")
         seen.add(key)
+        if body.expected_targets is None:
+            continue
+        target = body.expected_targets[i]
+        stale = HTTPException(409, f"{label} changed. Reopen the editor to review it.")
         if source in ("agent", "builtin"):
             if target.server_id is not None:
                 raise stale
@@ -164,7 +167,12 @@ def _check_targets(
             ):
                 raise stale
         if op.rule and op.rule.get("action") == "require_approval":
-            _check_workflow(origins, body.workflow_id, op.rule.get("approval_workflow"))
+            try:
+                _check_workflow(
+                    origins, body.workflow_id, op.rule.get("approval_workflow")
+                )
+            except HTTPException as exc:
+                raise HTTPException(exc.status_code, f"{label}. {exc.detail}") from exc
 
 
 def _check_workflow(
@@ -247,6 +255,16 @@ def propose(
     return {"id": result["id"], "status": result["status"]}
 
 
+def _own_proposal(row: models.PolicyProposal, user: models.User) -> bool:
+    """Require independent review of batches and caller-specific requests."""
+    return row.proposer.get("user_id") == str(user.id) and bool(
+        row.review.get("bulk")
+        or len(row.patch.get("tools") or []) > 1
+        or "member_rule" in row.patch
+        or "scoped_rule" in row.patch
+    )
+
+
 @router.get("")
 @require_permission("manage_policies")
 def pending(
@@ -260,9 +278,12 @@ def pending(
     if proposal:
         queue.expire(db, current_user.account_id)
         row = queue.fetch(db, current_user.account_id, proposal)
-        return [display(row)] if row else []
+        rows = [row] if row else []
+    else:
+        rows = queue.page(db, current_user.account_id, offset=offset)
     return [
-        display(row) for row in queue.page(db, current_user.account_id, offset=offset)
+        {**display(row), "own_proposal": _own_proposal(row, current_user)}
+        for row in rows
     ]
 
 
@@ -276,6 +297,9 @@ def locked(db: Session, user: models.User, pid: UUID) -> models.PolicyProposal:
         queue.finish(db, row, "expired", None)
     if row.status != "pending":
         raise HTTPException(409, f"Proposal already {row.status}")
+    if _own_proposal(row, user):
+        queue.record_attempt(db, user.account_id, user.id, pid)
+        raise HTTPException(403, "A different reviewer must decide this proposal.")
     return row
 
 
@@ -355,6 +379,10 @@ def _propose_scoped(
     """Freeze the authenticated scope and the reviewed tool and workflow revisions."""
     from preloop.services.policy_proposal_delivery import notify
 
+    if len(change.ids) > 100:
+        raise HTTPException(422, "Select up to 100 tools per proposal.")
+    if len(set(change.ids)) != len(change.ids):
+        raise HTTPException(422, "Select each tool only once.")
     account, targets, routing, revision = editor.review(
         db, user, change, proposal="personal" if personal else "scoped"
     )
@@ -473,9 +501,6 @@ def _apply_scoped(
             raise HTTPException(
                 403, "A different account owner must approve this proposal."
             )
-    if str(reviewer.id) == row.proposer["user_id"]:
-        queue.record_attempt(db, account.id, reviewer.id, row.id)
-        raise HTTPException(403, "A different reviewer must approve this proposal.")
     member = crud_user.get(db, id=UUID(row.proposer["user_id"]))
     if not member or not member.is_active or member.account_id != account.id:
         queue.finish(db, row, "conflict", reviewer.id)

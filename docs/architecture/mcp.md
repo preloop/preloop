@@ -158,6 +158,12 @@ Only the console decision routes can commit a reviewed change. They lock the
 account policy, compare the export fingerprint, repeat validation and commit the
 policy, status and audit entry together. Delivery links carry no decision token.
 
+A batch of tool edits shares one proposal, expiry and decision. General
+rules use the policy import transaction. Caller rules use one explicit list
+of tool IDs and one caller. Review rechecks the caller, route and tools
+before staging the entire list in the account transaction. The proposer
+cannot apply or decline a batch, even if they later gain review access.
+
 ## Blocking and async approval
 
 With blocking approval the tool call waits while the workflow runs and

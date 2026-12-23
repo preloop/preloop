@@ -1753,6 +1753,19 @@ def read_users_me(
     return _build_auth_user_response(current_user, db)
 
 
+@router.get("/users/me/access")
+def read_my_access(
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Show the signed-in member their own effective access and rule sources."""
+    from preloop.services.my_access import personal_access
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return personal_access(db, current_user)
+
+
 @router.put("/users/me", response_model=AuthUserResponse)
 def update_user_me(
     *,
