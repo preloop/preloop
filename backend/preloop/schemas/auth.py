@@ -234,6 +234,7 @@ class AuthUserResponse(BaseModel):
     email_verified: bool
     is_superuser: bool = False
     is_account_owner: bool = False
+    prefix_builtin_tools: bool = False
     permissions: Optional[List[str]] = None
     avatar_url: Optional[str] = None
     avatar_source: Optional[str] = None

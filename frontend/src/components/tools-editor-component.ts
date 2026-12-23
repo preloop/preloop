@@ -1,3 +1,4 @@
+import { observeToolLabels } from '../utils/tool-label';
 import {
   canManageServer,
   canWriteToolRules,
@@ -19,6 +20,7 @@ import { styleMap } from 'lit/directives/style-map.js';
 import { repeat } from 'lit/directives/repeat.js';
 import type SlDropdown from '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import './upstream-connections';
+import './builtin-prefix-setting';
 import { incompleteSignIn, serverProblem } from '../utils/mcp-sign-in';
 import type { MCPServer } from './mcp-server-card';
 import type { Tool, ApprovalWorkflow } from './tool-card';
@@ -244,6 +246,7 @@ export class ToolsEditorComponent extends LitElement {
 
   constructor() {
     super();
+    observeToolLabels(this);
     try {
       const savedExpanded = sessionStorage.getItem('preloopExpandedTools');
       if (savedExpanded) {
@@ -1279,6 +1282,16 @@ export class ToolsEditorComponent extends LitElement {
   }
 
   private _renderGroupActions(group: ToolGroup, readOnly: boolean) {
+    if (
+      group.type === 'builtin' &&
+      this.mode === 'global' &&
+      hasPermission(this.permissions, 'view_policies') &&
+      hasPermission(this.permissions, 'manage_policies')
+    ) {
+      return html`<builtin-server-settings
+        @click=${(event: Event) => event.stopPropagation()}
+      ></builtin-server-settings>`;
+    }
     const server = group.server;
     const discovery = server?.connection_mode === 'per_member';
     const canEdit =

@@ -465,12 +465,13 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
 
 ## Prefix built-in tools
 
-In Classic, open **Tools → MCP tools**. In the new console, open
-**Tools → Preloop tools**. Turn on **Prefix built-in MCP tools with
+In Classic, open **Tools → MCP tools** and choose **Edit server** on the
+**Built-in** group. In the new console, open **Tools → Preloop tools →
+Edit server**. Turn on **Prefix built-in MCP tools with
 `preloop_`** and refresh the tool list in your clients. The setting is off
 by default and applies to the whole account, including tool set endpoints.
 
-When enabled, listings and `search_tools` show `preloop_search` in place
+When enabled, the console, MCP listings and `search_tools` show `preloop_search` in place
 of `search`. Direct calls and `call_tool` accept either spelling. Keep
 using `search` in rules and tool sets. Already prefixed built-ins keep
 their names. Upstream prefixes are independent. If an upstream tool has

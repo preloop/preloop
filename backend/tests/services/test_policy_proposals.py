@@ -948,6 +948,8 @@ def test_member_proposal_requires_owner(
             client.post(ROOT, json={"member_rule": {**draft, **override}}).status_code
             == 403
         )
+    assert client.get("/api/v1/scoped-rules/proposal-callers/member").status_code == 403
+    assert client.post(ROOT, json={"scoped_rule": draft}).status_code == 403
     response = client.post(ROOT, json={"member_rule": draft})
     assert response.status_code == 201, response.text
     url = f"{ROOT}/{response.json()['id']}/apply"
@@ -997,3 +999,130 @@ def test_member_proposal_requires_owner(
         approved = client.post(f"{ROOT}/{submitted.json()['id']}/apply")
         assert approved.status_code == 200, approved.text
     assert outcome(reader) != "deny"
+
+
+@pytest.mark.parametrize("kind", ["member", "client", "agent"])
+@pytest.mark.parametrize("decision", ["apply", "decline", "revoke"])
+def test_scoped_rule_proposal(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    decision: str,
+) -> None:
+    """A proposal can target another caller but only a manager can decide it."""
+    from preloop.models.crud import crud_permission
+    from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+    from preloop.services.subject_governance import get_subject_governance
+    from tests.api.test_effective_access import _agent
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    account = test_user.account_id
+
+    def member(name: str, *grants: str) -> models.User:
+        """Assign only the named permissions to a new account member."""
+        user = crud_user.create(
+            db_session,
+            obj_in=dict(
+                account_id=account,
+                username=name,
+                email=f"{name}@example.com",
+                is_active=True,
+            ),
+        )
+        role = crud_role.create(
+            db_session, obj_in={"account_id": account, "name": name}
+        )
+        for grant in grants:
+            permission = crud_permission.get_by_name(db_session, name=grant)
+            assert permission
+            crud_role.assign_permission(
+                db_session, role_id=role.id, permission_id=permission.id
+            )
+        crud_user_role.assign_role(db_session, user_id=user.id, role_id=role.id)
+        vars(user)["_auth_session_digest"] = "console"
+        return user
+
+    proposer = member("proposer", "view_tools", "view_policies", "propose_rule_changes")
+    manager = member("reviewer", "manage_policies")
+    scope: dict[str, Any]
+    if kind == "client":
+        crud_oauth_mcp_access_token.create(
+            db_session,
+            account_id=account,
+            user_id=test_user.id,
+            client_id="desktop",
+            scopes=[],
+            token=str(uuid4()),
+        )
+        key = f"{test_user.id}:desktop"
+        scope = dict(client_id=key)
+        bucket = "mcp_clients"
+    elif kind == "agent":
+        key = str(_agent(db_session, account, test_user.id).id)
+        scope = dict(agent_only=True, agent_id=key)
+        bucket = "managed_agents"
+    else:
+        key = str(test_user.id)
+        scope = dict(member_only=True, member_id=key)
+        bucket = "members"
+    app.dependency_overrides[get_current_active_user] = lambda: proposer
+    choices = client.get(f"/api/v1/scoped-rules/proposal-callers/{kind}")
+    assert key in [row["id"] for row in choices.json()]
+    draft = dict(ids=["builtin/search"], action="deny", **scope)
+    invalid = {**draft, f"{kind}_id": str(uuid4())}
+    assert client.post(ROOT, json={"scoped_rule": invalid}).status_code in (
+        403,
+        404,
+        422,
+    )
+    result = client.post(ROOT, json={"scoped_rule": draft})
+    assert result.status_code == 201, result.text
+    pid = result.json()["id"]
+    url = f"{ROOT}/{pid}"
+    assert client.post(url + "/apply").status_code == 403
+    assert client.post(url + "/decline").status_code == 403
+    assert (
+        client.post(
+            "/api/v1/scoped-rules/apply", json={**draft, "revision": "a" * 64}
+        ).status_code
+        == 403
+    )
+
+    def live() -> bool:
+        """Read the exact canonical binding for this caller."""
+        from preloop.models.crud import crud_account
+
+        row = crud_account.get(db_session, id=account)
+        assert row
+        config = get_subject_governance(
+            row.meta_data, subject_type=bucket, subject_id=key
+        )
+        return bool(config.get("tool_rules", {}).get("search"))
+
+    assert not live()
+    app.dependency_overrides[get_current_active_user] = lambda: manager
+    diff = client.get(ROOT).json()[0]["diff"]["changes"][0]
+    assert diff["new_value"][f"{kind}_id"] == key
+    if decision == "revoke":
+        role = crud_user_role.get_user_roles(db_session, user_id=proposer.id)[0]
+        crud_user_role.remove_role(db_session, user_id=proposer.id, role_id=role.id)
+        assert client.post(url + "/apply").status_code == 409
+        outcome = "conflict"
+    else:
+        assert client.post(url + "/" + decision).status_code == 200
+        outcome = "applied" if decision == "apply" else "declined"
+    assert live() == (decision == "apply")
+    assert client.post(url + "/apply").status_code == 409
+    audit = crud_audit_log.get_by_account(
+        db_session, account_id=account, resource_id=pid
+    )
+    assert {(row.action, row.user_id) for row in audit} == {
+        ("policy_proposal_proposed", proposer.id),
+        ("policy_proposal_" + outcome, manager.id),
+    }

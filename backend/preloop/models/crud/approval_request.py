@@ -486,6 +486,23 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             )
         )
 
+    def tool_sources(
+        self, db: Session, account_id: UUID, rows: list[models.ApprovalRequest]
+    ) -> dict[UUID, str]:
+        """Resolve a page of tool origins without guessing from ambiguous names."""
+        config = models.ToolConfiguration
+        ids = {row.tool_configuration_id for row in rows if row.tool_configuration_id}
+        if not ids:
+            return {}
+        return {
+            key: source
+            for key, source in db.execute(
+                select(config.id, config.tool_source).where(
+                    config.account_id == account_id, config.id.in_(ids)
+                )
+            )
+        }
+
     def get_visible(
         self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
     ) -> ApprovalRequest | None:

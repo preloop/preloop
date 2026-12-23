@@ -1,3 +1,4 @@
+import { callLabel } from '../../utils/tool-label';
 import { pinControl } from '../../components/pin-view';
 import {
   type ConsoleSession,
@@ -2477,7 +2478,7 @@ export class AuditView extends AuthedElement {
         const timeout = d.timeout_seconds
           ? ` (timeout: ${Math.round(d.timeout_seconds / 60)}min)`
           : '';
-        return `Approval requested${d.tool_name ? ` for ${d.tool_name}` : ''}${timeout}`;
+        return `Approval requested${d.tool_name ? ` for ${callLabel(d)}` : ''}${timeout}`;
       }
       case 'approval_approved':
         return `Approved${d.approver_id ? ` by ${this._getUserDisplay(d.approver_id)}` : ''}${d.reason ? ` — ${d.reason}` : ''}`;
@@ -2516,7 +2517,7 @@ export class AuditView extends AuthedElement {
         return summary;
       }
       case 'approval_tool_executed': {
-        const tn = d.tool_name ? ` ${d.tool_name}` : '';
+        const tn = d.tool_name ? ` ${callLabel(d)}` : '';
         if (sub.status === 'failed') {
           return `Tool${tn} execution failed${d.error ? ` — ${d.error}` : ''}`;
         }
@@ -2534,7 +2535,7 @@ export class AuditView extends AuthedElement {
   }
 
   private _policyToolName(event: AuditLog): string {
-    return event.details?.tool_name || event.resource_id || 'unknown tool';
+    return callLabel(event.details || {}, event.resource_id || 'unknown tool');
   }
 
   private _getPrimaryLabel(event: AuditLog): string {
@@ -2557,7 +2558,10 @@ export class AuditView extends AuthedElement {
           .join(' · ');
       }
       case 'tool_call':
-        return event.resource_id || event.details?.tool_name || 'Unknown tool';
+        return callLabel(
+          event.details || {},
+          event.resource_id || 'Unknown tool'
+        );
       case 'policy_deny':
         return `Blocked by policy: ${this._policyToolName(event)}`;
       case 'policy_require_approval':
@@ -3339,10 +3343,10 @@ export class AuditView extends AuthedElement {
   private _renderStorySummary(group: AuditGroup) {
     if (!group.sub_events.length) return nothing;
 
-    const toolName =
-      group.primary_event.details?.tool_name ||
-      group.primary_event.resource_id ||
-      'a tool';
+    const toolName = callLabel(
+      group.primary_event.details || {},
+      group.primary_event.resource_id || 'a tool'
+    );
     const caller = group.primary_event.details?.runtime_principal_name;
     let story = `${caller || 'The agent'} requested the ${toolName} tool. `;
 

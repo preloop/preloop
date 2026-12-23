@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { LitElement, html, nothing, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { type ConsoleSession } from '../console-session';
@@ -419,7 +420,10 @@ export class RuleMatches extends LitElement {
         .columns=${[{ label: 'Tool' }, { label: 'Match' }, { label: 'Reason' }]}
         .present=${(r: Match): ConsoleRow => ({
           id: r.id,
-          name: r.source_name + ' · ' + r.name,
+          name:
+            r.source_name +
+            ' · ' +
+            toolLabel({ name: r.name, source: r.id.split('/')[0] }),
           href: '/console/tools',
           facts: [r.match, r.reason],
           actions:
@@ -502,7 +506,7 @@ export class RulePicker extends LitElement {
             ${this.placeholder}
           </option>
           ${this.selected && !selected ? html`<option selected value=${this.selected}>${(this.byName ? this.selected : this.selectedName) || 'Current selection'}</option>` : nothing}
-          ${rows?.map((r) => html`<option value=${keyOf(r)} ?selected=${this.selected === keyOf(r)} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${r.name}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
+          ${rows?.map((r) => html`<option value=${keyOf(r)} ?selected=${this.selected === keyOf(r)} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${this.kind === 'tools' ? toolLabel(r) : r.name}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
         </select></label
       >
       ${p?.pageFailed ? html`<p role="alert">Could not load choices. <button @click=${() => p.retry()}>Retry</button></p>` : nothing}

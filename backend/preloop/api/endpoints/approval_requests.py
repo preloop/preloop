@@ -649,6 +649,13 @@ def get_approval_request(
         current_user,
         has_vote_event=approval_request.id in voted_ids,
     )
+    item.tool_source = (
+        crud_approval_request.tool_sources(
+            db, current_user.account_id, [approval_request]
+        ).get(approval_request.tool_configuration_id)
+        if approval_request.tool_configuration_id
+        else None
+    )
     if item.status == "pending" and item.my_decision == "declined":
         from preloop.services.approval_outcome import remaining_approver_label
 
@@ -995,8 +1002,11 @@ def list_approval_requests(
     delivery_states = crud_approval_request.chat_delivery_states(
         db, current_user.account_id, [row.id for row in rows]
     )
+    sources = crud_approval_request.tool_sources(db, current_user.account_id, rows)
     for row in attach_attribution(db, rows):
         item = _for_caller(row, current_user, has_vote_event=row.id in voted_ids)
+        if row.tool_configuration_id:
+            item.tool_source = sources.get(row.tool_configuration_id)
         item.chat_delivery_status = delivery_states.get(row.id)
         if crud_approval_request.is_stale_pending(
             row, now=now, halt_cutoff=halt_cutoff

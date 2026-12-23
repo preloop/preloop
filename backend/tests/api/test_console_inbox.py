@@ -894,3 +894,36 @@ def test_api_routed_to_me_filter(
     assert client.get(INBOX, params={"routed": "team"}).status_code == 422
     body = client.get(COUNT).json()
     assert {"decisions", "routed_to_me"} <= set(body)
+
+
+def test_builtin_approval_labels(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Inbox, approval lists and detail identify built-ins without renaming calls."""
+    from preloop.models import schemas
+    from preloop.models.crud import crud_tool_configuration
+
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate.model_validate(
+            dict(
+                account_id=str(test_user.account_id),
+                tool_source="builtin",
+                tool_name="search",
+            )
+        ),
+    )
+    row = request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        tool_name="search",
+        tool_configuration_id=config.id,
+    )
+    evidence = page(db_session, test_user)[0]["evidence"]
+    assert evidence["tool"] == "search"
+    assert evidence["tool_source"] == "builtin"
+    queue = "/api/v1/approval-requests"
+    for item in (client.get(queue).json()[0], client.get(f"{queue}/{row.id}").json()):
+        assert item["tool_name"] == "search"
+        assert item["tool_source"] == "builtin"

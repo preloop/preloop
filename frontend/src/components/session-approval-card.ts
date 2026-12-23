@@ -1,3 +1,4 @@
+import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import { argumentInspection } from '../utils/argument-language';
 import { hasExternalDecision } from '../actions/approval-actions';
@@ -287,7 +288,7 @@ export class SessionApprovalCard extends LitElement {
       if (
         (await confirmDialog({
           title: 'Deny this request?',
-          message: `${this.request.tool_name} will not run.`,
+          message: `${callLabel(this.request)} will not run.`,
           detail: 'The agent receives the denial and continues without it.',
           confirmLabel: 'Deny',
           variant: 'danger',
@@ -324,11 +325,11 @@ export class SessionApprovalCard extends LitElement {
               : '';
       return html`<article
         class="resolved"
-        aria-label=${`Approval for ${r.tool_name}`}
+        aria-label=${`Approval for ${callLabel(r)}`}
         data-testid="approval-resolved"
       >
         <header>
-          <span>${r.tool_name}</span>${resolvedChip(
+          <span>${callLabel(r)}</span>${resolvedChip(
             approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status),
             approvedAtTimeout ? 'Approved at timeout' : resolution
           )}
@@ -341,14 +342,14 @@ export class SessionApprovalCard extends LitElement {
     }
     const command = commandOf(r.tool_args);
     return html`<article
-      aria-label=${`Approval for ${r.tool_name}`}
+      aria-label=${`Approval for ${callLabel(r)}`}
       tabindex=${keyboardChoices ? '0' : nothing}
       ?data-keyboard-choices=${keyboardChoices}
       aria-keyshortcuts=${keyboardChoices ? 'Y N 1 2' : nothing}
       @keydown=${keyboardChoices ? (event: KeyboardEvent) => this.onChoiceKey(event) : nothing}
     >
       <header>
-        <span>${r.tool_name}</span
+        <span>${callLabel(r)}</span
         ><sl-badge
           pill
           class="chip"
@@ -388,7 +389,7 @@ export class SessionApprovalCard extends LitElement {
               r.is_question
                 ? html`<question-answer-panel
                     compact
-                    .question=${r.question || r.summary || r.tool_name}
+                    .question=${r.question || r.summary || callLabel(r)}
                     .options=${r.question_options || []}
                     .allowFreeText=${r.allow_free_text || false}
                     .inputSchema=${r.question_schema ?? null}

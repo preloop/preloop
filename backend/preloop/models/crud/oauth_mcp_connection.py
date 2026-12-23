@@ -73,6 +73,12 @@ def has_usable_grant(
     return False
 
 
+def proposal_clients(db: Session, account_id: UUID) -> list[dict[str, Any]]:
+    """Return only active registrations eligible for an account rule."""
+    query = connection_query(account_id=account_id, user_id=None, include_status=True)
+    return [dict(row) for row in db.execute(query).mappings() if row["usable"]]
+
+
 def list_connections(
     db: Session, *, account_id: UUID, user_id: UUID | None
 ) -> list[dict[str, Any]]:

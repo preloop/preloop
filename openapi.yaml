@@ -18968,6 +18968,51 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/scoped-rules/proposal-callers/{kind}:
+    get:
+      tags:
+      - Tools
+      summary: Proposal Callers
+      description: Expose just the account-local identities needed to propose a restriction.
+      operationId: proposal_callers_api_v1_scoped_rules_proposal_callers__kind__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: kind
+        in: path
+        required: true
+        schema:
+          enum:
+          - agent
+          - client
+          - member
+          type: string
+          title: Kind
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties:
+                    type: string
+                title: Response Proposal Callers Api V1 Scoped Rules Proposal Callers  Kind  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/scoped-rules/members:
     get:
       tags:
@@ -46605,6 +46650,7 @@ paths:
               - $ref: '#/components/schemas/ToolEdits'
               - $ref: '#/components/schemas/ModelEdit'
               - $ref: '#/components/schemas/MemberEdit'
+              - $ref: '#/components/schemas/ScopedEdit'
               title: Body
       responses:
         '201':
@@ -62199,6 +62245,11 @@ components:
           - type: string
           - type: 'null'
           title: Tool Configuration Id
+        tool_source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool Source
         approval_workflow_id:
           anyOf:
           - type: string
@@ -64218,6 +64269,10 @@ components:
         is_account_owner:
           type: boolean
           title: Is Account Owner
+          default: false
+        prefix_builtin_tools:
+          type: boolean
+          title: Prefix Builtin Tools
           default: false
         permissions:
           anyOf:
@@ -106652,6 +106707,16 @@ components:
       - PROJECT
       title: ScopeType
       description: Enum for scope types.
+    ScopedEdit:
+      properties:
+        scoped_rule:
+          $ref: '#/components/schemas/RuleChange'
+      additionalProperties: false
+      type: object
+      required:
+      - scoped_rule
+      title: ScopedEdit
+      description: Request a caller restriction for review by a policy manager.
     SearchResponse:
       properties:
         results:

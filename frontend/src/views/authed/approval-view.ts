@@ -1,3 +1,4 @@
+import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
@@ -1245,7 +1246,7 @@ export class ApprovalView extends AuthedElement {
   private get questionText(): string {
     const request = this.approvalRequest;
     if (!request) return '';
-    return request.question || request.summary || request.tool_name;
+    return request.question || request.summary || callLabel(request);
   }
 
   private isPendingQuestionOrCall(): boolean {
@@ -1689,7 +1690,7 @@ export class ApprovalView extends AuthedElement {
     const firstValue = Object.values(args).find(
       (value) => typeof value === 'string' && value.trim().length > 0
     ) as string | undefined;
-    return request.summary?.trim() || firstValue?.trim() || request.tool_name;
+    return request.summary?.trim() || firstValue?.trim() || callLabel(request);
   }
 
   private formatToolArgs(args: Record<string, any>): string {
@@ -2664,7 +2665,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       {
         id: 'calls',
         label: 'Calls',
-        body: html`<b>${request.tool_name}</b>${
+        body: html`<b>${callLabel(request)}</b>${
             argCount && !this.isQuestion
               ? ` · ${argCount} argument${argCount === 1 ? '' : 's'}`
               : nothing
@@ -2717,7 +2718,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ?disabled=${this.submitting}
               @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
             >
-              Always allow ${request.tool_name} for
+              Always allow ${callLabel(request)} for
               ${request.managed_agent_name || 'this agent'}
             </sl-checkbox>`
           : nothing
@@ -2785,7 +2786,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const chip = this.caseChip(request, parts.displayStatus);
     const heading = isQuestion
       ? `${who} asked a question`
-      : `${who} asked to run ${request.tool_name}`;
+      : `${who} asked to run ${callLabel(request)}`;
     const facts = [
       request.requested_at ? formatRelativeTime(request.requested_at) : '',
       parts.countdown ?? '',
@@ -3072,7 +3073,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             >${approvalTarget(request)?.startsWith('model.') ? 'Model' : 'Tool'}</span
           >
           <code
-            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : request.tool_name}</code
+            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : callLabel(request)}</code
           >
         </div>
         ${
@@ -3223,7 +3224,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         serializeScopedToolRules(rules)
       );
       showToast(
-        `Rule added. Future ${request.tool_name} calls from ${
+        `Rule added. Future ${callLabel(request)} calls from ${
           request.managed_agent_name || 'this agent'
         } run without asking.`,
         'success',
@@ -3374,10 +3375,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <div class="decision-summary">
           <div class="decision-title" title=${this.decisionSummary(request)}>
             ${
-              this.decisionSummary(request).includes(request.tool_name) ||
+              this.decisionSummary(request).includes(callLabel(request)) ||
               request.summary?.trim()
                 ? nothing
-                : html`<code>${request.tool_name}</code> `
+                : html`<code>${callLabel(request)}</code> `
             }${this.decisionSummary(request)}
           </div>
           ${
@@ -3419,7 +3420,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 ?disabled=${this.submitting}
                 @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
               >
-                Always allow ${request.tool_name} for
+                Always allow ${callLabel(request)} for
                 ${request.managed_agent_name || 'this agent'}
               </sl-checkbox>`
             : ''

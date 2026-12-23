@@ -596,6 +596,8 @@ def _log_policy_decision_async(
                 else:
                     args = apply_storage_redaction(account_id, args, scope=scope)
             details = extra_details
+            if scope.server_name == "preloop-mcp":
+                details = {**(details or {}), "tool_source": "builtin"}
             if inspected:
                 from preloop.services.code_call_profiles import visible_inspection
 

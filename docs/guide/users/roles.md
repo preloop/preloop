@@ -60,7 +60,17 @@ through review before deleting a protected resource.
 
 ### Request a rule change
 
-Leave `manage_policies` unchecked to require review. In **Policies**, choose
+Give a custom role **Propose rule changes** (`propose_rule_changes`),
+**View policies** and **View tools**. Include **View requests** to choose
+approval workflows. Leave **Change policies** unchecked to require review.
+The **Applies to** picker offers all callers or one account member, connected
+MCP client or agent. The role can see the names of those callers and their
+tool rules. It grants no ability to manage the callers or apply proposals.
+
+Without the new grant, policy readers keep their existing proposal options.
+A personal restriction still requires approval by a different account owner.
+
+In **Policies**, choose
 **Propose rule** or **Propose change** on an existing rule. Check the
 proposed edits in the rule editor and submit them. Use **Propose removal**
 to request deletion. Tool management alone does not grant direct rule writes.

@@ -542,6 +542,7 @@ def _approval_entry(
     state: str,
     now: datetime,
     requester: str | None = None,
+    tool_source: str | None = None,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
@@ -578,6 +579,7 @@ def _approval_entry(
         "agent": agent,
         "requester": requester,
         "tool": row.tool_name,
+        "tool_source": tool_source,
         "server": row.server_name,
         "arguments": arguments,
         "can_approve": can_approve,
@@ -1742,7 +1744,9 @@ def read_page(
             rows = _approval_rows(
                 *query, user, state=state, after=after, limit=limit + 1
             )
-            names = _requesters(db, user, [row for row, *_ in rows])
+            requests = [row for row, *_ in rows]
+            names = _requesters(db, user, requests)
+            sources = crud_approval_request.tool_sources(db, user.account_id, requests)
             for row, own, can_approve, expired in rows:
                 candidates.append(
                     _approval_entry(
@@ -1753,6 +1757,9 @@ def read_page(
                         expired=expired,
                         state=state,
                         now=moment,
+                        tool_source=sources.get(row.tool_configuration_id)
+                        if row.tool_configuration_id
+                        else None,
                         requester=names.get(row.api_key_id) if row.api_key_id else None,
                     )
                 )

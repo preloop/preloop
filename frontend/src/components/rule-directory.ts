@@ -1,3 +1,4 @@
+import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { openRuleEditor } from '../utils/rule-motion';
 import './discovery-rule-form';
@@ -75,6 +76,7 @@ import './approval-workflow-dialog';
 type Kind = 'rules' | 'workflows' | 'native';
 interface Entry extends Tool, Destination {
   tool_name: string;
+  tool_source?: string;
   source: string;
   action: Action;
   priority: number;
@@ -961,6 +963,10 @@ export class RuleDirectory extends LitElement {
         rule: row.id,
         back: location.pathname + location.search,
       });
+    const label = toolLabel({
+      name: row.tool_name,
+      source: row.tool_source ?? row.source,
+    });
     const source =
       row.source === 'agent'
         ? 'Native tools'
@@ -969,7 +975,7 @@ export class RuleDirectory extends LitElement {
           : row.source;
     return {
       id: row.id,
-      name: row.name,
+      name: row.name === row.tool_name ? label : row.name,
       href: this.manage
         ? href
         : '/console/rules?tool=' + encodeURIComponent(row.id),
@@ -991,7 +997,7 @@ export class RuleDirectory extends LitElement {
           row.is_enabled ? 'On' : 'Off',
           row.is_enabled ? 'success' : 'neutral'
         ),
-        html`<span class="rule-tool">${row.tool_name}</span> (${source})`,
+        html`<span class="rule-tool">${label}</span> (${source})`,
         result(row.action),
         this.workflowFact(row),
         row.priority + 1,

@@ -559,7 +559,7 @@ export class RolesView extends LitElement {
     const choices = [...this.groups.values()].flat();
     return html`<p>Other roles and team memberships can add permissions.</p>
       ${grants.has('manage_tools') && !grants.has('manage_policies') ? html`<p>This role also needs Change policies to edit tool configurations and rules directly.</p>` : nothing}
-      ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Propose rule changes for approval. Live rules stay unchanged until a policy manager approves.</p>` : nothing}
+      ${grants.has('view_policies') && !grants.has('manage_policies') ? html`<p>Live rules stay unchanged until a reviewer approves. ${grants.has('propose_rule_changes') ? 'You can choose any account caller for a proposal.' : 'Caller restrictions can only be proposed for yourself.'}</p>` : nothing}
       ${[true, false].map(
         (can) =>
           html`<strong>${can ? 'Can' : 'Cannot'}</strong>
@@ -615,14 +615,14 @@ export class RolesView extends LitElement {
                 ${visible.map(
                   (p) =>
                     html`<label
-                      ><input
-                        type="checkbox"
-                        .value=${p.name}
-                        .checked=${this.selected.has(p.name)}
-                        ?disabled=${!this.canGrant(p.name)}
-                        @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
-                      />${p.label}</label
-                    >`
+                        ><input
+                          type="checkbox"
+                          .value=${p.name}
+                          .checked=${this.selected.has(p.name)}
+                          ?disabled=${!this.canGrant(p.name)}
+                          @change=${(event: Event) => this.toggle(p.name, (event.target as HTMLInputElement).checked)}
+                        />${p.label}</label
+                      >${p.name === 'propose_rule_changes' ? html`<small>Draft rules for all callers or a member, client or agent. A policy manager must approve before changes take effect. Select View policies and View tools for the rule builder, and View requests to choose approval workflows.</small>` : nothing}`
                 )}
               </fieldset>`
             : nothing;

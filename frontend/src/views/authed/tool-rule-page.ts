@@ -1,3 +1,4 @@
+import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
 import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
 import '../../components/builtin-agent-settings';
@@ -262,6 +263,7 @@ export class ToolRulePage extends LitElement {
     this.scoped = true;
     this.bindReview();
     this.proposing = false;
+    this.fullProposal = false;
     const version = ++this.loadVersion;
     this.canSimulate = false;
     this.canWorkflows = false;
@@ -352,6 +354,7 @@ export class ToolRulePage extends LitElement {
   @state() private canWorkflows = false;
   private canTools = false;
   private proposing = false;
+  private fullProposal = false;
   private canModels = false;
   private mcpDefault: McpDefault | null = null;
   private nativeDefault: boolean | null = null;
@@ -607,6 +610,7 @@ export class ToolRulePage extends LitElement {
         this.retire();
         return;
       }
+      setBuiltinPrefix(profile.prefix_builtin_tools === true);
       this.intentViewer = approvalIntentViewer(
         profile,
         features?.features?.rbac
@@ -627,6 +631,10 @@ export class ToolRulePage extends LitElement {
         features?.features?.rbac === true &&
         hasPermission(profile.permissions, 'view_policies') &&
         !hasPermission(profile.permissions, 'manage_policies');
+      this.fullProposal =
+        this.proposing &&
+        hasPermission(profile.permissions, 'propose_rule_changes');
+      if (this.fullProposal) this.canScopeAgent = true;
       // A proposal link must never become a direct edit after a role change.
       if (params.getAll('intent').includes('propose') && !this.proposing)
         throw new Error(
@@ -1138,7 +1146,9 @@ export class ToolRulePage extends LitElement {
       if (d.caller) {
         if (!d.caller.id) return 'Choose a caller.';
         if (
-          (this.proposing ? d.caller.kind !== 'member' : !this.canScope) ||
+          (this.proposing
+            ? !this.fullProposal && d.caller.kind !== 'member'
+            : !this.canScope) ||
           (this.editing && !this.editing.caller) ||
           (d.caller.kind === 'agent' && !this.canScopeAgent)
         )
@@ -1635,7 +1645,12 @@ export class ToolRulePage extends LitElement {
       !remove && this.needsWorkflow ? this.workflow?.id : undefined;
     const target = this.editing ?? this.anchor;
     const body = d.caller
-      ? { member_rule: { ...this.scopedChange(description), remove } }
+      ? {
+          [this.fullProposal ? 'scoped_rule' : 'member_rule']: {
+            ...this.scopedChange(description),
+            remove,
+          },
+        }
       : this.model
         ? {
             op,
@@ -1873,7 +1888,9 @@ export class ToolRulePage extends LitElement {
     const tools = this.tools;
     return tools.length > 1
       ? 'Applies to ' + tools.length + ' tools'
-      : tools[0]?.name || 'Scope';
+      : tools[0]
+        ? toolLabel(tools[0])
+        : 'Scope';
   }
   private get whenLabel(): string {
     if (this.problem('when')) return 'Review condition';
@@ -1946,7 +1963,8 @@ export class ToolRulePage extends LitElement {
     )
       return nothing;
     return html`<rule-caller
-      .agents=${!this.proposing && this.canScopeAgent}
+      .agents=${(!this.proposing || this.fullProposal) && this.canScopeAgent}
+      .fullProposal=${this.fullProposal}
       .proposing=${this.proposing}
       .caller=${this.draft.caller}
       @caller-change=${(e: CustomEvent<CallerScope | undefined>) => this.patch({ caller: e.detail || undefined, action: e.detail && this.draft.action === 'allow' ? 'require_approval' : this.draft.action })}
@@ -1974,7 +1992,7 @@ export class ToolRulePage extends LitElement {
     const matching = this.inventory.filter(
       (t) =>
         (!this.server || (t.source_id || t.source) === this.server) &&
-        (serverName(t) + ' ' + t.name)
+        (serverName(t) + ' ' + t.name + ' ' + toolLabel(t))
           .toLowerCase()
           .includes(this.search.trim().toLowerCase())
     );
@@ -2061,7 +2079,7 @@ export class ToolRulePage extends LitElement {
                         .checked=${selected.has(toolKey(t))}
                         @change=${() => this.patch({ keys: toggle(d.keys, toolKey(t)) })}
                       />
-                      <span>${t.name}</span
+                      <span>${toolLabel(t)}</span
                       ><small>${serverName(t)}</small></label
                     >`
                 )}
@@ -2552,7 +2570,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
             ? html` <details>
                   <summary>Review all ${this.tools.length} tools</summary>
                   <div class="list">
-                    ${this.tools.map((t) => html`<p>${serverName(t)} · ${t.name}</p>`)}
+                    ${this.tools.map((t) => html`<p>${serverName(t)} · ${toolLabel(t)}</p>`)}
                   </div>
                 </details>
                 <p class="help">
@@ -2594,7 +2612,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
     const d = this.draft;
     if (d.caller)
       return html`<p>
-        Only ${d.caller.label} · ${tool.name}.
+        Only ${d.caller.label} · ${toolLabel(tool)}.
         ${this.editing ? 'Keeps its position for this caller.' : 'Existing scoped rules run first.'}
         General rules still apply if no scoped rule matches.
       </p>`;
@@ -2642,7 +2660,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           ></policy-simulator>
         </details>`;
     if (this.scoped)
-      return html`<p>Scoped override for ${tool.name}</p>
+      return html`<p>Scoped override for ${toolLabel(tool)}</p>
         ${simulator}`;
     const ladderView = html` <tool-rule-ladder
       readOnly
@@ -2657,13 +2675,13 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
     return html`<section class="effect">
       ${
         grouped
-          ? html`<h3>${serverName(tool)} · ${tool.name}</h3>
+          ? html`<h3>${serverName(tool)} · ${toolLabel(tool)}</h3>
               ${
                 this.canSimulate
                   ? html`<button
                       class="link"
                       aria-expanded=${expanded}
-                      aria-label=${(expanded ? 'Hide details for ' : 'Show calls and ladder for ') + tool.name}
+                      aria-label=${(expanded ? 'Hide details for ' : 'Show calls and ladder for ') + toolLabel(tool)}
                       @click=${() => (this.expandedTool = expanded ? '' : key)}
                     >
                       ${expanded ? 'Hide details' : 'Show calls and ladder'}
@@ -2745,13 +2763,13 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       ${
         !d.enabled || !tool.is_enabled
           ? html`<p class="help">
-              ${serverName(tool)} / ${tool.name} ·
+              ${serverName(tool)} / ${toolLabel(tool)} ·
               ${!d.enabled ? 'Rule disabled' : 'Tool disabled'}
             </p>`
           : toolMatchPreview([
               {
                 server: serverName(tool),
-                tool: tool.name,
+                tool: toolLabel(tool),
                 action: d.action,
                 conditional: d.proposed.trim().toLowerCase() !== 'true',
                 write_warning: d.action === 'allow' ? risk : null,

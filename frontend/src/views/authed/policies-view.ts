@@ -1,3 +1,4 @@
+import { toolLabel } from '../../utils/tool-label';
 import { focusConsoleHeading } from '../../console-transition';
 import { pageTitle } from '../../utils/page-title';
 import { rulesTabs, toolsLayout } from '../../components/tools-route';
@@ -2467,8 +2468,8 @@ export class PoliciesView extends LitElement {
       .map((rule) => ({
         key: `tool:${rule.toolValue}:${rule.accessRuleId || 'config'}`,
         kind: 'tools' as const,
-        target: `tool:${rule.toolName}`,
-        id: rule.toolName,
+        target: `tool:${toolLabel({ name: rule.toolName, source: rule.source })}`,
+        id: toolLabel({ name: rule.toolName, source: rule.source }),
         condition: rule.condition || 'true',
         action: rule.action,
         detectors: [] as string[],

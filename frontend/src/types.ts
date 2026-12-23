@@ -3042,6 +3042,7 @@ export interface ApprovalRequest {
   id: string;
   account_id: string;
   tool_configuration_id: string | null;
+  tool_source?: string | null;
   approval_workflow_id: string;
   execution_id: string | null;
   tool_name: string;

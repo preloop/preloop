@@ -11,6 +11,7 @@ type Choice = { id: string; name: string };
 export class RuleCaller extends LitElement {
   @property({ attribute: false }) caller?: CallerScope;
   @property({ type: Boolean }) proposing = false;
+  @property({ type: Boolean }) fullProposal = false;
   @property({ type: Boolean }) agents = false;
   @state() private choices?: Choice[];
   @state() private failed = false;
@@ -66,8 +67,11 @@ export class RuleCaller extends LitElement {
     this.failed = false;
     if (!this.caller) return;
     try {
-      const rows =
-        this.caller.kind !== 'client'
+      const rows = this.fullProposal
+        ? await request<Choice[]>(
+            '/scoped-rules/proposal-callers/' + this.caller.kind
+          )
+        : this.caller.kind !== 'client'
           ? await request<Choice[]>('/scoped-rules/' + this.caller.kind + 's')
           : (await listConnectedMcpClients()).map((c) => ({
               id: c.user_id + ':' + c.client_id,
@@ -121,7 +125,7 @@ export class RuleCaller extends LitElement {
               A specific member
             </option>
             ${
-              !this.proposing
+              !this.proposing || this.fullProposal
                 ? html`<option
                     value="client"
                     ?selected=${scope?.kind === 'client'}
@@ -158,7 +162,7 @@ export class RuleCaller extends LitElement {
         }
       </div>
       ${this.failed ? html`<small role="alert">Could not load callers. <button @click=${this.load}>Retry</button></small>` : nothing}
-      ${scope?.kind === 'member' ? html`<small>Applies across clients and agents acting for this member. ${this.proposing ? 'The account owner must approve your proposal.' : ''}</small>` : nothing}
+      ${scope?.kind === 'member' ? html`<small>Applies across clients and agents acting for this member. ${this.proposing && !this.fullProposal ? 'The account owner must approve your proposal.' : ''}</small>` : nothing}
       ${scope ? html`<small>Scoped rules run before general rules. If this rule doesn’t match, checks continue.</small>` : nothing}`;
   }
 }

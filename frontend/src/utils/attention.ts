@@ -1,3 +1,4 @@
+import { callLabel } from '../utils/tool-label';
 import type { PriceGap } from '../price-gap-api';
 import type { PolicyProposal } from '../policy-proposals-api';
 import type { FleetFinding } from '../device-fleet-api';
@@ -517,7 +518,7 @@ function approvalItems(
     )
     .map((approval) => {
       const subject =
-        approval.summary || approval.tool_name || 'Approval request';
+        approval.summary || callLabel(approval) || 'Approval request';
       const title = approval.is_question ? `Question: ${subject}` : subject;
       // The server-resolved name first: `managed_agent_name` is denormalized
       // and empty on rows whose agent was only ever known by its id.
@@ -558,7 +559,7 @@ function approvalItems(
         dismissable: false,
         approval: {
           id: approval.id,
-          toolName: approval.tool_name || subject,
+          toolName: callLabel(approval) || subject,
           requester,
           expiresAt: approval.expires_at || null,
           isQuestion: approval.is_question === true,
@@ -614,7 +615,7 @@ export function humanItemRef(
       stringOrNull(args.question) ||
       approval.question ||
       approval.summary ||
-      approval.tool_name ||
+      callLabel(approval) ||
       'Question',
     options,
     allowFreeText: args.allow_free_text !== false,

@@ -1,3 +1,4 @@
+import { callLabel } from '../utils/tool-label';
 import { tabPoll } from '../services/tab-poll';
 import { ActivityRefresh } from '../utils/activity-refresh';
 import { currentConsoleSession } from '../console-session';
@@ -1732,8 +1733,8 @@ export class ConsoleHeader extends LitElement {
       const body = question
         ? this.questionPrompt(approval)
         : approval.agent_reasoning
-          ? `${approvalRequesterName(approval)}: ${approval.tool_name}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
-          : `${approvalRequesterName(approval)} requests approval for ${approval.tool_name}`;
+          ? `${approvalRequesterName(approval)}: ${callLabel(approval)}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
+          : `${approvalRequesterName(approval)} requests approval for ${callLabel(approval)}`;
 
       const notification = new Notification(
         question ? 'Agent question' : 'Approval Required',
@@ -1989,7 +1990,7 @@ export class ConsoleHeader extends LitElement {
                 }}
               >
                 <a class="approval-name" href=${approvalDetailUrl(approval)}
-                  >${isApprovalQuestion(approval) ? this.questionPrompt(approval) : approval.tool_name}</a
+                  >${isApprovalQuestion(approval) ? this.questionPrompt(approval) : callLabel(approval)}</a
                 >
                 <div class="approval-time">
                   ${approvalRequesterName(approval)} •

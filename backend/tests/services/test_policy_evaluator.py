@@ -977,3 +977,24 @@ async def test_general_denial_limits_a_scoped_hold(
     assert audit.call_args.kwargs["extra_details"]["rule_id"] == (
         str(refusal.id) if quantity > 1 else hold["id"]
     )
+
+
+def test_builtin_audit_origin() -> None:
+    """Store the canonical tool with the origin needed for a console label."""
+    from preloop.services import policy_evaluator as evaluator
+
+    with (
+        patch.object(evaluator, "_get_audit_service") as service,
+        patch.object(evaluator, "_get_db_factory"),
+        patch.object(evaluator, "outbox_enabled", return_value=False),
+    ):
+        _real_log_policy_decision_async(
+            account_id=uuid4(),
+            tool_name="search",
+            action="allow",
+            server_name="preloop-mcp",
+            extra_details={"source": "default"},
+        )
+    fields = service.return_value.log_policy_decision_async.call_args.kwargs
+    assert fields["tool_name"] == "search"
+    assert fields["extra_details"] == {"source": "default", "tool_source": "builtin"}
