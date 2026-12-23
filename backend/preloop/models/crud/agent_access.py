@@ -15,6 +15,7 @@ from preloop.models.crud import (
     managed_agent_auth,
 )
 from preloop.models.crud.access_request import digest
+from preloop.models.crud.approval_workflow import MEMBER_LABEL, MEMBER_RULE
 
 
 def receipt(
@@ -482,7 +483,7 @@ def workflow_label(
     """Read only the public routing label, including the default destination."""
     w = models.ApprovalWorkflow
     row = db.execute(
-        select(w.id, w.name)
+        select(w.id, w.name, w.workflow_type)
         .where(
             w.account_id == account_id,
             w.id == workflow_id if workflow_id else w.is_default,
@@ -491,7 +492,11 @@ def workflow_label(
     ).first()
     return {
         "workflow_id": str(row.id) if row else None,
-        "workflow_name": row.name if row else None,
+        "workflow_name": (
+            MEMBER_LABEL if row.workflow_type == MEMBER_RULE else row.name
+        )
+        if row
+        else None,
     }
 
 
@@ -536,7 +541,11 @@ def review_workflows(
                 for name in ("webhook", "slack", "mattermost", "teams")
             ],
         )
-        .where(w.account_id == account_id, (w.id == workflow_id) | w.id.in_(fallback))
+        .where(
+            w.account_id == account_id,
+            w.workflow_type != MEMBER_RULE,
+            (w.id == workflow_id) | w.id.in_(fallback),
+        )
         .order_by(w.id)
     )
     if lock:

@@ -2,9 +2,10 @@
 
 import re
 from typing import Any, Collection, Dict, List, Optional, Set, Union
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
-from sqlalchemy import func, or_
+from sqlalchemy import String, and_, cast, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
 
@@ -14,6 +15,16 @@ from .base import CRUDBase
 
 
 MEMBER_RULE = "member_rule"
+MEMBER_LABEL = "The member this rule applies to"
+
+
+def workflow_label(workflow: models.ApprovalWorkflow) -> str:
+    """Return a readable destination in request details and previews."""
+    return (
+        MEMBER_LABEL
+        if getattr(workflow, "workflow_type", None) == MEMBER_RULE
+        else workflow.name
+    )
 
 
 def member_route_id(account_id: UUID, member_id: UUID) -> UUID:
@@ -26,7 +37,7 @@ def member_route(account_id: UUID, member_id: UUID) -> models.ApprovalWorkflow:
     return models.ApprovalWorkflow(
         id=member_route_id(account_id, member_id),
         account_id=account_id,
-        name="The member this rule applies to",
+        name=MEMBER_LABEL,
         workflow_type=MEMBER_RULE,
         approval_type="standard",
         approval_mode="standard",
@@ -47,6 +58,9 @@ def stage_member_route(db: Session, account_id: UUID, member_id: UUID) -> None:
     route = member_route(account_id, member_id)
     existing = db.get(models.ApprovalWorkflow, route.id)
     if existing is None:
+        # The public label can also be the name of a user-created workflow.
+        # Use a unique storage name without exposing a membership identifier.
+        route.name = f"Member approval {uuid4()}"
         db.add(route)
         db.flush()
     elif (
@@ -681,6 +695,54 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
 
             db.commit()
         return db_workflow
+
+
+async def reusable_workflow_async(
+    db: AsyncSession,
+    account_id: UUID | str,
+    *,
+    name: str | None = None,
+    default_only: bool = False,
+    pin: Any = None,
+) -> models.ApprovalWorkflow | None:
+    """Resolve an account pin or fallback without borrowing a private route."""
+    flow = models.ApprovalWorkflow
+    query = select(flow).where(
+        flow.account_id == account_id, flow.workflow_type != MEMBER_RULE
+    )
+    if name is not None:
+        query = query.where(flow.name == name)
+    if default_only:
+        query = query.where(flow.is_default.is_(True))
+    if pin is not None:
+        query = query.join(models.Account, flow.account_id == models.Account.id).where(
+            cast(flow.id, String) == pin
+        )
+    result = await db.execute(query.limit(1))
+    return result.scalars().first()
+
+
+async def subject_workflow_async(
+    db: AsyncSession, account_id: UUID | str, pin: Any
+) -> tuple[models.Account, models.ApprovalWorkflow | None] | None:
+    """Read the account and its reusable subject workflow in one round trip."""
+    flow = models.ApprovalWorkflow
+    result = await db.execute(
+        select(models.Account, flow)
+        .select_from(models.Account)
+        .outerjoin(
+            flow,
+            and_(
+                flow.account_id == models.Account.id,
+                flow.workflow_type != MEMBER_RULE,
+                cast(flow.id, String) == pin,
+            ),
+        )
+        .where(models.Account.id == account_id)
+        .limit(1)
+    )
+    row = result.first()
+    return (row[0], row[1]) if row else None
 
 
 # Async helper functions

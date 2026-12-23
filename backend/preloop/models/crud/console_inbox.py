@@ -24,6 +24,7 @@ from sqlalchemy.orm import Query, Session
 
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
+from preloop.models.crud.approval_workflow import workflow_label
 from preloop.models.crud import budget_notice, owner_consent, price_gap
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
@@ -592,7 +593,7 @@ def _approval_entry(
         "why": rule_context.get("explanation"),
         "compared": rule_context.get("matched_conditions")
         or rule_context.get("conditions"),
-        "workflow": workflow.name if workflow is not None else None,
+        "workflow": workflow_label(workflow) if workflow is not None else None,
         "timeout_decision": row.timeout_decision,
         "require_reason": bool(getattr(workflow, "require_reason", False)),
         "approvals_required": getattr(workflow, "approvals_required", None),
@@ -649,7 +650,8 @@ def _approval_entry(
         revision=revision,
         eligible=eligible,
         title=summary,
-        detail=evidence["rule"] or (workflow.name if workflow is not None else ""),
+        detail=evidence["rule"]
+        or (workflow_label(workflow) if workflow is not None else ""),
         evidence=evidence,
         case_id=str(row.id),
         decided_at=_aware(row.resolved_at)

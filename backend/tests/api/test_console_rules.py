@@ -2002,3 +2002,66 @@ def test_member_decides_without_a_managed_workflow(
     assert editor.get(url).status_code == 404
     assert editor.put(url, json={"is_default": True}).status_code == 404
     assert editor.delete(url).status_code == 404
+
+
+def test_two_personal_destinations(
+    editor: TestClient, test_user: models.User, db_session: Session
+) -> None:
+    """Different members on one tool retain independent approval destinations."""
+    from preloop.models.crud import agent_access, crud_approval_workflow, crud_user
+    from preloop.models.crud.approval_workflow import member_route_id
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    peer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=account,
+            username="member",
+            email="member@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, peer, "view_approvals", "decide_approvals")
+    for member in (test_user, peer):
+        change = dict(
+            ids=["agent/Bash"],
+            action="require_approval",
+            member_only=True,
+            member_id=str(member.id),
+            member_decides=True,
+        )
+        review = editor.post(ROOT + "/review", json=change)
+        assert review.status_code == 200, review.text
+        assert review.json()["route"]["name"] == "The member this rule applies to"
+        applied = editor.post(
+            ROOT + "/apply", json=dict(change, revision=review.json()["revision"])
+        )
+        assert applied.status_code == 200, applied.text
+    for member in (test_user, peer):
+        key = member_route_id(account, member.id)
+        decision = evaluate_policy(
+            db_session,
+            tool_name="Bash",
+            tool_args={},
+            tool_source="agent",
+            user_id=member.id,
+            account_id=account,
+            record=False,
+        )
+        assert str(decision.approval_workflow_id) == str(key)
+        route = crud_approval_workflow.get(
+            db_session, id=key, account_id=str(account), include_member=True
+        )
+        assert route and route.approver_user_ids == [member.id]
+        assert (
+            agent_access.workflow_label(db_session, account, key)["workflow_name"]
+            == "The member this rule applies to"
+        )
+        assert not agent_access.review_workflows(db_session, account, key, lock=False)
+        readiness = editor.get(
+            "/api/v1/account/approval-readiness", params={"workflow_id": str(key)}
+        )
+        assert readiness.status_code == 200 and readiness.json()["workflow_id"] != str(
+            key
+        )

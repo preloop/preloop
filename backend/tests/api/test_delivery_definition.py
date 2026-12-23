@@ -79,6 +79,11 @@ def test_definition(
         str(uuid4()),
     )
     db_session.flush()
+    from preloop.models.crud.approval_workflow import stage_member_route
+
+    stage_member_route(db_session, test_user.account_id, test_user.id)
+    private = client.get(OPTIONS + "?kind=approval&search=Member%20approval")
+    assert private.status_code == 200 and not private.json()["items"]
     choices = client.get(OPTIONS + "?kind=tool&search=publish").json()
     assert choices["items"][0]["label"] == "publish"
     rule = {"kind": "tool", "target": choices["items"][0]["target"]}
