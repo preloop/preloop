@@ -341,6 +341,9 @@ def test_init_db_refreshes_stored_presets_without_changing_derived_flows(
         assert result.exit_code == 0, result.output
         db_session.refresh(preset)
         db_session.refresh(derived)
-        assert preset.git_clone_config["review_publication"] == {"required": True}
+        assert preset.git_clone_config["review_publication"] == {
+            "required": True,
+            "preserve_success_on_retry": False,
+        }
         assert derived.prompt_template == "Keep my prompt"
         assert derived.git_clone_config == original_config
