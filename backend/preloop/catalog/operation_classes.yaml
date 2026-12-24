@@ -696,6 +696,10 @@
   update_user_me_api_v1_auth_users_me_put
 - R GET /api/v1/auth/users/me/access
   read_my_access_api_v1_auth_users_me_access_get
+- R GET /api/v1/auth/users/me/servers
+  read_my_servers_api_v1_auth_users_me_servers_get
+- R GET /api/v1/auth/users/me/servers/{server_id}/tools
+  read_my_server_tools_api_v1_auth_users_me_servers__server_id__tools_get
 - P PUT /api/v1/auth/users/me/password
   change_current_user_password_api_v1_auth_users_me_password_put
 - P POST /api/v1/auth/verify-email
@@ -1276,6 +1280,14 @@
   update_mcp_server_api_v1_mcp_servers__server_id__put
 - R GET /api/v1/mcp-servers/{server_id}/cases
   read_server_cases_api_v1_mcp_servers__server_id__cases_get
+- P POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply
+  apply_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_apply_post
+- H POST /api/v1/mcp-servers/{server_id}/tool-outcomes/propose
+  propose_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_propose_post
+- P POST /api/v1/mcp-servers/{server_id}/tool-outcomes/review
+  review_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_review_post
+- P POST /api/v1/mcp-servers/{server_id}/tool-outcomes/undo
+  undo_tool_outcome_api_v1_mcp_servers__server_id__tool_outcomes_undo_post
 - P POST /api/v1/mcp-servers/{server_id}/impact
   preview_server_change_api_v1_mcp_servers__server_id__impact_post
 - R GET /api/v1/mcp-servers/{server_id}/catalog-entry

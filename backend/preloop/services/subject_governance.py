@@ -293,9 +293,11 @@ def get_scoped_tool_rules(
             rules = preview_first
             preview_first = None
         else:
-            config = get_subject_governance(
-                meta_data, subject_type=subject_type, subject_id=subject_id
-            )
+            # Only this tool's rules are copied below, never the whole scope.
+            store = normalize_subject_governance_store(meta_data)
+            config = store[subject_type].get(str(subject_id))
+            if not isinstance(config, dict):
+                continue
             tool_rules = config.get("tool_rules")
             if not isinstance(tool_rules, dict):
                 continue

@@ -165,7 +165,9 @@ export default {
     "hint": "read other",
     "mcp_server": "@server",
     "mcp_workflow": "@workflow",
-    "mcp_sort": "name -name status -status no_rule -no_rule tools -tools mode -mode scan -scan coverage -coverage server -server"
+    "mcp_outcome": "allowed approval blocked depends unknown",
+    "mcp_kind": "read change unmarked",
+    "mcp_sort": "name -name status -status no_rule -no_rule tools -tools mode -mode scan -scan coverage -coverage server -server kind -kind"
   },
   "models": {
     "health": "Healthy Failing Pending Unknown",

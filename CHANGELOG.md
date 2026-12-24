@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console: a server's **Tools** tab says what happens when an agent calls
+  each tool: Allowed, Needs approval, Blocked, or Depends with the rule's
+  sentence. Tools are grouped by what the server says about them. Search and
+  filter by outcome, and **Test a call** without running it.
+- New console: allow, ask or block a tool in the list, with **Undo**, or a
+  whole group after a review. Tools with a conditional rule keep it. People who
+  cannot save rules can propose the change where proposals are allowed.
+- New console: **My access** lists your servers, your sign-in to each one and
+  the tools you can call, with the reason.
+
 - New console: **All runs** lists every run in order with sortable columns.
   Home shows what agents are working on now. The Agents list has a column
   chooser with usage, cost and last activity.
