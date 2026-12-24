@@ -3488,8 +3488,20 @@ class ApprovalService:
                 f"decision={ai_result.decision}, confidence={ai_result.confidence:.2f}"
             )
 
+            from preloop.services.approval_window import asked_locally_on_expiry
+
+            # A question the program also asks its own user is for a person.
+            # The AI review is kept as advice and never decides it.
+            person_only = asked_locally_on_expiry(rule_context)
+            fallback = (
+                "escalate" if person_only else approval_workflow.ai_fallback_behavior
+            )
+
             # Apply the decision based on confidence threshold
-            if ai_result.confidence >= approval_workflow.ai_confidence_threshold:
+            if (
+                not person_only
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            ):
                 if ai_result.decision == "approve":
                     # Auto-approve the request
                     logger.info(
@@ -3519,12 +3531,12 @@ class ApprovalService:
 
             # If uncertain or low confidence, apply fallback behavior
             logger.info(
-                f"AI uncertain or low confidence ({ai_result.confidence:.2f} < "
-                f"{approval_workflow.ai_confidence_threshold}), "
-                f"applying fallback: {approval_workflow.ai_fallback_behavior}"
+                f"AI review did not decide (confidence {ai_result.confidence:.2f}, "
+                f"threshold {approval_workflow.ai_confidence_threshold}, "
+                f"person only: {person_only}), applying fallback: {fallback}"
             )
 
-            if approval_workflow.ai_fallback_behavior == "approve":
+            if fallback == "approve":
                 return await self._auto_approve_request(
                     request_id=approval_request.id,
                     reason=f"Fallback approval (AI uncertain): {ai_result.reasoning}",
@@ -3532,7 +3544,7 @@ class ApprovalService:
                     ai_model=ai_result.model_used,
                     ai_confidence=ai_result.confidence,
                 )
-            elif approval_workflow.ai_fallback_behavior == "deny":
+            elif fallback == "deny":
                 return await self._auto_deny_request(
                     request_id=approval_request.id,
                     reason=f"Fallback denial (AI uncertain): {ai_result.reasoning}",

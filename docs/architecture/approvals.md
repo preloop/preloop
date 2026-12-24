@@ -188,9 +188,10 @@ same session.
 **Claude Code's own prompts.** A check with `source=claude_code` and
 `hook_event_name=PermissionRequest` means Claude Code itself is about to ask,
 after `PreToolUse` was satisfied. Deny rules still decide. Allow rules,
-remembered approvals and approval on timeout do not. With native approvals off
-and no rule that requires approval, the endpoint creates no approval and returns `reason_code`
-`native_approvals_off`. The approval's rule context carries
+remembered approvals and approval on timeout do not. An AI review is stored as
+advice and the request goes to a person, whatever the route's fallback is. With
+native approvals off and no rule that requires approval, the endpoint creates no
+approval and returns `reason_code` `native_approvals_off`. The approval's rule context carries
 `approval_behavior: every_call` and `asked_locally_on_expiry`, so an expired
 request reads as handed back to the terminal. The CLI passes on only a decision
 a named person made, or an explicit deny rule; every other answer is no decision.

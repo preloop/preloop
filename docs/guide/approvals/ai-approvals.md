@@ -208,7 +208,7 @@ approval_routes:
 
 Approvals are not limited to MCP tools. Onboarded agents can route their **native** tool calls (shell commands, file edits) through Preloop's approval pipeline:
 
-- **Claude Code** via a `PreToolUse` hook, and a `PermissionRequest` hook for the prompts it raises itself, see [Claude Code](../clients/claude-code.md)
+- **Claude Code** via a `PreToolUse` hook, and a `PermissionRequest` hook for the prompts it raises itself (the AI review advises, a person decides), see [Claude Code](../clients/claude-code.md)
 - **Codex CLI** via a `PermissionRequest` hook
 - **OpenClaw** via the `@preloop-ai/openclaw-plugin` package (v0.1.1), which registers a `before_tool_call` hook, see [OpenClaw](../integrations/openclaw.md)
 - **Hermes** via its runtime plugin

@@ -341,9 +341,10 @@ shows in the terminal, so read the command.
 | `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
 
 A person has to answer. An allow rule, a safe-read default, an earlier approval
-or a route that approves on timeout does not answer this prompt. When an AI
-review decides it in Preloop, or a time-boxed bypass approves it, the terminal
-prompt still appears. An explicit deny rule does refuse the call.
+or a route that approves on timeout does not answer this prompt. On a route
+with AI review, the AI's view is added to the approval and a person is asked.
+When a time-boxed bypass approves it in Preloop, the terminal prompt still
+appears. An explicit deny rule does refuse the call.
 
 An answer covers one call: permission changes that Claude Code suggests are
 never applied. If your rules also required an approval for the call before
