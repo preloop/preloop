@@ -1,7 +1,7 @@
 """Choose CI jobs and the backend tests a change affects.
 
 Job selection: the legacy path filters stay authoritative, and security
-paths, stacks and full events expand them to every job.
+paths and full events expand them to every job.
 
 Backend test selection has two tiers.
 
@@ -9,15 +9,17 @@ Pull request pushes run the *direct* impact of the diff (``direct_tests``):
 changed test files, ``test_<module>`` name matches, test files that import a
 changed module at most ``DIRECT_DEPTH`` hops away, and the app-fixture tests
 for ``preloop/api`` changes. ``run_backend_shard.py plan`` caps them at
-``MAX_PR_SHARDS`` shards in that priority order. Files over the cap are
-deferred, not dropped: the approval-time full run
-(``ci_control.py approve``) and the nightly run execute the whole inventory.
+``MAX_PR_SHARDS`` shards in that priority order. Files over the cap run
+on ``main`` when the change can reach them, and in the nightly run. Approval
+(``ci_control.py approve``) runs the whole inventory only for paths in
+``approval_full`` in ``.github/ci-policy.json``. Stacked PRs select tests the
+same way, from the diff against their own base. ``GUARDS`` run every time.
 
 Settled pushes to ``main`` follow the transitive static import graph
 (``impacted_tests``) and include the PR tier's direct matches. Changes to
 test setup, CI, packaging or the migrated schema select the whole inventory.
-Version tags, ``ci:full``, full PR reruns, stacked PRs, merge queue, nightly and
-manual runs also select the whole inventory. Pull requests diff against their
+Version tags, ``ci:full``, full PR reruns, merge queue, nightly and manual
+runs also select the whole inventory. Pull requests diff against their
 base, and main uses the last green main commit. Without a verified green base,
 main runs the full inventory so a cancelled push's changes cannot escape.
 
@@ -685,7 +687,9 @@ def select(
         "impact_reason": impact_reason,
         "backend_tier": backend_tier,
         "backend_full": backend_full,
-        # ci_control.py approve runs the full suite only for these PRs.
+        # ci_control.py approve runs the full suite only for these PRs. The list
+        # is deliberately shorter than SHARED_ROOTS: migrations and config.py
+        # change often, so their full run happens once, on main.
         "approval_full": relevant(paths, policy["approval_full"]),
         "backend_count": len(backend),
         "backend_estimated_seconds": round(estimated_seconds(backend, durations), 1),

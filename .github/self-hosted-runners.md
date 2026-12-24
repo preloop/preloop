@@ -489,7 +489,10 @@ their own diff plus smoke tests and the whole-codebase checks listed as
 `GUARDS` in `scripts/ci_select.py`. Approval requests a full backend run on the
 PR merge candidate only for changes that match `approval_full` in
 `.github/ci-policy.json` (dependencies, CI and the shared test setup), unless a
-maintainer has opted in to automatic merge below. Add `ci:full` to run every
+maintainer has opted in to automatic merge below. Migrations, `config.py` and
+nested `conftest.py` files are not in that list, although main runs the whole
+inventory for them: a problem outside the selected tests shows up on main, not
+at approval. Add `ci:full` to run every
 test on any other PR. Main can reuse its backend results when the GitHub job history
 proves every shard passed on the same merged tree. When the input
 tree differs, main uses transitive backend impact, including all direct PR

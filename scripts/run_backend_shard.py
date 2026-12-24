@@ -167,8 +167,8 @@ _PARAMS = re.compile(r"\[.*\]$")
 JOB_BUDGET = 540
 WORKER_RATE = 1.3
 # A pull request push (ci_select's "direct" tier) runs at most this many
-# shards. Files past the cap are deferred to the approval-time full run and
-# the nightly run. The cap fills to CAP_FILL of the shards' capacity so the
+# shards. Files past the cap are left to main and the nightly run, and to
+# the approval-time full run for dependency and CI changes. The cap fills to CAP_FILL of the shards' capacity so the
 # greedy packing still fits every shard in the budget.
 MAX_PR_SHARDS = 8
 CAP_FILL = 0.9
@@ -526,7 +526,7 @@ def command_plan(args: argparse.Namespace, root: Path) -> int:
             lines.insert(
                 0,
                 f"{len(deferred)} selected test files deferred past the {cap}-shard"
-                " cap; the approval-time full run and the nightly run cover them.",
+                " cap; main and the nightly run cover them.",
             )
         for group, shard in enumerate(planned["shards"], 1):
             lines.append(f"- shard {group}: {shard['hosted_seconds']:.1f}s")

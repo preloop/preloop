@@ -1,6 +1,7 @@
 # Preloop Open Source - CI Pipeline
 # Pull requests run direct-impact backend tests (at most eight shards).
-# Approval requests the full backend suite on the same merge candidate.
+# Approval requests the full backend suite only for dependency, CI and shared
+# test setup changes. The ci:full label requests it for any pull request.
 # Main pushes wait for a quiet window before running transitive impact
 # against the last green main. An approved pass on identical inputs can
 # satisfy the backend, frontend and plugin suites.
