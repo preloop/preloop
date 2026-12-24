@@ -1451,7 +1451,9 @@ def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
     client: TestClient,
 ) -> None:
     """PreToolUse recorded the call, and this event has no field for a note."""
-    from preloop.services.agent_permission_service import APPROVALS_OFF_RELEASE_REASON
+    from preloop.services.agent_permission_service import (
+        CLAUDE_CODE_PROMPTS_RELEASE_REASON,
+    )
 
     token = _issue_opencode_runtime_token(client)
     outcomes = {
@@ -1489,7 +1491,9 @@ def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
 
     with patch(
         "preloop.api.endpoints.agent_permission.request_agent_permission",
-        AsyncMock(return_value=("release", APPROVALS_OFF_RELEASE_REASON, None, False)),
+        AsyncMock(
+            return_value=("release", CLAUDE_CODE_PROMPTS_RELEASE_REASON, None, False)
+        ),
     ):
         response = _post_permission_check(
             client,
@@ -1501,4 +1505,4 @@ def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
             },
         )
     assert response.json()["native_hook_released"] is True
-    assert response.json()["reason_code"] == "native_approvals_off"
+    assert response.json()["reason_code"] == "claude_code_prompts_terminal"

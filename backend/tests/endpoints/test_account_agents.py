@@ -2456,6 +2456,48 @@ def test_agent_governance_change_never_restores_what_somebody_removed(
     assert client.put(url, json=stored["config"]).status_code == 200
 
 
+def test_old_client_keeps_the_prompt_choice_and_is_refused_on_an_old_revision(
+    client, db_session, test_user
+):
+    """protects=a client that does not know the choice for Claude Code's own
+    prompts neither resets it nor saves over somebody else's change;
+    fails_when=one of the two checks is dropped or reads an older copy."""
+    client.post(
+        "/api/v1/auth/runtime-sessions/token",
+        json={
+            "session_source_type": "claude_code",
+            "session_source_id": "claude-old-client",
+            "runtime_principal_name": "Old Client Agent",
+        },
+    )
+    agent_id = client.get("/api/v1/agents").json()["items"][0]["id"]
+    url = f"/api/v1/agents/{agent_id}/governance"
+    before = client.get(url).json()["revision"]
+    chosen = client.put(url, json={"claude_code_prompts": "terminal"}).json()
+
+    # Based on the settings from before the choice: refused, nothing changes.
+    late = client.put(
+        url,
+        params={"expected_revision": before},
+        json={"native_tool_approvals": "off"},
+    )
+    assert late.status_code == 409
+    stored = client.get(url).json()
+    assert stored["revision"] == chosen["revision"]
+    assert stored["config"] == chosen["config"]
+
+    # Based on the current settings: saved, and the choice stays.
+    saved = client.put(
+        url,
+        params={"expected_revision": stored["revision"]},
+        json={"native_tool_approvals": "off"},
+    )
+    assert saved.status_code == 200
+    config = client.get(url).json()["config"]
+    assert config["native_tool_approvals"] == "off"
+    assert config["claude_code_prompts"] == "terminal"
+
+
 def test_account_agent_governance_approval_workflow(client, db_session, test_user):
     """Operators can pin the approval workflow that governs an agent's native
     tool-call approvals; the id must reference a workflow in the account."""
@@ -2575,6 +2617,17 @@ def test_account_agent_governance_native_tool_approvals(client, db_session, test
     )
     assert clear_response.status_code == 200
     assert clear_response.json()["config"]["native_tool_approvals"] is None
+
+    # Claude Code's own prompts are a separate choice, unset until chosen.
+    url = f"/api/v1/agents/{agent_id}/governance"
+    assert clear_response.json()["config"]["claude_code_prompts"] is None
+    assert client.put(url, json={"claude_code_prompts": "off"}).status_code == 422
+    client.put(url, json={"claude_code_prompts": "terminal"})
+    # A client that does not know the choice must not reset it.
+    config = client.put(url, json={"native_tool_approvals": "off"}).json()["config"]
+    assert config["claude_code_prompts"] == "terminal"
+    config = client.put(url, json={"claude_code_prompts": None}).json()["config"]
+    assert config["claude_code_prompts"] is None
 
 
 def test_account_agent_enrollment_validate_and_restore(client, db_session, test_user):

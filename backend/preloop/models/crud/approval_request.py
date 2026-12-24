@@ -938,17 +938,31 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             func.coalesce(model.rule_context["caller_stopped_at"].astext, "") != "",
         )
 
+    def awaiting_poll(self) -> Any:
+        """The SQL twin of ``ApprovalRequest.awaiting_poll``."""
+        model = self.model
+        return and_(
+            model.status.in_(("pending", "approved")),
+            model.item_kind.is_(None),
+            model.tool_name != "ask_user",
+            model.tool_result.is_(None),
+            func.coalesce(model.rule_context["mcp_execution"].astext, "") == "poll",
+            func.coalesce(model.rule_context["caller_stopped_at"].astext, "") == "",
+        )
+
     def released(self) -> Any:
         """Approved calls that went on to run.
 
         A held call runs as soon as its waiting caller hears the approval. It
         does not run when that caller had gone, nor while an agent that polls
-        for the answer has not collected it.
+        for the answer has not collected it. A call that has only started
+        proves nothing yet.
         """
         model = self.model
         return and_(
             model.status == "approved",
             ~self.did_not_run(),
+            func.coalesce(model.tool_result["_executing"].astext, "") == "",
             or_(
                 model.tool_result.is_not(None),
                 func.coalesce(model.rule_context["mcp_execution"].astext, "") != "poll",

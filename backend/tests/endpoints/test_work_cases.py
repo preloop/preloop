@@ -343,6 +343,38 @@ def test_receipt_states_never_claim_a_tool_ran(
     assert case["receipt"]["state"] == "not_run"
 
 
+def test_receipt_follows_a_call_that_runs_when_its_agent_asks_again(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Approved, collected, running and ended are four different answers."""
+    row = _request(
+        db_session,
+        test_user.account_id,
+        status="approved",
+        rule_context={"mcp_execution": "poll"},
+    )
+
+    def read() -> tuple[str, str | None]:
+        db_session.flush()
+        db_session.expire(row)
+        found = client.get(f"/api/v1/cases/approval/{row.id}").json()["receipt"]
+        return found["state"], found["status"]
+
+    assert read() == ("awaiting_poll", None)
+    listed = client.get(f"/api/v1/approval-requests/{row.id}").json()
+    assert listed["awaiting_poll"] is True
+    for result, expected in (
+        ({"_executing": True}, ("running", None)),
+        ({"text": "Refund created."}, ("received", "executed")),
+        ({"content": [], "is_error": True}, ("received", "upstream_error")),
+        ({"_error": "The tool is gone."}, ("received", "failed")),
+    ):
+        row.tool_result = result
+        assert read() == expected
+    listed = client.get(f"/api/v1/approval-requests/{row.id}").json()
+    assert listed["awaiting_poll"] is False
+
+
 @pytest.mark.parametrize("key", ["approval_id", "correlation_id"])
 def test_receipt_reads_the_call_from_the_audit_log(
     client: TestClient, db_session: Session, test_user: models.User, key: str

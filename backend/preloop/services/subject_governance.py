@@ -8,6 +8,8 @@ from copy import deepcopy
 from typing import Any, Callable, Optional
 
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_ASK,
+    CLAUDE_CODE_PROMPTS_TERMINAL,
     NATIVE_TOOL_APPROVALS_ENFORCE,
     NATIVE_TOOL_APPROVALS_OFF,
 )
@@ -131,6 +133,21 @@ def set_account_governance_defaults(
     return normalized_meta
 
 
+def claude_code_prompts_value(value: Any) -> Optional[str]:
+    """Normalize a stored choice for Claude Code's own prompts.
+
+    Args:
+        value: Raw value from a payload or the governance store.
+
+    Returns:
+        "ask", "terminal", or None when nothing valid is set.
+    """
+    normalized = str(value or "").strip().lower()
+    if normalized in (CLAUDE_CODE_PROMPTS_ASK, CLAUDE_CODE_PROMPTS_TERMINAL):
+        return normalized
+    return None
+
+
 def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, Any]:
     """Keep only the fields account defaults may carry.
 
@@ -139,6 +156,9 @@ def sanitize_account_governance_defaults(defaults: dict[str, Any]) -> dict[str, 
     """
     sanitized: dict[str, Any] = {
         "native_tool_approvals": None,
+        "claude_code_prompts": claude_code_prompts_value(
+            defaults.get("claude_code_prompts")
+        ),
         "approval_workflow_id": None,
     }
     mode = defaults.get("justification_mode")
@@ -196,6 +216,9 @@ def sanitize_subject_governance_config(config: dict[str, Any]) -> dict[str, Any]
             NATIVE_TOOL_APPROVALS_OFF,
         ):
             sanitized["native_tool_approvals"] = normalized_value
+    sanitized["claude_code_prompts"] = claude_code_prompts_value(
+        config.get("claude_code_prompts")
+    )
     return sanitized
 
 

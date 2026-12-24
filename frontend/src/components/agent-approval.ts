@@ -176,7 +176,8 @@ export class AgentApproval extends LitElement {
       }
       .actions {
         position: sticky;
-        bottom: 0;
+        /* Above a message box that sticks to the same edge. */
+        bottom: var(--session-dock, 0px);
         background: var(--console-surface);
         padding-block: var(--sl-spacing-small);
         border-top: 1px solid var(--console-hairline);

@@ -44,6 +44,37 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('explains an account-wide approval change', async () => {
+    const row = {
+      ...proposal,
+      summary: { ...proposal.summary, loosens: false },
+      effect: {
+        caller: 'All callers',
+        decision: 'Ask',
+        recipient: 'Review',
+        cadence: '',
+        risk: 'reroutes',
+        groups: [
+          {
+            server: 'Billing',
+            tools: ['lookup', 'refund'],
+            before: 'Ask Review using route defaults',
+            after: 'Ask Review every call',
+          },
+        ],
+      },
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    const headline = view.shadowRoot!.querySelector('.headline')!.textContent!;
+    expect(headline).to.include(
+      'Change who approves or how often for 2 Billing tools at account level.'
+    );
+    expect(headline).to.include('Still needs approval');
+    expect(headline).not.to.include('their own calls');
+  });
+
   it('allows a proposer who cannot review their batch to withdraw it', async () => {
     const row = {
       ...proposal,
@@ -494,12 +525,13 @@ describe('Rule proposals', () => {
             decision: 'Ask',
             recipient: 'Billing operator',
             cadence: 'every call',
-            risk: 'tightens',
+            risk: 'reroutes',
+            caller_approves: true,
             groups: [
               {
                 server: 'Billing',
                 tools: Array.from({ length: 29 }, (_, i) => 'tool_' + i),
-                before: 'Allowed by default',
+                before: 'Ask Review using route defaults',
                 after: 'Ask Billing operator every call',
               },
             ],
@@ -534,8 +566,14 @@ describe('Rule proposals', () => {
         ])
           expect(summary).to.contain(label);
         expect(root.textContent).to.include('No past calls checked');
+        expect(root.textContent).to.include('Still needs approval');
+        expect(root.textContent).to.include(
+          'The caller approves their own calls'
+        );
+        expect(root.textContent).to.include('Ask Review using route defaults');
+        expect(root.textContent).to.include('Ask Billing operator every call');
         expect(root.textContent).not.to.match(
-          /May loosen access|0 of 0|Member [0-9a-f]{8}/
+          /Impact unknown|May loosen access|0 of 0|Member [0-9a-f]{8}/
         );
         const tools = root.querySelector('details details')!;
         tools.open = true;
@@ -552,9 +590,7 @@ describe('Rule proposals', () => {
         actions.querySelector<HTMLElement>('sl-button')!.click();
         const question = await answerConfirmDialog(true);
         expect(question).to.include('Apply 29 rules for Billing operator');
-        expect(question).to.include(
-          'Ask Billing operator to approve every call'
-        );
+        expect(question).to.include('The caller approves their own calls');
         await waitUntil(
           () => root.activeElement?.getAttribute('role') === 'alert'
         );
