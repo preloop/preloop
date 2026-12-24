@@ -1228,7 +1228,9 @@ describe('AgentDetailView in the new console', () => {
         if (String(input).endsWith('/account/governance-defaults'))
           return json({ defaults: { native_tool_approvals: 'off' } });
         if (
-          /\/(tools|approval-routes|ai-models|mcp-servers)$/.test(String(input))
+          /\/(tools|approval-routes|ai-models|mcp-servers)(\?.*)?$/.test(
+            String(input)
+          )
         )
           return json([]);
         return route(input, init);
@@ -1262,7 +1264,9 @@ describe('AgentDetailView in the new console', () => {
         if (String(input).endsWith('/account/governance-defaults'))
           return json({ defaults: { native_tool_approvals: 'off' } });
         if (
-          /\/(tools|approval-routes|ai-models|mcp-servers)$/.test(String(input))
+          /\/(tools|approval-routes|ai-models|mcp-servers)(\?.*)?$/.test(
+            String(input)
+          )
         )
           return json([]);
         return route(input, init);
