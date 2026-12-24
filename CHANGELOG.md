@@ -202,6 +202,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Inviting a person without email keeps the tools, agents and models chosen in
+  the invitation, and the last step says how the person signs in.
+- A model call refused by a spending limit is recorded, so the refusal shows in
+  the session and the audit log.
+- A short database fault no longer signs people out. The server answers that it
+  is temporarily unavailable and the console tries the renewal again.
+- When two people edit the same agent or budget, the second save no longer
+  removes the first one's change. The console says that it changed and keeps
+  what you typed.
+- New console: a server that cannot be reached says **Unreachable** with the
+  reason and **Check again**, and a failed tool call says why it failed.
+- Audit log: opening a page no longer adds permission entries. A key shows its
+  real prefix.
+- New console, adding an agent: **Treat as read** lists the tools a server does
+  not mark, so you can let the ones you know run without approval.
 - An approval request says when the agent stopped waiting, before you decide. An
   approval that came too late now reads **Approved, did not run** in the message,
   the Decided list and the case. In the setup plan a decision counts only if it
