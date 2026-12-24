@@ -1,6 +1,7 @@
 import { pageCrumb, type CrumbLink } from '../../components/page-crumb';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { ActivityRefresh } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
 import { readReviewCost, type ReviewCost } from '../../repair-api';
 import { estimated } from '../../pull-request-cost';
 import { flowDetailLayout, pendingCaseRows } from './flow-detail-route';
@@ -1989,7 +1990,7 @@ export class FlowView extends LitElement {
 
   private connectToFlowUpdates() {
     // Connect to WebSocket for real-time flow execution updates
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
       (message) => {
         if (this.runsRefused) return;
@@ -2051,6 +2052,13 @@ export class FlowView extends LitElement {
         }
       }
     );
+    const unlisten = onLiveReturn(() => {
+      if (!this.runsRefused) this.runActivity.prompt();
+    });
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
   }
 
   /**

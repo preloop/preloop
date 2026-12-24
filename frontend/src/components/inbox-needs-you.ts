@@ -34,6 +34,7 @@ import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { formatCount } from '../utils/count-format';
+import { onLiveReturn } from '../utils/live-return';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
 import './inbox-access';
@@ -380,7 +381,7 @@ export class InboxNeedsYou extends LitElement {
     if (typeof count === 'number' && this.loaded) {
       // The badge counts a decision as made while it is still being sent.
       if (!count && this.deciding) return;
-      const wasEmpty = this.total === 0;
+      const { total, decisions } = this;
       const routed =
         event instanceof InboxCountEvent && routedInboxBadge(this.cache);
       this.total = routed ? routed.waiting : count;
@@ -396,9 +397,12 @@ export class InboxNeedsYou extends LitElement {
       if (!this.total && this.pool.length) {
         this.cache?.invalidate('console.home.inbox');
         this.show([], { waiting: 0, partial: this.partial });
-      } else if (wasEmpty && this.total > 0 && !this.abort) {
-        // A live count (including an optimistic rollback) can bring work
-        // back. Only a fresh scoped page may supply its controls.
+      } else if (
+        !this.abort &&
+        (this.total > total || (this.decisions ?? 0) > (decisions ?? Infinity))
+      ) {
+        // A live count (including an optimistic rollback) can bring work.
+        // Only a fresh scoped page may supply its controls.
         void this.load(true);
       }
     }
@@ -896,6 +900,12 @@ export class InboxNeedsYou extends LitElement {
     this.unbind = this.cache?.onDispose(this.clear);
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
+    // The count alone cannot say that one request replaced another.
+    this.unwatch = onLiveReturn(() => {
+      if (this.deciding || !this.cache || this.cache.disposed) return;
+      this.cache.expire('console.home.inbox');
+      void this.load(true);
+    });
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
     this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
     this.observer = new ResizeObserver(() => {
@@ -936,6 +946,8 @@ export class InboxNeedsYou extends LitElement {
     const height = cssHeight(this);
     if (height > 0) this.place = height;
   }
+
+  private unwatch?: () => void;
 
   /** A new result needs an explicit reveal if there was no strip to fill. */
   get deferred(): boolean {
@@ -1115,6 +1127,7 @@ export class InboxNeedsYou extends LitElement {
     this.clear();
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener(INBOX_COUNT_EVENT, this.onCount);
+    this.unwatch?.();
     this.abort?.abort();
   }
 

@@ -1,6 +1,7 @@
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { onLiveReturn } from '../../utils/live-return';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
 import {
   hostExecRunnerChoices,
@@ -426,11 +427,27 @@ export class RunnersView extends LitElement {
       .catch(() => {
         this.fleetEnabled = false;
       });
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'runners',
       (message: { type?: string; payload?: Partial<RunnerRecord> }) =>
         this.handleRunnerEvent(message)
     );
+    const unlisten = onLiveReturn(() => void this.catchUp());
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
+  }
+
+  /** Runner states that changed while live updates were away. */
+  private async catchUp(): Promise<void> {
+    if (this.loading) return;
+    try {
+      const runners = await getRunners();
+      if (this.isConnected && !this.loading) this.runners = runners;
+    } catch {
+      // The rows on screen stay; the next event or visit corrects them.
+    }
   }
 
   disconnectedCallback() {

@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import type SlSwitch from '@shoelace-style/shoelace/dist/components/switch/switch.js';
@@ -138,6 +144,76 @@ describe('Inbox, the routed queue', () => {
     localStorage.clear();
     invalidateApiCaches();
     resetConsolePreferencesForTest();
+  });
+
+  describe('a request raised while live updates were away', () => {
+    beforeEach(startLive);
+    afterEach(endLive);
+
+    it('appears after the return, with the count, the open item and its typed text', async () => {
+      let rows = [approval(1), approval(2)];
+      pages = () => json({ items: rows, next_cursor: null });
+      const view = await mount();
+      await ready(view);
+      const decision = root(view).querySelector<
+        HTMLElement & { updateComplete: Promise<unknown> }
+      >('inbox-decision')!;
+      await decision.updateComplete;
+      [...decision.shadowRoot!.querySelectorAll('button')]
+        .find((b) => /reason/i.test(b.textContent!))!
+        .click();
+      await waitUntil(() => decision.shadowRoot!.querySelector('textarea'));
+      const field = decision.shadowRoot!.querySelector('textarea')!;
+      field.value = 'Half a sentence';
+      field.dispatchEvent(new Event('input'));
+      field.focus();
+      // From the title: the page may still be moving in.
+      const top = (selector: string): number =>
+        root(view).querySelector(selector)!.getBoundingClientRect().top;
+      const place = (): number =>
+        top('article[data-id="approval:req-1"]') - top('h1');
+      const before = place();
+
+      dropLive();
+      rows = [approval(1), approval(2), approval(3)];
+      counts = { ...counts, waiting: 4 };
+      const asked = requests.length;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(requests.length, 'nothing is asked while away').to.equal(asked);
+      view['activity'].reset();
+      returnLive();
+
+      await waitUntil(() =>
+        root(view).querySelector('article[data-id="approval:req-3"]')
+      );
+      await waitUntil(() =>
+        requests.slice(asked).some((url) => url.pathname.endsWith('/count'))
+      );
+      expect(root(view).querySelector('inbox-decision')).to.equal(decision);
+      expect(field.isConnected).to.equal(true);
+      expect(field.value).to.equal('Half a sentence');
+      expect(decision.shadowRoot!.activeElement).to.equal(field);
+      expect(place()).to.be.closeTo(before, 1);
+    });
+
+    it('reads the list once for several drops in a row', async () => {
+      const view = await mount();
+      await ready(view);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      const lists = () =>
+        requests.filter((url) => url.pathname.endsWith('/console/inbox'))
+          .length;
+      const before = lists();
+      view['activity'].reset();
+      for (let i = 0; i < 10; i++) {
+        dropLive();
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      await waitUntil(() => lists() > before);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(lists()).to.equal(before + 1);
+    });
   });
 
   it('keeps one line for each decision after its row leaves the list', async () => {

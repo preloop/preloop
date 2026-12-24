@@ -1,4 +1,5 @@
 import { approvalRouteLabel } from '../../utils/approval-route-label';
+import { onLiveReturn } from '../../utils/live-return';
 import { pageCrumb } from '../../components/page-crumb';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { canReviewToolRule } from '../../utils/rule-authority';
@@ -1625,6 +1626,7 @@ export class AgentDetailView extends LitElement {
       unifiedWebSocketManager.subscribe('audit', (message) =>
         this.handleResourceEvent(message, false)
       ),
+      onLiveReturn(() => this.scheduleRefresh()),
     ];
     this.unsubscribeRealtime = () => {
       for (const unsubscribe of unsubscribers) {

@@ -52,6 +52,7 @@ import {
   withCodeFlows,
 } from '../fleet-map-api';
 import { formatRelativeTime } from '../utils/date';
+import { onLiveReturn } from '../utils/live-return';
 import { formatCurrencyAmount } from '../utils/money';
 import {
   placeBubbles,
@@ -1152,14 +1153,15 @@ export class FleetMap extends LitElement {
 
   private syncActivitySubscriptions(): void {
     const want = this.live && this.isConnected;
-    if (want && !this.unsubscribes.length)
+    if (want && !this.unsubscribes.length) {
       for (const topic of FLEET_ACTIVITY_TOPICS)
         this.unsubscribes.push(
           unifiedWebSocketManager.subscribe(topic, (message: unknown) =>
             this.recordActivity(topic, message)
           )
         );
-    else if (!want) {
+      this.unsubscribes.push(onLiveReturn(() => this.requestRefresh()));
+    } else if (!want) {
       this.unsubscribes.forEach((stop) => stop());
       this.unsubscribes = [];
     }

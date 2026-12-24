@@ -161,6 +161,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New console: an open page catches up after the live connection was away, for
+  example during an update of the server. Requests raised in that time now appear
+  in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
+  an agent, Flows, a flow, Models, Runners and an approval case do the same, or
+  offer a refresh where the list would move. The reads of many open pages are
+  spread over a few seconds, typed text and the place on the page stay, and a tab
+  that was in the background for a while reads again when it is opened. The top
+  bar says when live updates have been away for more than a few seconds.
+- Home offers a request that arrives while others already wait. Before, only the
+  count changed.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
 - New console: reloading an agent on its **Cost** tab stays on **Cost**.

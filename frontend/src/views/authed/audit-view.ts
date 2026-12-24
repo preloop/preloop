@@ -2,6 +2,7 @@ import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { callLabel } from '../../utils/tool-label';
+import { onLiveReturn } from '../../utils/live-return';
 import { pinControl } from '../../components/pin-view';
 import {
   type ConsoleSession,
@@ -407,6 +408,8 @@ export class AuditView extends AuthedElement {
   @state() private newEvents = new Set<string>();
   /** Something else arrived whose event is not named. */
   @state() private moreNewEvents = false;
+  /** Live updates were away, so events may have been missed. */
+  @state() private missedEvents = false;
   @state() private socket = unifiedWebSocketManager.getState();
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
@@ -458,7 +461,7 @@ export class AuditView extends AuthedElement {
 
   private readEvents(): void {
     this.newEvents = new Set();
-    this.moreNewEvents = false;
+    this.moreNewEvents = this.missedEvents = false;
     const params = this._timelineParams(0, 50);
     const selection: Selection = {};
     for (const key of [
@@ -1217,10 +1220,15 @@ export class AuditView extends AuthedElement {
     const unwatch = unifiedWebSocketManager.onStateChange((state) => {
       this.socket = state;
     });
+    const unlisten = onLiveReturn(() => {
+      if (this.timeline) this.missedEvents = true;
+      else onAuditEvent();
+    });
     const unsubscribe = this._unsubscribeRealtime;
     this._unsubscribeRealtime = () => {
       unsubscribe();
       unwatch();
+      unlisten();
     };
     void unifiedWebSocketManager.connect();
   }
@@ -1280,11 +1288,14 @@ export class AuditView extends AuthedElement {
               ${n ? n.toLocaleString() + (n === 1 ? ' new event' : ' new events') : 'New events'}
               in this account · Show
             </button>`
-          : this.socket === ConnectionState.CONNECTED
-            ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
-                events are announced here.`
-            : html`Not live.
+          : this.missedEvents
+            ? html`Live updates were away. Events may be missing.
                 <button @click=${this.showNewEvents}>Refresh</button>`
+            : this.socket === ConnectionState.CONNECTED
+              ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
+                  events are announced here.`
+              : html`Not live.
+                  <button @click=${this.showNewEvents}>Refresh</button>`
       }
     </div>`;
   }
