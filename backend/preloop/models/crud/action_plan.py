@@ -38,7 +38,7 @@ def candidates(
     elif "prefix" in selector:
         query = query.where(flow.name.startswith(selector["prefix"], autoescape=True))
     else:
-        query = query.where(flow.name == selector["name"])
+        query = query.where(func.lower(flow.name) == func.lower(selector["name"]))
     return [
         (item, started)
         for item, started in db.execute(

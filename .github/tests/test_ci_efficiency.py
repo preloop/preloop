@@ -216,6 +216,24 @@ def test_frontend_browser_cache_keys_include_linux_distribution() -> None:
     assert cache["if"] == "runner.environment == 'github-hosted'"
 
 
+def test_self_hosted_jobs_never_download_the_hosted_npm_cache() -> None:
+    """A stalled archive download held a lint job until its time limit."""
+    setups = [
+        step["with"]
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+        for job in workflow(path.name)["jobs"].values()
+        for step in job.get("steps", [])
+        if step.get("uses", "").startswith("actions/setup-node@")
+        and "cache" in step["with"]
+    ]
+    assert len(setups) >= 7
+    for setup in setups:
+        assert setup["cache"] == (
+            "${{ runner.environment == 'github-hosted' && 'npm' || '' }}"
+        )
+        assert setup["package-manager-cache"] is False
+
+
 def test_secret_scanner_download_stays_bounded_and_digest_checked() -> None:
     """Keep the original install budget and fail before using a bad archive."""
     scanner = workflow("secret-scan.yml")["jobs"]["gitleaks"]

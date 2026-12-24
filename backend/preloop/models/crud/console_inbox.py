@@ -764,10 +764,15 @@ def _approval_entry(
     if stopped and row.status == "pending":
         # The choice on show changed: approving no longer runs the call.
         revision += ":stopped"
+    awaiting_poll = kind == "approvals" and row.awaiting_poll
+    if awaiting_poll and row.status == "approved":
+        # The row reads differently once the call has run.
+        revision += ":poll"
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
         "caller_stopped": stopped,
         "did_not_run": row.did_not_run,
+        "awaiting_poll": awaiting_poll,
         "auto_approved_reason": row.auto_approved_reason,
         "agent": agent,
         "requester": requester,

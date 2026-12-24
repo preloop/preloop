@@ -128,12 +128,14 @@ def test_sanitize_account_defaults_rejects_unknown_values():
     sanitized = sanitize_account_governance_defaults(
         {
             "native_tool_approvals": "BANANAS",
+            "claude_code_prompts": "BANANAS",
             "approval_workflow_id": "  wf-1  ",
             "tool_rules": {"Bash": []},  # not an account-default field
         }
     )
     assert sanitized == {
         "native_tool_approvals": None,
+        "claude_code_prompts": None,
         "approval_workflow_id": "wf-1",
     }
     assert (

@@ -809,7 +809,13 @@ def test_the_decision_step_needs_a_call_that_ran(
     assert step().href == f"/console/approval/{request.id}"
     request.rule_context = polled
     assert step().state == "waiting"
-    assert "once its agent asks" in step().evidence
+    assert step().evidence == (
+        "Approved. The call has not run yet: it runs when the agent asks again."
+    )
+    # It has started, and nothing has come back from it yet.
+    request.tool_result = {"_executing": True}
+    assert step().state == "waiting"
+    assert "is running" in step().evidence
     request.tool_result = {"status": "ok"}
     assert step().state == "done"
     request.tool_result = None

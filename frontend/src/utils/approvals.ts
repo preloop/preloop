@@ -185,6 +185,59 @@ export function callerStoppedWaiting(
   return !!request.rule_context?.caller_stopped_at;
 }
 
+/** Said after the approval of a call that its agent has to ask for again. */
+export const NOT_RUN_YET =
+  'The call has not run yet: it runs when the agent asks again.';
+
+/** The same request before the decision. */
+export const RUNS_WHEN_ASKED =
+  'The agent is not waiting on the line. If you approve, the call runs when the agent asks again.';
+
+/** The chip of an approved call that has not run. */
+export const NOT_RUN_YET_LABEL = 'Approved, not run yet';
+
+export const CALL_RUNNING = 'The call is running.';
+
+/** How a call ended, for a request that was let through. */
+export const CALL_END: Record<string, string> = {
+  executed: 'The call ran.',
+  upstream_error: 'The call ran. The server returned an error.',
+  failed: 'The call was let through and failed.',
+  cancelled: 'The call was cancelled by its caller.',
+};
+
+/**
+ * True when the agent already has the answer "pending" and still may ask
+ * again. Not the same as an agent that stopped waiting: that call never runs.
+ */
+export function callRunsWhenAsked(
+  request: Pick<ApprovalRequest, 'status' | 'awaiting_poll'>
+): boolean {
+  return (
+    !!request.awaiting_poll &&
+    (request.status === 'pending' || request.status === 'approved')
+  );
+}
+
+/** Live news about a held call: handed back to its agent, started or ended. */
+export function heldCallNews(
+  message: unknown
+): { id: string; awaitingPoll: boolean; ended?: string } | null {
+  const news = message as {
+    type?: string;
+    approval_request_id?: string;
+    awaiting_poll?: boolean;
+    call_state?: string;
+  } | null;
+  if (news?.type !== 'approval_updated' || !news.approval_request_id)
+    return null;
+  return {
+    id: `approval:${news.approval_request_id}`,
+    awaitingPoll: !!news.awaiting_poll,
+    ended: CALL_END[news.call_state ?? ''],
+  };
+}
+
 /** Approved after the agent had gone: the call never ran. */
 export function approvedButDidNotRun(
   request: Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'>

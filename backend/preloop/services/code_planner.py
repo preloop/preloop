@@ -78,7 +78,7 @@ def targets(
             )
         )
     if "name" in selector and len(result) != 1:
-        raise ToolError("Choose one visible flow by its exact name.")
+        raise ToolError("Choose one visible flow by its full name.")
     return result
 
 

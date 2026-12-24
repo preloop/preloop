@@ -252,6 +252,21 @@ def recovery_snapshot(
     return jobs, runners
 
 
+def unfinished_private_shard(jobs: list[dict]) -> bool:
+    """Whether a rerun still depends on private backend capacity.
+
+    Only the tests-only approval rerun routes shards to private runners after
+    the first attempt. The retry requested here is hosted, so it cannot be
+    recovered again.
+    """
+    return any(
+        self_hosted_backend(job)
+        and UNIFORM_LABELS <= set(job.get("labels") or [])
+        and job.get("conclusion") not in {"success", "skipped", "neutral"}
+        for job in jobs
+    )
+
+
 def unrelated_failure(jobs: list[dict], runners: list[dict] | None) -> bool:
     """Do not use a capacity retry to retry an unrelated completed failure."""
     online = online_runner_ids(runners)
@@ -351,11 +366,15 @@ def recover(api: GitHub, run_id: int, job_id: int | None = None) -> str:
         if not current_trusted_run(api, run):
             return "not a current trusted run"
         attempt = run["run_attempt"]
-        if attempt != 1:
-            return "automatic capacity retry budget exhausted"
         if run.get("conclusion") in {"success", "skipped", "neutral"}:
             return "run already finished or was canceled"
         jobs, runners = recovery_snapshot(api, path, attempt)
+        if attempt != 1 and not unfinished_private_shard(jobs):
+            # The watcher can start before the rerun's matrix is listed.
+            if run.get("status") == "completed" or backend_matrix(jobs) is not None:
+                return "automatic capacity retry budget exhausted"
+            time.sleep(POLL_SECONDS)
+            continue
         # GitHub can mark the entire run cancelled when a disconnected job
         # times out. Require independent timeout evidence for every cancel.
         if run.get("conclusion") == "cancelled" and (

@@ -152,6 +152,23 @@ describe('reading again after live updates were away', () => {
     expect(read.callCount).to.equal(1);
   });
 
+  it('reads when a tab that started hidden is opened after a while', () => {
+    stop();
+    hidden = true;
+    resetLiveReturnForTest();
+    read = sinon.spy();
+    stop = onLiveReturn(read);
+    clock.tick(away - 1);
+    show(true);
+    clock.tick(1);
+    expect(read.callCount, 'opened too soon').to.equal(0);
+    show(false);
+    clock.tick(away);
+    show(true);
+    clock.tick(1);
+    expect(read.callCount).to.equal(1);
+  });
+
   it('says so after a few seconds and stops when the connection is back', () => {
     const changed = sinon.spy();
     const release = onLivePaused(changed);

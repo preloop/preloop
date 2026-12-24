@@ -74,6 +74,9 @@ def test_flow_governance_round_trip_and_reset(client, db_session, test_user):
     assert updated.json()["has_override"] is True
     assert updated.json()["config"]["allowed_models"] == ["openai/gpt-5-mini"]
     assert client.get(_url(flow.id)).json()["config"] == updated.json()["config"]
+    client.put(_url(flow.id), json={"claude_code_prompts": "terminal"})
+    kept = client.put(_url(flow.id), json={"native_tool_approvals": "enforce"})
+    assert kept.json()["config"]["claude_code_prompts"] == "terminal"
 
     reset = client.delete(_url(flow.id))
     assert reset.status_code == 200

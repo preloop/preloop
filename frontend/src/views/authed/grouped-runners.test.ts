@@ -1,15 +1,15 @@
-import {
-  dropLive,
-  endLive,
-  returnLive,
-  startLive,
-} from '../../test-helpers/live-gap';
 import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import type { RunnerImpactDialog } from '../../components/runner-impact-dialog';
 import type { RunnersView } from './runners-view';
 import './runners-view';
@@ -264,9 +264,13 @@ describe('Runners grouped behind the personal switch', () => {
     const view = await mount(true);
     const root = await ready(view);
     await openBuilds(root);
-    root
-      .querySelector<HTMLInputElement>('.member.runner input[type=checkbox]')!
-      .click();
+    const checkbox = root.querySelector<HTMLInputElement>(
+      '.member.runner input[type=checkbox]'
+    )!;
+    // Rows render before the profile says who owns them. A click on a box
+    // that is still disabled selects nothing.
+    await waitUntil(() => !checkbox.disabled, 'ownership resolves');
+    checkbox.click();
     await waitUntil(() => button(root, 'Pause'));
     const dialog = root.querySelector<WorkSelectionDialog>(
       'work-selection-dialog'
@@ -671,6 +675,80 @@ describe('Runners grouped behind the personal switch', () => {
       expect(reads).to.equal(2);
     });
 
+    it('reads again after every gap', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      await openBuilds(root);
+      const names = () =>
+        [...root.querySelectorAll('.group .name')].map(
+          (node) => node.textContent
+        );
+      for (const round of [1, 2, 3]) {
+        route(/\/runners\/groups$/, () =>
+          json({
+            items: [group('builds', 59, 1), group(`new-${round}`, 1, 1)],
+            next_cursor: null,
+          })
+        );
+        route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+          json({
+            items: [
+              {
+                ...member(0),
+                record: { ...record(0), name: `Renamed ${round}` },
+              },
+            ],
+            next_cursor: null,
+          })
+        );
+        dropLive();
+        returnLive();
+        await waitUntil(
+          () => names().includes(`new-${round}`),
+          `groups after gap ${round}`
+        );
+        await waitUntil(
+          () => root.textContent!.includes(`Renamed ${round}`),
+          `the open group after gap ${round}`
+        );
+      }
+    });
+
+    it('reads once more when a gap ends during the read for another', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      const slow = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/runners\/groups$/, () =>
+        ++reads === 1
+          ? slow.promise
+          : json({ items: [group('newest', 1, 1)], next_cursor: null })
+      );
+      dropLive();
+      returnLive();
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads, 'no second read beside the first').to.equal(1);
+      slow.resolve(json({ items: [group('older', 1, 1)], next_cursor: null }));
+      await waitUntil(() => root.textContent!.includes('newest'));
+      expect(reads).to.equal(2);
+    });
+
+    it('reads the Classic table again after every gap', async () => {
+      let rows = [record(0)];
+      route(/\/v1\/runners$/, () => json(rows));
+      const view = await mount(false);
+      await waitUntil(() => view['runners'].length === 1);
+      for (const name of ['first', 'second', 'third']) {
+        rows = [{ ...record(0), name }];
+        dropLive();
+        returnLive();
+        await waitUntil(() => view['runners'][0].name === name, name);
+      }
+    });
+
     it('waits for the first load of the Classic table', async () => {
       const first = Promise.withResolvers<Response>();
       let reads = 0;
@@ -700,5 +778,63 @@ describe('Runners grouped behind the personal switch', () => {
     expect(
       calls.some(({ url }) => url.pathname.endsWith('/runners/groups'))
     ).to.equal(false);
+  });
+
+  it('reads groups, members and the count again after live updates return', async () => {
+    startLive();
+    try {
+      const view = await mount(true);
+      const root = await ready(view);
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('246')
+      );
+      await openBuilds(root);
+      route(/\/runners\/count$/, () =>
+        json({ matched: 247, total: 247, pools: 8 })
+      );
+      route(/\/runners\/groups$/, () =>
+        json({
+          items: [
+            group('builds', 59, 46),
+            group('releases', 9, 7),
+            group('gpu', 1, 1),
+          ],
+          next_cursor: null,
+        })
+      );
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        json({
+          items: [
+            {
+              ...member(0),
+              name: 'Runner 0 after the gap',
+              status: 'offline',
+              record: {
+                ...record(0),
+                name: 'Runner 0 after the gap',
+                status: 'offline',
+              },
+            },
+            ...Array.from({ length: 49 }, (_, i) => member(i + 1)),
+          ],
+          next_cursor: '50',
+        })
+      );
+      dropLive();
+      returnLive();
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('247')
+      );
+      await waitUntil(() =>
+        [...root.querySelectorAll('.group .name')].some(
+          (node) => node.textContent === 'gpu'
+        )
+      );
+      await waitUntil(() =>
+        root.textContent!.includes('Runner 0 after the gap')
+      );
+    } finally {
+      endLive();
+    }
   });
 });

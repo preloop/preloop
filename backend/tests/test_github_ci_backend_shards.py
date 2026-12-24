@@ -1,7 +1,7 @@
 """Guard GitHub Actions backend test sharding against config drift.
 
 The suite is partitioned into complete files before collection, then coverage
-is combined before the 60% floor. The shard count and matrix group list
+is combined before the 88% floor. The shard count and matrix group list
 must stay in lockstep, and the floor must not run on a single shard.
 """
 
@@ -69,7 +69,7 @@ def test_backend_shards_partition_before_collection() -> None:
     assert drop.get("if") == "always() && steps.setup-python.outcome == 'success'"
     assert any(step.get("id") == "setup-python" for step in backend["steps"])
     assert "scripts/ci_postgres.py drop" in drop["run"]
-    assert backend["services"]["postgres"]["ports"] == ["5432"]
+    assert backend["services"]["postgres"]["ports"] == ["20000-29999:5432"]
     # A hang bound sized for the slower self-hosted pool, not a speed target.
     assert backend["timeout-minutes"] == 10
     coverage_upload = next(
@@ -81,7 +81,7 @@ def test_backend_shards_partition_before_collection() -> None:
 
 
 def test_backend_coverage_job_combines_shards_before_floor() -> None:
-    """The 60% floor applies only to the combined coverage data."""
+    """The 88% floor applies only to the combined coverage data."""
     jobs = load_ci_jobs()
     coverage = jobs["ci"]
     assert "test-backend-coverage" not in jobs
@@ -94,7 +94,7 @@ def test_backend_coverage_job_combines_shards_before_floor() -> None:
 
     script = step_script(coverage, "Combine coverage and enforce floor")
     assert "coverage combine" in script
-    assert "--fail-under=60" in script
+    assert "--fail-under=88" in script
     assert 'for group in $(seq 1 "$SHARDS")' in script
     assert 'if [ "$BACKEND_FULL" = "true" ]' in script
     # Backend Fast files leave the shard plan; their coverage joins in.

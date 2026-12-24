@@ -455,6 +455,16 @@ export class PreloopAgentActivity extends LitElement {
     return !!this.proposing;
   }
 
+  /** What waits for this person's decision, for the page to keep in view. */
+  get waiting(): HTMLElement | null {
+    const plan = this.snapshot?.plan?.status;
+    return this.renderRoot.querySelector<HTMLElement>(
+      plan === 'preview' || plan === 'awaiting'
+        ? 'agent-plan, agent-approval'
+        : 'agent-approval'
+    );
+  }
+
   private finishProposal(): void {
     this.proposing = undefined;
     this.changed();
