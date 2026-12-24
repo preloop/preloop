@@ -44,6 +44,7 @@ import {
 } from '../../controllers/follow-latest';
 import { formatUsd } from '../../utils/money';
 import { errorHeadline } from '../../utils/attention';
+import { plainFailure } from '../../utils/failure-category';
 import { verdictChip } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { isUuid } from '../../utils/records-format';
@@ -6828,7 +6829,9 @@ ${execution.resolved_input_prompt}</pre>
     // The step already opens with the error's first line.
     const [first, ...rest] = message.split('\n');
     const error =
-      first.trim() === errorLine.trim() ? rest.join('\n').trimEnd() : message;
+      plainFailure(first.trim()) === errorLine.trim()
+        ? rest.join('\n').trimEnd()
+        : message;
     const termination = containerTerminationNotice(execution.result);
     const answer = this.runAnswer(execution);
     const box = (id: string, text: string) =>
@@ -7138,8 +7141,9 @@ ${text}</pre>`;
                 : nothing
             }
           </div>
+          <!-- Stop is the primary action in the header, never here too. -->
           <div class="case-more">
-            ${this.renderHeaderActions(execution, { canRetry: canRetry && !manual, canStop: data?.can_stop === true })}
+            ${this.renderHeaderActions(execution, { canRetry: canRetry && !manual, canStop: false })}
           </div>
         </div>
       </work-case>

@@ -858,6 +858,30 @@ describe('session-case-view', () => {
     await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
   });
 
+  it('gives the conversation the room of the header on a phone, not beside it', async () => {
+    const el = await mount();
+    const frame = shadow(el, 'work-case') as HTMLElement & {
+      condensed: boolean;
+    };
+    const wheel = () =>
+      shadow(el, '.reader')!.dispatchEvent(new WheelEvent('wheel'));
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    // A pressed button must not move before the click lands.
+    shadow(el, '[data-testid="open-requests"]')!.focus();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+    wheel();
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(true);
+    frame.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(frame.condensed).to.equal(false);
+  });
+
   it('follows Live with the turn window and mounts requests on intent', async () => {
     const el = await mount();
     await waitUntil(() => !!shadow(el, 'session-live-transcript'));

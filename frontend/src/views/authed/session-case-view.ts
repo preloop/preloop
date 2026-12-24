@@ -494,6 +494,16 @@ export class SessionCaseView extends LitElement {
   private media?: MediaQueryList;
   private readonly onMedia = (event: { matches: boolean }): void => {
     this.narrow = event.matches;
+    if (!event.matches) this.condensed = false;
+  };
+  /** A phone gives the conversation the room the header took. */
+  @state() private condensed = false;
+  /** Only a text field: a layout shift under a pressed button eats the click. */
+  private readonly condenseToWrite = (event: Event): void => {
+    if (event.composedPath()[0] instanceof HTMLTextAreaElement) this.condense();
+  };
+  private readonly condense = (): void => {
+    if (this.narrow && this.query.mode === 'live') this.condensed = true;
   };
 
   static styles = [
@@ -517,6 +527,25 @@ export class SessionCaseView extends LitElement {
         border-top: var(--console-card-border);
         padding-block: 8px;
         z-index: 1;
+      }
+      @media (max-width: 767px) {
+        /* The page's own bottom padding let text show below the box. */
+        .dock::after {
+          content: '';
+          position: absolute;
+          top: 100%;
+          inset-inline: 0;
+          height: var(--sl-spacing-x-large);
+          background: var(--console-page-background, var(--sl-color-neutral-0));
+        }
+        /* What stays around the transcript, so its last line ends above
+           the message box. */
+        .reader.condensed {
+          --session-chrome: 300px;
+        }
+        .reader.condensed:has(.dock:not([hidden])) {
+          --session-chrome: 432px;
+        }
       }
       button.link {
         font: inherit;
@@ -651,6 +680,7 @@ export class SessionCaseView extends LitElement {
 
   private reset(): void {
     this.stopReads();
+    this.condensed = false;
     this.row = null;
     this.agent = null;
     this.agentFor = '';
@@ -1557,7 +1587,13 @@ export class SessionCaseView extends LitElement {
     const reason = this.reason;
     const live = this.query.mode === 'live';
     if (row && this.hosted && live)
-      return html`<div class="reader" slot="reader">
+      return html`<div
+        class="reader ${this.condensed ? 'condensed' : ''}"
+        slot="reader"
+        @wheel=${this.condense}
+        @touchmove=${this.condense}
+        @focusin=${this.condenseToWrite}
+      >
         ${this.renderSubagents(row)} ${this.renderHosted(row)}
       </div>`;
     const showNotice =
@@ -1566,7 +1602,13 @@ export class SessionCaseView extends LitElement {
       !this.claimed &&
       row?.control.controller !== 'you' &&
       !this.sentHere;
-    return html`<div class="reader" slot="reader">
+    return html`<div
+      class="reader ${this.condensed ? 'condensed' : ''}"
+      slot="reader"
+      @wheel=${this.condense}
+      @touchmove=${this.condense}
+      @focusin=${this.condenseToWrite}
+    >
       ${this.renderSubagents(row)}
       ${
         this.inspecting && live
@@ -1715,6 +1757,8 @@ export class SessionCaseView extends LitElement {
         crumb="Sessions"
         crumbHref="/console/sessions"
         ?compact=${this.query.window}
+        ?condensed=${this.condensed && this.query.mode === 'live'}
+        @case-expand=${() => (this.condensed = false)}
         .heading=${row ? sessionTitle(row) : ''}
         .chip=${row ? stateLabels[row.state] : ''}
         .chipTone=${row ? STATE_TONE[row.state] : ''}
