@@ -294,11 +294,49 @@ echo "$out" |  grep -A4 'name: DATABASE_URL' | grep -q 'name: "my-db-secret"' \
 echo "$out" | grep -q "t-preloop-credentials" \
   && fail "chart credentials Secret rendered even though urlFromSecret is set"
 
+echo "==> credentials: gateway can use a runtime-only Secret"
+gw=$(render --show-only templates/gateway-deployment.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+api=$(render --show-only templates/api-deployment.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+mig=$(render --show-only templates/migration-job.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+echo "$gw" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  || fail "gateway.databaseUrlSecret not honoured"
+echo "$gw" | grep -A4 'name: DATABASE_URL' | grep -q 'key: database-url' \
+  || fail "gateway runtime DATABASE_URL key is not database-url"
+echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "API left the owner database Secret when gateway.databaseUrlSecret is set"
+echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "migration Job left the owner database Secret when gateway.databaseUrlSecret is set"
+echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  && fail "API used the gateway runtime database Secret"
+echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  && fail "migration Job used the gateway runtime database Secret"
+gw_default=$(render --show-only templates/gateway-deployment.yaml \
+  --set database.urlFromSecret.name=owner)
+echo "$gw_default" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "gateway left the owner database Secret when gateway.databaseUrlSecret is empty"
+
 echo "==> superuser access can be disabled"
 out=$(render --set database.cnpg.enableSuperuserAccess=false)
 echo "$out" | grep -q "enableSuperuserAccess: false" \
   || fail "enableSuperuserAccess knob not wired"
 echo "$out" | grep -q "t-preloop-db-superuser" \
   && fail "superuser Secret rendered while superuser access is disabled"
+
+echo "==> nginx: scanner probe paths return 404"
+ngx=$(render --show-only templates/configmap-nginx.yaml)
+echo "$ngx" | grep -q 'phpmyadmin' \
+  || fail "nginx probe 404 location missing"
+echo "$ngx" | grep -A1 'phpmyadmin' | grep -q 'return 404' \
+  || fail "nginx probe location does not return 404"
+for needle in '\.env' '\.git' 'wp-(?:admin'; do
+  echo "$ngx" | grep -q "$needle" \
+    || fail "nginx probe location missing $needle"
+done
 
 echo "All helm render checks passed."

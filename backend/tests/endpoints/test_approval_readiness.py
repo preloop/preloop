@@ -120,6 +120,41 @@ def test_agent_mode_overrides_account_default(
     )
     assert response.status_code == 200, response.text
     assert response.json()["enforced"] is expected
+    # Claude Code's own prompts do not depend on this setting.
+    assert response.json()["claude_code_prompts"] == "ask"
+    assert response.json()["claude_code_prompts_source"] == "default"
+
+
+@pytest.mark.parametrize(
+    "own,default,expected",
+    [
+        (None, "terminal", ("terminal", "account")),
+        ("ask", "terminal", ("ask", "agent")),
+        ("terminal", "ask", ("terminal", "agent")),
+    ],
+)
+def test_claude_code_prompts_say_what_decides(
+    readiness_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    own: str | None,
+    default: str,
+    expected: tuple[str, str],
+) -> None:
+    """The agent's own choice wins over the account default."""
+    agent = make_agent(db_session, test_user.account_id)
+    row = crud_account.get(db_session, id=test_user.account_id)
+    row.meta_data = {
+        "subject_governance": {
+            "account_defaults": {"claude_code_prompts": default},
+            "managed_agents": {str(agent.id): {"claude_code_prompts": own}},
+        }
+    }
+    db_session.flush()
+    body = readiness_client.get(
+        "/api/v1/account/approval-readiness", params={"agent_id": str(agent.id)}
+    ).json()
+    assert (body["claude_code_prompts"], body["claude_code_prompts_source"]) == expected
 
 
 def test_foreign_pending_request_returns_404(
@@ -156,6 +191,30 @@ def test_foreign_pending_request_returns_404(
         account_id=test_user.account_id,
         viewer_id=test_user.id,
     )
+
+
+def test_request_readiness_does_not_claim_the_prompt_setting(
+    readiness_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One request's route view does not evaluate the agent's prompt setting."""
+    workflow = crud_approval_workflow.create(
+        db_session,
+        account_id=str(test_user.account_id),
+        obj_in={"name": uuid4().hex, "approval_type": "manual"},
+    )
+    row = crud_approval_request.create(
+        db_session,
+        obj_in={
+            "account_id": test_user.account_id,
+            "approval_workflow_id": workflow.id,
+            "tool_name": "example_write",
+            "tool_args": {},
+        },
+    )
+    response = readiness_client.get(f"/api/v1/approval-requests/{row.id}/readiness")
+    assert response.status_code == 200, response.text
+    assert response.json()["claude_code_prompts"] is None
+    assert response.json()["claude_code_prompts_source"] is None
 
 
 @pytest.mark.parametrize(

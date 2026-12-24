@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 GATE = "Settle main CI"
-DEFAULT_SETTLE_MINUTES = 15
+DEFAULT_SETTLE_MINUTES = 8
 KEEP_PERCENT = 70
 POLL_SECONDS = 30
 ACTIVE = ("queued", "in_progress", "waiting", "pending", "requested")

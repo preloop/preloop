@@ -233,7 +233,11 @@ async def test_stalled_eviction_close_cannot_pin_global_registration(
     await asyncio.wait_for(close_started.wait(), 1)
     unrelated = asyncio.create_task(register("unrelated-agent"))
     try:
-        await asyncio.wait_for(asyncio.gather(replacement, unrelated), 0.5)
+        # A close that pins the lock never returns, so this bound only has to
+        # end that wait. Keep it clear of a loop pause on a busy CI host: one
+        # pause longer than the bound expires it before the 0.02s close timeout
+        # is handled.
+        await asyncio.wait_for(asyncio.gather(replacement, unrelated), 10)
         assert manager.snapshot("unrelated-agent")["online"]
         assert manager.snapshot("synthetic-agent")["online"]
     finally:

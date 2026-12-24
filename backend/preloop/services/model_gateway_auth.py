@@ -292,7 +292,7 @@ def _resolve_bearer_context(
             runtime_session_id = context_data.get("runtime_session_id")
             runtime_session = None
             if runtime_session_id:
-                runtime_session = crud_runtime_session.get_account_session(
+                runtime_session = crud_runtime_session.get_for_key_authentication(
                     db,
                     account_id=str(api_key.account_id),
                     runtime_session_id=str(runtime_session_id),

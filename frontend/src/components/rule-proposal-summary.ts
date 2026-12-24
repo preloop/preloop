@@ -33,6 +33,8 @@ export function sentence(row: ReviewSummary): string {
   const e = row.effect;
   if (!e) return 'Review the proposed changes to the active rules.';
   if (!e.caller) return missingMember;
+  if (e.caller === 'All callers' && e.risk === 'reroutes')
+    return `Change who approves or how often for ${scope(e)} at account level.`;
   if (e.caller === 'All callers')
     return `Apply ${ruleCount(row)} to ${scope(e)} at account level.`;
   const target = scope(e);
@@ -48,8 +50,12 @@ export function sentence(row: ReviewSummary): string {
     return `Set ${e.decision} for ${e.caller} on ${target}${when}. Check the effective outcomes below.`;
   }
   if (e.decision === 'Ask' && e.recipient) {
+    if (e.caller_approves) {
+      const frequency = e.cadence === 'every call' ? 'every time' : e.cadence;
+      return `The caller approves their own calls to ${target}${when}. Ask ${e.recipient} ${frequency}.`;
+    }
     if (e.cadence === 'every call')
-      return `Ask ${e.recipient} to approve every call ${e.caller === e.recipient ? 'they make' : e.caller + ' makes'} to ${target}${when}.`;
+      return `Ask ${e.recipient} to approve every call ${e.caller} makes to ${target}${when}.`;
     return `Ask ${e.recipient} to approve calls by ${e.caller} to ${target} ${e.cadence}${when}.`;
   }
   if (e.decision === 'Allow')
@@ -63,6 +69,8 @@ export function riskLabel(row: ReviewSummary): string {
   switch (row.effect?.risk) {
     case 'tightens':
       return 'Tightens access';
+    case 'reroutes':
+      return 'Still needs approval';
     case 'same':
       return 'Same effective access';
     case 'loosens':
