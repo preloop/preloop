@@ -27,6 +27,7 @@ from preloop.models.crud import (
     tool_inventory,
     tool_sets,
 )
+from preloop.plugins import account_hooks
 from preloop.services import tool_outcomes
 from preloop.services.effective_access import preview_access
 from preloop.services.policy_evaluator import evaluate_policy
@@ -852,3 +853,61 @@ def test_undo_does_not_carry_hidden_rule_text(
         assert saved.json()["items"][0]["outcome"] == "blocked"
         assert bool(saved.json()["undo"]) is undoable
         assert "Hidden" not in saved.text and "Hidden" not in str(review)
+
+
+@pytest.mark.parametrize("lost", ["view_policies", "view_approvals", "view_tools"])
+def test_my_servers_obey_the_account_authorizer(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    shop: models.MCPServer,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+) -> None:
+    """A role grant is not enough when the account refuses the permission."""
+    for rule in db_session.scalars(select(models.ToolAccessRule)):
+        rule.description = "Written for Hidden flow"
+    db_session.commit()
+    member = reader(
+        app,
+        db_session,
+        test_user.account_id,
+        monkeypatch,
+        "view_mcp_servers",
+        "view_tools",
+        "view_policies",
+        "view_approvals",
+    )
+    denied: set[str] = set()
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action not in denied:
+            return account_hooks.ALLOW
+        assert (ctx.account_id, ctx.user.id) == (member.account_id, member.id)
+        return account_hooks.Decision("deny")
+
+    def read() -> tuple[str, dict[str, Any]]:
+        tools = client.get(f"{MINE}/{shop.id}/tools").json()
+        return str(tools), client.get(MINE).json()
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(authorize)
+    try:
+        text, servers = read()
+        assert "amount > 100" in text and "Hidden flow" in text
+        assert "Shop leads" in text and "shop_get_secret" in text
+        assert servers["can_browse"] is True
+
+        denied.add(lost)
+        text, servers = read()
+        assert "shop_cancel" in text, "the member still sees their own tools"
+        assert ("amount > 100" in text) is (lost != "view_policies")
+        assert ("Hidden flow" in text) is (lost != "view_policies")
+        assert ("Shop leads" in text) is (lost != "view_approvals")
+        assert ("shop_get_secret" in text) is (lost != "view_tools")
+        assert servers["can_browse"] is (lost != "view_tools")
+    finally:
+        account_hooks.register_authorizer(previous)

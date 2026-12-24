@@ -13,6 +13,7 @@ from preloop.models.crud import (
     tool_inventory,
     upstream_connections,
 )
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_MANAGED_AGENTS,
     SUBJECT_TYPE_MCP_CLIENTS,
@@ -79,8 +80,14 @@ def _own_tools(
         also see tools and servers they cannot call.
     """
 
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
+
     def may(name: str) -> bool:
-        return permissions.user_holds_permission(db, user, name)
+        # A role grant counts only while the account authorizer agrees, as on
+        # every other console page.
+        return (
+            user.is_superuser or permissions.user_holds_permission(db, user, name)
+        ) and authorize(context, name).allowed
 
     rows = tool_inventory.inventory(
         db, user, tools=True, server_id=server_id, everything=True
