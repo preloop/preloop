@@ -268,3 +268,38 @@ def test_permission_lists() -> None:
         assert set(grants) == {ROUTE_PERMISSION, LEGACY_ROUTE_PERMISSION}
         assert public_permission_names(grants) == grants
     assert public_permission_names([]) == []
+
+
+def test_proposal_aliases() -> None:
+    """Proposal models accept both ID spellings and reject ambiguity."""
+    from preloop.api.endpoints.policy_proposals import (
+        ModelEdit,
+        ReviewedRule,
+        ToolEdits,
+    )
+
+    value = uuid4()
+    rule = dict(
+        id=uuid4(),
+        priority=1,
+        action="require_approval",
+        condition_expression=None,
+        condition_type="cel",
+        is_enabled=True,
+    )
+    for model, fields, key in [
+        (ReviewedRule, rule, "approval_route_id"),
+        (
+            ToolEdits,
+            {"operations": [{"op": "remove", "tool": "update", "index": 0}]},
+            "route_id",
+        ),
+        (ModelEdit, {"op": "remove", "model_id": "sample"}, "route_id"),
+    ]:
+        legacy = key.replace("route", "workflow")
+        for keys in [{key: value}, {legacy: value}, {key: value, legacy: value}]:
+            parsed = model.model_validate({**fields, **keys})
+            public = parsed.model_dump(by_alias=True)
+            assert public[key] == public[legacy] == value
+        with pytest.raises(ValidationError, match="Conflicting"):
+            model.model_validate({**fields, key: value, legacy: None})

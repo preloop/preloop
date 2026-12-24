@@ -933,8 +933,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         # Resolve the workflow to route the question to a human (same rules as
         # request_approval: named workflow, else the account default). The
         # same session reads the account's human-items flag.
-        workflow_id, workflow_error, meta = human_items.resolve_question_workflow(
-            account_id, approval_workflow
+        workflow_id, route_name, workflow_error, meta = (
+            human_items.resolve_question_workflow(account_id, approval_workflow)
         )
         flagged = human_items.human_items_enabled(meta)
         if item_given and not flagged:
@@ -1058,7 +1058,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # the answer, so this must not read as "no answer".
                     "parked_for_human",
                 ):
-                    payload.setdefault("route", approval_workflow or "default")
+                    payload["route"] = route_name
                     return ToolResult(
                         content=_json.dumps(payload), structured_content=payload
                     )
@@ -1085,7 +1085,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
             response = {
                 "status": "answered",
-                "route": approval_workflow or "default",
+                "route": route_name,
+                "route_id": workflow_id,
                 "answer": (approval_meta or {}).get("answer"),
                 "answer_text": answer or "",
                 "approval_id": (approval_meta or {}).get("request_id"),
@@ -1093,26 +1094,22 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 "answered_at": (approval_meta or {}).get("resolved_at"),
             }
             text = _json.dumps(response)
-            if approval_workflow:
-                return ToolResult(content=text, structured_content=response)
-            return text
+            return ToolResult(content=text, structured_content=response)
 
         text = _with_audit_trailer(
             f"User answered: {answer}"
             if answer
             else "User acknowledged the question but provided no answer text."
         )
-        if approval_workflow:
-            return ToolResult(
-                content=f"{text}\nRoute used: {approval_workflow}",
-                structured_content={
-                    "status": "answered",
-                    "answer_text": answer or "",
-                    "route": approval_workflow,
-                    "route_id": workflow_id,
-                },
-            )
-        return text
+        return ToolResult(
+            content=f"{text}\nRoute used: {route_name}",
+            structured_content={
+                "status": "answered",
+                "answer_text": answer or "",
+                "route": route_name,
+                "route_id": workflow_id,
+            },
+        )
 
     # Register Tool 7c: permission_prompt (Claude Code --permission-prompt-tool
     # contract; shared metadata: tools.builtin_defs.PERMISSION_PROMPT_TOOL).

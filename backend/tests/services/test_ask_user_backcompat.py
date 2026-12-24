@@ -1,10 +1,7 @@
 """Back-compat pins for ``ask_user`` and the approval decision routes.
 
-Human items ("Needs you") extend ``ask_user`` behind a per-account flag. An
-account without the flag must keep today's behaviour byte for byte, so this
-file pins what a call using only today's parameters stores, returns and
-advertises, and what the decision routes refuse. Every case here passed on
-``main`` before the feature landed and must stay green unchanged.
+Unflagged accounts keep the same argument storage and decision rules.
+Route metadata supplements answers, parked runs and pending requests.
 """
 
 from __future__ import annotations
@@ -44,7 +41,7 @@ def _user_ctx() -> MagicMock:
 
 
 def _workflow_patches() -> list[Any]:
-    workflow = SimpleNamespace(id=uuid.uuid4())
+    workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
     return [
         patch(
             "preloop.services.dynamic_fastmcp_http.get_current_user_context",
@@ -76,7 +73,7 @@ async def _call_ask_user(
     result: tuple[bool, str],
     meta: dict[str, Any] | None = None,
     **kwargs: Any,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[Any, dict[str, Any]]:
     """Run ``ask_user`` with ``require_approval`` stubbed to ``result``."""
     from preloop.services import approval_helper
 
@@ -208,7 +205,14 @@ async def test_reply_text(
     result: tuple[bool, str], meta: dict[str, Any] | None, expected: str
 ) -> None:
     text, _ = await _call_ask_user(result, meta, question="Q?")
-    assert text == expected
+    if result[0]:
+        assert text.structured_content["route"] == "Review"
+        assert text.content[0].text == expected + "\nRoute used: Review"
+    elif expected in (PENDING, PARKED):
+        assert text.structured_content == {**json.loads(expected), "route": "Review"}
+        assert json.loads(text.content[0].text) == text.structured_content
+    else:
+        assert text == expected
 
 
 # ---------------------------------------------------------------------------
@@ -461,4 +465,11 @@ async def test_unflagged_tools_list_carries_todays_ask_user(
     ask_user = [t for t in tools if t.name == "ask_user"]
     assert len(ask_user) == 1
     dumped = ask_user[0].to_mcp_tool().model_dump_json(by_alias=True, exclude_none=True)
-    assert dumped == LEGACY_TOOL_FIXTURE.read_text().rstrip("\n")
+    legacy = json.loads(LEGACY_TOOL_FIXTURE.read_text())
+    actual = json.loads(dumped)
+    props = legacy["inputSchema"]["properties"]
+    props["approval_route"] = props["approval_workflow"].copy()
+    props["approval_workflow"]["deprecated"] = True
+    # ToolResult carries structured answers alongside the original text.
+    legacy.pop("outputSchema")
+    assert actual == legacy

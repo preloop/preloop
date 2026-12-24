@@ -18,6 +18,7 @@ from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
 from preloop.models.crud import crud_user, crud_user_role, tool_sets
 from preloop.models.db.session import get_db_session
+from preloop.route_fields import RouteFields
 from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
 from preloop.services.policy_changes import base_digest, canonical, digest, prepare
@@ -70,7 +71,7 @@ def human(
 Human = Annotated[models.User, Depends(human)]
 
 
-class ReviewedRule(BaseModel, extra="forbid", from_attributes=True):
+class ReviewedRule(RouteFields, extra="forbid", from_attributes=True):
     """The rule or insertion anchor seen in the editor's tool inventory."""
 
     id: UUID
@@ -92,7 +93,7 @@ class ReviewedTarget(BaseModel, extra="forbid"):
     rule: ReviewedRule | None = None
 
 
-class ToolEdits(BaseModel, extra="forbid"):
+class ToolEdits(RouteFields, extra="forbid"):
     """Limit the rule editor to individual tool conditions."""
 
     operations: list[RuleOperation] = Field(min_length=1, max_length=100)
@@ -112,7 +113,7 @@ class ScopedEdit(BaseModel, extra="forbid"):
     scoped_rule: editor.rules.RuleChange
 
 
-class ModelEdit(BaseModel, extra="forbid"):
+class ModelEdit(RouteFields, extra="forbid"):
     """A single model rule edit against the current account document."""
 
     op: Literal["add", "replace", "remove"]

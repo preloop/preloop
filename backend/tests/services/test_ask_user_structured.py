@@ -58,7 +58,7 @@ def _user_ctx():
 
 
 def _workflow_patches():
-    workflow = SimpleNamespace(id=uuid.uuid4())
+    workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
     return [
         patch(
             "preloop.services.dynamic_fastmcp_http.get_current_user_context",
@@ -190,7 +190,9 @@ class TestAskUserForm:
                 input_schema=WAIVER_SCHEMA,
             )
 
-        payload = json.loads(result)
+        payload = json.loads(result.content[0].text)
+        assert payload == result.structured_content
+        assert payload["route"] == "Review"
         assert payload["status"] == "answered"
         # The agent applies this directly: no parsing prose, no typed JSON.
         assert payload["answer"] == answer
@@ -276,7 +278,7 @@ class TestAskUserLegacyPathUnchanged:
             ),
         ):
             result = await fn(question="Favourite colour?", options=["blue", "red"])
-        assert result == "User answered: blue"
+        assert result.content[0].text == "User answered: blue\nRoute used: Review"
 
     async def test_options_only_arguments_carry_no_form_keys(self):
         fn = await _tool_fn("ask_user")
@@ -328,10 +330,10 @@ class TestRequestApprovalForm:
                 input_schema=WAIVER_SCHEMA,
             )
 
-        assert result.structured_content["route"] == "default"
+        assert result.structured_content["route"] == "Review"
         result = result.content[0].text
         assert result.startswith("Approval granted for operation: waive findings")
-        assert "Route used: default" in result.splitlines()
+        assert "Route used: Review" in result.splitlines()
         payload = json.loads(result.splitlines()[-1])
         assert payload["status"] == "approved"
         assert payload["answer"] == answer
@@ -383,11 +385,11 @@ class TestRequestApprovalForm:
             result = await fn(
                 operation="deploy", context="prod", reasoning="release day"
             )
-        assert result.structured_content["route"] == "default"
+        assert result.structured_content["route"] == "Review"
         assert result.content[0].text == (
             "Approval granted for operation: deploy\n"
             "Caller: User: tester\n"
-            "Route used: default"
+            "Route used: Review"
         )
 
 
@@ -783,7 +785,7 @@ async def test_mcp_route_aliases(name: str, field: str) -> None:
             new=AsyncMock(return_value=(True, "yes")),
         ) as approve,
     ):
-        result = await fn(**args, **{field: "Review"})
+        result = await fn(**args, **{field: "Default Approval Workflow"})
         assert result.structured_content["route"] == "Review"
         assert "Route used: Review" in result.content[0].text
         assert approve.await_args.kwargs["workflow_id"] == str(route.id)
