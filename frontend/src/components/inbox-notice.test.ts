@@ -351,6 +351,23 @@ describe('inbox-notice', () => {
     }
   });
 
+  it('says when a budget resets, ahead of time and after it', async () => {
+    const at = (days: number) =>
+      new Date(Date.now() + days * 86_400_000 - 1000).toISOString();
+    for (const [reset, words] of [
+      [at(3), 'in 3d'],
+      [at(-2), '2d ago'],
+    ]) {
+      const element = await mount(
+        row('limits', { stopped: true, hard_limit_usd: 10, reset })
+      );
+      const said = text(element);
+      expect(said).to.contain(`or the period ends ${words}`);
+      expect(said).to.match(new RegExp(`Resets\\s*${words}`));
+      expect(said).not.to.contain('just now');
+    }
+  });
+
   it('distinguishes a refused projection from recorded spend and a test', async () => {
     const refused = await mount(
       row('limits', {

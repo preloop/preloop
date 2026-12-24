@@ -28,6 +28,8 @@ describe('Budget periods and delivery', () => {
   let previous: string;
   let failRead = false;
   let refuse = '';
+  let advanced = true;
+  let over: Record<string, unknown> = {};
   let budgetGaps: string[] = [];
   let priceGaps: () => Response = () => json({ items: [] });
   let fetchStub: sinon.SinonStub;
@@ -50,6 +52,8 @@ describe('Budget periods and delivery', () => {
     writes = [];
     budgetGaps = [];
     refuse = '';
+    advanced = true;
+    over = {};
     priceGaps = () => json({ items: [] });
     forgetPriceGapTargets();
     fetchStub = sinon
@@ -63,7 +67,7 @@ describe('Budget periods and delivery', () => {
         if (url.pathname.endsWith('/auth/users/me'))
           return json({ id: 'self', permissions: null });
         if (url.pathname.endsWith('/configuration-capabilities'))
-          return json({ advanced_budget_administration: true });
+          return json({ advanced_budget_administration: advanced });
         if (
           failRead &&
           url.pathname.endsWith('/budget/page') &&
@@ -82,7 +86,7 @@ describe('Budget periods and delivery', () => {
         }
         if (url.pathname.endsWith('/budget/page'))
           return json({
-            items: [{ ...budget, gaps: budgetGaps }],
+            items: [{ ...budget, gaps: budgetGaps, ...over }],
             nextCursor: null,
           });
         if (url.pathname.endsWith('/budget/count'))
@@ -217,6 +221,39 @@ describe('Budget periods and delivery', () => {
     expect(el.shadowRoot!.textContent).not.to.contain('Edit budget');
     expect(writes).to.be.empty;
   });
+  for (const [name, row, says] of [
+    ['notifications', { notify_on_hard: true }, 'sends notifications'],
+    ['one person', { subject_type: 'user' }, 'Budgets for one person'],
+  ] as const)
+    it(`says why a budget for ${name} cannot be edited on this edition`, async () => {
+      history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+      over = row;
+      advanced = false;
+      const locked = await mount();
+      const shown = () => locked.shadowRoot!.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!shown()?.querySelector('[data-locked]'));
+      expect(shown()!.textContent).to.contain(says);
+      expect(shown()!.textContent).not.to.contain('Edit budget');
+      locked.remove();
+
+      cache.dispose();
+      cache = new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        scope: 'scope',
+        accessRevision: '2',
+        account: 'account',
+      });
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      advanced = true;
+      const open = await mount();
+      await waitUntil(() =>
+        open
+          .shadowRoot!.querySelector('sl-dialog[open]')
+          ?.textContent?.includes('Edit budget')
+      );
+      expect(open.shadowRoot!.querySelector('[data-locked]')).to.equal(null);
+    });
   it('shows the forecast in cents, with the exact amount on hover', async () => {
     const now = Date.parse('2026-12-11T00:00:00Z');
     const day = 86_400_000;
