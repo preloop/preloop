@@ -121,6 +121,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { onLiveReturn } from '../../utils/live-return';
 import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -1233,6 +1234,14 @@ export class InboxView extends LitElement {
         })
       );
     }
+    // Nobody was told about a request raised while the connection was down.
+    this.cleanup.push(
+      onLiveReturn(() => {
+        this.cache?.expire('console.inbox.count');
+        this.recount = true;
+        this.activity.prompt();
+      })
+    );
   }
 
   disconnectedCallback(): void {
@@ -1693,10 +1702,20 @@ export class InboxView extends LitElement {
       const before = revision();
       await pager.revalidate();
       if (pager !== this.pager || this.cache?.disposed) return;
-      if (pager.hasMore || this.countFailed || before !== revision())
+      if (
+        pager.hasMore ||
+        this.countFailed ||
+        this.recount ||
+        before !== revision()
+      ) {
+        this.recount = false;
         await this.loadCounts(true);
+      }
     });
   }
+
+  /** The next passive read renews the counts even if no row moved. */
+  private recount = false;
 
   private async loadCounts(passive = false): Promise<void> {
     this.countAbort?.abort();

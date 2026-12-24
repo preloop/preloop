@@ -1,4 +1,10 @@
 import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../test-helpers/live-gap';
+import {
   expect,
   fixture,
   fixtureSync,
@@ -2132,6 +2138,63 @@ describe('Needs you: a saved read that the refresh changes', () => {
     expect(el.hidden).to.equal(true);
     await el.reveal();
     await waitUntil(() => ids(el).length === 2);
+  });
+
+  it('offers a request that arrives beside others, not only its count', async () => {
+    items = [row(1), row(2)];
+    waiting = 2;
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => ids(el).length === 2);
+    items = [approval, row(1), row(2)];
+    waiting = 3;
+    await readInboxCounts();
+    await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+    expect(ids(el)).to.have.length(2);
+    await el.reveal();
+    expect(ids(el)).to.include('approval:r1');
+  });
+
+  describe('after live updates were away', () => {
+    beforeEach(startLive);
+    afterEach(endLive);
+
+    it('offers the request that arrived meanwhile and moves nothing', async () => {
+      items = [row(1), row(2)];
+      waiting = 2;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 2);
+      await el.updateComplete;
+      const height = el.getBoundingClientRect().height;
+      dropLive();
+      items = [approval, row(1), row(2)];
+      waiting = 3;
+      returnLive();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      expect(ids(el)).to.have.length(2);
+      expect(el.getBoundingClientRect().height).to.equal(height);
+      el.shadowRoot!.querySelector<HTMLButtonElement>('button.latest')!.click();
+      await el.updateComplete;
+      expect(ids(el)).to.include('approval:r1');
+      expect(writes).to.deep.equal([]);
+    });
+
+    it('takes a decision made elsewhere off the page', async () => {
+      items = [approval, row(2)];
+      waiting = 2;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('inbox-decision'));
+      dropLive();
+      items = [row(2)];
+      waiting = 1;
+      returnLive();
+      await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
+    });
   });
 
   it('keeps one header line when a late count lengthens it on a phone', async () => {

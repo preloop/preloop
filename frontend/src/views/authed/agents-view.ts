@@ -1,4 +1,5 @@
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
 import {
   type AgentAccess,
   readAgentAccess,
@@ -2027,6 +2028,7 @@ export class AgentsView extends LitElement {
       unifiedWebSocketManager.subscribe('gateway_activity', (message) =>
         this.handleGatewayActivity(message)
       ),
+      onLiveReturn(this.activity.prompt),
     ];
     this.unsubscribeRealtime = () => {
       for (const unsubscribe of unsubscribers) {

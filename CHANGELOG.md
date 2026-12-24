@@ -166,6 +166,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- New console: an open page catches up after the live connection was away, for
+  example during an update of the server. Requests raised in that time now appear
+  in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
+  an agent, Flows, a flow, Models, Runners and an approval case do the same, or
+  offer a refresh where the list would move. The reads of many open pages are
+  spread over a few seconds, typed text and the place on the page stay, and a tab
+  that was in the background for a while reads again when it is opened. The top
+  bar says when live updates have been away for more than a few seconds.
+- Home offers a request that arrives while others already wait. Before, only the
+  count changed.
+- Budgets: when the account settings refuse a change, the entries stay in the
+  form with the reason. Before, the whole page was replaced and they were lost.
+- Models > Providers: the **Filters** button on a phone counts **Without a price**.
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.

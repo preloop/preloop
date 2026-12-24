@@ -1,6 +1,7 @@
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/runner-compliance';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { onLiveReturn } from '../../utils/live-return';
 import { resolveAccountPoolLabel } from '../../utils/runner-pool';
 import {
   hostExecRunnerChoices,
@@ -426,11 +427,41 @@ export class RunnersView extends LitElement {
       .catch(() => {
         this.fleetEnabled = false;
       });
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'runners',
       (message: { type?: string; payload?: Partial<RunnerRecord> }) =>
         this.handleRunnerEvent(message)
     );
+    const unlisten = onLiveReturn(() => void this.catchUp());
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
+  }
+
+  /** A catch-up that arrived while the first read was still in flight. */
+  protected catchUpPending = false;
+
+  /** Runner states that changed while live updates were away. */
+  protected async catchUp(): Promise<void> {
+    if (this.loading) {
+      this.catchUpPending = true;
+      return;
+    }
+    this.catchUpPending = false;
+    try {
+      const runners = await getRunners();
+      if (this.isConnected && !this.loading) this.runners = runners;
+    } catch {
+      // The rows on screen stay; the next event or visit corrects them.
+    }
+  }
+
+  /** Run a catch-up that waited for the first read. */
+  protected flushCatchUp(): void {
+    if (!this.catchUpPending || !this.isConnected) return;
+    this.catchUpPending = false;
+    void this.catchUp();
   }
 
   disconnectedCallback() {
@@ -1009,6 +1040,7 @@ export class RunnersView extends LitElement {
         err instanceof Error ? err.message : 'Failed to load runners';
     } finally {
       this.loading = false;
+      this.flushCatchUp();
     }
   }
 

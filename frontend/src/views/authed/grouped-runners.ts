@@ -287,7 +287,22 @@ export class ConsoleRunnersPage extends RunnersView {
       this.hostedMinutesLeft = account?.hosted_minutes_remaining ?? null;
     } finally {
       this.loading = false;
+      this.flushCatchUp();
     }
+  }
+
+  /**
+   * Groups, members and the count come from their own reads. Reloading the
+   * flat list would leave the grouped page showing what it had before the gap.
+   */
+  protected override async catchUp(): Promise<void> {
+    if (this.loading) {
+      this.catchUpPending = true;
+      return;
+    }
+    this.catchUpPending = false;
+    this.refreshCounts();
+    await super.catchUp();
   }
 
   /** Update open rows in place; announce runners that are not on screen. */

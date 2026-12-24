@@ -17,6 +17,7 @@ import {
 } from '../../api';
 import { focusConsoleHeading } from '../../console-transition';
 import { Router } from '../../router';
+import { onLiveReturn } from '../../utils/live-return';
 import { randomUuid } from '../../utils/random-uuid';
 import { type ConsoleSession } from '../../console-session';
 import { ConsolePager, type CursorPage } from '../../console-paging';
@@ -192,7 +193,8 @@ export class SessionsCollection extends LitElement {
           this.requestUpdate();
         }),
         unifiedWebSocketManager.subscribe('runtime_sessions', this.changed),
-        unifiedWebSocketManager.subscribe('managed_agents', this.changed)
+        unifiedWebSocketManager.subscribe('managed_agents', this.changed),
+        onLiveReturn(this.changed)
       );
       window.addEventListener('keydown', this.shortcut);
       this.load(!!back);

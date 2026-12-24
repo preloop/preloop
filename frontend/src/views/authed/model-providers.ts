@@ -71,6 +71,7 @@ import {
 import { formatLocalDateTime } from '../../utils/date';
 import { loadViewMode, saveViewMode } from '../../utils/view-mode';
 import { ActivityRefresh } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import { consoleDialogStyles } from '../../styles/console-dialog';
 import { modelStyles } from '../../styles/model-console';
@@ -334,7 +335,8 @@ export class ModelDirectory extends LitElement {
     void getFeatures()
       .then((r) => (this.prices = r.features?.model_price_overrides === true))
       .catch(() => {});
-    if (!this.embedded)
+    if (!this.embedded) {
+      this.cleanup.push(onLiveReturn(this.activity.request));
       for (const topic of [
         'gateway_activity',
         'budget_health',
@@ -348,6 +350,7 @@ export class ModelDirectory extends LitElement {
           })
         );
       }
+    }
   }
   protected async firstUpdated(): Promise<void> {
     // A direct visit has no previous route to hand focus to the new heading.
@@ -1480,7 +1483,15 @@ export class ModelDirectory extends LitElement {
     return this.wrappingFact(label);
   }
   private toolbar(count?: ModelCount): unknown {
-    const set = ['health', 'provider', 'credential', 'gateway', 'default_only'];
+    const set = [
+      'health',
+      'provider',
+      'credential',
+      'gateway',
+      'default_only',
+      // Models show this one as a figure outside the filters.
+      ...(this.providers ? ['unpriced'] : []),
+    ];
     return html`<div class="bar filters page-bar">
         <input
           type="search"

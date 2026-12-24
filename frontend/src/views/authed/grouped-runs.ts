@@ -14,6 +14,7 @@ import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { statusBadge, type StatusTone } from '../../utils/status-badge';
+import { onLiveReturn } from '../../utils/live-return';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/drawer/drawer.js';
 import {
@@ -391,6 +392,8 @@ export class ConsoleRunsPage extends LitElement {
   @state() private filtersOpen = false;
   @state() private narrow = false;
   @state() private fresh = false;
+  /** Live updates were away, so runs may have changed unseen. */
+  @state() private missed = false;
   @state() private refusal?: { id: string; message: string };
   @state() private runnerChoices: Array<{ id: string; name: string }> = [];
   @state() private trackerChoices: Array<{ id: string; name: string }> = [];
@@ -745,6 +748,11 @@ export class ConsoleRunsPage extends LitElement {
       unifiedWebSocketManager.onStateChange((state) => {
         this.live = state === ConnectionState.CONNECTED;
         this.wasLive ||= this.live;
+      }),
+      onLiveReturn(() => {
+        if (this.fresh) return;
+        this.missed = true;
+        this.cache.expire(...RESOURCES);
       }),
       this.cache.onDispose(() => {
         visits.delete(this.cache);
@@ -1185,7 +1193,7 @@ export class ConsoleRunsPage extends LitElement {
   /** Drop the snapshot and read again from now. */
   private refreshAll(): void {
     this.cache.invalidate(...RESOURCES);
-    this.fresh = false;
+    this.fresh = this.missed = false;
     const open = this.open;
     const pages = this.members?.pages ?? 1;
     this.state = {
@@ -2376,15 +2384,15 @@ export class ConsoleRunsPage extends LitElement {
           : nothing
       }
       ${
-        this.fresh
+        this.fresh || this.missed
           ? html`<div class="notice" role="status">
-              New runs arrived.
+              ${this.fresh ? 'New runs arrived.' : 'Live updates were away. Runs may have changed.'}
               <button
                 type="button"
                 class="btn"
                 @click=${() => this.refreshAll()}
               >
-                Show new runs
+                ${this.fresh ? 'Show new runs' : 'Refresh'}
               </button>
             </div>`
           : nothing

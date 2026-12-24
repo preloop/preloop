@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -172,6 +178,24 @@ describe('ApprovalView in the new console', () => {
     resetConsolePreferencesForTest();
     invalidateApiCaches();
     localStorage.clear();
+  });
+
+  it('learns of a decision made while live updates were away and keeps the typed comment', async () => {
+    startLive();
+    try {
+      const current = request();
+      stubFetch(current, caseOf());
+      const { view } = await mount();
+      view['comment'] = 'Half a sentence';
+      dropLive();
+      Object.assign(current, { status: 'approved' });
+      returnLive();
+      await waitUntil(() => view['approvalRequest']?.status === 'approved');
+      expect(view['comment']).to.equal('Half a sentence');
+      expect(decisions).to.deep.equal([]);
+    } finally {
+      endLive();
+    }
   });
 
   it('shows the request heading while case evidence is pending', async () => {
