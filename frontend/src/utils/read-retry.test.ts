@@ -84,6 +84,7 @@ describe('retrying a refused dashboard read', () => {
       () => refused({ 'Preloop-Refusal': 'other' }),
       {},
     ],
+    ['a background check', refused, { poll: true }],
     ['a 403', () => new Response('{}', { status: 403 }), {}],
     ['a 500', () => new Response('', { status: 500 }), {}],
   ];
@@ -109,6 +110,17 @@ describe('retrying a refused dashboard read', () => {
     await clock.tickAsync(120_000);
     await Promise.all([first, joined, apart]);
     expect(fetchStub.callCount).to.equal(1 + MAX_READ_RETRIES + 1);
+  });
+
+  it('still retries a click while a background check settles', async () => {
+    fetchStub.onCall(0).resolves(refused());
+    fetchStub.onCall(1).resolves(refused());
+    fetchStub.onCall(2).resolves(ok());
+    const check = fetchWithAuth('/api/v1/flows', { poll: true });
+    const click = fetchWithAuth('/api/v1/flows');
+    await clock.tickAsync(5000);
+    expect((await check).status).to.equal(503);
+    expect((await click).status).to.equal(200);
   });
 
   it('holds activity back until the retried read settles', async () => {

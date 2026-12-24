@@ -21,6 +21,18 @@ import { formatLocalDateTime, parseUtc } from '../utils/date';
 // Account gateway usage returns the busiest groups, including paid requests.
 const MODEL_LIMIT = 20;
 type Review = TemplateResult | typeof nothing;
+type ReviewUsage = Pick<
+  AccountGatewayUsageSummaryResponse,
+  'period_start' | 'period_end' | 'total_requests' | 'unpriced_requests'
+>;
+/** What the section shows. `null`: nothing to ask, or no access. */
+type SavedReview = {
+  usage: ReviewUsage;
+  models: AttentionUnpricedModel[];
+  covered: number;
+} | null;
+/** The last answer paints at once on a repeat visit. It offers no decision. */
+const REVIEW = { resource: 'console.inbox.prices' } as const;
 
 /** Use the same models-only window as Alerts, with passive, cancellable reads.
  * A missing count or an incomplete dismissal list cannot establish the
@@ -29,7 +41,7 @@ type Review = TemplateResult | typeof nothing;
 async function readReview(
   signal: AbortSignal,
   isCurrent: () => boolean
-): Promise<Review> {
+): Promise<SavedReview> {
   const now = new Date();
   const query = new URLSearchParams({
     start_date: new Date(
@@ -49,15 +61,15 @@ async function readReview(
     `${REST_API_PREFIX}/account/gateway-usage/summary?${query}`,
     options
   );
-  if (response.status === 401 || response.status === 403) return nothing;
+  if (response.status === 401 || response.status === 403) return null;
   if (!response.ok) throw new Error('Usage unavailable');
   const usageSummary: AccountGatewayUsageSummaryResponse =
     await response.json();
-  if (!isCurrent()) return nothing;
+  if (!isCurrent()) return null;
   const covered = checkedCoverage(usageSummary);
   const groups = usageSummary.usage_by_model;
   if (groups.every((group) => group.zero_priced_request_count === 0))
-    return nothing;
+    return null;
 
   const active = await fetchWithAuth(
     REST_API_PREFIX + '/attention/dismissals',
@@ -68,7 +80,7 @@ async function readReview(
     items: dismissals,
     total,
   }: { items: AttentionDismissal[]; total: number } = await active.json();
-  if (!isCurrent()) return nothing;
+  if (!isCurrent()) return null;
   if (
     !Array.isArray(dismissals) ||
     dismissals.length !== total ||
@@ -84,9 +96,15 @@ async function readReview(
   const { items } = deriveAttentionItems({ usageSummary, dismissals, now });
   const models = items.find((item) => item.id === 'pricing:zero-priced')
     ?.evidence?.zeroPricedModels;
-  if (!models?.length) return nothing;
+  if (!models?.length) return null;
 
-  return renderReview(usageSummary, models, covered);
+  const { period_start, period_end, total_requests, unpriced_requests } =
+    usageSummary;
+  return {
+    usage: { period_start, period_end, total_requests, unpriced_requests },
+    models,
+    covered,
+  };
 }
 
 /** Check the whole returned set before deriving its shared fingerprint. */
@@ -134,16 +152,13 @@ function checkedCoverage(
   return covered;
 }
 
-function renderReview(
-  {
-    period_start,
-    period_end,
-    total_requests,
-    unpriced_requests,
-  }: AccountGatewayUsageSummaryResponse,
-  models: AttentionUnpricedModel[],
-  covered: number
-): TemplateResult {
+function renderReview(review: SavedReview): Review {
+  if (!review) return nothing;
+  const {
+    usage: { period_start, period_end, total_requests, unpriced_requests },
+    models,
+    covered,
+  } = review;
   const count = models.reduce((sum, model) => sum + model.requests, 0);
   const rows = models.map(
     ({ alias, provider, requests }) => html`
@@ -252,24 +267,31 @@ export class InboxPriceReview {
   }
 
   private async load(): Promise<void> {
+    const cache = this.cache!;
     const { signal } = (this.request = new AbortController());
-    this.content = html`<div
-      class="price-review"
-      role="status"
-      aria-busy="true"
-    >
-      Checking recorded costs…
-    </div>`;
     const isCurrent = (): boolean =>
       !signal.aborted && this.cache === this.scope();
-    const result = await readReview(signal, isCurrent).catch(
-      () =>
-        html`<div class="price-review" role="status">
-          Could not check recorded costs.
-        </div>`
+    const { hit, refresh } = cache.read<SavedReview>(
+      REVIEW,
+      (shared) => readReview(shared, () => !shared.aborted && !cache.disposed),
+      signal
     );
-    if (!isCurrent()) return;
-    this.content = result;
+    this.content = hit
+      ? renderReview(hit.value)
+      : html`<div class="price-review" role="status" aria-busy="true">
+          Checking recorded costs…
+        </div>`;
+    try {
+      const review = await refresh;
+      if (!isCurrent()) return;
+      this.content = renderReview(review);
+    } catch {
+      // The last answer names its own period, so it stays readable.
+      if (!isCurrent() || hit?.value) return;
+      this.content = html`<div class="price-review" role="status">
+        Could not check recorded costs.
+      </div>`;
+    }
     this.host.requestUpdate();
   }
 

@@ -188,7 +188,11 @@ def test_summary_uses_owned_stats_and_same_window_projection(mocker: Any) -> Non
         current_user=user,
     )
     aggregate.assert_called_once_with(
-        db, [owned.id], start_date=start, include_lifetime_usage=False
+        db,
+        [owned.id],
+        start_date=start,
+        include_lifetime_usage=False,
+        include_window_usage=True,
     )
     last_runs.assert_called_once_with(db, [owned.id])
     holds.assert_called_once_with(db, flow_ids=[owned.id], account_id=user.account_id)

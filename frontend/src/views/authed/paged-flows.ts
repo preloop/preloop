@@ -402,7 +402,37 @@ function source(
   // for the account's total as well.
   let accountTotal: number | undefined;
   let totalAt = 0;
+  const describe = (summary: FlowSummary): FlowListItem => {
+    const item = project(summary, usage);
+    const run = summary.execution_stats?.last_run;
+    if (subjects && run)
+      subjects.set(item, {
+        trigger_subject: run.trigger_subject,
+        trigger_subject_url: run.trigger_subject_url,
+        trigger_subject_ci: run.trigger_subject_ci,
+        trigger_subject_ci_url: run.trigger_subject_ci_url,
+      });
+    return item;
+  };
+  const byUsage = sort.some((key) => /^-?(cost|tokens)$/.test(key));
   return {
+    // Without a spend column there is nothing slow to leave out.
+    preview:
+      byUsage || !usage
+        ? undefined
+        : async (limit, signal) => {
+            renewSince();
+            const query = new URLSearchParams(params);
+            query.set('stats_since', since);
+            for (const key of sort) query.append('sort', key);
+            const response = await read(
+              `/summary?skip=0&limit=${limit}&include_stats=true&include_usage=false&${query}`,
+              signal
+            );
+            return ((await response.json()) as FlowSummary[]).map((row) =>
+              describe(row)
+            );
+          },
     async page(cursor, limit, signal): Promise<FlowPage> {
       const skip = Number(cursor);
       if (!skip) renewSince();
@@ -412,23 +442,10 @@ function source(
       const response = await read(
         `/summary?skip=${skip}&limit=${limit}&include_stats=true&${query}`,
         signal,
-        sort.some((key) => /^-?(cost|tokens)$/.test(key))
-          ? refuseUsage
-          : undefined
+        byUsage ? refuseUsage : undefined
       );
       const summaries: FlowSummary[] = await response.json();
-      const items = summaries.map((summary) => {
-        const item = project(summary, usage);
-        const run = summary.execution_stats?.last_run;
-        if (subjects && run)
-          subjects.set(item, {
-            trigger_subject: run.trigger_subject,
-            trigger_subject_url: run.trigger_subject_url,
-            trigger_subject_ci: run.trigger_subject_ci,
-            trigger_subject_ci_url: run.trigger_subject_ci_url,
-          });
-        return item;
-      });
+      const items = summaries.map(describe);
       const end = skip + items.length;
       const matching = total(response);
       return {
@@ -489,7 +506,7 @@ const warming = new WeakMap<
  * Warm the list's module and first page on a navigation link's intent, keyed
  * exactly as the pager reads it, so the visit starts from the cache.
  */
-export function warmFlowsList(session: FlowListSession): () => void {
+export function warmFlowsList(session: FlowListSession): () => Promise<void> {
   const { cache } = session;
   const common = {
     cache,
@@ -507,7 +524,7 @@ export function warmFlowsList(session: FlowListSession): () => void {
         signal
       ),
   });
-  return () => {
+  return async () => {
     if (cache.disposed || !common.allowed()) return;
     const choice = savedGrouping();
     const automatic =
@@ -518,7 +535,7 @@ export function warmFlowsList(session: FlowListSession): () => void {
       })?.value.total ?? 0) >= LARGE_FLOW_ACCOUNT;
     const by = automatic ? 'preset' : choice;
     if (!by || by === 'none') return flat();
-    warmOnIntent({
+    return warmOnIntent({
       ...common,
       query: {
         resource: 'flows.groups',

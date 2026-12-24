@@ -2,7 +2,7 @@ import { setViewport } from '@web/test-runner-commands';
 import { readCriteria } from '../views/authed/session-criteria';
 import { filtersFromUrl } from '../console-map-api';
 import { readPinOptions } from './pin-view';
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession } from '../console-session';
@@ -310,6 +310,24 @@ describe('Personal pinned views', () => {
     } finally {
       history.replaceState(history.state, '', original);
     }
+  });
+  it('reuses the pins one page read for the next page, and renews them on focus', async () => {
+    const reads = () => (window.fetch as sinon.SinonStub).callCount;
+    const show = () =>
+      fixture<HTMLElement>(
+        html`<pin-view .view=${listPin('sessions', {})}></pin-view>`
+      );
+    const first = await show();
+    await waitUntil(() => reads() > 0);
+    await nextFrame();
+    first.remove();
+    const read = reads();
+    const second = await show();
+    await nextFrame();
+    expect(reads(), 'moving between pages reads nothing').to.equal(read);
+    window.dispatchEvent(new Event('focus'));
+    await waitUntil(() => reads() > read);
+    second.remove();
   });
   it('does not retry a unit change in a different pin scope', async () => {
     scope = 'other';

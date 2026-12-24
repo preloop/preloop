@@ -166,6 +166,7 @@ def test_read_and_list_never_contain_secret(
             [hook.row.id],
             start_date=None,
             include_lifetime_usage=cost_visible,
+            include_window_usage=cost_visible,
         ),
     ]
     assert hook.row.webhook_config["webhook_secret"] == SECRET

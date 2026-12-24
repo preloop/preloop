@@ -1,6 +1,7 @@
 import {
   type ConsoleQuery,
   type SavedRead,
+  aheadOfVisit,
   ConsoleReadCache,
 } from './console-read-cache';
 
@@ -49,11 +50,30 @@ export interface CursorSource<Row> {
   counted?(pages: readonly CursorPage<Row>[]): ConsoleCount | undefined;
   /** The page cannot wait for its rows to learn the count on a first read. */
   countFirst?: boolean;
+  /**
+   * The first page without its slow columns, in the same order. It only fills
+   * the wait of a first visit: it is never cached, and the page replaces it.
+   */
+  preview?(limit: number, signal: AbortSignal): Promise<readonly Row[]>;
 }
 
 interface Block<Row> extends CursorPage<Row> {
   cursor: string | null;
   savedAt: number;
+}
+
+/** Read a list's first page into the cache before its page opens. */
+export async function primePage<Row>(
+  cache: ConsoleReadCache,
+  query: Omit<ConsoleQuery, 'cursor'>,
+  source: Pick<CursorSource<Row>, 'page'>
+): Promise<void> {
+  const first = { ...query, cursor: null };
+  if (cache.disposed || cache.peek(first)) return;
+  await cache.read(
+    first,
+    aheadOfVisit((signal) => source.page(null, CONSOLE_PAGE_SIZE, signal))
+  ).refresh;
 }
 
 /** A page chain and a separately settling count for one query. */
@@ -74,6 +94,8 @@ export class ConsolePager<Row extends { id: string }> {
   pageFailed = false;
   pageTimedOut = false;
   countFailed = false;
+  /** The rows on screen are a preview: their slow columns are not read yet. */
+  partial = false;
   /** A cached total may describe the list before current authorization arrives. */
   countConfirmed = false;
 
@@ -94,7 +116,7 @@ export class ConsolePager<Row extends { id: string }> {
   }
 
   get ready(): boolean {
-    return this.blocks.length > 0;
+    return this.blocks.length > 0 || this.partial;
   }
   get loading(): boolean {
     return this.loadingKind !== undefined;
@@ -119,6 +141,7 @@ export class ConsolePager<Row extends { id: string }> {
     this.lifetime.abort();
     this.blocks = [];
     this.rows = [];
+    this.partial = false;
     this.count = undefined;
     this.countConfirmed = false;
     this.loadingKind = undefined;
@@ -137,6 +160,20 @@ export class ConsolePager<Row extends { id: string }> {
         if (!byId.has(row.id)) byId.set(row.id, row);
     }
     this.rows = Array.from(byId.values());
+    this.partial = false;
+    this.changed();
+  }
+
+  /** Names first. A failure here is silent: the page itself reports it. */
+  private async readPreview(generation: number): Promise<void> {
+    const rows = await this.source.preview!(
+      CONSOLE_PAGE_SIZE,
+      this.lifetime.signal
+    ).catch(() => undefined);
+    if (!rows?.length || generation !== this.generation || this.blocks.length)
+      return;
+    this.rows = [...rows];
+    this.partial = true;
     this.changed();
   }
 
@@ -193,7 +230,7 @@ export class ConsolePager<Row extends { id: string }> {
       }
       this.countFailed = this.countConfirmed = false;
     }
-    if (!this.ready) {
+    if (!this.blocks.length) {
       let cursor: string | null = null;
       do {
         const hit: SavedRead<CursorPage<Row>> | undefined = this.cache.peek<
@@ -203,7 +240,9 @@ export class ConsolePager<Row extends { id: string }> {
         this.blocks.push({ ...hit.value, cursor, savedAt: hit.savedAt });
         cursor = hit.value.nextCursor;
       } while (cursor != null);
-      this.publish();
+      if (this.blocks.length || !this.partial) this.publish();
+      if (!this.blocks.length && this.source.preview)
+        void this.readPreview(generation);
     }
     // A fresh first page can mint a new snapshot cursor. On Back keep the
     // existing chain and revalidate its last page against the original snapshot.
@@ -235,7 +274,7 @@ export class ConsolePager<Row extends { id: string }> {
       return Promise.resolve();
     if (this.revalidating) return this.revalidating;
     if (this.loading) return this.settled();
-    if (!this.ready) return this.refresh();
+    if (!this.blocks.length) return this.refresh();
     const run = this.reread(totals).finally(() => {
       if (this.revalidating === run) this.revalidating = undefined;
     });

@@ -5,7 +5,7 @@
  * impossible to miss, so its text has to stay readable whichever theme the
  * reader picked, independent of the operating system's colour scheme.
  */
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import './approval-bypass-banner.ts';
 import type { ApprovalBypassBanner } from './approval-bypass-banner.ts';
 import type { ApprovalBypassStatus } from '../types';
@@ -77,5 +77,52 @@ describe('approval-bypass-banner', () => {
     const banner = el.shadowRoot!.querySelector('.banner')!;
     expect(banner.textContent).to.contain('auto-approved');
     expect(getComputedStyle(banner).color).to.equal('rgb(1, 2, 3)');
+  });
+
+  for (const [name, check] of [
+    ['a timed check', (el: ApprovalBypassBanner) => el['refresh'](true)],
+    [
+      'the check on returning to the tab',
+      () => document.dispatchEvent(new Event('visibilitychange')),
+    ],
+  ] as const)
+    it(`keeps an active bypass on screen when ${name} fails`, async () => {
+      const el = await fixture<ApprovalBypassBanner>(
+        html`<approval-bypass-banner></approval-bypass-banner>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('.banner'));
+      const working = window.fetch;
+      let refused = 0;
+      window.fetch = async () => {
+        refused++;
+        return new Response('{}', { status: 500 });
+      };
+      try {
+        void check(el);
+        await waitUntil(() => refused > 0);
+        await nextFrame();
+        await nextFrame();
+        expect(el.shadowRoot!.querySelector('.banner')).to.exist;
+      } finally {
+        window.fetch = working;
+      }
+    });
+
+  it('goes away after Restore approvals even when the next check fails', async () => {
+    const el = await fixture<ApprovalBypassBanner>(
+      html`<approval-bypass-banner></approval-bypass-banner>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.banner'));
+    const working = window.fetch;
+    window.fetch = async (_input, init) =>
+      init?.method && init.method !== 'GET'
+        ? new Response('[]', { status: 200 })
+        : new Response('{}', { status: 500 });
+    try {
+      el.shadowRoot!.querySelector('button')!.click();
+      await waitUntil(() => !el.shadowRoot!.querySelector('.banner'));
+    } finally {
+      window.fetch = working;
+    }
   });
 });

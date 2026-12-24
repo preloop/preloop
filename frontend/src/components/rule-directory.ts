@@ -48,6 +48,7 @@ import {
   filter,
   request,
   focusTitle,
+  primeDirectory,
 } from './tool-directory';
 import {
   NATIVE_ADAPTERS,
@@ -166,6 +167,22 @@ function ruleFocus(active: Element): RuleFocus {
       '.bar pin-view',
     ].find((selector) => active.matches(selector)),
   };
+}
+
+/** Read the first page of Rules ahead of a likely visit. */
+export async function warmRules(session: ConsoleSession): Promise<void> {
+  const can = (permission: string): boolean =>
+    hasPermission(session.permissions, permission);
+  if (can('view_tools') && can('view_policies'))
+    await primeDirectory(session.cache, index, {
+      q: '',
+      state: '',
+      source: '',
+      scope: '',
+      action: '',
+      workflow: '',
+      sort: 'name',
+    });
 }
 
 @customElement('rule-directory')

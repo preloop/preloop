@@ -64,6 +64,7 @@ import {
   type ToolDirectoryList,
   type ServerSummary,
   type ToolRoute,
+  primeDirectory,
 } from './tool-directory';
 import { type MCPServer } from './mcp-server-card';
 import { type Tool } from './tool-card';
@@ -308,6 +309,19 @@ function toolRow(
       .readonly=${!write}
     ></inspect-tool>`,
   };
+}
+
+/** Read the first page of Tools ahead of a likely visit. */
+export async function warmTools(session: ConsoleSession): Promise<void> {
+  if (
+    hasPermission(session.permissions, 'view_tools') &&
+    hasPermission(session.permissions, 'view_mcp_servers')
+  )
+    await primeDirectory(session.cache, inventory, {
+      ...inventoryFilters(new URLSearchParams(), ''),
+      server_id: '',
+      sort: 'name',
+    });
 }
 
 @customElement('server-tool-rows')

@@ -5,6 +5,8 @@ import { REST_API_PREFIX } from '../../api-path';
 import { ConsoleWindowedList } from '../../components/console-windowed-list';
 import '../../components/console-route-skeleton';
 import { ConsolePager, type ConsoleCount } from '../../console-paging';
+import type { ConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { randomUuid } from '../../utils/random-uuid';
 import { formatRelativeTime } from '../../utils/date';
@@ -133,6 +135,22 @@ export function proposalsPager(
     },
     changed
   );
+}
+
+export async function warmFlowDecisions({
+  cache,
+  permissions,
+}: ConsoleSession): Promise<void> {
+  if (hasPermission(permissions, 'view_flows'))
+    await warmDecisions(cache, false);
+}
+
+export async function warmFlowSettings({
+  cache,
+  permissions,
+}: ConsoleSession): Promise<void> {
+  if (hasPermission(permissions, 'view_flows'))
+    await warmDecisions(cache, true);
 }
 
 export async function warmDecisions(

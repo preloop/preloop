@@ -18,6 +18,20 @@ from preloop.services.ai_model_pricing import provider_label
 from preloop.services.model_runtime_resolver import effective_gateway_alias
 
 
+# Sort columns whose values come from the measured window.
+USAGE_SORTS = frozenset(
+    {
+        "health",
+        "tokens",
+        "cost",
+        "requests",
+        "sessions",
+        "last_request",
+        "failures",
+    }
+)
+
+
 class DirectoryRow(BaseModel):
     """One visible registration or one closed connection group."""
 

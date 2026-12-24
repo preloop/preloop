@@ -227,7 +227,9 @@ describe('Recorded $0 costs in New Inbox', () => {
         ...summary,
         usage_by_model: [{ ...group, model_alias: 'Other model' }],
       });
-    expect(words(await mount())).to.include('Other model');
+    const again = await mount();
+    // The last answer, no question, stands until the fresh one arrives.
+    await waitUntil(() => words(again).includes('Other model'));
     expect(reads).to.have.length(4);
   });
 

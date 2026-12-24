@@ -160,11 +160,11 @@ export class ApprovalBypassBanner extends LitElement {
     const generation = ++this.generation;
     try {
       const status = await (poll
-        ? tabPoll('bypass', getApprovalBypassStatus)
+        ? tabPoll('bypass', () => getApprovalBypassStatus(true))
         : getApprovalBypassStatus());
       if (generation === this.generation) this.status = status;
     } catch {
-      if (generation === this.generation) this.status = null;
+      // A failed check says nothing new: an active bypass stays on screen.
     }
   }
 
@@ -172,6 +172,7 @@ export class ApprovalBypassBanner extends LitElement {
     this.revoking = true;
     try {
       await revokeAllApprovalBypasses();
+      this.status = null;
       await this.refresh();
       this.dispatchEvent(
         new CustomEvent('bypasses-revoked', {

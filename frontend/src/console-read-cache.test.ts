@@ -3,6 +3,7 @@ import sinon from 'sinon';
 import { memberToken } from './test-helpers/member-token';
 import { fetchWithAuth, invalidateApiCaches } from './api';
 import {
+  aheadOfVisit,
   ConsoleReadCache,
   SectionRefused,
   type ConsoleScope,
@@ -181,6 +182,36 @@ describe('ConsoleReadCache', () => {
       expect(() => cache.read(key, async () => 2)).to.throw();
     });
   }
+
+  it('gives a page that joins a refused read ahead its own refusal', async () => {
+    const refusal = Object.assign(new Error('denied'), { status: 403 });
+    const query = { resource: 'people' };
+    let refuse!: () => void;
+    const ahead = cache.read(
+      query,
+      aheadOfVisit(
+        () => new Promise((_, reject) => (refuse = () => reject(refusal)))
+      )
+    ).refresh;
+    ahead.catch(() => {});
+    await Promise.resolve();
+    const load = sinon.stub().rejects(refusal);
+    const page = cache.read(query, load).refresh;
+    refuse();
+    expect(await page.catch((error) => error)).to.equal(refusal);
+    expect(load.calledOnce, 'its own loader handles the refusal').to.be.true;
+    expect(cache.disposed).to.be.true;
+  });
+
+  it('keeps the scope when nobody joined a refused read ahead', async () => {
+    const refusal = Object.assign(new Error('denied'), { status: 403 });
+    const read = cache.read(
+      { resource: 'people' },
+      aheadOfVisit(() => Promise.reject(refusal))
+    ).refresh;
+    expect(await read.catch((error) => error)).to.be.instanceOf(SectionRefused);
+    expect(cache.disposed).to.be.false;
+  });
 
   it('lets a 401 read and its siblings finish through the real token refresh', async () => {
     localStorage.setItem('accessToken', memberToken(1));

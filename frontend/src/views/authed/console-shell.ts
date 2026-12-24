@@ -80,12 +80,7 @@ import {
   focusConsoleHeading,
 } from '../../console-transition';
 import '../../components/console-route-skeleton';
-import {
-  REVIEW_PERMISSIONS,
-  decisionRoute,
-  flowListSession,
-  flowsRoute,
-} from './flows-route';
+import { REVIEW_PERMISSIONS, decisionRoute, flowsRoute } from './flows-route';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/plan-choice-screen';
 import { consoleDialogStyles } from '../../styles/console-dialog';
@@ -93,6 +88,7 @@ import {
   LOCATION_CHANGED,
   Router,
   router,
+  warmDestination,
   type RouterLocation,
 } from '../../router';
 import { inAppDepth } from '../../utils/in-app-history';
@@ -125,6 +121,7 @@ import {
   type ObjectSearch,
 } from '../../components/console-launchers';
 import { whenQuiet } from '../../utils/when-quiet';
+import { LinkWarmer, loadWhenIdle, MAIN_PAGES } from '../../console-warm';
 import {
   getConsolePreferences,
   getNavigation,
@@ -289,6 +286,7 @@ export class ConsoleShell extends LitElement {
   private _ciSetupAvailable = false;
   private _cancelCiSetup?: () => void;
   private _cancelActions?: () => void;
+  private _cancelPages?: () => void;
   @state() private _labelPending?: Promise<unknown>;
 
   @state()
@@ -538,8 +536,9 @@ export class ConsoleShell extends LitElement {
         gap: 8px;
         min-width: 0;
         /* Keep Find stationary while the account name is loading. */
-        width: 220px;
-        padding: 0 10px;
+        width: 222px;
+        /* The switcher draws its icon here, so the icon does not move. */
+        padding: 0 9px;
         font-size: var(--console-text-body, 14px);
         font-weight: 500;
         color: var(--console-body-color);
@@ -557,8 +556,8 @@ export class ConsoleShell extends LitElement {
       }
       @media (max-width: 767px) {
         .frame-account {
-          max-width: 120px;
-          padding: 0 4px;
+          max-width: calc(26vw + 44px);
+          padding: 0 9px;
         }
       }
 
@@ -1406,6 +1405,7 @@ export class ConsoleShell extends LitElement {
       });
     }
     if (!nav) return;
+    this._loadPages();
     this._scope = key;
     this._catalogue = this._actions.current;
     if (
@@ -2234,47 +2234,29 @@ export class ConsoleShell extends LitElement {
   };
 
   /**
-   * Warm a permitted destination on link intent: its module and a passive
-   * first page, in the frame's scoped cache. Only adopted lists take part.
+   * Once the first page has settled, fetch the code of the other main pages
+   * this person may open. Their data waits for intent.
    */
-  private _warmLink = (href: string) => {
-    const session = flowListSession();
-    if (!session?.enabled || !this._canAccess('/console/flows')) return;
-    let path: string;
-    try {
-      path = new URL(href, window.location.origin).pathname;
-    } catch {
-      return;
-    }
-    if (sessionsPath(path)) {
-      void import('./sessions-collection')
-        .then(({ warmSessions }) => warmSessions(session))
-        .catch(() => undefined);
-      return;
-    }
-    const legacy = legacyConsolePath(path);
-    if (
-      legacy === '/console/flows/proposals' ||
-      legacy === '/console/settings/flows'
-    ) {
-      if (hasPermission(session.permissions, 'view_flows')) {
-        void import('./flow-decisions')
-          .then(({ warmDecisions }) =>
-            warmDecisions(session.cache, legacy === '/console/settings/flows')
-          )
-          .catch(() => undefined);
-      }
-      return;
-    }
-    if (legacy !== '/console/flows') return;
-    void import('./paged-flows')
-      .then(({ warmFlowsList }) => {
-        const current = flowListSession();
-        if (current?.enabled && current.cache === session.cache)
-          return warmFlowsList(session)();
-      })
-      .catch(() => undefined);
-  };
+  private _loadPages(): void {
+    if (this._cancelPages) return;
+    let stop: (() => void) | undefined;
+    const cancel = whenQuiet(() => {
+      stop = loadWhenIdle(
+        MAIN_PAGES.filter((path) => this._canAccess(path)).map(
+          (path) => () => warmDestination(path)
+        )
+      );
+    });
+    this._cancelPages = () => {
+      cancel();
+      stop?.();
+    };
+  }
+
+  /** Reads the first page of a permitted list while a person rests on it. */
+  private readonly _warmer = new LinkWarmer();
+  private readonly _warmLink = (href: string | null): void =>
+    href === null ? this._warmer.leave() : this._warmer.rest(href);
 
   /** What the new frame may show, from the same reads as the old one. */
   private _navAccess(): NavAccess {
@@ -2896,6 +2878,9 @@ export class ConsoleShell extends LitElement {
 
   disconnectedCallback() {
     closeOverviewShell();
+    this._warmer.leave();
+    this._cancelPages?.();
+    this._cancelPages = undefined;
     document.body.style.overflow = '';
     window.removeEventListener(
       'show-upgrade-modal',

@@ -21,6 +21,8 @@ import {
   getTrackers,
   getFlowSummaries,
 } from '../../api';
+import { CONSOLE_PAGE_SIZE } from '../../console-paging';
+import { aheadOfVisit } from '../../console-read-cache';
 import { currentConsoleSession } from '../../console-session';
 import { readRunCase } from '../../work-case-api';
 import { randomUuid } from '../../utils/random-uuid';
@@ -201,6 +203,15 @@ const cleared = {
   after: '',
   before: '',
 };
+/** The range bound of a page read ahead, so the visit asks the same thing. */
+const warmed = new WeakMap<FlowListSession['cache'], string>();
+const WARM_MS = 60_000;
+function warmAnchor(cache: FlowListSession['cache']): string | undefined {
+  const anchor = warmed.get(cache);
+  return anchor && Date.now() - Date.parse(anchor) < WARM_MS
+    ? anchor
+    : undefined;
+}
 const remembered = new WeakMap<FlowListSession['cache'], string>();
 
 const DISCLOSURE_SELECTOR =
@@ -341,6 +352,29 @@ function filtered(state: RunsState): boolean {
     state.outcomes.length ||
     !state.skipped
   );
+}
+
+/** Read the first groups of Runs ahead of a likely first visit. */
+export async function warmRuns(session: FlowListSession): Promise<void> {
+  const { cache, permissions } = session;
+  // A page opened before in this scope keeps its own bound and its rows.
+  if (!hasPermission(permissions, 'view_flows') || visits.has(cache)) return;
+  if (warmAnchor(cache)) return;
+  const state = defaultRunsState();
+  const { by, anchor } = state;
+  if (by === 'all') return;
+  const filters = runFilters(state);
+  warmed.set(cache, anchor);
+  await cache.read(
+    {
+      resource: 'runs.groups',
+      filters: cleanFilters({ ...filters, by, as_of: anchor }),
+      cursor: null,
+    },
+    aheadOfVisit((signal) =>
+      runGroups(by, filters, null, CONSOLE_PAGE_SIZE, signal)
+    )
+  ).refresh;
 }
 
 @customElement('console-runs-page')
@@ -648,7 +682,9 @@ export class ConsoleRunsPage extends LitElement {
     const recent =
       entries &&
       [...entries.values()].reverse().find((item) => item.url === this.url);
-    if (!place && recent) initial.anchor = recent.state.anchor;
+    if (!place)
+      initial.anchor =
+        recent?.state.anchor ?? warmAnchor(this.cache) ?? initial.anchor;
     this.state = place ? { ...place.state } : initial;
     const sorting = this.state.sort
       .split(',')

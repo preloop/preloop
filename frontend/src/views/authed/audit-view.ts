@@ -21,6 +21,7 @@ import {
   kept,
   type Selection,
   type Retention,
+  primeRecords,
 } from './record-list';
 import { relativeTime } from '../../utils/relative-time';
 import { consoleHref } from '../../console-route-aliases';
@@ -286,6 +287,18 @@ const OUTCOME_OPTIONS = [
 /** The id the shared table preferences store this list's page size under. */
 const AUDIT_LIST_ID = 'audit-events';
 const AUDIT_PAGE_SIZES = [25, 50, 100];
+
+/** Read the first page of the audit log ahead of a likely visit. */
+export async function warmAudit(session: ConsoleSession): Promise<void> {
+  if (hasPermission(session.permissions, 'view_audit_logs'))
+    await primeRecords(
+      session.cache,
+      'audit.events',
+      '/audit-logs/events',
+      auditRange('24h'),
+      { start: '24h', end: '' }
+    );
+}
 
 @customElement('audit-view')
 export class AuditView extends AuthedElement {

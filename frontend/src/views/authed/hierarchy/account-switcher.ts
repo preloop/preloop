@@ -89,11 +89,12 @@ export class AccountSwitcher extends LitElement {
       :host([new-frame]) sl-menu-item::part(base) {
         min-height: 44px;
         min-width: 44px;
+        align-items: center;
       }
     }
     @media (max-width: 767px) {
       :host([new-frame]) .trigger-name {
-        max-width: 28vw;
+        max-width: 26vw;
       }
     }
     .dialog-error {

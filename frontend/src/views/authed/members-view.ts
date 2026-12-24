@@ -36,7 +36,12 @@ import '../../components/role-assign-dialog';
 import type { RoleSubject } from '../../components/role-assign-dialog';
 import { warmOnIntent } from '../../console-intent';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
-import { ConsolePager, type CursorSource } from '../../console-paging';
+import type { ConsoleQuery } from '../../console-read-cache';
+import {
+  ConsolePager,
+  primePage,
+  type CursorSource,
+} from '../../console-paging';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import {
   consoleSessionReady,
@@ -240,6 +245,27 @@ export interface PeopleQuery {
   team_id?: string;
   tool_set_id?: string;
   descending?: string;
+}
+
+function peopleKey(query: PeopleQuery): ConsoleQuery {
+  return {
+    resource: 'people',
+    filters: {
+      q: query.q,
+      state: query.state,
+      role: query.role ?? '',
+      team_id: query.team_id ?? '',
+      tool_set_id: query.tool_set_id ?? '',
+    },
+    sort: query.descending ? '-name,-key' : 'name,key',
+  };
+}
+
+/** Read the first page of People ahead of a likely visit. */
+export async function warmPeople(session: ConsoleSession): Promise<void> {
+  if (!hasPermission(session.permissions, 'view_users')) return;
+  const query = { q: '', state: '' };
+  await primePage(session.cache, peopleKey(query), peopleSource(query));
 }
 
 /** The same filters for the page and the count; counts never follow loaded rows. */
@@ -462,17 +488,7 @@ export class MembersView extends LitElement {
     const cache: ConsoleReadCache = this.session.cache;
     this.pager = new ConsolePager(
       cache,
-      {
-        resource: 'people',
-        filters: {
-          q: this.query.q,
-          state: this.query.state,
-          role: this.query.role ?? '',
-          team_id: this.query.team_id ?? '',
-          tool_set_id: this.query.tool_set_id ?? '',
-        },
-        sort: this.query.descending ? '-name,-key' : 'name,key',
-      },
+      peopleKey(this.query),
       peopleSource(this.query, () => {
         this.directoryDenied = true;
       }),

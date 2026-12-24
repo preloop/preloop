@@ -30,7 +30,9 @@ import {
 } from '../../table/table-preferences';
 import { formatCount } from '../../utils/count-format';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
-import { request } from '../../components/tool-directory';
+import { primeDirectory, request } from '../../components/tool-directory';
+import type { ConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
 import { agentKindLabel } from '../../utils/agent-kinds';
 import {
   agentSpendOf,
@@ -182,21 +184,29 @@ const connections = '/console/agents/connections';
 const typeReview = (kind: string): string =>
   '/console/agents?reviewType=' + encodeURIComponent(kind);
 
+const DEFAULTS = {
+  query: '',
+  sort: '-seen',
+  kind: '',
+  source: '',
+  state: '',
+  owner: '',
+  coverage: '',
+  seen: '',
+  group: '',
+  identify: '',
+};
+
+/** Read the first page of Agents ahead of a likely visit. */
+export async function warmAgents(session: ConsoleSession): Promise<void> {
+  if (hasPermission(session.permissions, 'view_agents'))
+    await primeDirectory(session.cache, agentsPath, DEFAULTS);
+}
+
 @customElement('agent-inventory')
 export class AgentInventory extends AgentCollection<AgentRow> {
   protected path = agentsPath;
-  protected defaults = {
-    query: '',
-    sort: '-seen',
-    kind: '',
-    source: '',
-    state: '',
-    owner: '',
-    coverage: '',
-    seen: '',
-    group: '',
-    identify: '',
-  };
+  protected defaults = { ...DEFAULTS };
   @property({ attribute: false }) actions!: (
     a: ManagedAgentSummary
   ) => ResourceAction[];
