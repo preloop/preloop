@@ -172,6 +172,27 @@ def _invitation(db: Session, invitation_id: str) -> models.UserInvitation:
     return row
 
 
+def test_a_private_agent_selection_cannot_be_planned_for_a_person(
+    client: TestClient, db_session: Session, admin: models.User, mail: MagicMock
+) -> None:
+    """Its owner is one agent, so every call by the person would be refused."""
+    own = _set(db_session, admin)
+    db_session.add(
+        models.AgentAccess(
+            account_id=admin.account_id,
+            user_id=admin.id,
+            operation_id=uuid4(),
+            agent_id=uuid4(),
+            tool_set_id=own.id,
+        )
+    )
+    db_session.commit()
+    response = client.post(API, json={"email": EMAIL, "tool_set_id": str(own.id)})
+    assert response.status_code == 422, response.text
+    assert "belongs to one agent" in response.json()["detail"]
+    mail.assert_not_called()
+
+
 def test_create_exact_stores_digest_and_labels(
     client: TestClient, db_session: Session, admin: models.User, mail: MagicMock
 ) -> None:

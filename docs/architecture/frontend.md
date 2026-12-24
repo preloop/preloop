@@ -428,6 +428,19 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   selections merge, while changing a target requires the current revision.
   Personal Home uses the signed-in membership for its provider connections,
   assigned tool sets and effective-access examples.
+- A plan step opens its dialog on the page that owns it, with
+  `plan=<outcome>` in the address (`src/utils/plan-return.ts`). The dialog's
+  receipt leads to the next open step or back to the plan. Provider sign-in
+  leaves the page, so the outcome is also kept in session storage.
+- A finished step stays finished: the plan reads lasting, account-scoped
+  evidence (a scanned server, a recorded sign-in). A revoked agent does not
+  count.
+- `/api/v1/server-requests` holds the servers members ask for
+  (`server_request` table). A member reads and withdraws their own requests.
+  Deciding needs `create_mcp_servers`. The Inbox shows one row per server.
+- The server list is `backend/preloop/catalog/mcp_servers.yaml`. Every entry
+  names its publisher, sign-in type, main tools and the day they were checked
+  against the vendor's own documentation.
 - The Inbox, Home and navigation badge share the routed waiting count.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on

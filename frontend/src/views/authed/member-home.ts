@@ -4,10 +4,12 @@ import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
+import '../../components/server-asks';
 import '../../components/upstream-connections';
 import { knownState, signInError } from '../../utils/mcp-sign-in';
 import { invalidateTools } from '../../components/tool-directory';
 import { currentConsoleSession } from '../../console-session';
+import { hasPermission } from '../../permissions';
 import {
   outcomeLabel,
   outcomeVariant,
@@ -145,6 +147,14 @@ export class MemberHome extends LitElement {
     </div>`;
   }
 
+  private get mayAsk(): boolean {
+    const permissions = currentConsoleSession()?.permissions;
+    return (
+      hasPermission(permissions, 'view_mcp_servers') &&
+      !hasPermission(permissions, 'create_mcp_servers')
+    );
+  }
+
   private retry(): void {
     window.dispatchEvent(new CustomEvent(PLAN_CHANGED_EVENT));
   }
@@ -169,7 +179,8 @@ export class MemberHome extends LitElement {
             ? samples.map((sample) => this.renderSample(sample))
             : !missing.length && !signed.length
               ? html`<div class="line">
-                  No sample calls are available. Ask an admin about tool access.
+                  No tools are ready for you yet. Ask an admin for
+                  access${this.mayAsk ? html`, or <a href="/console/tools?dialog=ask">ask for a server</a>` : nothing}.
                 </div>`
               : nothing
       }
@@ -228,7 +239,9 @@ export class MemberHome extends LitElement {
           progress: personal.progress,
         } as OutcomeRail)
       : undefined;
-    return html`<inbox-needs-you></inbox-needs-you> ${
+    return html`<inbox-needs-you></inbox-needs-you>
+      ${this.mayAsk ? html`<server-asks news></server-asks>` : nothing}
+      ${
         this.loading && !this.plan
           ? html`<div class="slot" aria-busy="true"></div>`
           : nothing

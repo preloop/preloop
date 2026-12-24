@@ -116,6 +116,8 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
         view_policies=can("view_policies"),
+        # Only a signed-in person can connect a server a member asked for.
+        connect_servers=human and key is None and can("create_mcp_servers"),
         view_mcp_findings=(
             get_plugin_manager().get_enabled_features()["features"].get("mcp_findings")
             is True

@@ -146,6 +146,36 @@ class TestSettingOn:
         assert detail["email"] == user.email
         assert "—" not in detail["message"]
 
+    @pytest.mark.parametrize("required", [True, False])
+    def test_registration_says_whether_to_verify_first(
+        self,
+        db_session: Session,
+        anon_client: TestClient,
+        monkeypatch,
+        required: bool,
+    ):
+        """A client that knows skips the sign-in that would be refused."""
+        monkeypatch.setattr(settings, "require_email_verification", required)
+        monkeypatch.setattr(settings, "registration_enabled", True)
+        monkeypatch.setattr(
+            "preloop.api.auth.router.complete_new_account_setup_background",
+            MagicMock(),
+        )
+        _user(db_session, verified=True)
+        name = f"new{uuid.uuid4().hex[:8]}"
+
+        response = anon_client.post(
+            "/api/v1/auth/register",
+            json={
+                "username": name,
+                "email": f"{name}@example.com",
+                "password": PASSWORD,
+            },
+        )
+
+        assert response.status_code in (200, 201), response.text
+        assert response.json()["email_verification_required"] is required
+
     def test_form_login_is_refused_too(
         self, db_session: Session, anon_client: TestClient, monkeypatch
     ):

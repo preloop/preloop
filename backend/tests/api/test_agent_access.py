@@ -116,11 +116,96 @@ def test_mixed(
     assert not surface.allows(None, "create_issue")
 
 
+def test_unmarked_tools_are_held_never_allowed(
+    client: TestClient,
+    draft: dict[str, Any],
+    db_session: Session,
+    test_user: models.User,
+) -> None:
+    """A server that marks nothing can still be used, one approved call at a time."""
+    from preloop.models.crud import crud_audit_log, crud_mcp_tool
+
+    server = draft.pop("reads")[0].split("/")[0]
+    tool = crud_mcp_tool.get_by_server_and_name(
+        db_session, server_id=UUID(server), name="lookup"
+    )
+    assert tool
+    tool.annotations = None
+    route = workflow(db_session, test_user, users=[test_user.id])
+    route.is_default = True
+    db_session.commit()
+    chosen = f"{server}/lookup"
+    # Naming it a read does not make it one.
+    assert (
+        client.post(ROOT + "/preview", json=dict(draft, reads=[chosen])).status_code
+        == 422
+    )
+    # Neither does leaving out who approves it, or choosing nothing at all.
+    assert (
+        client.post(ROOT + "/preview", json=dict(draft, writes=[chosen])).status_code
+        == 422
+    )
+    assert client.post(ROOT + "/preview", json=draft).status_code == 422
+
+    draft.update(writes=[chosen], workflow_id=str(route.id))
+    view = client.post(ROOT + "/preview", json=draft).json()
+    assert view["can_create"] is True
+    assert view["read_only"] is False
+    row = next(r for r in view["samples"] if r["tool_id"] == chosen)
+    assert row["preview"]["outcome"] == "approval_required"
+    issued = client.post(ROOT, json=dict(draft, revision=view["revision"])).json()
+    surface = tool_sets.resolve(
+        db_session,
+        test_user.account_id,
+        UUID(issued["tool_set_id"]),
+        issued["endpoint"].split("/")[-1],
+        agent_id=issued["agent_id"],
+    )
+    assert surface is not None
+    assert surface.decision(UUID(server), "lookup")[0] == "require_approval"
+
+    # With no read to wait for, the first approved call finishes the setup.
+    path = ROOT + "/" + draft["operation_id"]
+
+    def call(status: str) -> None:
+        crud_audit_log.log_action(
+            db_session,
+            account_id=test_user.account_id,
+            action="tool_call",
+            resource_type="tool",
+            resource_id="pay_lookup",
+            status=status,
+            details=dict(
+                runtime_principal_type="managed_agent",
+                runtime_principal_id=issued["agent_id"],
+                api_key_id=issued["api_key_id"],
+            ),
+        )
+
+    call("pending_approval")
+    assert client.get(path).json()["state"] == "waiting"
+    call("executed")
+    assert client.get(path).json()["state"] == "verified"
+
+
 def _payload(client: TestClient, draft: dict[str, Any]) -> dict[str, Any]:
     """Freeze the server's review."""
     response = client.post(ROOT + "/preview", json=draft)
     assert response.status_code == 200
     return dict(draft, revision=response.json()["revision"])
+
+
+def test_a_new_key_agent_is_not_a_failure_in_the_inbox(
+    client: TestClient, draft: dict[str, Any]
+) -> None:
+    """Nothing has to be set up on a machine for an agent with its own key."""
+    created = client.post(ROOT, json=_payload(client, draft))
+    assert created.status_code == 200
+    page = client.get("/api/v1/console/inbox")
+    assert page.status_code == 200
+    assert "agent:" + created.json()["agent_id"] not in [
+        row["id"] for row in page.json()["items"]
+    ]
 
 
 def test_lost_response_and_first_use(

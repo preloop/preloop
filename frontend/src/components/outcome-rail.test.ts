@@ -36,6 +36,20 @@ describe('Your plan rail', () => {
       html`<outcome-rail .rail=${value} scope="s-1"></outcome-rail>`
     );
 
+  it('offers no choice of server before one exists', async () => {
+    const target = { key: 'server_id', label: 'Server', revision: 'r' };
+    const todo = [
+      step('server', 'todo', '/console/tools?add_server=1'),
+      step('rule', 'todo'),
+      step('decision', 'waiting'),
+    ];
+    const empty = await mount({ ...rail(todo), target } as OutcomeRail);
+    expect(empty.shadowRoot!.querySelector('plan-target')).to.equal(null);
+    todo[0] = step('server', 'done', '/console/tools');
+    const some = await mount({ ...rail(todo), target } as OutcomeRail);
+    expect(some.shadowRoot!.querySelector('plan-target')).to.exist;
+  });
+
   it('lists each ordered need with Continue beside the first actionable step', async () => {
     const view = await mount(
       rail([
@@ -47,8 +61,8 @@ describe('Your plan rail', () => {
     );
     const rows = [...view.shadowRoot!.querySelectorAll('.step')];
     expect(
-      rows.map(
-        (r) => r.querySelector(':scope > div > div:first-child')!.textContent
+      rows.map((r) =>
+        r.querySelector(':scope > div > div:first-child')!.textContent!.trim()
       )
     ).to.deep.equal([
       'Connect a server',
@@ -67,6 +81,43 @@ describe('Your plan rail', () => {
     expect(
       view.shadowRoot!.querySelector('sl-button[variant="primary"]')
     ).to.equal(null);
+  });
+
+  it('opens a step from its title, and never an empty list', async () => {
+    const write = '/console/rules?dialog=write&plan=approve';
+    const view = await mount(
+      rail([
+        step('server', 'todo', '/console/tools?add_server=1&plan=approve'),
+        step('rule', 'todo', write),
+        step('connect', 'todo', '/console/agents/connections?dialog=connect'),
+        step('decision', 'todo', '/console/inbox/approvals'),
+      ])
+    );
+    const titles = [...view.shadowRoot!.querySelectorAll('.title')];
+    expect(
+      titles.map((t) => t.querySelector('a')?.getAttribute('href') ?? '')
+    ).to.deep.equal([
+      '/console/tools?add_server=1&plan=approve',
+      write,
+      '/console/agents/connections?dialog=connect',
+      '',
+    ]);
+  });
+
+  it('stays collapsed when the open plan is read again', async () => {
+    const value = rail([step('server', 'todo', '/console/tools')]);
+    const view = await mount(value);
+    view.resume = true;
+    await view.updateComplete;
+    view.shadowRoot!.querySelector<HTMLElement>('button.link')!.click();
+    await view.updateComplete;
+    view.rail = { ...value };
+    await view.updateComplete;
+    expect(
+      view
+        .shadowRoot!.querySelector('button.link')!
+        .getAttribute('aria-expanded')
+    ).to.equal('false');
   });
 
   it('marks a finished step done and names the chosen server', async () => {

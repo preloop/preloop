@@ -28,6 +28,7 @@ import {
   when,
 } from './agent-collection';
 import './connect-agent';
+import { backToPlan } from '../../utils/plan-return';
 
 export interface Connection {
   id: string;
@@ -150,6 +151,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
     this.editing = this.projection = this.choices = undefined;
     const url = new URL(location.href);
     if (url.searchParams.get('dialog') === 'connect') {
+      if (backToPlan()) return;
       url.searchParams.delete('dialog');
       history.replaceState(history.state, '', url);
     }

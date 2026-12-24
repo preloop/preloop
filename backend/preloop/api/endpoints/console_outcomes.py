@@ -59,18 +59,6 @@ class OutcomeMerge(BaseModel):
     targets: dict[Choice, dict[str, str]] = Field(default_factory=dict)
 
 
-def has_plan(rows: list[models.ConsoleOutcome]) -> bool:
-    """A team choice alone, or any multi-selection, opens the rollout plan.
-
-    Args:
-        rows: The chosen outcomes.
-
-    Returns:
-        Whether the shared six-step plan applies.
-    """
-    return len(rows) > 1 or any(row.choice == "team" for row in rows)
-
-
 def can_edit_outcomes(db: Session, user: models.User) -> bool:
     """Outcome editors hold ``manage_account``.
 
@@ -144,7 +132,7 @@ def _read(db: Session, user: models.User) -> ConsoleOutcomes:
         landing=landing_for(db, user, rows, preference, editor),
         welcome_dismissed=bool(preference and preference.welcome_dismissed_at),
         legacy_intent=preference.intent if preference else None,
-        plan=has_plan(rows),
+        plan=plan_steps.plan_active(db, user.account_id, rows),
     )
 
 
@@ -198,7 +186,9 @@ def merge_outcomes(
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    if has_plan(rows):
+    # The step rows exist before a second person does, so the plan is ready
+    # with its first owner the moment the account stops being one person.
+    if len(rows) > 1 or any(row.choice == "team" for row in rows):
         plan_steps.ensure_steps(
             db, user.account_id, user.id, {"outcomes": [row.choice for row in rows]}
         )

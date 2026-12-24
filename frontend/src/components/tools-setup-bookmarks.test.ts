@@ -1026,8 +1026,10 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     session.permissions = ['view_tools', 'view_mcp_servers'];
     mine = { can_manage: false, assignments: [direct, inherited] };
     await start('');
-    expect(inner('server-inventory')!.querySelector('[data-primary]')).to.be
-      .null;
+    // Without the right to connect a server, the page offers to ask for one.
+    expect(
+      inner('server-inventory')!.querySelector('[data-primary]')?.textContent
+    ).to.equal('Ask for a server');
     expect(inner('server-inventory')?.textContent).to.include(
       'What you can call'
     );

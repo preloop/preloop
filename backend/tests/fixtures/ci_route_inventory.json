@@ -1125,5 +1125,10 @@
   "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply": "deny",
   "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/propose": "deny",
   "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/review": "deny",
-  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/undo": "deny"
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/undo": "deny",
+  "GET /api/v1/server-requests": "deny",
+  "POST /api/v1/server-requests": "deny",
+  "GET /api/v1/server-requests/{request_id}": "deny",
+  "POST /api/v1/server-requests/{request_id}/withdraw": "deny",
+  "POST /api/v1/server-requests/{request_id}/answer": "deny"
 }

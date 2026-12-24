@@ -540,16 +540,51 @@ def owned_by(db: Session, user: models.User) -> list[str]:
     )
 
 
-def plan_active(rows: list[models.ConsoleOutcome]) -> bool:
-    """A team choice alone, or any two choices, make the six-step plan.
+def plan_active(
+    db: Session, account_id: UUID, rows: list[models.ConsoleOutcome]
+) -> bool:
+    """The team choice, or two choices in an account with other people.
+
+    One person with two outcomes keeps two short lists: the six rollout steps
+    are about bringing people in, so they wait until somebody asks for a team,
+    joins, is invited or is handed a step.
 
     Args:
+        db: Active session.
+        account_id: The account.
         rows: The account's chosen outcomes.
 
     Returns:
         Whether the plan applies; stopped plans route nothing.
     """
-    return len(rows) > 1 or any(row.choice == "team" for row in rows)
+    if any(row.choice == "team" for row in rows):
+        return True
+    return len(rows) > 1 and _shared_account(db, account_id)
+
+
+def _shared_account(db: Session, account_id: UUID) -> bool:
+    """Whether anyone besides one member is, or was asked to be, involved."""
+    user, invite, step = (
+        models.User,
+        models.UserInvitation,
+        models.ConsolePlanStep,
+    )
+    members = select(user.id).where(
+        user.account_id == account_id, user.is_active.is_(True)
+    )
+    invited = select(invite.id).where(
+        invite.account_id == account_id,
+        invite.status == "pending",
+        invite.expires_at > _now(),
+    )
+    handed = select(step.id).where(
+        step.account_id == account_id, step.assigned_by_id.is_not(None)
+    )
+    return bool(
+        db.scalar(
+            select(or_(members.offset(1).exists(), invited.exists(), handed.exists()))
+        )
+    )
 
 
 def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
@@ -567,7 +602,8 @@ def assigned_to(db: Session, user: models.User) -> list[models.ConsolePlanStep]:
     """
     from preloop.models.crud import console_outcome
 
-    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+    chosen = console_outcome.list_outcomes(db, user.account_id)
+    if not plan_active(db, user.account_id, chosen):
         return []
     step = models.ConsolePlanStep
     return list(
@@ -644,7 +680,8 @@ def failed_handoffs(
     """
     from preloop.models.crud import console_outcome
 
-    if not plan_active(console_outcome.list_outcomes(db, user.account_id)):
+    chosen = console_outcome.list_outcomes(db, user.account_id)
+    if not plan_active(db, user.account_id, chosen):
         return []
     step, invite = models.ConsolePlanStep, models.UserInvitation
     rows = db.scalars(

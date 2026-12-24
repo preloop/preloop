@@ -278,6 +278,30 @@ describe('Inbox, the routed queue', () => {
     }
   });
 
+  it('names the answer to a server request on its closed row', async () => {
+    const asked = (id: string, state: string): InboxRow =>
+      approval(1, {
+        id,
+        kind: 'access',
+        state: 'decided',
+        decided_at: new Date().toISOString(),
+        title: id,
+        evidence: { server_request: true, request_id: id, state },
+      });
+    pages = () =>
+      json({
+        items: [asked('a', 'connected'), asked('b', 'declined')],
+        next_cursor: null,
+      });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    expect(
+      [...root(view).querySelectorAll('article sl-badge.chip')].map((chip) =>
+        chip.textContent!.trim()
+      )
+    ).to.eql(['Connected', 'Declined']);
+  });
+
   it('scopes a standalone Inbox to a fresh Web Crypto identity', async () => {
     const uuid = sinon.stub(crypto, 'randomUUID');
     uuid.onFirstCall().returns('00000000-0000-4000-8000-000000000001');
