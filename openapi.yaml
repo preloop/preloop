@@ -10010,6 +10010,19 @@ paths:
         schema:
           type: string
           title: Flow Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -10120,6 +10133,19 @@ paths:
         schema:
           type: string
           title: Agent Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -83500,6 +83526,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'
@@ -113788,6 +113819,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'

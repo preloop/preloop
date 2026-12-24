@@ -1334,6 +1334,8 @@ export interface SubjectGovernanceResponse {
   subject_type: string;
   subject_id: string;
   config: SubjectGovernanceConfig;
+  /** Names this stored config. Send it back with a change. */
+  revision?: string | null;
   tool_limit?: AgentToolLimit | null;
   /** A limit may exist, but this reader or this read could not see it. */
   tool_limit_unknown?: boolean;

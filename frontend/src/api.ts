@@ -1,3 +1,4 @@
+import { GovernanceStaleError } from './utils/governance-change';
 import { setBuiltinPrefix } from './utils/tool-label';
 import {
   getConsoleAuthIdentity,
@@ -4134,12 +4135,18 @@ export async function getAgentGovernance(
   return response.json();
 }
 
+/** Ask the server to refuse the save when these settings changed since. */
+function basedOn(revision?: string | null): string {
+  return revision ? `?expected_revision=${encodeURIComponent(revision)}` : '';
+}
+
 export async function updateAgentGovernance(
   agentId: string,
-  config: SubjectGovernanceConfig
+  config: SubjectGovernanceConfig,
+  revision?: string | null
 ): Promise<SubjectGovernanceResponse> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/agents/${agentId}/governance`,
+    `${REST_API_PREFIX}/agents/${agentId}/governance${basedOn(revision)}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -4147,6 +4154,7 @@ export async function updateAgentGovernance(
     }
   );
   if (!response.ok) {
+    if (response.status === 409) throw new GovernanceStaleError();
     throw new Error('Failed to update agent governance');
   }
   return response.json();
@@ -4168,14 +4176,19 @@ export async function getFlowGovernance(
 
 export async function updateFlowGovernance(
   flowId: string,
-  config: SubjectGovernanceConfig
+  config: SubjectGovernanceConfig,
+  revision?: string | null
 ): Promise<FlowGovernanceResponse> {
-  const response = await fetchWithAuth(flowGovernanceUrl(flowId), {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(config),
-  });
+  const response = await fetchWithAuth(
+    flowGovernanceUrl(flowId) + basedOn(revision),
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(config),
+    }
+  );
   if (!response.ok) {
+    if (response.status === 409) throw new GovernanceStaleError();
     throw new Error('Failed to update flow governance');
   }
   return response.json();

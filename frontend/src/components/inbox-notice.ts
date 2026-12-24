@@ -1,3 +1,5 @@
+import { saveGovernanceChange } from '../utils/governance-change';
+import type { SubjectGovernanceResponse } from '../types';
 import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -1554,16 +1556,21 @@ export class InboxNotice extends LitElement {
       const change = async (
         edit: (allowed: string[]) => string[]
       ): Promise<void> => {
-        const { config } = await (flow
-          ? getFlowGovernance(caller.id)
-          : getAgentGovernance(caller.id));
-        const next = {
-          ...config,
-          allowed_models: edit(config.allowed_models ?? []),
-        };
-        await (flow
-          ? updateFlowGovernance(caller.id, next)
-          : updateAgentGovernance(caller.id, next));
+        const read = (): Promise<SubjectGovernanceResponse> =>
+          flow ? getFlowGovernance(caller.id) : getAgentGovernance(caller.id);
+        const base = await read();
+        await saveGovernanceChange({
+          base,
+          mine: {
+            ...base.config,
+            allowed_models: edit(base.config.allowed_models ?? []),
+          },
+          read,
+          write: (next, revision) =>
+            flow
+              ? updateFlowGovernance(caller.id, next, revision)
+              : updateAgentGovernance(caller.id, next, revision),
+        });
       };
       let changed = false;
       await change((allowed) => {

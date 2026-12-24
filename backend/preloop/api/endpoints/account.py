@@ -238,6 +238,7 @@ from preloop.services.subject_governance import (
     SUBJECT_TYPE_MANAGED_AGENTS,
     get_account_governance_defaults,
     get_subject_governance,
+    governance_revision,
     normalize_subject_governance_store,
     set_account_governance_defaults,
     set_subject_governance,
@@ -2875,6 +2876,7 @@ def _flow_governance_response(account: Account, flow_id: str) -> FlowGovernanceR
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
         config=SubjectGovernanceConfig.model_validate(config),
+        revision=governance_revision(config),
         has_override=bool(config),
         account_defaults=AccountGovernanceDefaults.model_validate(
             get_account_governance_defaults(meta)
@@ -2902,6 +2904,61 @@ def get_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _store_subject_governance(
+    db: Session,
+    account: Account,
+    *,
+    subject_type: str,
+    subject_id: str,
+    payload: SubjectGovernanceConfig,
+    expected_revision: str | None,
+) -> Account:
+    """Save one whole config, unless somebody else changed it since it was read.
+
+    The account row is locked first: two saves at the same moment are compared
+    one after the other, and settings of other agents are never written back.
+
+    Raises:
+        HTTPException: 409 when ``expected_revision`` is no longer stored.
+    """
+    locked = crud_account.lock_for_update(db, account_id=account.id)
+    stored = get_subject_governance(
+        locked.meta_data or {}, subject_type=subject_type, subject_id=subject_id
+    )
+    if (
+        expected_revision is not None
+        and governance_revision(stored) != expected_revision
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Somebody else changed these settings. Read them again, "
+            "then make your change.",
+        )
+    meta_data = set_subject_governance(
+        locked.meta_data or {},
+        subject_type=subject_type,
+        subject_id=subject_id,
+        config=payload.model_dump(),
+    )
+    crud_account.save_metadata(db, account=locked, meta_data=meta_data)
+    db.commit()
+    db.refresh(locked)
+    invalidate_account_governance_cache(str(locked.id))
+    return locked
+
+
+_ExpectedRevision = Annotated[
+    str | None,
+    Query(
+        max_length=64,
+        description=(
+            "The revision this change is based on. The change is refused with "
+            "409 when the stored settings are no longer that revision."
+        ),
+    ),
+]
+
+
 @router.put(
     "/account/governance/flows/{flow_id}",
     response_model=FlowGovernanceResponse,
@@ -2911,6 +2968,7 @@ def update_account_flow_governance(
     flow_id: str,
     payload: SubjectGovernanceConfig,
     account: Annotated[Account, Depends(get_account_for_user)],
+    expected_revision: _ExpectedRevision = None,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> FlowGovernanceResponse:
@@ -2919,16 +2977,14 @@ def update_account_flow_governance(
     ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
     _validate_governance_workflow(db, account, payload.approval_workflow_id)
-    account.meta_data = set_subject_governance(
-        account.meta_data or {},
+    account = _store_subject_governance(
+        db,
+        account,
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
-        config=payload.model_dump(),
+        payload=payload,
+        expected_revision=expected_revision,
     )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
-    invalidate_account_governance_cache(str(account.id))
     return _flow_governance_response(account, flow_id)
 
 
@@ -2947,6 +3003,7 @@ def reset_account_flow_governance(
     ensure_permission_in_oss(db, current_user, "edit_flows")
     ensure_permission_in_oss(db, current_user, "manage_policies")
     _require_account_flow(db, account, flow_id)
+    account = crud_account.lock_for_update(db, account_id=account.id)
     account.meta_data = set_subject_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_FLOWS,
@@ -3018,18 +3075,18 @@ def get_account_managed_agent_governance(
         db, current_user, account_id=str(agent.account_id), agent_id=agent_id
     )
     tool_limit, tool_limit_unknown = _agent_tool_limit(db, current_user, agent)
+    config = get_subject_governance(
+        account.meta_data or {},
+        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+        subject_id=agent_id,
+    )
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
         tool_limit=tool_limit,
         tool_limit_unknown=tool_limit_unknown,
-        config=SubjectGovernanceConfig.model_validate(
-            get_subject_governance(
-                account.meta_data or {},
-                subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                subject_id=agent_id,
-            )
-        ),
+        config=SubjectGovernanceConfig.model_validate(config),
+        revision=governance_revision(config),
     )
 
 
@@ -3042,6 +3099,7 @@ async def update_account_managed_agent_governance(
     agent_id: str,
     payload: SubjectGovernanceConfig,
     account: Annotated[Account, Depends(get_account_for_user)],
+    expected_revision: _ExpectedRevision = None,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ):
@@ -3060,26 +3118,26 @@ async def update_account_managed_agent_governance(
             status_code=status.HTTP_404_NOT_FOUND, detail="Managed agent not found"
         )
     _validate_governance_workflow(db, account, payload.approval_workflow_id)
-    account.meta_data = set_subject_governance(
+    account = await run_db_off_loop(
+        lambda: _store_subject_governance(
+            db,
+            account,
+            subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
+            subject_id=agent_id,
+            payload=payload,
+            expected_revision=expected_revision,
+        )
+    )
+    config = get_subject_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        config=payload.model_dump(),
     )
-    db.add(account)
-    db.commit()
-    db.refresh(account)
-    invalidate_account_governance_cache(str(account.id))
     return SubjectGovernanceResponse(
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        config=SubjectGovernanceConfig.model_validate(
-            get_subject_governance(
-                account.meta_data or {},
-                subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-                subject_id=agent_id,
-            )
-        ),
+        config=SubjectGovernanceConfig.model_validate(config),
+        revision=governance_revision(config),
     )
 
 

@@ -23,6 +23,11 @@ import type {
   FlowGovernanceResponse,
   SubjectGovernanceConfig,
 } from '../types';
+import {
+  COMBINED_NOTICE,
+  GovernanceConflictError,
+  saveGovernanceChange,
+} from '../utils/governance-change';
 import type { AccessRuleSummary } from './governance-rule-set-editor';
 import {
   normalizeScopedToolRules,
@@ -79,6 +84,11 @@ export class FlowGovernanceCard extends LitElement {
   @state() private loading = true;
   @state() private saving = false;
   @state() private error: string | null = null;
+  @state() private notice = '';
+  /** What the server last answered: every change is based on this. */
+  private stored?: FlowGovernanceResponse;
+  /** The last save met a change to the same setting, now shown here. */
+  private conflicted = false;
 
   static styles = css`
     :host {
@@ -128,6 +138,7 @@ export class FlowGovernanceCard extends LitElement {
   }
 
   private applyResponse(response: FlowGovernanceResponse): void {
+    this.stored = response;
     this.config = { ...EMPTY_CONFIG, ...response.config };
     this.hasOverride = response.has_override;
     this.accountDefaults = response.account_defaults || {};
@@ -186,14 +197,28 @@ export class FlowGovernanceCard extends LitElement {
     if (!this.flowId) return;
     this.saving = true;
     this.error = null;
+    this.notice = '';
+    this.conflicted = false;
     try {
+      const flowId = this.flowId;
       const payload: SubjectGovernanceConfig = {
         ...this.config,
         tool_rules: serializeScopedToolRules(this.scopedToolRules),
         tool_enabled_overrides: this.toolEnabledOverrides,
       };
-      this.applyResponse(await updateFlowGovernance(this.flowId, payload));
+      const { saved, combined } = await saveGovernanceChange({
+        base: this.stored ?? { config: payload },
+        mine: payload,
+        read: () => getFlowGovernance(flowId),
+        write: (config, revision) =>
+          updateFlowGovernance(flowId, config, revision),
+      });
+      this.applyResponse(saved);
+      if (combined) this.notice = COMBINED_NOTICE;
     } catch (err) {
+      this.conflicted = err instanceof GovernanceConflictError;
+      if (err instanceof GovernanceConflictError)
+        this.applyResponse(err.current as FlowGovernanceResponse);
       this.error =
         err instanceof Error ? err.message : 'Failed to save flow governance';
     } finally {
@@ -248,10 +273,12 @@ export class FlowGovernanceCard extends LitElement {
     };
     await this.save();
     if (this.error) {
-      const restored = { ...this.scopedToolRules };
-      if (previous) restored[toolName] = previous;
-      else delete restored[toolName];
-      this.scopedToolRules = restored;
+      if (!this.conflicted) {
+        const restored = { ...this.scopedToolRules };
+        if (previous) restored[toolName] = previous;
+        else delete restored[toolName];
+        this.scopedToolRules = restored;
+      }
       settlement?.reject?.(this.error);
     } else {
       settlement?.resolve?.();
@@ -348,6 +375,11 @@ export class FlowGovernanceCard extends LitElement {
             Reset to account defaults
           </sl-button>
         </div>
+        ${
+          this.notice
+            ? html`<p class="meta" role="status">${this.notice}</p>`
+            : nothing
+        }
         ${
           this.error
             ? html`<sl-alert variant="danger" open>${this.error}</sl-alert>`

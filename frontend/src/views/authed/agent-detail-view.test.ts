@@ -4146,6 +4146,92 @@ describe('AgentDetailView', () => {
     expect(help).to.contain('only the configured models');
   });
 
+  it('keeps a model somebody else removed out of the list when another setting is saved', async () => {
+    const usual = window.fetch;
+    let stored: Record<string, unknown> = {
+      allowed_models: ['openai/gpt-5', 'openai/gpt-4o'],
+      model_budgets: {},
+      tool_rules: {},
+      native_tool_approvals: null,
+    };
+    let revision = 1;
+    fetchStub.restore();
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.origin);
+        if (!url.pathname.endsWith('/agents/agent-1/governance'))
+          return usual(input, init);
+        if (init?.method === 'PUT') {
+          const basis = url.searchParams.get('expected_revision');
+          if (basis !== null && basis !== String(revision))
+            return new Response('{"detail":"changed"}', { status: 409 });
+          stored = JSON.parse(String(init.body));
+          revision++;
+        }
+        return new Response(
+          JSON.stringify({ config: stored, revision: String(revision) }),
+          { headers: { 'Content-Type': 'application/json' } }
+        );
+      });
+    const element = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    const toasts: string[] = [];
+    element.addEventListener('show-toast', (event) =>
+      toasts.push((event as CustomEvent).detail.message)
+    );
+    const view = element as any;
+    await waitUntil(() => !view.loading && view.agent !== null);
+    view.activeTab = 'models';
+    await waitUntil(() => view.editorContextReady);
+    // Somebody else removes a model while this page stays open.
+    stored = { ...stored, allowed_models: ['openai/gpt-5'] };
+    revision++;
+    view.saveNativeToolApprovalsMode('off');
+    await waitUntil(() => stored.native_tool_approvals === 'off');
+    expect(stored.allowed_models).to.deep.equal(['openai/gpt-5']);
+    await waitUntil(() => toasts.length === 1);
+    expect(toasts[0]).to.contain('Both changes are kept');
+    expect(view.governance.allowed_models).to.deep.equal(['openai/gpt-5']);
+
+    // Both now change the same setting: theirs stays and is shown.
+    stored = { ...stored, native_tool_approvals: 'enforce' };
+    revision++;
+    view.saveNativeToolApprovalsMode('');
+    await waitUntil(() => toasts.length === 2);
+    expect(toasts[1]).to.contain('Your change was not saved');
+    expect(stored.native_tool_approvals).to.equal('enforce');
+    expect(view.governance.native_tool_approvals).to.equal('enforce');
+    expect(view.error).to.equal(null);
+  });
+
+  it('keeps every quick change of one person without a word about somebody else', async () => {
+    const element = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    const view = element as any;
+    let toasts = 0;
+    element.addEventListener('show-toast', () => toasts++);
+    await waitUntil(() => !view.loading && view.agent !== null);
+    view.activeTab = 'models';
+    await waitUntil(() => view.editorContextReady);
+    view.saveNativeToolApprovalsMode('off');
+    void view.saveAllowedModels(['openai/gpt-5', 'b']);
+    void view.saveAllowedModels(['openai/gpt-5', 'b', 'c']);
+    await view.governanceSaveChain;
+    await waitUntil(() => !view.actionLoading);
+    const last = fetchStub
+      .getCalls()
+      .filter((call) => call.args[1]?.method === 'PUT')
+      .pop();
+    const body = JSON.parse(String(last!.args[1].body));
+    expect(body.allowed_models).to.deep.equal(['openai/gpt-5', 'b', 'c']);
+    expect(body.native_tool_approvals).to.equal('off');
+    expect(view.governance.allowed_models).to.deep.equal(body.allowed_models);
+    expect(toasts).to.equal(0);
+  });
+
   it('saving budgets no longer derives allowed_models from the budget keys', async () => {
     const element = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`

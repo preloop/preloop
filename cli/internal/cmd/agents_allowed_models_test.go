@@ -146,6 +146,40 @@ func TestEnsureSelectedModelAllowedAppendsAliasWhenConfirmed(t *testing.T) {
 	}
 }
 
+func TestAddAllowedModelKeepsAModelSomebodyRemovedOut(t *testing.T) {
+	stored := []interface{}{"alpha"}
+	revision := "two"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			if r.URL.Query().Get("expected_revision") != revision {
+				http.Error(w, `{"detail":"changed"}`, http.StatusConflict)
+				return
+			}
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			stored, _ = body["allowed_models"].([]interface{})
+		}
+		_ = json.NewEncoder(w).Encode(managedAgentGovernanceResponse{
+			Config: map[string]interface{}{"allowed_models": stored}, Revision: revision,
+		})
+	}))
+	t.Cleanup(server.Close)
+	older := &managedAgentGovernanceResponse{
+		Config:   map[string]interface{}{"allowed_models": []interface{}{"alpha", "removed"}},
+		Revision: "one",
+	}
+	client := api.NewClientWithToken(server.URL, "token")
+	if err := addAllowedModel(client, "agent-1", "vendor/new", older); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := strings.Join(stringSlice(t, interface{}(stored)), "|"); got != "alpha|vendor/new" {
+		t.Fatalf("expected the removed model to stay out, got %s", got)
+	}
+}
+
 func TestEnsureSelectedModelAllowedDeclineLeavesPolicyUnchanged(t *testing.T) {
 	t.Setenv("PRELOOP_CONFIRM", "")
 	state := newGovernanceTestServer(t, []string{"Alpha Chat"})

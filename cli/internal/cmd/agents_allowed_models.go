@@ -1,9 +1,13 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/preloop/preloop/cli/internal/api"
@@ -17,6 +21,8 @@ type managedAgentGovernanceResponse struct {
 	SubjectType string                 `json:"subject_type"`
 	SubjectID   string                 `json:"subject_id"`
 	Config      map[string]interface{} `json:"config"`
+	// Revision names this stored config. Older servers send none.
+	Revision string `json:"revision"`
 }
 
 func managedAgentGovernancePath(agentID string) string {
@@ -233,18 +239,44 @@ func ensureSelectedModelAllowedMode(
 			return nil
 		}
 	}
-	updated := make([]interface{}, 0, len(allowed)+1)
-	for _, entry := range allowed {
-		updated = append(updated, entry)
-	}
-	updated = append(updated, alias)
-	governance.Config["allowed_models"] = updated
-	var saved managedAgentGovernanceResponse
-	if err := client.Put(managedAgentGovernancePath(managedAgentID), governance.Config, &saved); err != nil {
+	if err := addAllowedModel(client, managedAgentID, alias, governance); err != nil {
 		return fmt.Errorf("failed to update the agent's allowed models: %w", err)
 	}
 	fmt.Fprintf(output, "Added %s to the allowed models.\n", alias) //nolint:errcheck
 	return nil
+}
+
+// addAllowedModel appends alias to the stored allow-list. Somebody may change
+// the agent while the question is on screen: the save is then refused, and the
+// alias is added to what is stored now instead of writing the older list back.
+func addAllowedModel(
+	client *api.Client,
+	managedAgentID string,
+	alias string,
+	governance *managedAgentGovernanceResponse,
+) error {
+	for attempt := 0; ; attempt++ {
+		allowed := governanceAllowedModels(governance.Config)
+		if len(allowed) == 0 || slices.Contains(allowed, alias) {
+			// An empty list allows every model. Adding one would narrow it.
+			return nil
+		}
+		governance.Config["allowed_models"] = append(allowed, alias)
+		path := managedAgentGovernancePath(managedAgentID)
+		if governance.Revision != "" {
+			path += "?expected_revision=" + url.QueryEscape(governance.Revision)
+		}
+		var saved managedAgentGovernanceResponse
+		err := client.Put(path, governance.Config, &saved)
+		var apiErr *api.APIError
+		if err == nil || attempt >= 2 ||
+			!errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+			return err
+		}
+		if governance, err = fetchManagedAgentGovernance(client, managedAgentID); err != nil {
+			return err
+		}
+	}
 }
 
 // liveCheckDeniedByAllowedModels reports whether a live validation failure
