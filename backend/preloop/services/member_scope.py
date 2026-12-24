@@ -33,6 +33,7 @@ from preloop.models.crud import (
     crud_runtime_session,
     crud_tool_configuration,
 )
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.utils.permissions import (
     members_have_full_access,
     user_holds_permission,
@@ -66,6 +67,14 @@ def _unrestricted(db: Session, current_user: Any) -> bool:
     return account is not None and str(account.primary_user_id) == str(current_user.id)
 
 
+def _refused(db: Session, current_user: Any, permission: str) -> bool:
+    """Whether the account authorizer refuses what a role or setting grants."""
+    context = AuthorizationContext(
+        account_id=current_user.account_id, db=db, user=current_user
+    )
+    return not authorize(context, permission).allowed
+
+
 def can_manage_any_agent(db: Session, current_user: Any) -> bool:
     """Whether the caller may act on agents owned by other people.
 
@@ -74,10 +83,13 @@ def can_manage_any_agent(db: Session, current_user: Any) -> bool:
         current_user: Authenticated user.
 
     Returns:
-        True for holders of ``manage_agents`` and unrestricted callers.
+        True for unrestricted callers, and for holders of ``manage_agents``
+        unless the account authorizer refuses it.
     """
     if _unrestricted(db, current_user):
         return True
+    if _refused(db, current_user, MANAGE_ANY_AGENT):
+        return False
     return user_holds_permission(db, current_user, MANAGE_ANY_AGENT)
 
 
@@ -236,11 +248,14 @@ def can_view_others_work(db: Session, current_user: Any) -> bool:
         current_user: Authenticated user.
 
     Returns:
-        True when the account setting is on, the caller holds
-        ``view_others_work``, or the caller is unrestricted.
+        True when the caller is unrestricted. Otherwise when the account
+        setting is on or the caller holds ``view_others_work``, unless the
+        account authorizer refuses it.
     """
     if _unrestricted(db, current_user):
         return True
+    if _refused(db, current_user, VIEW_OTHERS_WORK):
+        return False
     account = crud_account.get(db, id=current_user.account_id)
     if account is not None and getattr(account, "members_view_others_work", True):
         return True

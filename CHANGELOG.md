@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the number of decisions waiting. Reading one updates the count at once.
 - New console, **Audit log**: **Group by call** shows one line per call with its
   rule, decision and result, and opens its events. The address keeps the choice.
+- New console map: a person opens their own page and a server opens in the tools
+  list, instead of a wrong or missing page. The plan's **Reports** step opens the
+  delivery reports.
+- Account settings are respected in more places in the new console.
 
 - New console, first run: each step of the plan opens the matching form with what
   is known filled in, leads on to the next step, and is ticked when you return.

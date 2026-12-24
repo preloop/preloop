@@ -173,6 +173,11 @@ export function consoleChildRoutes(): Route[] {
         ),
     },
     { path: '/artifacts', component: 'artifacts-view' },
+    // The plan's Reports step names the group, not one of its pages.
+    {
+      path: 'reports',
+      action: consoleRedirect('/console/delivery-reports'),
+    },
     { path: '/delivery-reports', component: 'delivery-reports-view' },
     {
       path: '/delivery-reports/:reportId',
