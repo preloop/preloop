@@ -306,6 +306,8 @@ mig=$(render --show-only templates/migration-job.yaml \
   --set gateway.databaseUrlSecret=runtime)
 echo "$gw" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
   || fail "gateway.databaseUrlSecret not honoured"
+echo "$gw" | grep -A4 'name: DATABASE_URL' | grep -q 'key: database-url' \
+  || fail "gateway runtime DATABASE_URL key is not database-url"
 echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
   || fail "API left the owner database Secret when gateway.databaseUrlSecret is set"
 echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
@@ -314,6 +316,10 @@ echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
   && fail "API used the gateway runtime database Secret"
 echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
   && fail "migration Job used the gateway runtime database Secret"
+gw_default=$(render --show-only templates/gateway-deployment.yaml \
+  --set database.urlFromSecret.name=owner)
+echo "$gw_default" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "gateway left the owner database Secret when gateway.databaseUrlSecret is empty"
 
 echo "==> superuser access can be disabled"
 out=$(render --set database.cnpg.enableSuperuserAccess=false)
