@@ -131,6 +131,7 @@ import {
   invalidateConsoleFrame,
   framePageChange,
   isNewConsole,
+  confirmAccess,
   loadNavigation,
   setConsoleFramesAvailable,
   prepareConsoleFrame,
@@ -158,6 +159,9 @@ import {
   type OpenOutcome,
   type OpenRequest,
 } from '../../components/agent-suggestion';
+
+/** Longest wait for `confirmAccess` before another page is built. */
+const ACCESS_PATIENCE_MS = 1000;
 
 /** Nav items that require at least one of the listed permissions when RBAC is on. */
 const NAV_PERMISSIONS: Record<string, string[]> = {
@@ -972,6 +976,9 @@ export class ConsoleShell extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    router.beforePage = this._beforePage;
+    this.addEventListener('pointerover', this._aheadOfPage);
+    this.addEventListener('pointerdown', this._aheadOfPage);
     installConsoleMotion();
     // Load the authenticated page layouts with their shell, off the public path.
     router.setLoadingRenderer(consoleRouteLoadingRenderer);
@@ -2963,7 +2970,43 @@ export class ConsoleShell extends LitElement {
     this.style.setProperty('--console-main-offset', offset);
   }
 
+  /**
+   * Confirm the person's access before another page is built. The read
+   * usually started when the pointer reached the link. Without an answer in
+   * time the page is read anew.
+   */
+  private _beforePage = (): Promise<void> | undefined => {
+    const check = confirmAccess();
+    const cache = currentConsoleSession()?.cache;
+    if (!check || !cache) return undefined;
+    let timer: number | undefined;
+    const late = new Promise<void>((resolve) => {
+      timer = window.setTimeout(() => {
+        cache.dropSaved();
+        resolve();
+      }, ACCESS_PATIENCE_MS);
+    });
+    return Promise.race([check, late]).finally(() =>
+      window.clearTimeout(timer)
+    );
+  };
+
+  private _aheadOfPage = (event: Event): void => {
+    const link = event
+      .composedPath()
+      .find((node) => (node as Element).localName === 'a');
+    if (
+      link &&
+      (link as HTMLAnchorElement).pathname?.startsWith('/console') &&
+      (link as HTMLAnchorElement).pathname !== location.pathname
+    )
+      void confirmAccess();
+  };
+
   disconnectedCallback() {
+    if (router.beforePage === this._beforePage) router.beforePage = undefined;
+    this.removeEventListener('pointerover', this._aheadOfPage);
+    this.removeEventListener('pointerdown', this._aheadOfPage);
     window.clearTimeout(this._navMotion);
     window.clearTimeout(this._membershipRetry);
     this._navMoving = false;

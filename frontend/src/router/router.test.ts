@@ -1250,4 +1250,61 @@ describe('router', () => {
       expect(Router.go('/anywhere')).to.equal(false);
     });
   });
+
+  describe('before another page', () => {
+    it('keeps the page on screen until the look is over', async () => {
+      const from = defineTag('rt-look-from');
+      const to = defineTag('rt-look-to');
+      await router.setRoutes(
+        [
+          { path: '/look/from', component: from },
+          { path: '/look/to', component: to },
+        ],
+        true
+      );
+      await router.render('/look/from');
+      let done!: () => void;
+      router.beforePage = () => new Promise((resolve) => (done = resolve));
+      const move = router.render('/look/to');
+      await aTimeout(20);
+      expect(outlet.firstElementChild?.localName).to.equal(from);
+      done();
+      await move;
+      expect(outlet.firstElementChild?.localName).to.equal(to);
+    });
+
+    it('does not ask when only the query changes', async () => {
+      const page = defineTag('rt-look-same');
+      await router.setRoutes([{ path: '/look/same', component: page }], true);
+      await router.render('/look/same');
+      const ask = sinon.stub().returns(undefined);
+      router.beforePage = ask;
+      await router.render('/look/same?tab=two');
+      expect(ask.called).to.equal(false);
+    });
+
+    it('drops a page whose look ends after another one was opened', async () => {
+      const [from, slow, fast] = ['from', 'slow', 'fast'].map((name) =>
+        defineTag('rt-look-race-' + name)
+      );
+      await router.setRoutes(
+        [
+          { path: '/look/from', component: from },
+          { path: '/look/slow', component: slow },
+          { path: '/look/fast', component: fast },
+        ],
+        true
+      );
+      await router.render('/look/from');
+      let done!: () => void;
+      router.beforePage = () => new Promise((resolve) => (done = resolve));
+      const first = router.render('/look/slow');
+      await aTimeout(0);
+      router.beforePage = undefined;
+      await router.render('/look/fast');
+      done();
+      await first;
+      expect(outlet.firstElementChild?.localName).to.equal(fast);
+    });
+  });
 });

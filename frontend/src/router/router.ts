@@ -353,6 +353,12 @@ export class Router {
   /** Teardown for the in-flight pending renderer, if one is armed. */
   #pendingStop: (() => void) | null = null;
 
+  /**
+   * Called before another page is built, after the leave guard. The router
+   * waits for the promise; return nothing to build the page at once.
+   */
+  beforePage?: () => Promise<void> | undefined;
+
   /** The location most recently rendered, or `null` before the first render. */
   location: RouterLocation | null = null;
 
@@ -612,6 +618,14 @@ export class Router {
     // throw it away on the hop to `/console/settings/profile`.
     for (const route of hit.chain) {
       if (route.redirect) return { redirect: route.redirect };
+    }
+
+    if (this.location && this.location.pathname !== context.pathname) {
+      const wait = this.beforePage?.();
+      if (wait) {
+        await wait;
+        if (renderId !== this.#renderId) return { stale: true };
+      }
     }
 
     // Walk the chain outermost first, reusing an ancestor whose route and tag

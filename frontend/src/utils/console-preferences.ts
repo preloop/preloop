@@ -318,6 +318,7 @@ function notify(change: PreferenceChange = 'preferences'): void {
 function clearNavigation(): void {
   clearBootAccount();
   navigation = null;
+  accessReadAt = 0;
   projecting = initialMask = undefined;
 }
 
@@ -748,6 +749,27 @@ async function confirmed(): Promise<void> {
   while (provisional && reading) await reading;
 }
 
+/** Least time between two reads of the person's access from `confirmAccess`. */
+export const ACCESS_FRESH_MS = 10_000;
+let accessReadAt = 0;
+
+/**
+ * Read the person's access again, so that the next page matches it. Returns
+ * nothing when there is nothing to wait for. A failed read changes nothing.
+ */
+export function confirmAccess(): Promise<void> | undefined {
+  if (
+    !isNewConsole() ||
+    !navigation ||
+    Date.now() - accessReadAt < ACCESS_FRESH_MS
+  )
+    return undefined;
+  return loadNavigation().then(
+    () => undefined,
+    () => undefined
+  );
+}
+
 /** Refresh the authorized mask without replacing a valid hit on a transient error. */
 export function loadNavigation(): Promise<ConsoleNavigation | null> {
   if (projecting) return projecting;
@@ -773,6 +795,7 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       }
       resyncedScope = undefined;
       navigation = data;
+      accessReadAt = Date.now();
       rememberNavigation(data);
       notify();
       return data;
