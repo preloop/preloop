@@ -801,7 +801,17 @@ export class BudgetsView extends LitElement {
       await this.verify(id, signal);
     } catch (e) {
       if (signal.aborted) return;
-      if ([401, 403].includes((e as { status: number }).status)) {
+      const { status } = e as { status: number };
+      if (status === 403 && !this.verifyId) {
+        // The account may refuse the change and still allow reading. The
+        // entries stay; the list asks again whether it may be shown.
+        this.review = undefined;
+        this.error =
+          'Your access does not allow this change. Nothing was saved. Your entries stay here until you close this. An account admin can change your access.';
+        void this.pager?.refresh();
+        return;
+      }
+      if ([401, 403].includes(status)) {
         this.revoke();
         return;
       }

@@ -171,6 +171,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bar says when live updates have been away for more than a few seconds.
 - Home offers a request that arrives while others already wait. Before, only the
   count changed.
+- Budgets: when the account settings refuse a change, the entries stay in the
+  form with the reason. Before, the whole page was replaced and they were lost.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
 - New console: reloading an agent on its **Cost** tab stays on **Cost**.

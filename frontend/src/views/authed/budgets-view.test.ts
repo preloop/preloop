@@ -27,6 +27,7 @@ const json = (value: unknown, status = 200) =>
 describe('Budget periods and delivery', () => {
   let previous: string;
   let failRead = false;
+  let refuse = '';
   let budgetGaps: string[] = [];
   let priceGaps: () => Response = () => json({ items: [] });
   let fetchStub: sinon.SinonStub;
@@ -48,6 +49,7 @@ describe('Budget periods and delivery', () => {
     requests = [];
     writes = [];
     budgetGaps = [];
+    refuse = '';
     priceGaps = () => json({ items: [] });
     forgetPriceGapTargets();
     fetchStub = sinon
@@ -55,6 +57,8 @@ describe('Budget periods and delivery', () => {
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input), location.origin);
         requests.push(url);
+        if (refuse && url.pathname.includes(refuse))
+          return json({ detail: 'Refused by the account settings' }, 403);
         if (url.pathname.endsWith('/console/price-gaps')) return priceGaps();
         if (url.pathname.endsWith('/auth/users/me'))
           return json({ id: 'self', permissions: null });
@@ -138,6 +142,39 @@ describe('Budget periods and delivery', () => {
       null
     );
     expect(next.shadowRoot!.textContent).to.contain('grant access');
+  });
+  it('keeps the entries when the review is refused and the list may still be read', async () => {
+    const el = await mount();
+    el.openEditor();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '50');
+    await el.updateComplete;
+    refuse = '/budget/review';
+    primary(el).click();
+    await waitUntil(() => el.shadowRoot!.querySelector('[role=alert]'));
+    const words = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain('Nothing was saved. Your entries stay here');
+    expect(words).to.contain('296 total');
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value
+    ).to.equal('50');
+    // The same entries go out again once access is back.
+    refuse = '';
+    primary(el).click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0]).to.include({ hard_limit_usd: 50 });
+  });
+  it('closes the page when reading is refused as well', async () => {
+    const el = await mount();
+    el.openEditor();
+    await waitUntil(() => !!el.shadowRoot!.querySelector('input[type=number]'));
+    input(el, '50');
+    await el.updateComplete;
+    refuse = '/budget/';
+    primary(el).click();
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('grant access'));
+    expect(el.shadowRoot!.querySelector('input')).to.equal(null);
   });
   it('honours managed agent launches and sends nothing before review', async () => {
     history.replaceState(
