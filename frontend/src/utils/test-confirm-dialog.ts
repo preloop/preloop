@@ -6,7 +6,10 @@ import { waitUntil } from '@open-wc/testing';
  * @param confirm - Press the confirm button (true) or Cancel (false)
  * @returns The dialog's text, whitespace collapsed, for asserting its copy
  */
-export async function answerConfirmDialog(confirm: boolean): Promise<string> {
+export async function answerConfirmDialog(
+  confirm: boolean,
+  reason?: string
+): Promise<string> {
   await waitUntil(
     () =>
       document
@@ -16,6 +19,7 @@ export async function answerConfirmDialog(confirm: boolean): Promise<string> {
   );
   const root = document.querySelector('confirm-dialog')!.shadowRoot!;
   const dialog = root.querySelector('sl-dialog')!;
+  if (reason) dialog.querySelector('textarea')!.value = reason;
   const text = `${dialog.getAttribute('label') ?? ''} ${
     dialog.textContent ?? ''
   }`

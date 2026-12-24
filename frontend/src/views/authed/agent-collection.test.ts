@@ -1673,7 +1673,9 @@ describe('Agents and connections directories', () => {
     await waitUntil(
       () => !!root.querySelector('option[value="app:self:editor"]')
     );
-    const select = root.querySelectorAll('select')[1];
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[data-connection]'
+    )!;
     select.value = app.id;
     select.dispatchEvent(new Event('change'));
     await waitUntil(() => api.callsTo(connections + '/setup').length === 2);
@@ -1775,7 +1777,9 @@ describe('Agents and connections directories', () => {
       );
       const root = el.shadowRoot!;
       const choose = (index: number, value: string): void => {
-        const field = root.querySelectorAll('select')[index];
+        const field = root.querySelector<HTMLSelectElement>(
+          ['select[data-auth]', 'select[data-connection]'][index]
+        )!;
         field.value = value;
         field.dispatchEvent(new Event('change'));
       };
@@ -2347,7 +2351,9 @@ describe('Agents and connections directories', () => {
     await waitUntil(
       () => !!root.querySelector('option[value="app:self:editor"]')
     );
-    const select = root.querySelectorAll('select')[1];
+    const select = root.querySelector<HTMLSelectElement>(
+      'select[data-connection]'
+    )!;
     select.value = app.id;
     select.dispatchEvent(new Event('change'));
     await waitUntil(() => api.callsTo(connections + '/setup').length === 2);
@@ -2365,7 +2371,8 @@ describe('Agents and connections directories', () => {
     button(root, 'Check connection').click();
     await waitUntil(() => root.textContent?.includes('Waiting for a new call'));
     calls++;
-    button(root, 'Check connection').click();
+    // Coming back from the app is enough: nobody has to press Check again.
+    window.dispatchEvent(new Event('focus'));
     await waitUntil(() => !!button(root, 'Done'));
     expect(api.calls.filter((c) => c.method !== 'GET')).to.have.length(0);
   });
@@ -2399,7 +2406,9 @@ describe('Agents and connections directories', () => {
     );
     const root = el.shadowRoot!.querySelector('connect-agent')!.shadowRoot!;
     const change = (index: number, value: string): void => {
-      const field = root.querySelectorAll('select')[index];
+      const field = root.querySelector<HTMLSelectElement>(
+        ['select[data-auth]', 'select[data-connection]'][index]
+      )!;
       field.value = value;
       field.dispatchEvent(new Event('change'));
     };

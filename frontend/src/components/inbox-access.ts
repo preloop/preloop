@@ -1,6 +1,7 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import './inbox-server-request';
 import type { InboxRow } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 
@@ -94,7 +95,11 @@ export class InboxAccess extends LitElement {
   ];
 
   focusDecision(options?: FocusOptions): boolean {
-    const target = this.renderRoot.querySelector<HTMLElement>('sl-button');
+    const target =
+      this.renderRoot
+        .querySelector('inbox-server-request')
+        ?.renderRoot.querySelector<HTMLElement>('sl-button') ??
+      this.renderRoot.querySelector<HTMLElement>('sl-button');
     target?.focus(options);
     return Boolean(target);
   }
@@ -115,6 +120,10 @@ export class InboxAccess extends LitElement {
     const evidence = this.row?.evidence as unknown as
       AccessEvidence | undefined;
     if (!evidence) return nothing;
+    if (this.row?.evidence.server_request)
+      return html`<inbox-server-request
+        .row=${this.row}
+      ></inbox-server-request>`;
     if (evidence.proposal && evidence.refused_case_id) {
       const id = encodeURIComponent(evidence.refused_case_id);
       return html`<p>${evidence.reason}</p>

@@ -106,7 +106,10 @@ export function hasOwnerSignInAccess(
 export class DirectoryError extends Error {
   constructor(
     message: string,
-    readonly status: number
+    readonly status: number,
+    /** Set when the server names the refusal, so nobody matches its words. */
+    readonly code?: string,
+    readonly detail?: Record<string, unknown>
   ) {
     super(message);
   }
@@ -124,11 +127,15 @@ export async function request<T>(
   });
   if (!response.ok) {
     const { detail } = await response.json().catch(() => ({}));
+    const coded = detail && typeof detail === 'object' ? detail : undefined;
+    const message = coded ? coded.message : detail;
     throw new DirectoryError(
-      typeof detail === 'string' && response.status < 500
-        ? detail
+      typeof message === 'string' && response.status < 500
+        ? message
         : 'Could not complete the request. Try again.',
-      response.status
+      response.status,
+      typeof coded?.code === 'string' ? coded.code : undefined,
+      coded
     );
   }
   if (response.status === 204) return undefined as T;

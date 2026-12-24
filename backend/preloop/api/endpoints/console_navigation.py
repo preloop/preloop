@@ -184,10 +184,11 @@ def plan_readable(db: Session, user: models.User) -> bool:
     Returns:
         True when Find should list "Rollout plan".
     """
-    from preloop.api.endpoints.console_outcomes import can_edit_outcomes, has_plan
+    from preloop.api.endpoints.console_outcomes import can_edit_outcomes
     from preloop.models.crud import console_outcome, console_plan
 
-    if not has_plan(console_outcome.list_outcomes(db, user.account_id)):
+    chosen = console_outcome.list_outcomes(db, user.account_id)
+    if not console_plan.plan_active(db, user.account_id, chosen):
         return False
     return can_edit_outcomes(db, user) or bool(console_plan.owned_by(db, user))
 

@@ -27,6 +27,7 @@ import {
 import { assignmentHref } from './connection-binding';
 import { connectionsPath, when } from './agent-collection';
 import type { Connection } from './connections-view';
+import { planParam } from '../../utils/plan-return';
 import '../../components/what-this-allows';
 import '../../components/upstream-connections';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
@@ -157,7 +158,8 @@ export class ConnectAgent extends LitElement {
   @state() private kind: 'app' | 'key' = 'app';
   @state() private selected = '';
   @state() private endpoint = '';
-  @state() private app: McpSetupClientId | 'other' = 'other';
+  @state() private app: McpSetupClientId | 'other' = 'claude-code';
+  @state() private more = false;
   @state() private busy = false;
   @state() private error = '';
   @state() private verified = false;
@@ -293,10 +295,21 @@ export class ConnectAgent extends LitElement {
     this.membership = getConsoleAuthIdentity();
     this.release = this.session.cache.onDispose(() => this.stop());
     this.step = 0;
-    this.app = 'other';
+    this.app = 'claude-code';
+    this.more = false;
     if (this.live) this.choose('app');
   }
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('focus', this.returned);
+  }
+  /** Back from the terminal or the app: look again without being asked. */
+  private returned = (): void => {
+    if (this.step === 3 && !this.verified && !this.busy && this.baseline)
+      void this.verify(true);
+  };
   disconnectedCallback(): void {
+    window.removeEventListener('focus', this.returned);
     this.release?.();
     this.stop();
     super.disconnectedCallback();
@@ -477,6 +490,23 @@ export class ConnectAgent extends LitElement {
   private get checks(): Service[] {
     return this.options?.servers || [];
   }
+  /**
+   * No server needs this person's own sign-in, so there is nothing to confirm
+   * between choosing the app and copying its command.
+   */
+  private get simple(): boolean {
+    return (
+      this.kind === 'app' &&
+      !this.selected &&
+      !!this.options &&
+      this.checks.every((s) => s.mode === 'shared' && methodMatches(s))
+    );
+  }
+  /** This setup went straight to the command; Back returns to the choice. */
+  @state() private direct = false;
+  private get short(): boolean {
+    return this.step === 3 ? this.direct : this.simple;
+  }
   private get signIn(): Service | undefined {
     return this.checks[this.provider];
   }
@@ -637,7 +667,11 @@ export class ConnectAgent extends LitElement {
     if (this.step === 0) {
       this.provider = 0;
       this.confirmed = false;
-      this.step = 1;
+      this.direct = this.simple;
+      if (this.direct) {
+        this.baseline = this.options;
+        this.step = 3;
+      } else this.step = 1;
       return;
     }
     if (this.step === 1) {
@@ -669,7 +703,7 @@ export class ConnectAgent extends LitElement {
     } else if (this.verified) this.close();
     else await this.verify();
   }
-  private async verify(): Promise<void> {
+  private async verify(quiet = false): Promise<void> {
     this.busy = true;
     this.session.cache.invalidate(connectionsPath, connectionsPath + '.count');
     const ticket = this.generation;
@@ -687,6 +721,15 @@ export class ConnectAgent extends LitElement {
         'Could not verify this connection. Check your access and select it again.';
       return;
     }
+    if (!this.selected && this.baseline) {
+      // The app signed in after the command was shown. One match is that app.
+      const since = parseUTCDate(this.baseline.checked_at);
+      const [app, other] = (this.choices?.pager.rows ?? []).filter(
+        (r) =>
+          this.allowed(r) && !!r.last_use && parseUTCDate(r.last_use) >= since
+      );
+      if (app && !other) this.selected = app.id;
+    }
     const result = await this.read();
     if (!result) return;
     const baseline = this.baseline;
@@ -700,8 +743,9 @@ export class ConnectAgent extends LitElement {
       return;
     }
     if (!this.selected) {
-      this.error =
-        'Choose the exact registration after signing in to check its first call.';
+      if (!quiet)
+        this.error =
+          'No call from your app yet. Sign in from the app and ask it to use a tool, then check again.';
       return;
     }
     this.verified =
@@ -716,7 +760,7 @@ export class ConnectAgent extends LitElement {
           (!baseline.last_use ||
             parseUTCDate(result.last_use) > parseUTCDate(baseline.last_use)));
     if (this.verified) this.dispatchEvent(new Event('verified'));
-    else
+    else if (!quiet)
       this.error =
         'Waiting for a new call on this connection. Retry after using it.';
   }
@@ -725,6 +769,7 @@ export class ConnectAgent extends LitElement {
     return html`<label
         >${this.kind === 'app' ? 'Signed-in app' : 'Existing binding'}
         <select
+          data-connection
           ?disabled=${this.step === 3 && this.busy}
           .value=${this.selected}
           @change=${(e: Event) => {
@@ -834,8 +879,34 @@ export class ConnectAgent extends LitElement {
     return html`<p>
         Connect for tools only. Your model traffic stays where it is.
       </p>
-      <label
+      ${
+        this.kind === 'app'
+          ? html`<label
+              >App<select
+                data-app
+                @change=${(e: Event) => (this.app = input(e) as typeof this.app)}
+              >
+                ${Object.entries(MCP_SETUP_CLIENTS).map(([v, name]) => html`<option value=${v} ?selected=${this.app === v}>${name}</option>`)}
+                <option value="other" ?selected=${this.app === 'other'}>
+                  Another MCP app
+                </option>
+              </select></label
+            >`
+          : nothing
+      }
+      <details
+        ?open=${this.more}
+        @toggle=${(e: Event) => (this.more = (e.currentTarget as HTMLDetailsElement).open)}
+      >
+        <summary>More options</summary>
+        <div class="fields">${this.moreOptions(options)}</div>
+      </details>`;
+  }
+
+  private moreOptions(options?: Setup): unknown {
+    return html`<label
         >Authentication<select
+          data-auth
           @change=${(e: Event) => this.choose(input(e) as 'app' | 'key')}
         >
           <option value="app" ?selected=${this.kind === 'app'}>
@@ -845,18 +916,6 @@ export class ConnectAgent extends LitElement {
         </select></label
       >
       ${this.chooseConnection()}
-      ${
-        this.kind === 'app'
-          ? html`<label
-              >App setup<select
-                @change=${(e: Event) => (this.app = input(e) as typeof this.app)}
-              >
-                <option value="other">Custom MCP app</option>
-                ${Object.entries(MCP_SETUP_CLIENTS).map(([v, name]) => html`<option value=${v} ?selected=${this.app === v}>${name}</option>`)}
-              </select></label
-            >`
-          : nothing
-      }
       ${
         options
           ? html`<label
@@ -1020,16 +1079,17 @@ export class ConnectAgent extends LitElement {
             this.url
           )
         : null;
+    const endpoint = html`<div class="line">
+      <code>${this.url}</code
+      ><sl-copy-button
+        .value=${this.url}
+        copy-label="Copy endpoint"
+      ></sl-copy-button>
+    </div>`;
     return html`<p>
-        ${this.kind === 'key' ? 'Configure this endpoint and supply the existing key separately through the app’s credential settings.' : 'Add this Streamable HTTP endpoint to your app and sign in to Preloop.'}
+        ${config && config.code !== this.url ? `Run this for ${MCP_SETUP_CLIENTS[this.app as McpSetupClientId]}, then sign in to Preloop when it asks.` : this.kind === 'key' ? 'Configure this endpoint and supply the existing key separately through the app’s credential settings.' : 'Add this Streamable HTTP endpoint to your app and sign in to Preloop.'}
       </p>
-      <div class="line">
-        <code>${this.url}</code
-        ><sl-copy-button
-          .value=${this.url}
-          copy-label="Copy endpoint"
-        ></sl-copy-button>
-      </div>
+      ${config && config.code !== this.url ? nothing : endpoint}
       ${
         config
           ? html`${
@@ -1045,6 +1105,14 @@ export class ConnectAgent extends LitElement {
               } <small>${config.instructions}</small>`
           : nothing
       }
+      ${
+        this.direct
+          ? html`<details>
+              <summary>What this allows</summary>
+              <div class="fields">${this.review(options)}</div>
+            </details>`
+          : nothing
+      }
       ${this.discovery ? html`<small>Use <code>search_tools</code> to find available tools and <code>call_tool</code> to request one. Check the result in your app. Activity alone does not confirm success.</small>` : nothing}
       ${
         this.verified
@@ -1053,7 +1121,7 @@ export class ConnectAgent extends LitElement {
               your app.
             </p>`
           : html` <p>
-                Waiting for the first attributed call. No call is sent
+                Waiting for the first call from your app. No call is sent
                 automatically.
               </p>
               ${this.kind === 'app' && this.baseline?.tool_calls == null ? this.chooseConnection() : nothing}`
@@ -1088,7 +1156,7 @@ export class ConnectAgent extends LitElement {
     const o = this.options;
     return html`<div class="fields">
         <small class="steps" role="status"
-          >Step ${this.step + 1} of 4 · ${steps[this.step]}</small
+          >${o || this.step ? (this.short ? `Step ${this.step ? 2 : 1} of 2 · ` : `Step ${this.step + 1} of 4 · `) : nothing}${steps[this.step]}</small
         >
         ${this.step === 0 ? this.connection(o) : o && !this.busy ? (this.step === 1 ? this.providers(o) : this.step === 2 ? this.review(o) : this.check(o)) : nothing}
         ${this.busy ? html`<sl-skeleton effect="none"></sl-skeleton>` : nothing}
@@ -1102,7 +1170,8 @@ export class ConnectAgent extends LitElement {
               this.close();
               return;
             }
-            if (this.step === 1 && this.provider > 0) this.provider--;
+            if (this.short) this.step = 0;
+            else if (this.step === 1 && this.provider > 0) this.provider--;
             else this.step--;
             this.confirmed = false;
             this.error = '';
@@ -1111,6 +1180,7 @@ export class ConnectAgent extends LitElement {
           ?disabled=${this.busy && this.step > 0}
           >${this.step ? 'Back' : 'Cancel'}</sl-button
         >
+        ${this.step === 3 && !this.verified && planParam() ? html`<sl-button size="small" @click=${this.close}>Back to plan</sl-button>` : nothing}
         <sl-button
           size="small"
           variant="primary"

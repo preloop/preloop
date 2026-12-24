@@ -207,10 +207,9 @@ async function register(page: Page): Promise<User> {
     .click();
   expect((await response).status()).toBe(201);
   await followMail(page, user, 'verify-email');
-  await page
-    .getByRole('link', { name: 'Go to the console', exact: true })
-    .click();
+  // Verifying the address signs the person in and opens the console itself.
   await page.waitForURL('**/console**');
+  await session(page);
   return user;
 }
 

@@ -44,6 +44,18 @@ def reserve(db: Session, user: models.User, operation_id: UUID) -> models.AgentA
     return row
 
 
+def key_agents(db: Session, account_id: UUID, agent_ids: list[UUID]) -> set[UUID]:
+    """Agents that connect with their own key: no machine, so no setup on one."""
+    row = models.AgentAccess
+    return set(
+        db.scalars(
+            select(row.agent_id).where(
+                row.account_id == account_id, row.agent_id.in_(agent_ids)
+            )
+        )
+    )
+
+
 def name_taken(db: Session, account_id: UUID, name: str) -> bool:
     """Check all identities, without returning details about hidden rows."""
     agent = models.ManagedAgent
@@ -458,6 +470,18 @@ def private_owner(db: Session, account_id: UUID, set_id: UUID) -> UUID | None:
     return db.scalar(
         select(receipt.agent_id).where(
             receipt.account_id == account_id, receipt.tool_set_id == set_id
+        )
+    )
+
+
+def private_sets(db: Session, account_id: UUID) -> set[UUID]:
+    """Tool sets that each belong to one agent and serve nobody else."""
+    receipt = models.AgentAccess
+    return set(
+        db.scalars(
+            select(receipt.tool_set_id).where(
+                receipt.account_id == account_id, receipt.tool_set_id.is_not(None)
+            )
         )
     )
 

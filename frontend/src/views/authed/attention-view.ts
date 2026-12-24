@@ -44,6 +44,12 @@ import '../../components/budget-limits-dialog.ts';
 import '../../components/spend-outlier-settings-dialog.ts';
 import '../../components/view-header.ts';
 import '../../components/policy-proposals';
+import { keyed } from 'lit/directives/keyed.js';
+import {
+  proposalPrefix,
+  receipt,
+} from '../../components/rule-proposal-summary';
+import type { PolicyProposal } from '../../policy-proposals-api';
 
 import {
   AuthedElement,
@@ -157,6 +163,8 @@ export class AttentionView extends AuthedElement {
   @state() private approvingBaselineExtensions = false;
   @state() private extensionItems: PreparedExtensionAttentionItem[] = [];
   @state() private deliveryReports: DeliveryReportAttention[] = [];
+  @state() private proposalSearch = '';
+  @state() private proposalReceipt?: PolicyProposal;
   @state() private policyProposals: AttentionInputs['policyProposals'] = [];
   @state() private policyNotices: AttentionPolicyNotice[] = [];
   @state() private classifierStatus: AttentionClassifierStatus[] = [];
@@ -796,6 +804,8 @@ export class AttentionView extends AuthedElement {
     this.permissionsRequest = null;
     this.permissionsLoading = false;
     this.permissionsReady = false;
+    this.proposalSearch = '';
+    this.proposalReceipt = undefined;
     this.policyProposals = [];
     this.resolvedPolicyIds.clear();
     this.permissions = null;
@@ -1713,6 +1723,7 @@ export class AttentionView extends AuthedElement {
    */
   private renderNeedsYou({ open, answered, count }: NeedsYouSection) {
     if (open.length === 0 && !answered) return nothing;
+    const prefix = proposalPrefix(this.proposalSearch);
     const session = currentConsoleSession();
     const waiting = session?.enabled ? session.waiting : count;
     return html`
@@ -1724,9 +1735,51 @@ export class AttentionView extends AuthedElement {
             ${waiting ? html`<sl-badge variant="neutral" pill>${waiting}</sl-badge>` : nothing}
           </div>
         </div>
+        ${
+          this.policyProposals?.length &&
+          hasPermission(this.permissions, 'manage_policies')
+            ? html`
+                <sl-input
+                  type="search"
+                  clearable
+                  placeholder="Search proposal ID"
+                  aria-label="Search proposal ID"
+                  .value=${this.proposalSearch}
+                  @sl-input=${(event: Event) => {
+                    this.proposalSearch = (
+                      event.target as HTMLInputElement
+                    ).value;
+                  }}
+                ></sl-input>
+                ${
+                  prefix
+                    ? keyed(
+                        prefix,
+                        html`<policy-proposals
+                          .focusId=${null}
+                          .prefix=${prefix}
+                          @policy-decided=${(
+                            event: CustomEvent<PolicyProposal>
+                          ) => {
+                            this.proposalReceipt = event.detail;
+                            this.proposalSearch = '';
+                            this.policyDecided(event.detail.id);
+                          }}
+                        ></policy-proposals>`
+                      )
+                    : nothing
+                }
+              `
+            : nothing
+        }
         ${open.map((lane) =>
           this.renderLane(
-            lane,
+            prefix
+              ? {
+                  ...lane,
+                  rows: lane.rows.filter((item) => !item.policyProposal),
+                }
+              : lane,
             (item) =>
               item.policyProposal
                 ? html`<policy-proposals
@@ -1734,7 +1787,10 @@ export class AttentionView extends AuthedElement {
                     .expanded=${this.rowOverrides[item.id] === true}
                     data-item-id=${item.id}
                     .proposal=${item.policyProposal}
-                    @policy-decided=${() => this.policyDecided(item.policyProposal!.id)}
+                    @policy-decided=${(event: CustomEvent<PolicyProposal>) => {
+                      this.proposalReceipt = event.detail;
+                      this.policyDecided(item.policyProposal!.id);
+                    }}
                   ></policy-proposals>`
                 : item.approval?.humanItem
                   ? this.renderHumanRow(item)
@@ -2861,6 +2917,12 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
     }
     if (this.choosing) return nothing;
     const { items, dismissed, needsYou } = this.derived;
+    const result =
+      this.permissionsReady &&
+      this.proposalReceipt &&
+      hasPermission(this.permissions, 'manage_policies')
+        ? receipt(this.proposalReceipt, false, this.policyProposals?.[0]?.id)
+        : nothing;
     const grouped = groupAttentionItems(items);
     const session = currentConsoleSession();
     const showApprovals =
@@ -2869,7 +2931,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
       hasPermission(this.permissions, 'view_approvals') &&
       (!session || hasPermission(session.permissions, 'view_approvals'));
 
-    return html`
+    return html`${result}
       <view-header headerText="Needs attention" width="wide">
         ${
           // The session rule is off until someone sets a threshold, so the
@@ -2969,8 +3031,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
       <spend-outlier-settings-dialog
         ?open=${this.showSpendSettings}
         @spend-outlier-settings-hide=${() => (this.showSpendSettings = false)}
-      ></spend-outlier-settings-dialog>
-    `;
+      ></spend-outlier-settings-dialog> `;
   }
 }
 

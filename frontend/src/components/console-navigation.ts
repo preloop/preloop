@@ -355,7 +355,7 @@ const FOOT: readonly EntrySpec[] = [
     id: 'invite',
     label: 'Invite people',
     icon: 'plus-lg',
-    href: '/console/people/invitations',
+    href: '/console/people/invitations?dialog=invite',
     allowed: (a) =>
       (a.feature('user_management') || a.feature('team_management')) &&
       a.can(['invite_users']),

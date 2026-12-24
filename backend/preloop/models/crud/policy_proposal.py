@@ -31,6 +31,7 @@ def audit(
             "proposer": row.proposer,
             "decided_by": str(row.decided_by) if row.decided_by else None,
             "summary": row.review["summary"],
+            "reason": row.review.get("reason"),
             "base": row.base_digest,
         },
         commit=False,
@@ -61,7 +62,7 @@ def expire(db: Session, account: UUID) -> None:
         select(Proposal)
         .where(
             Proposal.account_id == account,
-            Proposal.status == "pending",
+            Proposal.status.in_(("pending", "conflict")),
             Proposal.expires_at <= datetime.now(UTC),
         )
         .with_for_update(skip_locked=True)
@@ -101,17 +102,26 @@ def page(
     proposer_id: UUID | None = None,
     offset: int = 0,
     limit: int = 50,
+    prefix: str = "",
 ) -> list[models.PolicyProposal]:
     """List the console queue or the caller's own history."""
     expire(db, account)
     query = select(Proposal).where(Proposal.account_id == account)
+    if prefix:
+        # Use the UUID index and allow prefixes with or without separators.
+        query = query.where(
+            Proposal.id.between(
+                UUID(prefix.ljust(32, "0")), UUID(prefix.ljust(32, "f"))
+            )
+        )
     if proposer_id is not None:
         query = query.where(Proposal.proposer["user_id"].astext == str(proposer_id))
     if authors is not None:
         query = query.where(Proposal.author.in_(authors))
     else:
         query = query.where(
-            Proposal.status == "pending", Proposal.expires_at > datetime.now(UTC)
+            Proposal.status.in_(("pending", "conflict")),
+            Proposal.expires_at > datetime.now(UTC),
         )
     return list(
         db.scalars(

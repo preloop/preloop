@@ -712,6 +712,7 @@ def preview_access(
     | None = None,
     arguments_known: bool = True,
     show_conditions: bool = False,
+    include_scoped_match: bool = False,
     condition_words: Mapping[str, str] = _OUTCOME_WORDS,
     reads: PolicyReads | None = None,
 ) -> Preview:
@@ -721,6 +722,7 @@ def preview_access(
         arguments_known: False for an example call without inputs. Rules that
             read the arguments are then shown with their condition.
         show_conditions: Whether the reader may see that condition's text.
+        include_scoped_match: Bind proposal evidence to a caller rule internally.
         condition_words: Outcome words of the page that shows that text.
         reads: Rows shared by one request that previews many tools for the
             same saved caller. Not used together with a proposal.
@@ -902,7 +904,12 @@ def preview_access(
             private != agent_id or assignment_source.source in {"member", "team"}
         ):
             stages.append(
-                Stage("tool_set", "Tool set", "block", "Private agent selection")
+                Stage(
+                    "private_selection",
+                    "Tool set",
+                    "block",
+                    "This tool selection belongs to one agent",
+                )
             )
             break
     surface = read_once(
@@ -1318,6 +1325,8 @@ def preview_access(
             if getattr(decision, "source", None) == "rule"
             and not errors
             and not open_policy
+            else getattr(decision, "scoped_rule_id", None)
+            if include_scoped_match and not errors and not open_policy
             else None
         ),
         conditional=open_policy is not None or open_set,

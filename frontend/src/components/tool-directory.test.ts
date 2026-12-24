@@ -585,6 +585,7 @@ describe('Console server inventory', () => {
     expect(writes).to.have.length(0);
     value(form, 'url', 'https://example.com/mcp');
     value(form, 'name', 'Documents');
+    value(form, 'tool_prefix', '');
     next();
     await waitUntil(() => !!form.querySelector('[name=auth_type]'));
     expect(writes).to.deep.equal(['/mcp-servers/check']);
@@ -613,6 +614,7 @@ describe('Console server inventory', () => {
     await waitUntil(() => !!form.querySelector('[name=url]'));
     value(form, 'url', 'https://example.com/mcp');
     value(form, 'name', 'Documents');
+    value(form, 'tool_prefix', '');
     const next = (): void => click(form, 'footer [variant=primary]');
     next();
     await waitUntil(() => !!form.querySelector('[name=auth_type]'));

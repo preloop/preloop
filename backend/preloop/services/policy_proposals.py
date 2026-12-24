@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 
 from preloop.config import settings
 from preloop.models import models
+from preloop.models.crud import crud_user
 from preloop.models.crud import policy_proposal as queue
+from preloop.services.policy.loader import PolicyExportOrigins
+from preloop.services.proposal_effect import tool_effect, tool_revision
 from preloop.schemas.management_tools import Change
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.policy import export_current_policy
@@ -49,7 +52,7 @@ def display(
         **result,
         proposer=row.proposer,
         decided_by=str(row.decided_by) if row.decided_by else None,
-        **row.review,
+        **{k: v for k, v in row.review.items() if k != "tool_revision"},
     )
 
 
@@ -120,7 +123,10 @@ def manage(
         args = {**args, "yaml": canonical(row.patch)}
     if name not in ("propose_policy_change", "simulate_policy"):
         raise ValueError("Proposal unavailable")
-    current = export_current_policy(db, account_id=account, include_credentials=False)
+    origins = PolicyExportOrigins()
+    current = export_current_policy(
+        db, account_id=account, include_credentials=False, origins=origins
+    )
     if expected_base and expected_base != base_digest(current):
         raise ValueError("Policy changed since this proposal. Request a fresh diff.")
     if (
@@ -141,6 +147,7 @@ def manage(
         proposer,
         current,
         change,
+        origins=origins,
         simulate=name == "simulate_policy",
         limit=args.get("limit", 50),
     )
@@ -153,6 +160,7 @@ def review_change(
     current: PolicyDocument,
     change: Change,
     *,
+    origins: PolicyExportOrigins,
     simulate: bool = False,
     limit: int = 50,
 ) -> dict[str, Any]:
@@ -165,15 +173,28 @@ def review_change(
     if len(change.operations or []) > 1:
         review["bulk"] = True
     review["simulation"] = simulation
-    if any(RANK[c["before"]] > RANK.get(c["after"], 0) for c in simulation["changes"]):
+    replay_loosens = any(
+        RANK[c["before"]] > RANK.get(c["after"], 0) for c in simulation["changes"]
+    )
+    if replay_loosens:
         review["summary"]["loosens"] = True
+    document = patch.model_dump(mode="json", exclude_none=True)
+    if patch.tools and not (document.keys() - {"tools", "version", "metadata"}):
+        member = crud_user.get(db, id=actor)
+        if not member or member.account_id != account:
+            raise ValueError("Proposer unavailable")
+        review["tool_revision"] = tool_revision(db, member, current, patch, origins)
+        review["effect"] = tool_effect(current, patch)
+        if replay_loosens:
+            review["effect"]["risk"] = "loosens"
+        review["summary"]["loosens"] = review["effect"]["risk"] == "loosens"
     row = queue.create(
         db,
         account_id=account,
         proposer=proposer,
         author=digest(proposer),
         base_digest=base_digest(current),
-        patch=patch.model_dump(mode="json", exclude_none=True),
+        patch=document,
         review=review,
         expires_at=datetime.now(UTC) + timedelta(hours=24),
     )

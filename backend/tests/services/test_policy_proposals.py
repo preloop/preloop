@@ -306,12 +306,40 @@ def test_decision_direction(prior: str, after: str, loosens: bool) -> None:
     assert summary == dict(added=0, changed=1, removed=0, loosens=loosens)
 
 
+@pytest.fixture
+def policy_reviewer(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> models.User:
+    """Require role checks for an independent reviewer even in core-only runs."""
+    from preloop.config import settings
+    from tests.api.test_console_rules import _grant
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    monkeypatch.setenv("DISABLE_RBAC", "false")
+    monkeypatch.setattr(settings, "disable_rbac", False)
+    reviewer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="reviewer",
+            email="reviewer@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, reviewer, "manage_policies")
+    vars(reviewer)["_auth_session_digest"] = "review"
+    return reviewer
+
+
 @pytest.mark.asyncio
 async def test_server_and_set(
     app: FastAPI,
     caller: UserContext,
     db_session: Session,
     test_user: models.User,
+    policy_reviewer: models.User,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -353,7 +381,7 @@ async def test_server_and_set(
         include_builtins=False,
         members={(server.id, None)},
     )
-    operation = {
+    operation: dict[str, Any] = {
         "op": "add",
         "server": "Records",
         "rule": {"expression": "args.missing > 1", "action": "deny"},
@@ -372,12 +400,12 @@ async def test_server_and_set(
         "propose_policy_change", {"operations": [operation, set_rule]}, None
     )
     assert first["summary"]["added"] == 3
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     with monkeypatch.context() as editor:
         editor.setattr(tool_sets, "can_manage", lambda *_: False)
         denied = client.post(f"{ROOT}/{first['id']}/apply")
         assert denied.status_code == 403
+        assert denied.json()["detail"] == "Permission to manage tool sets required"
     events = crud_audit_log.get_by_account(
         db_session, account_id=test_user.account_id, resource_id=first["id"]
     )
@@ -912,7 +940,7 @@ def test_console_rule_destination(
             )
         ],
     )
-    operation = {
+    operation: dict[str, Any] = {
         "op": "add",
         "server": "Records",
         "tool": "update",
@@ -922,7 +950,7 @@ def test_console_rule_destination(
             f"approval_{key}": "Review",
         },
     }
-    body = {
+    body: dict[str, Any] = {
         "operations": [operation],
         "expected_targets": [{"server_id": str(server.id)}],
     }
@@ -1207,28 +1235,11 @@ def test_scoped_rule_proposal(
     }
 
 
-def _reviewer(db_session: Session, test_user: models.User) -> models.User:
-    """Sign in a policy manager for an independent decision."""
-    from tests.api.test_console_rules import _grant
-
-    reviewer = crud_user.create(
-        db_session,
-        obj_in=dict(
-            account_id=test_user.account_id,
-            username="reviewer",
-            email="reviewer@example.com",
-            is_active=True,
-        ),
-    )
-    _grant(db_session, reviewer, "view_policies", "manage_policies")
-    vars(reviewer)["_auth_session_digest"] = "review"
-    return reviewer
-
-
 def test_bulk_console_review(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
@@ -1252,8 +1263,14 @@ def test_bulk_console_review(
     [review] = client.get(ROOT).json()
     assert len(review["diff"]["changes"]) == 2
     assert review["own_proposal"]
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    [role] = crud_user_role.get_user_roles(db_session, user_id=policy_reviewer.id)
+    crud_user_role.remove_role(db_session, user_id=policy_reviewer.id, role_id=role.id)
+    for action in ("apply", "decline"):
+        denied = client.post(f"{url}/{action}")
+        assert denied.status_code == 403
+        assert "manage_policies" in denied.json()["detail"]
+    crud_user_role.assign_role(db_session, user_id=policy_reviewer.id, role_id=role.id)
     response = client.post(f"{url}/apply")
     assert response.status_code == 200, response.text
     policy = export_current_policy(db_session, account_id=test_user.account_id)
@@ -1264,6 +1281,7 @@ def test_bulk_import_rollback(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
@@ -1276,8 +1294,7 @@ def test_bulk_import_rollback(
     second = {**ADD, "server": "agent", "tool": "Bash"}
     result = client.post(ROOT, json={"operations": [ADD, second]})
     assert result.status_code == 201
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     write = PolicyApplier._apply_tool_conditions
     staged: list[UUID] = []
 
@@ -1368,6 +1385,234 @@ def test_personal_ask_proposal(
         db_session, id=key, account_id=str(account), include_member=True
     )
     assert flow and flow.approver_user_ids == [member.id]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_reviews(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    policy_reviewer: models.User,
+    db_session: Session,
+    app: FastAPI,
+    reverse: bool,
+) -> None:
+    """Five changes share a caller and two share a destination."""
+    from preloop.services.subject_governance import get_subject_governance
+    from preloop.models.crud import crud_account
+
+    vars(test_user)["_auth_session_digest"] = "console"
+    from preloop.models.crud import crud_mcp_tool
+    from tests.api.test_effective_access import _server
+
+    server = _server(db_session, test_user.account_id)
+    names = [f"operation_{i}" for i in range(54)]
+    crud_mcp_tool.replace_inventory(
+        db_session,
+        server_id=server.id,
+        tools=[
+            dict(
+                name=name,
+                description=name,
+                input_schema={"type": "object", "properties": {}},
+                discovered_at="2026-01-01",
+            )
+            for name in names
+        ],
+    )
+    db_session.commit()
+    ids = [f"{server.id}/{name}" for name in names]
+    tools = [ids[:1], ids[1:12], ids[12:41], ids[41:52], ids[52:]]
+    proposals = []
+    for i, tool in enumerate(tools + [tools[0]]):
+        draft = dict(
+            ids=tool,
+            member_only=True,
+            member_id=str(test_user.id),
+            member_decides=i in (0, 1),
+            action="require_approval"
+            if i in (0, 1)
+            else "allow"
+            if i in (3, 4)
+            else "deny",
+            approval_behavior="every_call" if i in (0, 1) else None,
+        )
+        response = client.post(ROOT, json={"scoped_rule": draft})
+        assert response.status_code == 201, response.text
+        proposals.append(response.json()["id"])
+    overlap = proposals.pop()
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    response = client.get(ROOT)
+    assert response.status_code == 200, response.text
+    pending = response.json()
+    assert {r["effect"]["risk"] for r in pending} == {"tightens", "same"}
+    assert all(not r["summary"]["loosens"] for r in pending)
+    assert any(
+        r["effect"]["groups"][0]["after"].endswith("every call") for r in pending
+    )
+    for pid in reversed(proposals) if reverse else proposals:
+        response = client.post(f"{ROOT}/{pid}/apply")
+        assert response.status_code == 200, response.text
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account
+    rules = get_subject_governance(
+        account.meta_data, subject_type="members", subject_id=str(test_user.id)
+    )["tool_rules"]
+    from collections import Counter
+
+    assert len(rules) == 54
+    assert Counter(row[0]["action"] for row in rules.values()) == {
+        "allow": 13,
+        "deny": 29,
+        "require_approval": 12,
+    }
+    assert client.post(f"{ROOT}/{overlap}/apply").status_code == 409
+    [conflict] = client.get(ROOT).json()
+    assert conflict["status"] == "conflict" and conflict["id"] == overlap
+    assert client.post(f"{ROOT}/{overlap}/apply").status_code == 409
+    assert (
+        client.post(
+            f"{ROOT}/{overlap}/decline", json={"reason": "Review the existing hold."}
+        ).status_code
+        == 200
+    )
+    assert not client.get(ROOT).json()
+
+
+def test_independent_tool_import(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+) -> None:
+    """A minimal tool patch must preserve another reviewed tool."""
+    vars(test_user)["_auth_session_digest"] = "console"
+    ids = [
+        client.post(ROOT, json={"operations": [dict(ADD, tool=name)]}).json()["id"]
+        for name in ("search", "search_audit_log")
+    ]
+    for pid in ids:
+        response = client.post(f"{ROOT}/{pid}/apply")
+        assert response.status_code == 200, response.text
+
+
+def test_review_effect_and_feedback(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    policy_reviewer: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Compare real tool access and notify the proposer after a route change."""
+    from preloop.models.crud import crud_approval_workflow
+    from tests.api.test_effective_access import _server
+    from tests.api.test_console_inbox import workflow
+
+    vars(test_user)["_auth_session_digest"] = "console"
+    route = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+    server = _server(db_session, test_user.account_id)
+    body = dict(
+        ids=[f"{server.id}/lookup", f"{server.id}/refund"],
+        action="require_approval",
+        member_only=True,
+        member_id=str(policy_reviewer.id),
+        workflow_id=str(route.id),
+    )
+    submitted = client.post(ROOT, json={"scoped_rule": body})
+    assert submitted.status_code == 201, submitted.text
+    pid = submitted.json()["id"]
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    response = client.get(ROOT, params={"prefix": pid[:8].upper()})
+    assert response.status_code == 200, response.text
+    [review] = response.json()
+    assert review["id"] == pid
+    assert review["proposer_name"] == (test_user.full_name or test_user.username)
+    effect = review["effect"]
+    assert effect["caller"] == policy_reviewer.username
+    assert effect["risk"] == "tightens", effect
+    assert not review["summary"]["loosens"]
+    assert "route defaults" in effect["cadence"]
+    assert route.name in effect["recipient"]
+    [group] = effect["groups"]
+    assert group["server"] == "Payments"
+    assert group["before"] == "Allowed by default"
+    assert sorted(group["tools"]) == ["lookup", "refund"]
+    crud_approval_workflow.update(
+        db_session, db_obj=route, obj_in={"approver_user_ids": [policy_reviewer.id]}
+    )
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 409
+    [stale] = client.get(ROOT).json()
+    assert stale["status"] == "conflict"
+    assert stale["current_effect"]["recipient"] != effect["recipient"]
+    sent = Mock()
+    monkeypatch.setattr("preloop.services.policy_proposal_delivery.send_email", sent)
+    reason = "Please check <reviewers>."
+    assert (
+        client.post(f"{ROOT}/{pid}/decline", json={"reason": "  "}).status_code == 422
+    )
+    assert (
+        client.post(f"{ROOT}/{pid}/decline", json={"reason": reason}).status_code == 200
+    )
+    [receipt] = client.get(ROOT, params={"proposal": pid}).json()
+    assert receipt["reason"] == reason
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    [feedback] = client.get(ROOT + "/mine", params={"proposal": pid}).json()
+    assert feedback["reason"] == reason and "diff" not in feedback
+    sent.assert_called_once()
+    assert sent.call_args.args[0] == test_user.email
+    assert reason in sent.call_args.args[2]
+    assert "&lt;reviewers&gt;" in sent.call_args.args[3]
+    logs = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=pid
+    )
+    assert any(
+        log.action == "policy_proposal_declined"
+        and (log.details or {}).get("reason") == reason
+        for log in logs
+    )
+
+
+def test_review_deny_to_allow(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    policy_reviewer: models.User,
+    db_session: Session,
+    app: FastAPI,
+) -> None:
+    """An explicit change from blocked to allowed needs a loosening warning."""
+    from preloop.models.crud import crud_account
+    from preloop.services.subject_governance import get_subject_governance
+    from tests.api.test_effective_access import _server
+
+    server = _server(db_session, test_user.account_id)
+    vars(test_user)["_auth_session_digest"] = "console"
+    draft = dict(
+        ids=[f"{server.id}/lookup"],
+        member_only=True,
+        member_id=str(test_user.id),
+        action="deny",
+    )
+    pid = client.post(ROOT, json={"scoped_rule": draft}).json()["id"]
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 200
+    account = crud_account.get(db_session, id=test_user.account_id)
+    assert account
+    rules = get_subject_governance(
+        account.meta_data, subject_type="members", subject_id=str(test_user.id)
+    )
+    rule = rules["tool_rules"]["pay_lookup"][0]
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    draft.update(rule_id=rule["id"], action="allow")
+    assert client.post(ROOT, json={"scoped_rule": draft}).status_code == 201
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    [review] = client.get(ROOT).json()
+    assert review["summary"]["loosens"]
+    [group] = review["effect"]["groups"]
+    assert group["before"] == "Blocked"
+    assert group["after"] == "Explicitly allowed"
 
 
 @pytest.mark.asyncio

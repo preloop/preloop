@@ -36,6 +36,7 @@ import {
 } from './rule-navigation';
 import { acceptsConsoleProfile, type ConsoleSession } from '../console-session';
 import { Router } from '../router';
+import { backToPlan } from '../utils/plan-return';
 import { hasPermission } from '../permissions';
 import { formatRelativeTime } from '../utils/date';
 import { pageTitle } from '../utils/page-title';
@@ -625,6 +626,7 @@ export class RuleDirectory extends LitElement {
   private close(): void {
     const url = new URL(location.href);
     if (this.dialog === 'write' && writeDialog(url.searchParams)) {
+      if (backToPlan()) return;
       url.searchParams.delete('dialog');
       history.replaceState(history.state, '', url);
     }
@@ -1591,7 +1593,8 @@ export class RuleDirectory extends LitElement {
             this.session.cache,
             new URL(this.address).searchParams.get('proposal'),
             this.can('manage_policies') || 'mine',
-            this.changed
+            this.changed,
+            this.filters.q
           )
         : nothing;
     if (!this.allowed && this.kind === 'rules' && this.can('view_policies'))

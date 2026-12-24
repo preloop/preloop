@@ -1,3 +1,4 @@
+import { inboxRow } from './rule-proposal-summary';
 import { css, html, nothing, type ReactiveControllerHost } from 'lit';
 import {
   INBOX_POLICIES_EVENT,
@@ -73,7 +74,7 @@ export class InboxPolicyReview {
       : this.loading && canPreviewPolicies(this.cache);
   }
 
-  render(): unknown {
+  render(mode: 'summary' | 'list' = 'list'): unknown {
     if (!this.visible) return nothing;
     const preview = this.preview;
     if (!preview)
@@ -117,6 +118,7 @@ export class InboxPolicyReview {
         <span>${count > 1 ? 'Review latest' : 'Review change'}</span>
       </a>
       ${count > 1 && all ? html`<a data-policy-all href=${all}>All rule reviews</a>` : nothing}
+      ${mode === 'list' ? preview.proposals?.map((row) => inboxRow(row, target)) : nothing}
     </div>`;
   }
 }
@@ -134,6 +136,22 @@ export const policyReviewStyles = css`
     color: var(--console-meta-color);
     min-height: 44px;
     margin-top: var(--sl-spacing-small);
+  }
+  .proposal-link {
+    display: flex;
+    width: 100%;
+    border-top: 1px solid var(--console-hairline);
+    align-items: center;
+    gap: 8px;
+    justify-content: space-between;
+    overflow-wrap: anywhere;
+  }
+  .proposal-link a {
+    padding-block: 10px;
+  }
+  .proposal-link button {
+    white-space: nowrap;
+    flex-shrink: 0;
   }
   .policy-preview a,
   .policy-preview button {

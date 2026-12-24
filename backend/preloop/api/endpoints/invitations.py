@@ -13,6 +13,7 @@ from preloop.api.auth.jwt import get_current_active_user, get_password_hash
 from preloop.api.endpoints import console_rules
 from preloop.models import models
 from preloop.models.crud import (
+    agent_access,
     crud_account,
     crud_account_sso_connection,
     crud_account_verified_domain,
@@ -219,6 +220,11 @@ def _plan_exact_scope(
         row = tool_sets.get_set(db, current_user.account_id, data.tool_set_id)
         if row is None:
             raise HTTPException(status_code=404, detail="Tool set not found")
+        if agent_access.private_owner(db, current_user.account_id, row.id):
+            raise HTTPException(
+                status_code=422,
+                detail="This tool selection belongs to one agent. Choose another tool set.",
+            )
     else:
         row = _no_tools_set(db, current_user)
     if data.workflow_id is not None:
