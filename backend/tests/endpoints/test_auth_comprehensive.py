@@ -16,9 +16,9 @@ from datetime import datetime, timedelta, timezone
 from collections.abc import Iterator
 from unittest.mock import patch, MagicMock
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.router import router as auth_router, authenticate_user
@@ -27,6 +27,7 @@ from preloop.api.auth.jwt import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    get_current_user,
     verify_password,
     get_password_hash,
 )
@@ -420,6 +421,43 @@ class TestTokenRefresh:
         # Carried forward, not reset: still ~3 days old.
         age = datetime.now(timezone.utc) - rotated.session_started_at
         assert timedelta(days=2, hours=23) < age < timedelta(days=3, hours=1)
+
+    @pytest.mark.parametrize("error", [OperationalError, InterfaceError])
+    def test_refresh_survives_a_database_fault(
+        self, db_session_mock: MagicMock, mock_user: MagicMock, error: type[Exception]
+    ) -> None:
+        """A database that does not answer never ends a valid session."""
+        token = create_refresh_token(sub=str(mock_user.id), scopes=[])
+        with patch("preloop.api.auth.router.crud_user") as mock_crud:
+            mock_crud.get.side_effect = error("select 1", {}, Exception("gone"))
+            response = client.post("/auth/refresh", json={"refresh_token": token})
+            assert response.status_code == 503
+            assert response.headers["retry-after"] == "1"
+            # An invalid token is still refused without asking the database.
+            invalid = client.post("/auth/refresh", json={"refresh_token": "not.a.jwt"})
+            assert invalid.status_code == 401
+            # The same token works once the database is back.
+            mock_crud.get.side_effect = None
+            mock_crud.get.return_value = mock_user
+            response = client.post("/auth/refresh", json={"refresh_token": token})
+            assert response.status_code == 200, response.text
+
+    def test_access_check_survives_a_database_fault(
+        self, db_session_mock: MagicMock, mock_user: MagicMock
+    ) -> None:
+        """An ordinary request answers 503 too, so nobody renews for nothing."""
+        fault = OperationalError("select 1", {}, Exception("gone"))
+        token = create_access_token(data={"sub": str(mock_user.id), "scopes": []})
+        with patch("preloop.api.auth.jwt.crud_user") as users:
+            users.get.side_effect = fault
+            with pytest.raises(HTTPException) as refused:
+                get_current_user(token=token, db=db_session_mock)
+        assert refused.value.status_code == 503
+        with patch("preloop.api.auth.jwt.crud_api_key") as keys:
+            keys.get_by_key.side_effect = fault
+            with pytest.raises(HTTPException) as refused:
+                get_current_user(token="synthetic-key", db=db_session_mock)
+        assert refused.value.status_code == 503
 
     def test_refresh_rejected_after_session_cap(self, db_session_mock, mock_user):
         """A refresh chain older than MAX_SESSION_DAYS is rejected with 401."""

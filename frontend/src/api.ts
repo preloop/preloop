@@ -478,6 +478,9 @@ export function extractErrorMessage(
   return defaultMessage;
 }
 
+/** Pauses, in ms, before each new attempt to renew a session. */
+const refreshRetryPauses = [250, 1500];
+
 async function attemptRefresh(refreshTokenValue: string): Promise<Response> {
   return fetch(`${REST_API_PREFIX}/auth/refresh`, {
     method: 'POST',
@@ -521,21 +524,20 @@ async function refreshToken(
   const request = (async (): Promise<RefreshResult> => {
     try {
       let response: Response | null = null;
-      try {
-        response = await attemptRefresh(refreshTokenValue);
-      } catch {
-        // Network error (offline, deploy blip). Retry once below.
-        response = null;
-      }
-
-      // Retry once on transient failure (network error or 5xx). Only a
-      // definitive 401/403 means the refresh token itself is dead.
-      if ((!response || response.status >= 500) && current()) {
+      // Retry a transient failure (network error or 5xx) after short pauses,
+      // so a restart does not reach the page. Only a definitive 401/403 means
+      // the refresh token itself is dead.
+      for (let attempt = 0; ; attempt++) {
         try {
           response = await attemptRefresh(refreshTokenValue);
         } catch {
+          // Network error (offline, deploy blip).
           response = null;
         }
+        const pause = refreshRetryPauses[attempt];
+        if ((response && response.status < 500) || pause === undefined) break;
+        await new Promise((resolve) => setTimeout(resolve, pause));
+        if (!current()) break;
       }
 
       // A 429 is the request rate limiter refusing this attempt, not the
