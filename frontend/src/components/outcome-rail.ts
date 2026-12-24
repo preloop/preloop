@@ -63,6 +63,8 @@ export class OutcomeRailView extends LitElement {
   @property({ type: Boolean }) compact = false;
   @state() private closed = false;
   @state() private dismissed = false;
+  /** Collapsed by hand on this page; a refresh must not open it again. */
+  private folded = '';
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -136,6 +138,9 @@ export class OutcomeRailView extends LitElement {
         color: var(--console-meta-color);
         overflow-wrap: anywhere;
       }
+      .summary[role='status'] {
+        flex-basis: 12rem;
+      }
       .body {
         padding: var(--sl-spacing-small) var(--sl-spacing-large)
           var(--sl-spacing-medium);
@@ -197,6 +202,14 @@ export class OutcomeRailView extends LitElement {
         text-decoration: none;
         white-space: nowrap;
       }
+      .title a {
+        color: inherit;
+        white-space: normal;
+      }
+      .title a:hover,
+      .title a:focus-visible {
+        color: var(--console-link-color);
+      }
       @media (max-width: 767px) {
         .head {
           gap: var(--sl-spacing-small);
@@ -227,9 +240,10 @@ export class OutcomeRailView extends LitElement {
       changed.has('resume')
     ) {
       this.closed =
-        !this.resume &&
-        (stored(OPEN_KEY).includes(this.key) ||
-          (this.compact && !stored(EXPANDED_KEY).includes(this.key)));
+        (this.resume && this.folded === this.key) ||
+        (!this.resume &&
+          (stored(OPEN_KEY).includes(this.key) ||
+            (this.compact && !stored(EXPANDED_KEY).includes(this.key))));
       this.dismissed = stored(DONE_KEY).includes(this.key);
     }
     const progress = this.rail?.progress;
@@ -243,6 +257,7 @@ export class OutcomeRailView extends LitElement {
 
   private toggle(): void {
     this.closed = !this.closed;
+    this.folded = this.closed ? this.key : '';
     for (const [key, active] of [
       [OPEN_KEY, this.closed],
       [EXPANDED_KEY, !this.closed],
@@ -319,13 +334,42 @@ export class OutcomeRailView extends LitElement {
             label="Done"
           ></sl-icon>`
         : nothing;
+    // A title opens the step's own dialog. A step that waits for another one
+    // would only open an empty list, so it stays plain text.
+    const opens =
+      !personal &&
+      step.state !== 'unknown' &&
+      !!step.href &&
+      (step.state !== 'todo' ||
+        step === next ||
+        /[?&](dialog|add_server|setup)=/.test(action.href));
+    const title = opens
+      ? html`<a href=${action.href}>${words.title}</a>`
+      : words.title;
     return html`<div class="step ${step.state}">
       <div>
-        <div class="title">${doneMark}${words.title}</div>
+        <div class="title">${doneMark}${title}</div>
         <div class="evidence ${step.state}">${evidence}${where}</div>
       </div>
       ${right}
     </div>`;
+  }
+
+  /**
+   * Whether there is something to choose the plan's evidence from. Before
+   * the first server exists the list is empty, and "Choose server" above
+   * "Connect a server" is a wrong turn.
+   */
+  private get choosable(): boolean {
+    const { target, steps } = this.rail!;
+    return (
+      !!target &&
+      (!!target.name ||
+        steps.some(
+          (step) => step.state !== 'todo' && step.state !== 'waiting'
+        ) ||
+        steps.some((step) => step.facts.reason === 'choose'))
+    );
   }
 
   render() {
@@ -388,7 +432,7 @@ export class OutcomeRailView extends LitElement {
                       ${verified} of ${total} steps complete
                     </div>`
             }
-            ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
+            ${this.choosable ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
             ${rail.steps.map((step) => this.renderStep(step, next))}
           </div>`
       )}

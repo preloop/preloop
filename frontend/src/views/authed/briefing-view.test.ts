@@ -1,3 +1,4 @@
+import { INBOX_COUNT_EVENT } from '../../console-inbox-item';
 import {
   setConsoleFramesAvailable,
   resetConsolePreferencesForTest,
@@ -62,7 +63,7 @@ const railPlan: ConsolePlan = {
     {
       outcome: 'approve',
       steps: [
-        { key: 'server', state: 'todo', evidence: '', href: null, facts: {} },
+        { key: 'server', state: 'done', evidence: '', href: null, facts: {} },
         { key: 'rule', state: 'todo', evidence: '', href: null, facts: {} },
         { key: 'connect', state: 'todo', evidence: '', href: null, facts: {} },
         {
@@ -73,7 +74,7 @@ const railPlan: ConsolePlan = {
           facts: {},
         },
       ],
-      progress: { verified: 0, skipped: 0, total: 4 },
+      progress: { verified: 1, skipped: 0, total: 4 },
     },
   ],
   team: null,
@@ -1553,7 +1554,7 @@ describe('Home in the new frame', () => {
       rail.shadowRoot!.querySelector<HTMLButtonElement>('[aria-expanded]')!;
     expect(toggle.getAttribute('aria-expanded')).to.equal('false');
     expect(rail.shadowRoot!.querySelector('.head a')!.textContent).to.contain(
-      'Connect'
+      'Write a rule'
     );
     toggle.click();
     await rail.updateComplete;
@@ -1562,6 +1563,39 @@ describe('Home in the new frame', () => {
     expect(root.querySelector('time')!.dateTime).to.equal(asOf);
     expect(root.querySelector('time')!.title).not.to.equal('');
     expect(document.title).to.contain('Home');
+  });
+
+  it('reads the plan again when a held call starts to wait', async () => {
+    const view = await mount();
+    const reads = () =>
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .filter((call) => String(call.args[0]).includes('/console/plan'))
+        .length;
+    const count = (detail: number) =>
+      window.dispatchEvent(new CustomEvent(INBOX_COUNT_EVENT, { detail }));
+    count(0);
+    await view.updateComplete;
+    const before = reads();
+    count(0);
+    expect(reads()).to.equal(before);
+    count(1);
+    await waitUntil(() => reads() > before);
+  });
+
+  it('opens the plan until its first step is done', async () => {
+    plan = structuredClone(railPlan);
+    plan.rails[0].steps[0].state = 'todo';
+    plan.rails[0].progress.verified = 0;
+    const view = await mount();
+    const rail = view.shadowRoot!.querySelector('outcome-rail')!;
+    await rail.updateComplete;
+    expect(
+      rail
+        .shadowRoot!.querySelector('[aria-expanded]')!
+        .getAttribute('aria-expanded')
+    ).to.equal('true');
+    expect(rail.shadowRoot!.querySelectorAll('.step')).to.have.length(4);
   });
 
   it('never restores the checklist on an unresolved plan failure', async () => {

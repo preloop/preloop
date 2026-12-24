@@ -271,6 +271,7 @@ tracked as follow-up work.
 | `security_maintenance_item.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `security_maintenance_release.product_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
 | `security_maintenance_release.release_key` | Not a secret: identifier, dedupe or lookup key | `20260907_security_maintenance` |
+| `server_request.server_key` | Not a secret: identifier, dedupe or lookup key | `20270305_server_request` |
 | `service_cursor.lease_token` | Not a secret: lease ownership marker | `20261027_chat_support` |
 | `session_search_document.api_key_id` | Not a secret: identifier, dedupe or lookup key | `20260915_session_search_document` |
 | `session_spawn.supervisor_key_id` | Foreign key to the enrolled supervisor's API key record. It contains no bearer value. | `20270129_session_supervision` |

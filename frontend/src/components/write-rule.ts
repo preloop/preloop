@@ -16,8 +16,10 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import type { CodePreset } from '../api';
 import type { ConsoleSession } from '../console-session';
+import type { ConsolePlan } from '../console-plan-api';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
+import { planParam, planStepLink, rereadPlan } from '../utils/plan-return';
 import {
   ruleReturnHref,
   expressionFor,
@@ -716,6 +718,7 @@ export class WriteRule extends LitElement {
         this.receipt =
           'Saved. The current result differs from the preview. Check the active rules and routing.';
       }
+      if (this.overlay && !draft.remove) this.plan = await rereadPlan();
     } catch (e) {
       if (!signal.aborted) {
         this.writeError(e);
@@ -1087,6 +1090,7 @@ export class WriteRule extends LitElement {
                     >`
                   : html`<rule-picker
                         kind="workflows"
+                        ?suggest=${!this.edit}
                         label=${d.member_only ? 'Approval route' : 'Who decides?'}
                         placeholder="Choose an approval route"
                         .session=${this.session}
@@ -1296,8 +1300,12 @@ export class WriteRule extends LitElement {
     this.error = '';
     this.step = 1;
   }
+  /** The plan as it stands after this rule was saved. */
+  @state() private plan?: ConsolePlan;
   private controls(): unknown {
+    const plan = this.overlay ? planParam() : '';
     const done = !!this.receipt;
+    const agent = plan && done ? planStepLink(this.plan, 'connect') : '';
     const busy = this.saving || this.settingPending;
     return html`<footer>
       <sl-button
@@ -1317,11 +1325,16 @@ export class WriteRule extends LitElement {
         done
           ? this.savedId
             ? html`<sl-button
-                size="small"
-                variant="primary"
-                href="/console/rules"
-                >View rules</sl-button
-              >`
+                  size="small"
+                  variant=${agent ? 'default' : 'primary'}
+                  href=${plan ? '/console?outcome=' + plan : '/console/rules'}
+                  @click=${(e: Event) => {
+                    if (!plan) return;
+                    e.preventDefault();
+                    this.close();
+                  }}
+                  >${plan ? 'Back to plan' : 'View rules'}</sl-button
+                >${agent ? html`<sl-button size="small" variant="primary" data-next href=${agent}>Connect an agent</sl-button>` : nothing}`
             : nothing
           : !this.manager && !this.canSuggest
             ? nothing

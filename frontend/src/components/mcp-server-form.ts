@@ -3,6 +3,13 @@ import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
 import { REST_API_PREFIX } from '../api-path';
 import { confirmDialog } from './confirm-dialog';
 import { setupLink } from './upstream-connections';
+import {
+  CATALOG_CATEGORIES,
+  catalogDate,
+  matchesCatalog,
+  serverNameFrom,
+  signInWords,
+} from '../utils/server-catalog';
 import { LitElement, html, css, render, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import * as api from '../api';
@@ -23,6 +30,7 @@ import { consoleDialogStyles } from '../styles/console-dialog';
 import './capability-extension';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
+import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { rememberRuleSuggestions } from '../utils/pending-rule-suggestions';
 /**
  * The tool names agents will see for a prefix, as the server stores it: the
@@ -265,6 +273,9 @@ export class MCPServerForm extends LitElement {
   }
   private authProbeGeneration = 0;
   @state() private probing = false;
+  private authProbe?: Promise<void>;
+  /** Save was pressed while the address was still being checked. */
+  @state() private saveWaiting = false;
   @state() protected oauthClientId = '';
   @state() protected oauthClientSecret = '';
   @state() protected oauthIssuer = '';
@@ -272,10 +283,11 @@ export class MCPServerForm extends LitElement {
   @state() protected oauthConnecting = false;
 
   /** Well-known servers that can be added in one click. */
-  @state() private _catalog: api.CatalogServer[] = [];
+  @state() protected _catalog: api.CatalogServer[] = [];
   @state() protected _choosing = true;
-  @state() private _search = '';
-  @state() private _catalogLoaded = false;
+  @state() protected _search = '';
+  @state() private _category = '';
+  @state() protected _catalogLoaded = false;
   @state() protected _catalogEntry: api.CatalogServer | null = null;
   static styles = [
     consoleDialogStyles,
@@ -325,8 +337,69 @@ export class MCPServerForm extends LitElement {
       .catalog-card:hover {
         background: var(--console-hover-tint);
       }
+      .sample::part(base) {
+        padding: 2px 8px;
+        border: 0;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--sl-color-neutral-800);
+        background: color-mix(
+          in srgb,
+          var(--sl-color-neutral-500) 16%,
+          transparent
+        );
+      }
+      button.link {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: var(--console-link-color, var(--sl-color-primary-600));
+        font: inherit;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .tool-names {
+        display: block;
+        font-family: var(--sl-font-mono);
+        overflow-wrap: anywhere;
+      }
+      .categories {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-2x-small);
+        margin: var(--sl-spacing-small) 0 0;
+      }
+      .categories button {
+        min-height: 32px;
+        padding: 0 var(--sl-spacing-small);
+        border: 1px solid var(--console-hairline);
+        border-radius: 4px;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: var(--console-text-meta, 13px);
+        cursor: pointer;
+      }
+      .categories button:hover {
+        background: var(--console-hover-tint);
+      }
+      .categories button[aria-pressed='true'] {
+        border-color: var(--sl-color-primary-600);
+        color: var(--sl-color-primary-700);
+        font-weight: 600;
+      }
+      .categories button:focus-visible,
+      .catalog-card:focus-visible {
+        outline: 2px solid var(--sl-color-primary-600);
+        outline-offset: 2px;
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .categories button {
+          min-height: 44px;
+        }
+      }
       .initial {
-        grid-row: span 3;
+        grid-row: 1 / span 6;
         font-weight: 600;
         text-align: center;
       }
@@ -584,6 +657,9 @@ export class MCPServerForm extends LitElement {
             ? html`<p class="error" role="alert">${this.errorMessage}</p>`
             : ''
         }
+        <p class="help-text" role="status" ?hidden=${!this.saveWaiting}>
+          ${this.saveWaiting ? 'Checking the server. It is saved when the check ends.' : ''}
+        </p>
         ${
           // Sharing and tags of an existing server, where the deployment
           // reports the capability; nothing otherwise.
@@ -645,9 +721,13 @@ export class MCPServerForm extends LitElement {
           if (!this.server && !this._catalogEntry && !this.manuallySelectedAuth)
             this.authType = 'none';
         }}
-        @sl-change=${() => this._probeAuth()}
+        @sl-change=${() => {
+          if (!this.server && !this.serverName.trim())
+            this.serverName = serverNameFrom(this.serverUrl);
+          this.authProbe = this._probeAuth();
+        }}
         required
-        placeholder="e.g., http://localhost:8001"
+        placeholder="https://mcp.example.com/mcp"
       ></sl-input>
       <div class="help-text">Streamable HTTP servers only.</div>
 
@@ -834,10 +914,51 @@ export class MCPServerForm extends LitElement {
     return '';
   }
 
+  /** A person who may only ask reads other words around the same list. */
+  protected get catalogWords() {
+    return {
+      custom: 'Custom server',
+      customNote: 'Connect using an MCP URL.',
+      missing: 'Connect it by its address below.',
+      unavailable:
+        'The catalog is unavailable. You can still add a custom server.',
+    };
+  }
+
+  /** The main tools, split by what a call can do, and how old the list is. */
+  protected _toolFacts(entry: api.CatalogServer, limit = Infinity) {
+    const tools = entry.tools ?? [];
+    if (!tools.length) return '';
+    const line = (label: string, access: 'read' | 'change') => {
+      const names = tools
+        .filter((tool) => tool.access === access)
+        .map((tool) => tool.name);
+      if (!names.length) return '';
+      const more = names.length - limit;
+      return html`<small data-access=${access}
+        >${label}
+        <span class="tool-names"
+          >${names.slice(0, limit).join(', ')}${more > 0 ? ` +${more}` : ''}</span
+        ></small
+      >`;
+    };
+    return html`${line('Reads', 'read')}${line('Can change', 'change')}
+      <small
+        >Main
+        tools${entry.tools_as_of ? ` as of ${catalogDate(entry.tools_as_of)}` : ''}</small
+      >`;
+  }
+
   protected _renderCatalog() {
     const search = this._search.trim().toLowerCase();
-    const matches = this._catalog.filter((entry) =>
-      `${entry.name} ${entry.description}`.toLowerCase().includes(search)
+    const found = this._catalog.filter((entry) =>
+      matchesCatalog(entry, search)
+    );
+    const matches = found.filter(
+      (entry) => !this._category || entry.category === this._category
+    );
+    const categories = Object.keys(CATALOG_CATEGORIES).filter((id) =>
+      this._catalog.some((entry) => entry.category === id)
     );
     const connected = this.existingServers.filter(
       (server) => !server.is_shared && isConnected(server)
@@ -867,14 +988,43 @@ export class MCPServerForm extends LitElement {
         >
         <sl-tab-panel name="all">
           ${
+            categories.length > 1
+              ? html`<div class="categories" role="group" aria-label="Category">
+                  ${['', ...categories].map(
+                    (id) =>
+                      html`<button
+                        type="button"
+                        data-category=${id || 'all'}
+                        aria-pressed=${this._category === id ? 'true' : 'false'}
+                        @click=${() => (this._category = id)}
+                      >
+                        ${CATALOG_CATEGORIES[id] ?? 'Everything'}
+                      </button>`
+                  )}
+                </div>`
+              : ''
+          }
+          ${
             !matches.length
               ? html`<p role="status">
                   ${
                     !this._catalogLoaded
                       ? 'Loading servers…'
                       : !this._catalog.length
-                        ? 'The catalog is unavailable. You can still add a custom server.'
-                        : 'No matching servers.'
+                        ? this.catalogWords.unavailable
+                        : found.length
+                          ? html`No match in
+                              ${CATALOG_CATEGORIES[this._category]}.
+                              <button
+                                type="button"
+                                class="link"
+                                @click=${() => (this._category = '')}
+                              >
+                                Show ${found.length} in other categories
+                              </button>`
+                          : html`No server here matches
+                            “${this._search.trim()}”.
+                            ${this.catalogWords.missing}`
                   }
                 </p>`
               : ''
@@ -888,11 +1038,15 @@ export class MCPServerForm extends LitElement {
                   @click=${() => this._pickCatalog(item)}
                 >
                   <span class="initial" aria-hidden="true">${item.name[0]}</span
-                  ><strong>${item.name}</strong>
+                  ><strong
+                    >${item.name}${item.sample ? html` <sl-badge class="sample" pill variant="neutral">Sample</sl-badge>` : ''}</strong
+                  >
                   <small>${item.description}</small
                   ><small
-                    >${item.auth_type === 'oauth' ? 'Provider sign-in' : item.auth_type === 'bearer' ? 'API key or token' : 'No sign-in'}</small
+                    >${item.publisher ? `Run by ${item.publisher} · ` : ''}${signInWords(item.auth_type)}</small
                   >
+                  ${item.sample ? html`<small>A public server to try things with. ${item.publisher || 'A third party'} runs it, not us.</small>` : ''}
+                  ${this._toolFacts(item, 3)}
                 </button>`
             )}
             <button
@@ -901,8 +1055,8 @@ export class MCPServerForm extends LitElement {
               @click=${() => this._pickCatalog(null)}
             >
               <span class="initial" aria-hidden="true">+</span
-              ><strong>Custom server</strong>
-              <small>Connect using an MCP URL.</small>
+              ><strong>${this.catalogWords.custom}</strong>
+              <small>${this.catalogWords.customNote}</small>
             </button>
           </div>
         </sl-tab-panel>
@@ -980,7 +1134,7 @@ export class MCPServerForm extends LitElement {
     }
   }
 
-  private _pickCatalog(entry: api.CatalogServer | null) {
+  protected _pickCatalog(entry: api.CatalogServer | null) {
     this._choosing = false;
     this.manuallySelectedAuth = false;
     this.authProbeGeneration++;
@@ -1038,16 +1192,19 @@ export class MCPServerForm extends LitElement {
   /** What the prefix does to tool names, live, with an example. */
   protected _prefixPreview() {
     const prefix = normalizeToolPrefix(this.toolPrefix);
-    const example =
+    const example: string | undefined =
       this._catalogEntry?.starter_rules?.[0]?.tool ||
-      this.server?.tools?.[0]?.name ||
-      'search';
+      this._catalogEntry?.tools?.[0]?.name ||
+      this.server?.tools?.[0]?.name;
     if (!prefix) {
       return (
         this._catalogEntry?.prefix_note ||
         'Only needed when another server has the same tool names.'
       );
     }
+    // Without a known tool there is nothing true to show as an example.
+    if (!example)
+      return html`Every tool name starts with <code>${prefix}_</code>.`;
     return html`Agents see <code>${prefix}_${example}</code>.
       ${
         example.startsWith(`${prefix}_`)
@@ -1176,9 +1333,20 @@ export class MCPServerForm extends LitElement {
       this.unverifiedSave ||
       this.isLoading ||
       this.oauthConnecting ||
-      this.probing
+      this.saveWaiting
     )
       return;
+    if (this.probing) {
+      // The press that left the address field also started the check. Save
+      // with its answer instead of dropping the press.
+      const { generation } = this;
+      this.errorMessage = '';
+      this.saveWaiting = true;
+      await this.authProbe;
+      this.saveWaiting = false;
+      if (generation !== this.generation || this.probing || !this.isConnected)
+        return;
+    }
     if (
       !this.canManageDiscovery &&
       (this.connectionMode === 'per_member' ||

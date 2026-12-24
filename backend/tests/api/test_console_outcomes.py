@@ -197,7 +197,7 @@ def test_merge_is_idempotent_union(client: TestClient, db_session: Session) -> N
     assert [c["choice"] for c in body["choices"]] == ["approve", "review"]
     nav = client.get("/api/v1/console/navigation").json()
     assert nav["outcomes"] == ["approve", "review"]
-    assert body["plan"] is True  # multi-selection opens the rollout plan
+    assert body["plan"] is False  # one person: two short lists, no rollout plan
     again = client.put(URL, json={"choices": ["approve", "review"]}).json()
     assert again["revision"] == body["revision"]
 

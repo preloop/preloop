@@ -904,7 +904,12 @@ def preview_access(
             private != agent_id or assignment_source.source in {"member", "team"}
         ):
             stages.append(
-                Stage("tool_set", "Tool set", "block", "Private agent selection")
+                Stage(
+                    "private_selection",
+                    "Tool set",
+                    "block",
+                    "This tool selection belongs to one agent",
+                )
             )
             break
     surface = read_once(

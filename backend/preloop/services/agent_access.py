@@ -29,7 +29,7 @@ class Selection(RouteFields):
     display_name: str = Field(min_length=1, max_length=100)
     owner_user_id: UUID
     expires_in_days: StrictInt = Field(default=30, ge=1, le=365)
-    reads: list[str] = Field(min_length=1, max_length=50)
+    reads: list[str] = Field(default_factory=list, max_length=50)
     writes: list[str] = Field(default_factory=list, max_length=50)
     workflow_id: UUID | None = None
 
@@ -39,6 +39,9 @@ class Selection(RouteFields):
         tools = self.reads + self.writes
         if not self.display_name.isprintable() or len(set(tools)) != len(tools):
             raise ValueError("Choose a printable name and distinct tools.")
+        # No tools never means every tool.
+        if not tools:
+            raise ValueError("Choose at least one tool.")
         if bool(self.writes) != bool(self.workflow_id):
             raise ValueError("Choose a route only for selected writes.")
         for value in tools:
@@ -127,7 +130,7 @@ def review(
         if t["source"] == "mcp" and not t["unavailable"]
     }
     versions = []
-    read_names = []
+    proof_names: dict[bool, list[str]] = {True: [], False: []}
     for value in draft.reads + draft.writes:
         target = inventory.get(value)
         if not target:
@@ -139,10 +142,11 @@ def review(
         if not tool or tool.shadowed:
             raise LookupError("Tool unavailable")
         hint = (tool.annotations or {}).get("readOnlyHint")
-        if hint is not (value in draft.reads):
+        # A tool its server does not mark may be chosen, but only as a held
+        # call. Only an explicit read hint lets a call run without approval.
+        if (hint is True) is not (value in draft.reads):
             raise ValueError("Check each tool's read-only hint.")
-        if hint:
-            read_names.append(target["name"])
+        proof_names[hint is True].append(target["name"])
         versions.append(
             (
                 console_rules.target_revision(target),
@@ -191,7 +195,9 @@ def review(
         reads=[[str(s), t] for s, t in reads],
         writes=[[str(s), t] for s, t in writes],
         workflow_id=str(draft.workflow_id) if draft.workflow_id else None,
-        read_names=read_names,
+        # The calls that prove the setup works: a read, or the first approved
+        # call when this agent has no read to make.
+        read_names=proof_names[True] or proof_names[False],
         expires_in_days=draft.expires_in_days,
         inherited=inherited,
     )

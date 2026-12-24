@@ -1388,9 +1388,9 @@ def test_independent_reviews(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
-    policy_reviewer: models.User,
     reverse: bool,
 ) -> None:
     """Five changes share a caller and two share a destination."""
@@ -1438,7 +1438,9 @@ def test_independent_reviews(
         proposals.append(response.json()["id"])
     overlap = proposals.pop()
     app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
-    pending = client.get(ROOT).json()
+    response = client.get(ROOT)
+    assert response.status_code == 200, response.text
+    pending = response.json()
     assert {r["effect"]["risk"] for r in pending} == {"tightens", "same"}
     assert all(not r["summary"]["loosens"] for r in pending)
     assert any(
@@ -1493,9 +1495,9 @@ def test_review_effect_and_feedback(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
-    policy_reviewer: models.User,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Compare real tool access and notify the proposer after a route change."""
@@ -1518,7 +1520,9 @@ def test_review_effect_and_feedback(
     assert submitted.status_code == 201, submitted.text
     pid = submitted.json()["id"]
     app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
-    [review] = client.get(ROOT, params={"prefix": pid[:8].upper()}).json()
+    response = client.get(ROOT, params={"prefix": pid[:8].upper()})
+    assert response.status_code == 200, response.text
+    [review] = response.json()
     assert review["id"] == pid
     assert review["proposer_name"] == (test_user.full_name or test_user.username)
     effect = review["effect"]
@@ -1570,9 +1574,9 @@ def test_review_deny_to_allow(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
-    policy_reviewer: models.User,
 ) -> None:
     """An explicit change from blocked to allowed needs a loosening warning."""
     from preloop.models.crud import crud_account

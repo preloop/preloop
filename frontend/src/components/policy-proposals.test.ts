@@ -44,6 +44,37 @@ describe('Rule proposals', () => {
     },
   };
 
+  it('explains an account-wide approval change', async () => {
+    const row = {
+      ...proposal,
+      summary: { ...proposal.summary, loosens: false },
+      effect: {
+        caller: 'All callers',
+        decision: 'Ask',
+        recipient: 'Review',
+        cadence: '',
+        risk: 'reroutes',
+        groups: [
+          {
+            server: 'Billing',
+            tools: ['lookup', 'refund'],
+            before: 'Ask Review using route defaults',
+            after: 'Ask Review every call',
+          },
+        ],
+      },
+    };
+    const view = await fixture<PolicyProposals>(
+      html`<policy-proposals expanded .proposal=${row}></policy-proposals>`
+    );
+    const headline = view.shadowRoot!.querySelector('.headline')!.textContent!;
+    expect(headline).to.include(
+      'Change who approves or how often for 2 Billing tools at account level.'
+    );
+    expect(headline).to.include('Still needs approval');
+    expect(headline).not.to.include('their own calls');
+  });
+
   it('allows a proposer who cannot review their batch to withdraw it', async () => {
     const row = {
       ...proposal,
