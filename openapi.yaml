@@ -9666,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9744,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -59711,6 +59724,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals

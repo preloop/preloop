@@ -198,6 +198,42 @@ def test_detail_binds_few_parameters_for_an_agent_with_many_sessions(
     assert widest[1] <= MAX_PARAMS, widest[0][:200]
 
 
+def test_detail_does_not_grow_with_the_agents_of_the_account(
+    db_session: Session, test_user: Any, bound_parameters: list[tuple[str, int]]
+) -> None:
+    """The other agents are sent as arrays, not as one comparison each."""
+    agent = _agent_with_runs(db_session, test_user, runs=3, used=2)
+    for number in range(MAX_PARAMS):
+        db_session.add(
+            models.ManagedAgent(
+                id=uuid4(),
+                account_id=test_user.account_id,
+                agent_kind="claude_code",
+                session_source_type="claude_code",
+                session_source_id=f"peer-{number}-{uuid4().hex[:8]}",
+                display_name=f"Peer {number}",
+                enrolled_via="runtime_session_token",
+                lifecycle_state="active",
+                lifecycle_updated_at=NOW,
+                last_seen_at=NOW,
+            )
+        )
+    db_session.flush()
+    reads: dict[str, Any] = {
+        "account_id": str(test_user.account_id),
+        "agent_id": str(agent.id),
+    }
+    summary = crud_managed_agent.get_summary_for_account(db_session, **reads)
+    window = crud_managed_agent.get_usage_aggregate_for_account(
+        db_session, start_date=NOW - timedelta(days=30), **reads
+    )
+
+    assert summary is not None and summary["total_requests"] == 4
+    assert window is not None and window["total_requests"] == 4
+    widest = max(bound_parameters, key=lambda item: item[1])
+    assert widest[1] <= MAX_PARAMS, widest[0][:200]
+
+
 def test_list_works_past_the_protocol_parameter_limit(
     db_session: Session, test_user: Any
 ) -> None:
