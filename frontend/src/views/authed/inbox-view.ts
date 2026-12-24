@@ -43,6 +43,7 @@ import type { NoticeDismissDetail } from '../../components/inbox-notice';
 import '../../components/inbox-summary';
 import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
+import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
 import {
   decisionChip,
@@ -1166,6 +1167,10 @@ export class InboxView extends LitElement {
       });
       this.ownCache = true;
     }
+    window.addEventListener('keydown', this.onPageKey);
+    this.cleanup.push(() =>
+      window.removeEventListener('keydown', this.onPageKey)
+    );
     const saved = returnRows.get(this.cache);
     this.returning = !!saved && saved.marker === history.state?.inboxReturn;
     if (this.returning) {
@@ -2056,13 +2061,14 @@ export class InboxView extends LitElement {
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
     this.notice = '';
     const article = (event.composedPath()[0] as HTMLElement).closest('article');
-    // The pressed button is gone. Go on from the row, never from another
-    // row's Approve.
-    if (article?.contains(this.shadowRoot?.activeElement ?? null))
-      article
-        .querySelector<HTMLElement>('.row')
-        ?.focus({ preventScroll: true });
+    const active = this.shadowRoot?.activeElement ?? null;
     this.keepLine(event.detail);
+    // The pressed button is gone, or the confirm dialog took focus with it.
+    // Go on from the next row itself, never from its Approve. A person who
+    // has moved on to something else stays there.
+    const decided = event.detail?.id ?? article?.dataset.id;
+    if (decided && (article?.contains(active) || this.focusNowhere()))
+      void this.focusAfter(decided);
     // Keep the decided row in place with its readback until the next read.
     void this.loadCounts();
     window.setTimeout(() => {
@@ -2152,55 +2158,91 @@ export class InboxView extends LitElement {
     }
   }
 
+  /** Escape clears the selection from anywhere in the list. */
   private onKeydown(event: KeyboardEvent): void {
-    const target = event.composedPath()[0] as HTMLElement;
-    if (event.key === 'Escape' && this.selected.size) {
-      event.preventDefault();
-      this.clearSelection();
-      return;
-    }
-    if (event.key === 'x' && target.classList?.contains('row')) {
-      const id = target.closest('article')?.getAttribute('data-id');
-      const row = this.pager?.rows.find((item) => item.id === id);
-      if (row && bulkKind(row)) {
-        event.preventDefault();
-        this.toggleSelected(row);
-      }
-      return;
-    }
+    if (event.key !== 'Escape' || !this.selected.size) return;
+    event.preventDefault();
+    this.clearSelection();
+  }
+
+  private rememberRow = (event: FocusEvent): void => {
+    this.keyRow =
+      (event.target as HTMLElement).closest('article')?.dataset.id ??
+      this.keyRow;
+  };
+
+  /** The row a person was on last, for a key pressed when nothing has focus. */
+  private keyRow?: string;
+
+  /**
+   * J, K, A, D and X work as soon as the list is open. Not while typing, in a
+   * menu or with a dialog open. The arrow keys move only from a row, because
+   * elsewhere they scroll the page.
+   */
+  private onPageKey = (event: KeyboardEvent): void => {
     if (
-      ['a', 'A', 'd', 'D'].includes(event.key) &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.repeat &&
-      target.classList?.contains('row')
-    ) {
-      const id = target.closest('article')?.dataset.id;
-      const row = this.pager?.rows.find((item) => item.id === id);
-      if (row && canDecideByKey(row)) {
-        event.preventDefault();
-        void this.decideByKey(row, event.key.toLowerCase() === 'a');
-      }
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isTypingTarget(event)
+    )
+      return;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    const arrow = key === 'ArrowDown' || key === 'ArrowUp';
+    if (!arrow && !['j', 'k', 'a', 'd', 'x'].includes(key)) return;
+    const path = event
+      .composedPath()
+      .filter((node): node is HTMLElement => node instanceof HTMLElement);
+    if (
+      path.some((node) => node.matches('dialog, sl-dialog, sl-drawer, sl-menu'))
+    )
+      return;
+    const mine = path.filter((node) => node.getRootNode() === this.shadowRoot);
+    const focused = mine.some((node) => node.classList.contains('row'));
+    if (arrow && !focused) return;
+    // An open dialog holds focus, so a focused row means there is none.
+    if (
+      !focused &&
+      document.documentElement.classList.contains('sl-scroll-lock')
+    )
+      return;
+    const rows = this.pager?.rows ?? [];
+    const id =
+      mine.find((node) => node.localName === 'article')?.dataset.id ??
+      this.keyRow;
+    const index = rows.findIndex((row) => row.id === id);
+    if (arrow || key === 'j' || key === 'k') {
+      const step = key === 'j' || key === 'ArrowDown' ? 1 : -1;
+      const next = rows[index < 0 ? 0 : index + step];
+      if (!next) return;
+      event.preventDefault();
+      void this.focusRow(next.id);
       return;
     }
-    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
-    if (!target.classList?.contains('row')) return;
-    const id = target.closest('article')?.dataset.id;
-    const rows = this.pager?.rows ?? [];
-    const index = rows.findIndex((row) => row.id === id);
-    const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
-    const next = rows[index + step];
-    if (next) {
-      event.preventDefault();
-      const mounted = this.renderRoot.querySelector<HTMLElement>(
-        `article[data-id="${CSS.escape(next.id)}"] .row`
+    if (event.repeat) return;
+    const fits = key === 'x' ? bulkKind : canDecideByKey;
+    const row = index < 0 ? rows.find((item) => fits(item)) : rows[index];
+    if (!row || !fits(row)) return;
+    event.preventDefault();
+    if (key !== 'x') {
+      void this.decideByKey(row, key === 'a', focused);
+      return;
+    }
+    if (!focused) void this.focusRow(row.id);
+    this.toggleSelected(row);
+  };
+
+  /** Focus a row, and mount it first when it is outside the drawn window. */
+  private async focusRow(id: string): Promise<boolean> {
+    const find = (): HTMLElement | null =>
+      this.renderRoot.querySelector<HTMLElement>(
+        `article[data-id="${CSS.escape(id)}"] .row`
       );
-      if (mounted) {
-        mounted.focus();
-        return;
-      }
-      const position = index + step;
+    let row = find();
+    if (!row) {
+      const position = (this.pager?.rows ?? []).findIndex((r) => r.id === id);
+      if (position < 0) return false;
       if (
         position < this.windowStart ||
         position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
@@ -2208,14 +2250,57 @@ export class InboxView extends LitElement {
         this.windowStart =
           Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
       this.includeRow(position - this.windowStart);
-      void this.updateComplete.then(() =>
-        this.renderRoot
-          .querySelector<HTMLElement>(
-            `article[data-id="${CSS.escape(next.id)}"] .row`
-          )
-          ?.focus()
-      );
+      await this.updateComplete;
+      row = find();
     }
+    row?.focus();
+    this.keyRow = id;
+    return !!row;
+  }
+
+  /** Nothing holds focus, or only the confirm dialog that just answered. */
+  private focusNowhere(): boolean {
+    const active = document.activeElement;
+    return (
+      !active ||
+      active === document.body ||
+      active.localName === 'confirm-dialog'
+    );
+  }
+
+  /** A closing dialog keeps focus to itself, so wait for it. */
+  private async dialogClosed(): Promise<void> {
+    if (!document.documentElement.classList.contains('sl-scroll-lock')) return;
+    await new Promise<void>((resolve) =>
+      document.addEventListener('sl-after-hide', () => setTimeout(resolve), {
+        once: true,
+      })
+    );
+  }
+
+  private async focusAfter(id: string): Promise<void> {
+    const waited =
+      document.documentElement.classList.contains('sl-scroll-lock');
+    await this.dialogClosed();
+    if (!this.isConnected || (waited && !this.focusNowhere())) return;
+    const next = this.neighbour(id);
+    if (next && (await this.focusRow(next.id))) return;
+    this.renderRoot
+      .querySelector<HTMLElement>('h1')
+      ?.focus({ preventScroll: true });
+  }
+
+  /** The next request still open after this one, else the one before it. */
+  private neighbour(id: string): InboxRow | undefined {
+    const rows = this.pager?.rows ?? [];
+    const at = rows.findIndex((row) => row.id === id);
+    const gone = new Set(this.decided.map((line) => line.id));
+    const open = (row: InboxRow): boolean =>
+      row.id !== id && !gone.has(row.id) && row.state === 'waiting';
+    return (
+      rows.slice(at + 1).find(open) ??
+      rows.slice(0, Math.max(at, 0)).reverse().find(open)
+    );
   }
 
   private toggleSelected(row: InboxRow): void {
@@ -2825,10 +2910,14 @@ export class InboxView extends LitElement {
   }
 
   /**
-   * A and D on the focused request. The call is opened first, so nothing is
-   * approved unseen; deny confirms, as its button on the case page does.
+   * A and D on a request. The call is opened and focused first, so nothing is
+   * approved unseen or by one stray key; deny confirms, as its button on the case page does.
    */
-  private async decideByKey(row: InboxRow, approve: boolean): Promise<void> {
+  private async decideByKey(
+    row: InboxRow,
+    approve: boolean,
+    focused: boolean
+  ): Promise<void> {
     if (this.keyBusy || !canDecideByKey(row)) return;
     const evidence = row.evidence as unknown as ApprovalEvidence;
     this.keyBusy = true;
@@ -2838,7 +2927,8 @@ export class InboxView extends LitElement {
         this.expanded = new Set([row.id]);
         await this.updateComplete;
       }
-      if (approve && opened) {
+      if (!focused) await this.focusRow(row.id);
+      if (approve && (opened || !focused)) {
         this.reviewSaid = 'Read the call, then press A again to approve it.';
         return;
       }
@@ -2851,8 +2941,11 @@ export class InboxView extends LitElement {
             approvalsRequired: evidence.approvals_required,
           })
         ))
-      )
+      ) {
+        await this.dialogClosed();
+        await this.focusRow(row.id);
         return;
+      }
       if (!this.isConnected || this.cache?.disposed) return;
       await this.renderRoot
         .querySelector<InboxDecision>(
@@ -3171,6 +3264,7 @@ export class InboxView extends LitElement {
         class="list"
         @click=${this.rememberLink}
         @keydown=${this.onKeydown}
+        @focusin=${this.rememberRow}
         @inbox-decided=${this.onDecided}
         @inbox-notice-dismiss=${this.onNoticeDismiss}
         @inbox-spend-alerts=${() => (this.spendAlerts = true)}

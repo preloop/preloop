@@ -543,6 +543,96 @@ describe('Inbox, the routed queue', () => {
       expect(votes()[0].pathname).to.include('req-1/decline');
     });
 
+    describe('with no row focused', () => {
+      const key = async (
+        view: InboxView,
+        name: string,
+        target: EventTarget = document.body
+      ) => {
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: name,
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await view.updateComplete;
+        await nextFrame();
+      };
+      const at = (view: InboxView) =>
+        root(view).activeElement?.classList.contains('row')
+          ? root(view).activeElement!.closest('article')!.dataset.id
+          : undefined;
+      const open = async () => {
+        const view = await mount();
+        await ready(view);
+        (document.activeElement as HTMLElement | null)?.blur();
+        return view;
+      };
+
+      it('J and K start at the first row', async () => {
+        const view = await open();
+        await key(view, 'j');
+        expect(at(view)).to.equal('approval:req-1');
+        await key(view, 'j', root(view).activeElement!);
+        expect(at(view)).to.equal('approval:req-2');
+        // Focus is lost, not the place in the list.
+        (root(view).activeElement as HTMLElement).blur();
+        await key(view, 'k');
+        expect(at(view)).to.equal('approval:req-1');
+      });
+
+      it('never approves with one key, also when the call is already open', async () => {
+        const view = await open();
+        root(view)
+          .querySelector<HTMLElement>('[data-id="approval:req-1"] .row')!
+          .click();
+        await view.updateComplete;
+        (root(view).activeElement as HTMLElement | null)?.blur();
+        await key(view, 'a');
+        await waitUntil(() => at(view) === 'approval:req-1');
+        await waitUntil(() => said(view).includes('press A again'));
+        expect(votes().length).to.equal(0);
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(() => votes().length === 1);
+      });
+
+      it('goes on to the next row after each decision', async () => {
+        const view = await open();
+        await key(view, 'd');
+        await dialogButton('confirm');
+        await waitUntil(() => votes().length === 1);
+        expect(votes()[0].pathname).to.include('req-1/decline');
+        await waitUntil(() => at(view) === 'approval:req-2');
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(() => said(view).includes('press A again'));
+        expect(votes().length).to.equal(1);
+      });
+
+      it('stays quiet while typing, in a menu and with a dialog open', async () => {
+        const view = await open();
+        const box = document.createElement('div');
+        box.innerHTML = '<input /><sl-menu><i></i></sl-menu>';
+        document.body.append(box);
+        try {
+          for (const target of box.querySelectorAll('input, i'))
+            for (const name of ['j', 'a', 'd', 'x'])
+              await key(view, name, target);
+          document.documentElement.classList.add('sl-scroll-lock');
+          for (const name of ['j', 'a', 'd', 'x']) await key(view, name);
+        } finally {
+          document.documentElement.classList.remove('sl-scroll-lock');
+          box.remove();
+        }
+        expect(at(view)).to.equal(undefined);
+        expect(votes().length).to.equal(0);
+        expect(said(view)).not.to.include('press A again');
+        expect(
+          document.querySelector('confirm-dialog sl-dialog[open]')
+        ).to.equal(null);
+      });
+    });
+
     it('ignores A and D where the person may not decide, and with modifiers', async () => {
       pages = () =>
         json({
