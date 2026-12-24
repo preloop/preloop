@@ -435,7 +435,7 @@ describe('session-case-view', () => {
       extra = (url) =>
         url.pathname.includes('/cases/session/') ? json(current) : null;
       const el = await mount();
-      await waitUntil(() => frame(el)!.facts.includes('Est. $0.0100'));
+      await waitUntil(() => frame(el)!.facts.includes('$0.0100 est.'));
       expect(frame(el)!.facts).to.include('3 turns');
       return el;
     };
@@ -449,13 +449,13 @@ describe('session-case-view', () => {
       const costs: boolean[] = [];
       await waitUntil(
         () => {
-          costs.push(frame(el)!.facts.some((fact) => fact.startsWith('Est.')));
+          costs.push(frame(el)!.facts.some((fact) => fact.endsWith(' est.')));
           return frame(el)!.facts.includes('5 turns');
         },
         'the header kept its first values',
         { timeout: 3_000 }
       );
-      expect(frame(el)!.facts).to.include('Est. $0.2500');
+      expect(frame(el)!.facts).to.include('$0.2500 est.');
       expect(frame(el)!.facts).to.include('2h 0m');
       // One read for five changes, and no value went away meanwhile.
       expect(resolves).to.equal(before + 1);
@@ -493,7 +493,7 @@ describe('session-case-view', () => {
       await waitUntil(() => resolves > before, '', { timeout: 3_000 });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(frame(el)!.facts).to.include('3 turns');
-      expect(frame(el)!.facts).to.include('Est. $0.0100');
+      expect(frame(el)!.facts).to.include('$0.0100 est.');
     });
 
     it('hides the cost once the reader may not see it', async () => {
@@ -504,7 +504,7 @@ describe('session-case-view', () => {
         timeout: 3_000,
       });
       await el.updateComplete;
-      expect(frame(el)!.facts.join()).not.to.contain('Est.');
+      expect(frame(el)!.facts.join()).not.to.contain('est.');
     });
 
     it('closes the page once access is gone', async () => {
@@ -1135,10 +1135,10 @@ describe('session-case-view', () => {
     };
     const cached = row({ estimated_cost: 12.34 });
     const hidden = sessionFacts(cached, cost);
-    expect(hidden).not.to.include('Est. $12.34');
+    expect(hidden).not.to.include('$12.34 est.');
     expect(hidden).not.to.include('Cost not metered');
     const unpriced = sessionFacts(cached, { ...cost, visible: true });
-    expect(unpriced).not.to.include('Est. $12.34');
+    expect(unpriced).not.to.include('$12.34 est.');
     expect(unpriced).to.include('Price unknown');
   });
 

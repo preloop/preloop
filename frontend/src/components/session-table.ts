@@ -517,8 +517,9 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
         font-size: var(--console-text-meta);
         pointer-events: none;
       }
+      /* The name brings 8px of its own. */
       .data:has(.lineage) {
-        padding-top: 10px;
+        padding-top: 2px;
       }
       .lineage div {
         overflow: hidden;
