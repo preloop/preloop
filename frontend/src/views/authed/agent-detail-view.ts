@@ -1058,6 +1058,9 @@ export class AgentDetailView extends LitElement {
       .ap-head-facts span {
         white-space: nowrap;
       }
+      .ap-hold {
+        visibility: hidden;
+      }
       .ap-wait {
         width: 9rem;
         height: var(--page-control);
@@ -1362,6 +1365,8 @@ export class AgentDetailView extends LitElement {
   @state() private newestLoaded = false;
   @state() private headerRules: number | null = null;
   @state() private headerConnections: number | null = null;
+  /** The two counts are still to come. Their place in the line is held. */
+  @state() private headerPending = true;
   @state() private pageNotice = '';
   private pageGeneration = 0;
   private pageActivityController: AbortController | null = null;
@@ -1483,6 +1488,7 @@ export class AgentDetailView extends LitElement {
       this.newestLoaded = false;
       this.headerRules = null;
       this.headerConnections = null;
+      this.headerPending = true;
       this.pageNotice = '';
       ++this.detailLoadGeneration;
       ++this.editorContextGeneration;
@@ -5765,6 +5771,7 @@ export class AgentDetailView extends LitElement {
       currentConsoleSession()?.cache.disposed
     )
       return;
+    this.headerPending = false;
     if (governance.status === 'fulfilled') {
       const rules = normalizeScopedToolRules(
         governance.value.config.tool_rules
@@ -5941,7 +5948,8 @@ export class AgentDetailView extends LitElement {
     const owner = agent.owner_user_id
       ? agent.owner_username || agent.owner_email || 'Unknown person'
       : null;
-    const links: TemplateResult[] = [];
+    /** A text holds the place of a fact that is not read yet. */
+    const links: (TemplateResult | string)[] = [];
     if (owner && agent.owner_user_id)
       links.push(
         html`<a data-testid="agent-owner" href=${userHref(agent.owner_user_id)}
@@ -5954,6 +5962,7 @@ export class AgentDetailView extends LitElement {
       );
     if (this.devices.length > 2)
       links.push(html`<span>+${this.devices.length - 2} devices</span>`);
+    if (this.headerPending) links.push('– connections', '– rules');
     if (this.headerConnections !== null)
       links.push(
         html`<a
@@ -5995,7 +6004,14 @@ export class AgentDetailView extends LitElement {
             >
               <span class=${state.problem ? 'ap-problem' : ''}
                 >${state.label}</span
-              >${links.map((link) => html`<span class="ap-dot" aria-hidden="true"> · </span>${link}`)}
+              >${links.map((link) =>
+                typeof link === 'string'
+                  ? html`<span class="ap-hold" aria-hidden="true">
+                      · ${link}</span
+                    >`
+                  : html`<span class="ap-dot" aria-hidden="true"> · </span
+                      >${link}`
+              )}
               ${
                 state.problem && canResumeSetup(this.setupSummary(agent))
                   ? html`<span class="ap-dot" aria-hidden="true"> · </span

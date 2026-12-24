@@ -1807,7 +1807,7 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(view.shadowRoot)).not.to.include('Fix and run again');
   });
 
-  it('asks for the case beside the run, and for each thing once', async () => {
+  it('asks for the case and the timeline beside the run, and for each thing once', async () => {
     const run = Promise.withResolvers<Response>();
     const seen: string[] = [];
     stubFetch(execution(), runCase(), undefined, null, (url, method) => {
@@ -1816,7 +1816,13 @@ describe('FlowExecutionView in the new console', () => {
     });
     await activate('reader', ['view_flows', 'view_cost']);
     const mounting = mount();
-    await waitUntil(() => seen.includes('/cases/run/exec-1'));
+    const first = (part: string) => (url: string) => url.includes(part);
+    await waitUntil(
+      () =>
+        seen.includes('/cases/run/exec-1') &&
+        seen.some(first('/exec-1/logs')) &&
+        seen.some(first('/exec-1/gateway-events'))
+    );
     run.resolve(json(execution()));
     const { view } = await mounting;
     await waitUntil(() =>
@@ -1827,6 +1833,8 @@ describe('FlowExecutionView in the new console', () => {
     const times = (end: string) =>
       seen.filter((url) => url.endsWith(end)).length;
     expect(times('/cases/run/exec-1')).to.equal(1);
+    expect(seen.filter(first('/exec-1/logs')).length).to.equal(1);
+    expect(seen.filter(first('/exec-1/gateway-events')).length).to.equal(1);
     // The stub refuses the first, so the card asks once more for itself.
     expect(times('/evidence-status')).to.equal(2);
   });

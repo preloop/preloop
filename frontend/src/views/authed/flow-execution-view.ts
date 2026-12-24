@@ -3012,7 +3012,7 @@ export class FlowExecutionView extends LitElement {
         bounded && metadataOnly
           ? readKept(
               { resource: 'run-calls', filters: { id: executionId } },
-              load,
+              (inner) => this.readFirstCalls(executionId, inner),
               signal
             )
           : { refresh: load(signal) };
@@ -3258,7 +3258,22 @@ export class FlowExecutionView extends LitElement {
     }
 
     // The case has the run's own address, so it need not wait for the run.
-    if (isNewConsole() && !this.runCaseKey) beginRunCase(executionId, signal);
+    // Nor need the timeline, which is shown only once the run is read.
+    if (isNewConsole() && !this.runCaseKey) {
+      beginRunCase(executionId, signal);
+      const cache = currentConsoleSession()?.cache;
+      const filters = { id: executionId };
+      cache?.begin(
+        { resource: 'run-logs', filters },
+        (inner) => this.readFirstLogs(executionId, inner),
+        signal
+      );
+      cache?.begin(
+        { resource: 'run-calls', filters },
+        (inner) => this.readFirstCalls(executionId, inner),
+        signal
+      );
+    }
 
     let execution: FlowExecution;
     try {
@@ -3368,19 +3383,33 @@ export class FlowExecutionView extends LitElement {
     }
   }
 
+  private readFirstLogs(id: string, signal?: AbortSignal) {
+    return getFlowExecutionLogs(id, {
+      signal,
+      tail: INITIAL_LOGS_TAIL,
+      // Model calls come from the gateway-events read as cards; as log
+      // rows they were a second, much larger copy of each call.
+      excludeModelCalls: true,
+    });
+  }
+
+  /** The newest model calls without their text, as the timeline opens. */
+  private readFirstCalls(id: string, signal?: AbortSignal) {
+    return getFlowExecutionGatewayEvents(
+      id,
+      INITIAL_GATEWAY_EVENTS_TAIL,
+      true,
+      true,
+      { signal }
+    );
+  }
+
   private async loadInitialLogs(executionId: string, current: () => boolean) {
     const usage = this.usageRevision;
     this.logsSkip = 0;
     const read = readKept(
       { resource: 'run-logs', filters: { id: executionId } },
-      (signal) =>
-        getFlowExecutionLogs(executionId, {
-          signal,
-          tail: INITIAL_LOGS_TAIL,
-          // Model calls come from the gateway-events read as cards; as log
-          // rows they were a second, much larger copy of each call.
-          excludeModelCalls: true,
-        }),
+      (signal) => this.readFirstLogs(executionId, signal),
       this.detailRead?.signal
     );
     if (read.hit) {

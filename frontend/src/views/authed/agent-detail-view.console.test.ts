@@ -1502,8 +1502,16 @@ describe('AgentDetailView in the new console', () => {
       // Not read yet is not "0 connections".
       expect($(el, '[data-testid="agent-connections-link"]')).to.equal(null);
       expect($(el, '[data-testid="agent-rules-link"]')).to.equal(null);
+      // Their place is held, so nothing in the line moves when they come.
+      const facts = $(el, '[data-testid="agent-header-facts"]')!;
+      const right = (): number =>
+        [...facts.children].at(-1)!.getBoundingClientRect().right;
+      const [before, height] = [right(), facts.offsetHeight];
       activity.resolve(json(value));
       await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect($(el, '.ap-hold')).to.equal(null);
+      expect(right()).to.be.closeTo(before, 20);
+      expect(facts.offsetHeight).to.equal(height);
       expect($(el, '[data-testid="agent-connections-link"]')).to.exist;
     });
 
