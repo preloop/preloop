@@ -5,6 +5,7 @@ import { defaultReporter, SESSION_STATUS } from '@web/test-runner';
 import fs from 'fs/promises';
 import path from 'path';
 import { sessionReporter } from './scripts/ci-browser-tests.mjs';
+import { describeFailedValues } from './scripts/failed-check-values.mjs';
 import { reportFlake } from './scripts/ci-flake-report.mjs';
 import { testConcurrency } from './scripts/test-concurrency.mjs';
 import { desktopMockServerPlugin } from './scripts/desktop-mock-server.mjs';
@@ -158,6 +159,7 @@ export default {
         }
       });
     </script>` : `<script type="module" src="${testFramework}"></script>`}
+    <script type="module">(${describeFailedValues})(window.Mocha);</script>
     <script type="module" src="/src/test-setup.ts"></script>
   </body>
 </html>
