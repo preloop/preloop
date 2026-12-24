@@ -45,12 +45,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
+- New console, **What moved**: under **Help** at any time, with every page that
+  has another name or place.
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
 
 ### Changed
 
+- **Use Classic** and **New console** build the page again, so no page of one
+  console stays inside the other. Unsaved edits, also an unsaved flow draft, are
+  asked about first; **Stay** keeps the page and the console.
+- New console: a decision the server refuses never looks like a success. A line
+  above every page says who decided and that yours did not count, until you put
+  it away. A decision that lost a race answers 409 instead of 200.
+- New console: a lower role takes effect on the next page.
+- New console, **Audit log**: the list shows the arguments, the key and who
+  decided, with the same access checks and masking as the event, and an expired
+  request says **Timed out**.
+- New console, **Inbox**: a request names the API key when no agent stands
+  behind it. A plan step handed to you is listed under **Requests** with its own
+  kind, `steps`, and new discoveries are named instead of "Nothing needs your
+  decision".
+- New console, **Home**: a refused call counts once. While an update is held
+  back, the strip says how many requests wait.
+- New console, **Spend**: the daily bars are back. The Agents list remembers
+  **Cards** in both consoles.
+- New console, **Tools**: **Ask** uses the only approval route when none is the
+  default, and lets you choose when there are several.
+- New console: budgets say when they reset, and why one cannot be edited here.
+  Report and extension dialogs bring a refusal or a missing field into view.
+- App consent: an app that asks for no scope is judged by your rules, as its
+  calls are, instead of "Cannot tell yet" on every line.
+- An invited person is signed in after choosing a password. An account that asks
+  for a second factor or single sign-on still sends them to sign in.
+- **Notifications**: email is shown as unavailable when the server cannot send.
 - New console: one wording for what use cost, on Agents, Sessions, Spend and
   Home. Use that a subscription covers says **Covered by subscription** with its
   value at list price where there is one, instead of $0.00. **Spend** also shows

@@ -95,6 +95,7 @@ import {
   groupCount,
   groupOf,
   groupOfItem,
+  inboxAsides,
   problemsText,
 } from '../../console-inbox-item';
 import {
@@ -145,6 +146,7 @@ const KIND_ICON: Record<InboxKind, string> = {
   approvals: 'shield',
   questions: 'chat-left-text',
   access: 'key',
+  steps: 'list-check',
   discoveries: 'eye',
   failures: 'exclamation-triangle',
   limits: 'speedometer2',
@@ -2649,8 +2651,12 @@ export class InboxView extends LitElement {
         : 'Nothing is routed to you by name.';
     }
     if (!kind && !q && counts.decisions !== undefined)
-      return counts.decisions
-        ? decisionSentence(counts.decisions, 0)
+      return groupCount(counts, 'requests') || counts.by_kind.discoveries
+        ? decisionSentence(counts.decisions, 0, {
+            ...inboxAsides(counts),
+            // The line under the requests already counts them.
+            ...(counts.decisions && { discoveries: 0 }),
+          })
         : 'Nothing needs your decision.';
     if (waiting && kind) return this.partSentence(kind, waiting, counts);
     return waiting

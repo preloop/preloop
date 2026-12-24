@@ -1278,6 +1278,27 @@ describe('Inbox, the routed queue', () => {
     ).to.equal('/console/inbox?kind=failures');
   });
 
+  it('does not say that nothing waits while a discovery or a handed step does', async () => {
+    counts = {
+      waiting: 3,
+      decisions: 0,
+      decided: 0,
+      mine: 0,
+      by_kind: { discoveries: 1, steps: 1, failures: 1 },
+    };
+    pages = () => json({ items: [], next_cursor: null });
+    const view = await mount();
+    await waitUntil(() =>
+      root(view).querySelector('.state')?.textContent?.includes('discovery')
+    );
+    expect(root(view).querySelector('.state')!.textContent!.trim()).to.equal(
+      '1 plan step was handed to you. 1 new discovery to review.'
+    );
+    const tabs = root(view).querySelector('nav.page-tabs')!.textContent!;
+    expect(tabs).to.contain('Requests (1)');
+    expect(tabs).to.contain('Problems (1)');
+  });
+
   it('opens on requests, says calmly that there are none and names the problems', async () => {
     counts = {
       waiting: 4,

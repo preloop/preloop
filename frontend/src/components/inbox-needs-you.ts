@@ -15,7 +15,9 @@ import {
   restoreAttentionItem,
 } from '../api';
 import {
-  DECISION_KINDS as REQUEST_KINDS,
+  REQUEST_KINDS,
+  inboxAsides,
+  type InboxAsides,
   INBOX_CHANGED_EVENT,
   INBOX_COUNT_EVENT,
   INBOX_KINDS,
@@ -246,7 +248,8 @@ type Page = {
   /** Failing flows and budgets that wait behind a full page of requests. */
   behind?: InboxRow[];
 };
-type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'>;
+type Badge = Pick<InboxCounts, 'waiting' | 'partial' | 'decisions'> &
+  Partial<Pick<InboxCounts, 'by_kind'>>;
 type Slot = InboxRow | { height: number } | { settled: DecidedLine };
 
 /** Confirmations kept on Home at once; the oldest line leaves first. */
@@ -344,6 +347,8 @@ export class InboxNeedsYou extends LitElement {
   @state() private shapes: string[] | undefined;
   @state() private total = 0;
   @state() private decisions?: number;
+  /** Handed steps and discoveries within `total`. */
+  @state() private asides?: InboxAsides;
   @state() private partial = false;
   @state() private loaded = false;
   @state() private failed = false;
@@ -400,7 +405,7 @@ export class InboxNeedsYou extends LitElement {
     this.sizes = undefined;
     this.pageShapes = false;
     this.total = 0;
-    this.decisions = undefined;
+    this.decisions = this.asides = undefined;
     this.loaded = false;
     this.place = undefined;
     this.counted = false;
@@ -435,6 +440,7 @@ export class InboxNeedsYou extends LitElement {
         : event instanceof InboxCountEvent
           ? event.decisions
           : undefined;
+      this.asides = inboxAsides(routed || undefined);
       this.partial = routed
         ? !!routed.partial
         : event instanceof InboxCountEvent && event.partial;
@@ -501,6 +507,9 @@ export class InboxNeedsYou extends LitElement {
         font-variant-numeric: tabular-nums;
         min-inline-size: 0;
         overflow-wrap: anywhere;
+      }
+      .count.held {
+        white-space: nowrap;
       }
       header a {
         margin-inline-start: auto;
@@ -1163,12 +1172,16 @@ export class InboxNeedsYou extends LitElement {
   }
 
   /** How many requests wait, so nobody answers one and thinks that was all. */
-  private get heldLabel(): string {
+  private get heldLabel(): unknown {
     const all = Math.max(
-      this.decisions ?? 0,
+      (this.decisions ?? 0) + (this.asides?.steps ?? 0),
       this.rows.filter((row) => REQUEST_KINDS.has(row.kind)).length
     );
-    return `${all.toLocaleString()} request${all === 1 ? '' : 's'} waiting`;
+    // A phone has room for the number and one word beside the two links.
+    return html`${all.toLocaleString()}<span class="where"
+        >${all === 1 ? ' request' : ' requests'}</span
+      >
+      waiting`;
   }
 
   private onDeciding(): void {
@@ -1253,7 +1266,7 @@ export class InboxNeedsYou extends LitElement {
     if (row.kind === 'approvals') return 'held';
     if (row.kind === 'discoveries') return 'discovery';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
-      ['mcp', 'assignments'].includes(noticeSource(row))
+      ['mcp', 'steps', 'assignments'].includes(noticeSource(row))
       ? 'decision'
       : 'agent';
   }
@@ -1472,6 +1485,7 @@ export class InboxNeedsYou extends LitElement {
     rows = this.rows;
     this.total = badge.waiting;
     this.decisions = badge.decisions;
+    this.asides = inboxAsides(badge);
     this.partial = !!badge.partial;
     this.failed = false;
     this.loaded = true;
@@ -2216,7 +2230,14 @@ export class InboxNeedsYou extends LitElement {
             this.decisions <= this.total
           ? decisionSentence(
               this.decisions + (reviews?.count ?? 0),
-              this.total - this.decisions
+              Math.max(
+                0,
+                this.total -
+                  this.decisions -
+                  (this.asides?.steps ?? 0) -
+                  (this.asides?.discoveries ?? 0)
+              ),
+              this.asides
             )
           : needsYouLabel(shown || waiting, waiting);
     const newPolicy =
@@ -2317,7 +2338,7 @@ export class InboxNeedsYou extends LitElement {
     // header keeps its height and the kept place its own.
     const header = html`${
       latest
-        ? html`<span class="count" role="status"
+        ? html`<span class="count held" role="status"
               >${this.held ? this.heldLabel : 'Updated'}</span
             >
             <button class="link latest" type="button" @click=${this.reveal}>

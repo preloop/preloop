@@ -1873,6 +1873,7 @@ export class InboxNotice extends LitElement {
             : nothing,
         });
       }
+      case 'steps':
       case 'assignments': {
         const report = this.row.evidence.report_id;
         if (typeof report === 'string' && report)

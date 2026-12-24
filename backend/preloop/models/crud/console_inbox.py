@@ -70,20 +70,22 @@ KINDS = (
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",
     "assignments",
 )
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
-# Requests a person asked for (approvals, questions, access) come before
-# every notice, so an approver lands on what needs their decision (#3355).
+# Requests a person asked for (approvals, questions, access and plan steps
+# handed over) come before every notice, so an approver lands on what needs their decision (#3355).
 # Discoveries come last: with no rule for new extensions an account can have
 # hundreds, and a budget or a failing flow must not wait behind them.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
     "access": 1,
+    "steps": 1,
     "limits_hard": 2,
     "limits": 3,
     "failures": 4,
@@ -98,11 +100,12 @@ FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 DECISION_KINDS = ("approvals", "questions", "access")
 # Two places on the Inbox: what a person must decide, and what went wrong or
 # needs someone to act. New discoveries are a choice as well, so they stay
-# with the requests, after all of them and counted on their own.
+# with the requests, after all of them and counted on their own. A plan step
+# somebody handed to this person is a request as well.
 REQUESTS = "requests"
 PROBLEMS = "problems"
 GROUPS = {
-    REQUESTS: (*DECISION_KINDS, "discoveries"),
+    REQUESTS: (*DECISION_KINDS, "steps", "discoveries"),
     PROBLEMS: ("failures", "limits", "assignments"),
 }
 # Grouped sources are one aggregate row per decision identity, flow and
@@ -1324,8 +1327,8 @@ def _assignment_entries(
         entries.append(
             InboxEntry(
                 id=f"assignment:{step.step_key}",
-                kind="assignments",
-                priority=PRIORITY["assignments"],
+                kind="steps",
+                priority=PRIORITY["steps"],
                 deadline=None,
                 requested=_aware(step.updated_at) or now,
                 revision=f"step:{step.step_key}:{step.revision}",
@@ -1799,12 +1802,17 @@ def _grouped(
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,
-        "assignments": _assignment_entries,
     }
     entries: list[InboxEntry] = []
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "steps", "assignments"):
+        entries.extend(
+            entry
+            for entry in _assignment_entries(db, user, access, now, coverage)
+            if kind is None or entry.kind == kind
+        )
     if kind in (None, "failures"):
         entries.extend(agent_entries(db, user, access, now, coverage))
     if kind in (None, "assignments"):
