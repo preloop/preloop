@@ -8,7 +8,7 @@ import pytest
 from preloop.models import models
 from preloop.models.crud import runtime_session_artifact as artifacts
 from preloop.plugins.base import get_plugin_manager
-from preloop.services import artifact_access
+from preloop.services import artifact_access, session_search_backfill  # noqa: F401
 
 
 @pytest.fixture
@@ -432,11 +432,14 @@ async def test_registered_session_search_keeps_user_scope(
         "preloop.services.agent_session_search.account_scope_granted",
         lambda *args, **kwargs: True,
     )
+    # Build the tools before replacing get_db_session: this imports API routes, and
+    # a module first imported during the patch keeps the replacement for good. The
+    # search itself imports session_search_backfill, so that is loaded at the top.
+    tool = await initialize_mcp_with_tools().get_tool("search_sessions")
     monkeypatch.setattr(
         "preloop.models.db.session.get_db_session", lambda: iter([db_session])
     )
     monkeypatch.setattr(db_session, "close", lambda: None)
-    tool = await initialize_mcp_with_tools().get_tool("search_sessions")
     result = json.loads(
         await tool.fn(query="Synthetic", scope="account", mode="keyword")
     )
