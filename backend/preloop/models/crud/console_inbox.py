@@ -25,7 +25,7 @@ from sqlalchemy.orm import Query, Session
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
 from preloop.models.crud.approval_workflow import workflow_label
-from preloop.models.crud import budget_notice, owner_consent, price_gap
+from preloop.models.crud import budget_notice, owner_consent, price_gap, server_request
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
@@ -163,6 +163,7 @@ class InboxAccess:
     view_owner_consent: bool = False
     decide_owner_consent: bool = False
     view_mcp_findings: bool = False
+    connect_servers: bool = False
 
 
 def _aware(value: datetime | None) -> datetime | None:
@@ -1790,6 +1791,85 @@ def _access_rows(
     return entries
 
 
+def _server_requests(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    search: str | None,
+    since: datetime | None,
+) -> list[InboxEntry]:
+    """Servers members ask for, one row per server, and the caller's answers."""
+    entries: list[InboxEntry] = []
+    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+        return entries
+    if state == WAITING:
+        if not access.connect_servers:
+            return entries
+        for group in server_request.waiting(db, user.account_id):
+            row, first = group[0]
+            others = len(group) - 1
+            who = first if not others else f"{first} and {others} more"
+            entries.append(
+                InboxEntry(
+                    id=f"server-request:{row.id}",
+                    kind="access",
+                    priority=PRIORITY["access"],
+                    deadline=None,
+                    requested=row.created_at,
+                    revision=str(len(group)),
+                    eligible=True,
+                    title=f"{who} {'ask' if others else 'asks'} for {row.name}",
+                    detail="Connect the server, or decline with a reason.",
+                    evidence=dict(
+                        server_request=True,
+                        request_id=str(row.id),
+                        person=who,
+                        requested=row.name,
+                        url=row.url,
+                        catalog_id=row.catalog_id,
+                        reasons=[
+                            dict(person=name, reason=found.reason)
+                            for found, name in group[:20]
+                        ],
+                    ),
+                )
+            )
+    else:
+        for row in server_request.answered(db, user, since):
+            connected = row.state == "connected"
+            entries.append(
+                InboxEntry(
+                    id=f"server-request:{row.id}",
+                    kind="access",
+                    priority=PRIORITY["access"],
+                    deadline=None,
+                    requested=row.created_at,
+                    revision=row.state,
+                    eligible=False,
+                    state=DECIDED,
+                    decided_at=row.updated_at,
+                    title=f"{row.name} is connected"
+                    if connected
+                    else f"{row.name} was declined",
+                    detail="You asked for this server."
+                    if connected
+                    else row.decision_reason or "",
+                    evidence=dict(
+                        server_request=True,
+                        request_id=str(row.id),
+                        person="You",
+                        requested=row.name,
+                        reason=row.reason,
+                        decision_reason=row.decision_reason,
+                        server_id=str(row.server_id) if row.server_id else None,
+                        state=row.state,
+                    ),
+                )
+            )
+    return [entry for entry in entries if _matches(entry, search)]
+
+
 def read_page(
     db: Session,
     user: models.User,
@@ -1911,6 +1991,7 @@ def read_page(
         access_query = _access_query(db, user, access, state, search, since)
         if access_query is not None:
             candidates.extend(_access_rows(access_query, state, after, limit + 1))
+        candidates.extend(_server_requests(db, user, access, state, search, since))
     if not routed_to_me and state == WAITING and kind not in ("approvals", "questions"):
         candidates.extend(
             _grouped(db, user, access, kind=kind, search=search, now=moment)
@@ -2088,6 +2169,11 @@ def read_counts(
                 by_kind["access"] = count
             else:
                 decided += count
+        asked = len(_server_requests(db, user, access, tab, search, since))
+        if tab == WAITING:
+            by_kind["access"] += asked
+        else:
+            decided += asked
     from . import discovery_review
 
     by_kind["discoveries"] += discovery_review.inbox(

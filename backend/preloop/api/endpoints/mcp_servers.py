@@ -6,6 +6,7 @@ import concurrent.futures
 import logging
 import os
 import secrets
+from datetime import date
 from html import escape
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
@@ -80,6 +81,7 @@ from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
     CatalogServer,
+    CatalogTool,
     StarterRuleResult,
     apply_starter_rules,
     load_catalog,
@@ -386,6 +388,13 @@ class CatalogServerRead(BaseModel):
     auth_note: Optional[str] = None
     bearer_auth_note: Optional[str] = None
     docs_url: str
+    publisher: Optional[str] = None
+    category: Optional[str] = None
+    sample: bool = False
+    tools: List[CatalogTool] = Field(default_factory=list)
+    tools_as_of: Optional[date] = Field(
+        None, description="Day the tool list was compared with the vendor's docs"
+    )
     endpoint_options: dict[str, str] = Field(default_factory=dict)
     starter_rules: List[CatalogStarterRuleRead]
     hints: Optional[List[CatalogHintRead]] = Field(
@@ -428,6 +437,11 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
                 "auth_note",
                 "bearer_auth_note",
                 "docs_url",
+                "publisher",
+                "category",
+                "sample",
+                "tools",
+                "tools_as_of",
                 "endpoint_options",
             }
         ),

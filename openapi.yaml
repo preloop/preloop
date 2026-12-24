@@ -14646,6 +14646,193 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/server-requests:
+    get:
+      tags:
+      - Server requests
+      summary: Own Server Requests
+      description: The caller's own requests with their answers.
+      operationId: own_server_requests_api_v1_server_requests_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Own Server Requests Api V1 Server Requests Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Server requests
+      summary: Ask For Server
+      description: Save one request per person and server. Asking again changes nothing.
+      operationId: ask_for_server_api_v1_server_requests_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerAsk'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Ask For Server Api V1 Server Requests Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/server-requests/{request_id}:
+    get:
+      tags:
+      - Server requests
+      summary: Read Server Request
+      description: Fill the connect form for the admin who opens a waiting request.
+      operationId: read_server_request_api_v1_server_requests__request_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read Server Request Api V1 Server Requests  Request
+                  Id  Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/server-requests/{request_id}/withdraw:
+    post:
+      tags:
+      - Server requests
+      summary: Withdraw Server Request
+      description: Only the person who asked can take the request back.
+      operationId: withdraw_server_request_api_v1_server_requests__request_id__withdraw_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Withdraw Server Request Api V1 Server Requests  Request
+                  Id  Withdraw Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/server-requests/{request_id}/answer:
+    post:
+      tags:
+      - Server requests
+      summary: Answer Server Request
+      description: Tell everyone who asked for this server what happened.
+      operationId: answer_server_request_api_v1_server_requests__request_id__answer_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: request_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Request Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServerAnswer'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Answer Server Request Api V1 Server Requests  Request
+                  Id  Answer Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/effective-access/schema:
     get:
       tags:
@@ -68149,6 +68336,32 @@ components:
         docs_url:
           type: string
           title: Docs Url
+        publisher:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Publisher
+        category:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Category
+        sample:
+          type: boolean
+          title: Sample
+          default: false
+        tools:
+          items:
+            $ref: '#/components/schemas/CatalogTool'
+          type: array
+          title: Tools
+        tools_as_of:
+          anyOf:
+          - type: string
+            format: date
+          - type: 'null'
+          title: Tools As Of
+          description: Day the tool list was compared with the vendor's docs
         endpoint_options:
           additionalProperties:
             type: string
@@ -68213,6 +68426,23 @@ components:
       - default
       title: CatalogStarterRuleRead
       description: A starter rule offered as a checkbox after adding a catalog server.
+    CatalogTool:
+      properties:
+        name:
+          type: string
+          title: Name
+        access:
+          type: string
+          enum:
+          - read
+          - change
+          title: Access
+      type: object
+      required:
+      - name
+      - access
+      title: CatalogTool
+      description: One of the server's main tools, as its vendor documents it.
     ChainBreakRead:
       properties:
         kind:
@@ -108484,6 +108714,61 @@ components:
       - default_types
       title: SensitiveDataTypesResponse
       description: Built-in, registered and account-defined types.
+    ServerAnswer:
+      properties:
+        server_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Server Id
+        reason:
+          anyOf:
+          - type: string
+            maxLength: 300
+            minLength: 1
+            pattern: ^[^\r\n]*$
+          - type: 'null'
+          title: Reason
+      additionalProperties: false
+      type: object
+      title: ServerAnswer
+      description: Connected with a verified server, or declined with a reason.
+    ServerAsk:
+      properties:
+        catalog_id:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          title: Catalog Id
+        name:
+          anyOf:
+          - type: string
+            maxLength: 100
+            minLength: 1
+            pattern: ^[^\r\n]*$
+          - type: 'null'
+          title: Name
+        url:
+          anyOf:
+          - type: string
+            maxLength: 2048
+          - type: 'null'
+          title: Url
+        reason:
+          type: string
+          maxLength: 300
+          minLength: 1
+          pattern: ^[^\r\n]*$
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      title: ServerAsk
+      description: A catalog server, or a name with an optional address, and one line
+        why.
     ServiceAuthorization:
       properties:
         authorize_token:

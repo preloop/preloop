@@ -13,14 +13,15 @@ from __future__ import annotations
 import json
 import math
 import re
-from functools import lru_cache
+from datetime import date
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional
 from urllib.parse import urlparse
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent / "catalog" / "mcp_servers.yaml"
 
@@ -137,6 +138,13 @@ class CatalogStarterRule(BaseModel):
     default: bool = False
 
 
+class CatalogTool(BaseModel):
+    """One of the server's main tools, as its vendor documents it."""
+
+    name: str
+    access: Literal["read", "change"]
+
+
 class CatalogServer(BaseModel):
     """One well-known remote MCP server."""
 
@@ -152,12 +160,26 @@ class CatalogServer(BaseModel):
     auth_note: Optional[str] = None
     bearer_auth_note: Optional[str] = None
     docs_url: str
+    publisher: Optional[str] = None
+    category: Optional[Literal["docs", "code", "data", "planning", "customers"]] = None
+    #: A public server without sign-in, run by its publisher, to try things with.
+    sample: bool = False
+    tools: List[CatalogTool] = Field(default_factory=list)
+    #: The day ``tools`` was compared with the vendor's documentation.
+    tools_as_of: Optional[date] = None
     endpoint_options: dict[str, str] = Field(default_factory=dict)
     match: CatalogMatch = Field(default_factory=CatalogMatch)
     starter_rules: List[CatalogStarterRule] = Field(default_factory=list)
     hints: List[CatalogHint] = Field(default_factory=list)
     amounts: List[CatalogAmount] = Field(default_factory=list)
     examples: List[CatalogExample] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _dated_tools(self) -> "CatalogServer":
+        """A tool list without a date would read as current forever."""
+        if self.tools and not self.tools_as_of:
+            raise ValueError(f"{self.id}: tools need tools_as_of")
+        return self
 
     def hint(self, intent: str) -> Optional[CatalogHint]:
         """Return the hint for ``intent``, if the entry has one."""

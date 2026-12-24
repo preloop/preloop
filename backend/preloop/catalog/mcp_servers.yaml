@@ -15,6 +15,16 @@
 # `match` recognises a server the account already has: by URL host, or by the
 # set of tool names it advertises (all listed names must be present).
 #
+# Shown before anyone connects:
+#   publisher    who runs the server
+#   category     docs | code | data | planning | customers
+#   sample       true for a public server without sign-in to try things with.
+#                It is run by its publisher, not by us.
+#   tools        the main tools, each `read` or `change`. `change` when a call
+#                can change anything, also if it can only read as well. Leave
+#                the list out when the vendor does not publish names.
+#   tools_as_of  the day the list was compared with the vendor's documentation
+#
 # Starter rule fields:
 #   id           stable id, used by the API
 #   label        checkbox text a user reads
@@ -38,6 +48,24 @@
 # example calls where an absent amount means the full amount.
 
 servers:
+  - id: deepwiki
+    name: DeepWiki
+    description: Ask questions about any public GitHub repository.
+    url: https://mcp.deepwiki.com/mcp
+    auth_type: none
+    suggested_prefix: deepwiki
+    sample: true
+    publisher: Cognition
+    category: docs
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: read_wiki_structure, access: read}
+      - {name: read_wiki_contents, access: read}
+      - {name: ask_wiki_question, access: read}
+    docs_url: https://docs.devin.ai/work-with-devin/deepwiki-mcp
+    match:
+      hosts: [mcp.deepwiki.com]
+
   - id: cloudflare
     name: Cloudflare
     description: Search the Cloudflare API and execute requests against it.
@@ -45,6 +73,13 @@ servers:
     auth_type: oauth
     code_mode: true
     suggested_prefix: cloudflare
+    publisher: Cloudflare
+    category: code
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: search, access: read}
+      - {name: docs, access: read}
+      - {name: execute, access: change}
     docs_url: https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/
     match:
       hosts: [mcp.cloudflare.com]
@@ -58,6 +93,12 @@ servers:
     bearer_auth_note: Use a Stripe agent API key. Secret keys and other restricted keys stop working on January 11, 2027.
     suggested_prefix: null
     prefix_note: Not needed. Stripe tool names already start with stripe_.
+    publisher: Stripe
+    category: customers
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: stripe_api_read, access: read}
+      - {name: stripe_api_write, access: change}
     docs_url: https://docs.stripe.com/mcp
     match:
       hosts: [mcp.stripe.com]
@@ -187,6 +228,10 @@ servers:
     transport: http-streaming
     auth_type: oauth
     suggested_prefix: linear
+    publisher: Linear
+    category: planning
+    endpoint_options:
+      Read only: https://mcp.linear.app/mcp/readonly
     docs_url: https://linear.app/docs/mcp
     match:
       hosts: [mcp.linear.app]
@@ -198,6 +243,15 @@ servers:
     transport: http-streaming
     auth_type: oauth
     suggested_prefix: notion
+    publisher: Notion
+    category: planning
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: notion-ai-search, access: read}
+      - {name: notion-fetch, access: read}
+      - {name: notion-create-pages, access: change}
+      - {name: notion-update-page, access: change}
+      - {name: notion-delete-pages, access: change}
     docs_url: https://developers.notion.com/docs/get-started-with-mcp
     match:
       hosts: [mcp.notion.com]
@@ -209,6 +263,8 @@ servers:
     transport: http-streaming
     auth_type: oauth
     suggested_prefix: sentry
+    publisher: Sentry
+    category: code
     docs_url: https://docs.sentry.io/product/sentry-mcp/
     match:
       hosts: [mcp.sentry.dev]
@@ -221,9 +277,37 @@ servers:
     auth_type: bearer
     suggested_prefix: github
     auth_note: Paste a GitHub personal access token.
+    publisher: GitHub
+    category: code
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: get_file_contents, access: read}
+      - {name: search_code, access: read}
+      - {name: issue_read, access: read}
+      - {name: pull_request_read, access: read}
+      - {name: issue_write, access: change}
+      - {name: create_pull_request, access: change}
+      - {name: push_files, access: change}
+      - {name: merge_pull_request, access: change}
     docs_url: https://docs.github.com/en/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server
     match:
       hosts: [api.githubcopilot.com]
+    starter_rules:
+      - id: merges-need-approval
+        label: Merging a pull request needs approval
+        tool: merge_pull_request
+        action: require_approval
+        default: true
+      - id: pushes-need-approval
+        label: Pushing files needs approval
+        tool: push_files
+        action: require_approval
+        default: true
+      - id: file-deletes-need-approval
+        label: Deleting a file needs approval
+        tool: delete_file
+        action: require_approval
+        default: true
 
   - id: posthog
     name: PostHog
@@ -233,6 +317,8 @@ servers:
     endpoint_options:
       Separate read and write tools: https://mcp.posthog.com/mcp?split_writes=true
     suggested_prefix: posthog
+    publisher: PostHog
+    category: data
     docs_url: https://posthog.com/docs/model-context-protocol
     match:
       hosts: [mcp.posthog.com]
@@ -244,6 +330,183 @@ servers:
     auth_type: oauth
     suggested_prefix: inngest
     bearer_auth_note: Use an Inngest Cloud API key. Signing keys cannot connect to this server.
+    publisher: Inngest
+    category: code
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: list_functions, access: read}
+      - {name: list_runs, access: read}
+      - {name: get_run_trace, access: read}
+      - {name: send_event, access: change}
+      - {name: invoke_function, access: change}
+      - {name: cancel_run, access: change}
     docs_url: https://www.inngest.com/docs/ai-dev-tools/mcp
     match:
       hosts: [api.inngest.com]
+
+  - id: microsoft-learn
+    name: Microsoft Learn
+    description: Search and read Microsoft documentation and code samples.
+    url: https://learn.microsoft.com/api/mcp
+    auth_type: none
+    suggested_prefix: mslearn
+    publisher: Microsoft
+    category: docs
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: microsoft_docs_search, access: read}
+      - {name: microsoft_docs_fetch, access: read}
+      - {name: microsoft_code_sample_search, access: read}
+    docs_url: https://learn.microsoft.com/en-us/training/support/mcp
+    match:
+      hosts: [learn.microsoft.com]
+
+  - id: context7
+    name: Context7
+    description: Current documentation and examples for code libraries.
+    url: https://mcp.context7.com/mcp
+    auth_type: none
+    suggested_prefix: context7
+    bearer_auth_note: A Context7 API key is optional. It raises the limits.
+    publisher: Upstash
+    category: docs
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: resolve-library-id, access: read}
+      - {name: query-docs, access: read}
+    docs_url: https://context7.com/docs/resources/all-clients
+    match:
+      hosts: [mcp.context7.com]
+
+  - id: atlassian
+    name: Atlassian
+    description: Jira work items and Confluence pages.
+    url: https://mcp.atlassian.com/v2/mcp?tools=all
+    auth_type: oauth
+    suggested_prefix: atlassian
+    endpoint_options:
+      Main tools only: https://mcp.atlassian.com/v2/mcp
+    publisher: Atlassian
+    category: planning
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: getJiraIssue, access: read}
+      - {name: searchJiraIssuesUsingJql, access: read}
+      - {name: getConfluenceContent, access: read}
+      - {name: searchConfluence, access: read}
+      - {name: createJiraIssue, access: change}
+      - {name: editJiraIssue, access: change}
+      - {name: updateConfluenceContent, access: change}
+    docs_url: https://support.atlassian.com/atlassian-rovo-mcp-server/docs/getting-started-with-the-atlassian-remote-mcp-server/
+    match:
+      hosts: [mcp.atlassian.com]
+
+  - id: supabase
+    name: Supabase
+    description: Database, migrations and edge functions of your projects.
+    url: https://mcp.supabase.com/mcp
+    auth_type: oauth
+    suggested_prefix: supabase
+    endpoint_options:
+      Read only: https://mcp.supabase.com/mcp?read_only=true
+    publisher: Supabase
+    category: data
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: list_tables, access: read}
+      - {name: query_logs, access: read}
+      - {name: search_docs, access: read}
+      - {name: execute_sql, access: change}
+      - {name: apply_migration, access: change}
+      - {name: deploy_edge_function, access: change}
+    docs_url: https://supabase.com/docs/guides/getting-started/mcp
+    match:
+      hosts: [mcp.supabase.com]
+    starter_rules:
+      - id: sql-needs-approval
+        label: Running SQL needs approval
+        tool: execute_sql
+        action: require_approval
+        default: true
+      - id: migrations-need-approval
+        label: Applying a migration needs approval
+        tool: apply_migration
+        action: require_approval
+        default: true
+      - id: deploys-need-approval
+        label: Deploying an edge function needs approval
+        tool: deploy_edge_function
+        action: require_approval
+        default: true
+
+  - id: neon
+    name: Neon
+    description: Postgres projects, branches and queries.
+    url: https://mcp.neon.tech/mcp
+    auth_type: oauth
+    suggested_prefix: neon
+    # run_sql can also write: only the read-only address limits it to SELECT.
+    endpoint_options:
+      Read only: https://mcp.neon.tech/mcp?readonly=true
+    publisher: Neon
+    category: data
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: list_projects, access: read}
+      - {name: get_database_tables, access: read}
+      - {name: describe_table_schema, access: read}
+      - {name: run_sql, access: change}
+      - {name: create_branch, access: change}
+      - {name: delete_project, access: change}
+    docs_url: https://neon.com/docs/ai/neon-mcp-server
+    match:
+      hosts: [mcp.neon.tech]
+    starter_rules:
+      - id: sql-needs-approval
+        label: Running SQL needs approval
+        tool: run_sql
+        action: require_approval
+        default: true
+      - id: transactions-need-approval
+        label: Running a SQL transaction needs approval
+        tool: run_sql_transaction
+        action: require_approval
+        default: true
+      - id: project-deletes-need-approval
+        label: Deleting a project needs approval
+        tool: delete_project
+        action: require_approval
+        default: true
+
+  - id: intercom
+    name: Intercom
+    description: Customer conversations, contacts and help articles.
+    url: https://mcp.intercom.com/mcp
+    auth_type: oauth
+    suggested_prefix: intercom
+    endpoint_options:
+      EU workspace: https://mcp.eu.intercom.com/mcp
+    publisher: Intercom
+    category: customers
+    tools_as_of: 2026-12-24
+    tools:
+      - {name: search_conversations, access: read}
+      - {name: get_conversation, access: read}
+      - {name: get_contact, access: read}
+      - {name: update_conversation, access: change}
+      - {name: create_article, access: change}
+      - {name: update_article, access: change}
+    docs_url: https://developers.intercom.com/docs/guides/mcp
+    match:
+      hosts: [mcp.intercom.com, mcp.eu.intercom.com]
+    starter_rules:
+      - id: conversation-changes-need-approval
+        label: Changing a conversation needs approval
+        tool: update_conversation
+        action: require_approval
+        default: true
+      - id: article-changes-need-approval
+        label: Changing a help article needs approval
+        tool: update_article
+        action: require_approval
+        default: true

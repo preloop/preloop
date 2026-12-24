@@ -58,6 +58,16 @@
   compare_api_v1_access_requests__request_id__preview_get
 - W POST /api/v1/access-requests/{request_id}/withdraw
   withdraw_api_v1_access_requests__request_id__withdraw_post
+- H GET /api/v1/server-requests
+  own_server_requests_api_v1_server_requests_get
+- H POST /api/v1/server-requests
+  ask_for_server_api_v1_server_requests_post
+- H GET /api/v1/server-requests/{request_id}
+  read_server_request_api_v1_server_requests__request_id__get
+- H POST /api/v1/server-requests/{request_id}/answer
+  answer_server_request_api_v1_server_requests__request_id__answer_post
+- H POST /api/v1/server-requests/{request_id}/withdraw
+  withdraw_server_request_api_v1_server_requests__request_id__withdraw_post
 - P DELETE /api/v1/access-rules/{rule_id}
   delete_access_rule_api_v1_access_rules__rule_id__delete
 - P PUT /api/v1/access-rules/{rule_id}
