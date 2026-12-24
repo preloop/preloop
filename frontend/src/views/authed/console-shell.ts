@@ -398,7 +398,9 @@ export class ConsoleShell extends LitElement {
   private _profile: UserProfile | null = null;
   /** The account's name for the new top bar (a single membership). */
   @state() private _accountName = '';
+  /** Null: nothing to choose from. Undefined: not known yet. */
   private _memberships?: Membership[] | null;
+  private _membershipRetry?: number;
   private _identityVersion = 0;
   private _permissionCheck = 0;
   @state() private _finishRevision?: (
@@ -1348,6 +1350,7 @@ export class ConsoleShell extends LitElement {
       if (!current()) return;
       this._accountName = account.accountName;
       this._memberships = account.memberships;
+      this._retryMemberships();
     });
     this._startPlanChoiceCheck(profile);
     this._featuresLoaded = this._permissionsLoaded = true;
@@ -1873,6 +1876,7 @@ export class ConsoleShell extends LitElement {
           return;
         this._memberships = memberships;
         this._accountName = accountName;
+        this._retryMemberships();
       });
     }
     void loadNavigation()
@@ -2984,6 +2988,7 @@ export class ConsoleShell extends LitElement {
 
   disconnectedCallback() {
     window.clearTimeout(this._navMotion);
+    window.clearTimeout(this._membershipRetry);
     this._navMoving = false;
     closeOverviewShell();
     this._warmer.leave();
@@ -3669,7 +3674,7 @@ export class ConsoleShell extends LitElement {
                       this._newFrame &&
                       (!hasCapability(this.features, 'multi_account') ||
                         !!this._labelPending ||
-                        this._memberships === null)
+                        !this._memberships)
                         ? html`<div
                             class="frame-account"
                             slot="account-switcher"
@@ -3693,9 +3698,7 @@ export class ConsoleShell extends LitElement {
                             .context=${this._accountContext()}
                           ></account-switcher>`
                         : hasCapability(this.features, 'multi_account') &&
-                            (!this._newFrame ||
-                              (!this._labelPending &&
-                                this._memberships !== null))
+                            !this._newFrame
                           ? html`<capability-extension
                               slot="account-switcher"
                               name="account-switcher"
@@ -3858,6 +3861,40 @@ export class ConsoleShell extends LitElement {
           : nothing
       }
     </button>`;
+  }
+
+  /**
+   * A failed read of the accounts is not "no other account". Keep the plain
+   * name and ask again, slower each time, until the menu can show.
+   */
+  private _retryMemberships(attempt = 0): void {
+    window.clearTimeout(this._membershipRetry);
+    const profile = this._profile;
+    const cache = currentConsoleSession()?.cache;
+    if (
+      this._memberships !== undefined ||
+      !profile ||
+      !this._newFrame ||
+      !hasCapability(this.features, 'multi_account')
+    )
+      return;
+    const current = () =>
+      this.isConnected &&
+      this._profile === profile &&
+      currentConsoleSession()?.cache === cache;
+    this._membershipRetry = window.setTimeout(
+      () => {
+        if (!current()) return;
+        void readFrameAccount(profile.account_id, true).then((account) => {
+          if (!current()) return;
+          this._memberships = account.memberships;
+          if (account.memberships) this._accountName = account.accountName;
+          this.requestUpdate();
+          this._retryMemberships(attempt + 1);
+        });
+      },
+      Math.min(500 * 3 ** attempt, 60_000)
+    );
   }
 
   /**

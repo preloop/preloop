@@ -126,6 +126,7 @@ async function request<T>(
     signal,
     cache: 'no-store',
     passive: !body || path === '/sessions/query',
+    readOnly: path === '/sessions/query',
     ...(body
       ? {
           method,
