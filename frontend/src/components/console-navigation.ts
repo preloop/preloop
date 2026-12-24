@@ -1,3 +1,4 @@
+import { PersonalNotices, noticeWords } from '../utils/personal-notices';
 import { disclose, motionSettled } from '../console-motion';
 import { pressConsoleLink } from '../console-transition';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
@@ -625,6 +626,17 @@ const frameStyles = css`
     align-items: center;
     justify-content: center;
   }
+  /* Notices ask for nothing, so they are quiet text or a dot, never the
+     solid count of decisions. */
+  .notices {
+    margin-left: auto;
+    color: var(--console-meta-color);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .notices + .count {
+    margin-left: 0;
+  }
   @media (max-width: 767px), (pointer: coarse) {
     :host {
       --frame-row: 44px;
@@ -632,6 +644,17 @@ const frameStyles = css`
     }
   }
 `;
+
+/** What a screen reader hears: decisions first, then notices, never summed. */
+function inboxLabel(waiting: number, partial: boolean, unread: number): string {
+  return [
+    'Inbox',
+    waiting > 0 && `${partial ? 'at least ' : ''}${waiting} waiting`,
+    unread > 0 && noticeWords(unread),
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
 
 /**
  * Sidebar, rail and drawer. The shell owns the open state; the element
@@ -644,6 +667,7 @@ export class ConsoleNavigation extends LitElement {
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean }) partial = false;
+  private readonly notices = new PersonalNotices(this);
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
   /** The person hid the sidebar and the rail. The drawer still opens. */
@@ -955,6 +979,16 @@ export class ConsoleNavigation extends LitElement {
           padding: 0 3px;
           font-variant-numeric: tabular-nums;
         }
+        .static .nav-item .notices {
+          position: absolute;
+          top: 4px;
+          right: 6px;
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: var(--console-link-color);
+          font-size: 0;
+        }
         .static .compact {
           display: flex;
           align-items: center;
@@ -1242,8 +1276,8 @@ export class ConsoleNavigation extends LitElement {
       href=${entry.href}
       data-entry=${entry.id}
       aria-label=${
-        entry.id === 'inbox' && this.waiting > 0
-          ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+        entry.id === 'inbox'
+          ? inboxLabel(this.waiting, this.partial, this.notices.unread)
           : entry.label
       }
       @pointerdown=${pressConsoleLink}
@@ -1254,7 +1288,13 @@ export class ConsoleNavigation extends LitElement {
       @focus=${() => this._rest(entry.href)}
       @click=${(e: MouseEvent) => this._follow(e, entry.href)}
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
-      ><span class="label">${entry.label}</span>${extra}</a
+      ><span class="label">${entry.label}</span>${
+        entry.id === 'inbox' && this.notices.unread
+          ? html`<span class="notices" aria-hidden="true"
+              >${this.notices.unread} new</span
+            >`
+          : nothing
+      }${extra}</a
     >`;
     if (!links.length) return item;
     const panel = `${place}-group-${entry.id}`;
@@ -1528,6 +1568,7 @@ export class ConsoleBottomBar extends LitElement {
   @property({ attribute: false }) owner: NavEntryId | null = null;
   @property({ type: Number }) waiting = 0;
   @property({ type: Boolean }) partial = false;
+  private readonly notices = new PersonalNotices(this);
 
   static styles = [
     frameStyles,
@@ -1567,6 +1608,19 @@ export class ConsoleBottomBar extends LitElement {
       }
       /* Give the total the icon's slot so large counts stay readable and
          the Inbox label stays centered as the independent read settles. */
+      a {
+        position: relative;
+      }
+      .notices {
+        position: absolute;
+        top: 8px;
+        right: calc(50% - 20px);
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--console-link-color);
+        font-size: 0;
+      }
       .navcount {
         height: 18px;
         margin: 0;
@@ -1598,8 +1652,8 @@ export class ConsoleBottomBar extends LitElement {
         aria-current=${this.owner === id ? 'page' : nothing}
         @click=${(e: MouseEvent) => this._go(e, href)}
         aria-label=${
-          id === 'inbox' && this.waiting > 0
-            ? `Inbox, ${this.partial ? 'at least ' : ''}${this.waiting} waiting`
+          id === 'inbox' && (this.waiting > 0 || this.notices.unread)
+            ? inboxLabel(this.waiting, this.partial, this.notices.unread)
             : nothing
         }
         >${
@@ -1608,7 +1662,11 @@ export class ConsoleBottomBar extends LitElement {
                 >${this.waiting}${this.partial ? '+' : ''}</span
               >`
             : html`<sl-icon name=${icon} aria-hidden="true"></sl-icon>`
-        }<span>${label}</span></a
+        }<span>${label}</span>${
+          id === 'inbox' && this.notices.unread
+            ? html`<span class="notices" aria-hidden="true"></span>`
+            : nothing
+        }</a
       >`;
     return html`<nav aria-label="Quick navigation" style="display:contents">
       ${link('home', '/console', 'house', 'Home')}

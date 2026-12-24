@@ -1,6 +1,7 @@
 import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose, motionSettled } from '../../console-motion';
 import '../../components/browser-alerts';
+import '../../components/personal-notices';
 import '../../components/pin-view';
 import { inboxPin } from '../../console-pins';
 import {
@@ -3748,6 +3749,15 @@ export class InboxView extends LitElement {
               ></inbox-summary>`
       }
       ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
+      ${
+        // Nobody decides them, so they are on the first place only.
+        waiting &&
+        !this.filters.kind &&
+        !this.filters.others &&
+        this.filters.group !== 'problems'
+          ? html`<personal-notices></personal-notices>`
+          : nothing
+      }
       ${this.renderFinding()} ${this.renderFilters()}
       ${
         this.showPolicyReviews &&
