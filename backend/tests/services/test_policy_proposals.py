@@ -1208,7 +1208,9 @@ def test_scoped_rule_proposal(
 
 
 def _reviewer(db_session: Session, test_user: models.User) -> models.User:
-    """Sign in a second account member for an independent decision."""
+    """Sign in a policy manager for an independent decision."""
+    from tests.api.test_console_rules import _grant
+
     reviewer = crud_user.create(
         db_session,
         obj_in=dict(
@@ -1218,6 +1220,7 @@ def _reviewer(db_session: Session, test_user: models.User) -> models.User:
             is_active=True,
         ),
     )
+    _grant(db_session, reviewer, "view_policies", "manage_policies")
     vars(reviewer)["_auth_session_digest"] = "review"
     return reviewer
 
@@ -1228,8 +1231,12 @@ def test_bulk_console_review(
     test_user: models.User,
     db_session: Session,
     app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reject the entire bad selection and require one independent decision."""
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
     vars(test_user)["_auth_session_digest"] = "proposal"
     second = {**ADD, "server": "agent", "tool": "Bash"}
     for bad in [dict(second, tool="missing"), dict(second, rule={"action": "unknown"})]:
