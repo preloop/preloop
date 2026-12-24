@@ -58190,6 +58190,16 @@ components:
           description: Account default for native tool-call approvals. Agents and
             flow executions without an explicit per-subject setting inherit this;
             absent/None means "enforce".
+        claude_code_prompts:
+          anyOf:
+          - type: string
+            enum:
+            - ask
+            - terminal
+          - type: 'null'
+          title: Claude Code Prompts
+          description: Account default for prompts Claude Code raises itself. Agents
+            without their own setting inherit this; absent/None means "ask".
         approval_workflow_id:
           anyOf: &id004
           - type: string
@@ -63263,6 +63273,28 @@ components:
           type: boolean
           title: Enforced
           default: true
+        claude_code_prompts:
+          anyOf:
+          - type: string
+            enum:
+            - ask
+            - terminal
+          - type: 'null'
+          title: Claude Code Prompts
+          description: 'Where prompts Claude Code raises itself are answered: by a
+            person in Preloop, or in the terminal. Independent of enforced. Null where
+            it is not evaluated, as for one request.'
+        claude_code_prompts_source:
+          anyOf:
+          - type: string
+            enum:
+            - agent
+            - account
+            - default
+          - type: 'null'
+          title: Claude Code Prompts Source
+          description: 'What decides claude_code_prompts: the agent''s own setting,
+            the account default, or nothing set.'
         workflow_name:
           anyOf: &id008
           - type: string
@@ -113486,6 +113518,19 @@ components:
             and audited with no approver, so the audit trail stays complete. Unlike
             a time-boxed approval bypass this setting does not expire; it stays off
             until changed. Absent/None means "enforce".
+        claude_code_prompts:
+          anyOf:
+          - type: string
+            enum:
+            - ask
+            - terminal
+          - type: 'null'
+          title: Claude Code Prompts
+          description: 'Where prompts Claude Code raises itself are answered, when
+            its PermissionRequest hook is installed: "ask" asks a person in Preloop,
+            "terminal" leaves them in the terminal. Independent of native_tool_approvals.
+            None inherits the account default. An update that omits the field keeps
+            the stored value.'
         approval_route_id:
           anyOf: *id047
           title: Approval route id

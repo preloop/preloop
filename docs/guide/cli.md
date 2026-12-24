@@ -212,7 +212,7 @@ tool-scoped API key. See [Connect your MCP client](getting-started/connect-mcp-c
 | `--level tools`, `--no-model-routing` | MCP entry and remote control, no model routing |
 | `--level native`, `--governance-only`, `--approvals` | MCP entry and built-in tool checks |
 | `--no-approvals` | Skip or remove built-in approval hooks while keeping the rest of full or spend setup. |
-| `--no-claude-prompts` | Claude Code only: keep the prompts Claude Code raises itself in the terminal instead of [also asking in Preloop](clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook). Remembered until set to `false`. |
+| `--no-claude-prompts` | Claude Code only: keep the prompts Claude Code raises itself in the terminal instead of [also asking in Preloop](clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook). Remembered until set to `false`. On a connected agent, use `preloop agents approvals enable "Claude Code" --no-claude-prompts` instead of a new onboarding. |
 | `--level spend`, `--model <alias>` | Explicit model-and-hooks setup for compatibility. Console control can be added separately. Pass `--approvals=false` to remove native approval gates explicitly. |
 | `--agents <id,id>`, or one positional agent | Limit the selection. `--all` selects runnable agents. With explicit `--agent-control` it also refreshes outdated console control for previously connected agents whose executable could not be verified. |
 | `--name <text>` | Choose the display name for a single agent |
@@ -231,6 +231,11 @@ With closed or piped stdin, name the agents or pass `--all`, and set `PRELOOP_CO
 A subscription transfer still requires a person to confirm the review. Choosing
 a lower level on an already configured agent adds the requested settings.
 To remove an earlier setup, use `preloop agents offboard "<agent>"`.
+
+To add only missing approval hooks to a connected Claude Code, Codex CLI,
+Cursor, Copilot CLI or Devin, run `preloop agents approvals enable "<agent>"`.
+It asks nothing and keeps the agent's key, model, MCP servers and console
+control. `preloop update` offers the same when hooks are missing.
 
 | Need | Use |
 | --- | --- |

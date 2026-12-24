@@ -1532,6 +1532,15 @@ describe('FlowView in the new console', () => {
         first.id,
         second.id,
       ]);
+      // Every later gap counts as well.
+      for (const status of ['FAILED', 'SUCCEEDED']) {
+        rows = [{ ...first, status }, second] as typeof RUNS;
+        dropLive();
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        el['runActivity']['refresh']();
+        await waitUntil(() => el['cases']![0].status === status, status);
+      }
     } finally {
       endLive();
     }

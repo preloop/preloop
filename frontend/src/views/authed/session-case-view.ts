@@ -35,6 +35,9 @@ import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
 import '../../components/session-live-transcript';
+import type { SessionLiveTranscript } from '../../components/session-live-transcript';
+import type { PreloopAgentActivity } from '../../components/preloop-agent-panel';
+import { ConversationRoom } from '../../controllers/conversation-room';
 import {
   CaseOptimization,
   caseOptimizationStyles,
@@ -122,7 +125,10 @@ type Composer = HTMLElement & {
   lastControlError: string | null;
 };
 
-type Observer = HTMLElement & { toggleReplayPlayback(): boolean };
+type Observer = HTMLElement & {
+  toggleReplayPlayback(): boolean;
+  readonly box: HTMLElement | null;
+};
 
 /**
  * Live, Replay, Optimize, in that order; Optimize only when enabled. A hosted
@@ -495,6 +501,24 @@ export class SessionCaseView extends LitElement {
   private reads: AbortController | null = null;
   private generation = 0;
   private composeFocused = false;
+  /** Constructed for its effect: the conversation ends above the box. */
+  private readonly room = new ConversationRoom(this, () => {
+    const find = <T extends Element>(selector: string): T | null =>
+      this.renderRoot.querySelector<T>(selector);
+    const reader = find<HTMLElement>('.reader');
+    const conversation =
+      find<SessionLiveTranscript>('session-live-transcript') ?? this.observer;
+    const dock = find<HTMLElement>('.dock:not([hidden])');
+    return reader && conversation && dock
+      ? {
+          reader,
+          conversation,
+          dock,
+          request: () =>
+            find<PreloopAgentActivity>('preloop-agent-activity')?.waiting,
+        }
+      : null;
+  });
   private media?: MediaQueryList;
   private readonly onMedia = (event: { matches: boolean }): void => {
     this.narrow = event.matches;
@@ -513,10 +537,12 @@ export class SessionCaseView extends LitElement {
         flex-direction: column;
         gap: 12px;
         min-width: 0;
+        /* Lets the page scroll its end clear of an on-screen keyboard. */
+        padding-bottom: var(--session-keyboard, 0px);
       }
       .dock {
         position: sticky;
-        bottom: env(keyboard-inset-height, 0px);
+        bottom: var(--session-keyboard, 0px);
         background: var(--console-surface);
         border-top: var(--console-card-border);
         padding-block: 8px;
