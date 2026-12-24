@@ -1,3 +1,4 @@
+import { FollowLatest } from '../controllers/follow-latest';
 import { ActivityRefresh } from '../utils/activity-refresh';
 import { consoleHref } from '../console-route-aliases';
 import { Router } from '../router';
@@ -744,8 +745,17 @@ export class PreloopSessionObserver extends LitElement {
   @state()
   private replayMode: SessionReplayMode = 'timeline';
 
-  @state()
-  private followLive = true;
+  /**
+   * Newest-first views stay at their start; scrolling down to read pauses
+   * them. The conversation view reads the same state and pins its own end.
+   */
+  private readonly follow = new FollowLatest(this, {
+    edge: 'start',
+    container: () =>
+      this.replayMode === 'conversation'
+        ? null
+        : this.renderRoot?.querySelector<HTMLElement>('.content'),
+  });
 
   @state()
   private summarizeVisibleContent = false;
@@ -1704,14 +1714,6 @@ export class PreloopSessionObserver extends LitElement {
           },
         };
       }
-      if (this.followLive && this.replayMode !== 'conversation') {
-        // Newest-first modes pin to the top. The conversation view is
-        // oldest-first and pins itself to the bottom via its followLive prop.
-        this.updateComplete.then(() => {
-          const content = this.renderRoot.querySelector('.content');
-          content?.scrollTo({ top: 0, behavior: 'smooth' });
-        });
-      }
     }
     this.scheduleScopeRefresh();
   }
@@ -2083,7 +2085,7 @@ export class PreloopSessionObserver extends LitElement {
     // replay can still render gateway events when the activity read fails.
     const focusRequested = this.focusTurnId;
     this.loadingTurnId = focusRequested;
-    if (focusRequested) this.followLive = false;
+    if (focusRequested) this.follow.pause();
     const readSeq = ++this.activityReadSeq;
     try {
       const [events, activity] = await Promise.all([
@@ -3332,6 +3334,8 @@ export class PreloopSessionObserver extends LitElement {
   }
 
   updated(changed: Map<string | number | symbol, unknown>): void {
+    // Scrolling away in one view says nothing about the next one.
+    if (changed.has('replayMode') && this.follow.away) this.follow.resume();
     // Live mounts this reader only when Requests is selected.
     if (
       this.caseMode === 'live' &&
@@ -3502,7 +3506,7 @@ export class PreloopSessionObserver extends LitElement {
         .loadingMoreEvents=${
           this.loadingMoreEventsForSessionId === this.activeSessionId
         }
-        .followLive=${this.followLive}
+        .followLive=${this.follow.following}
         @session-events-page-requested=${() =>
           this.activeSessionId
             ? this.loadMoreEvents(this.activeSessionId)
@@ -3966,7 +3970,7 @@ export class PreloopSessionObserver extends LitElement {
                     title="Realtime session updates"
                   >
                     <span class="live-dot"></span>
-                    ${this.followLive ? 'Following live' : 'Paused'}
+                    ${this.follow.following ? 'Following live' : 'Paused'}
                   </span>`
                 : nothing
             }
@@ -3989,10 +3993,10 @@ export class PreloopSessionObserver extends LitElement {
               ? html`
                   <sl-button
                     size="small"
-                    variant=${this.followLive ? 'primary' : 'default'}
-                    @click=${() => (this.followLive = !this.followLive)}
+                    variant=${this.follow.following ? 'primary' : 'default'}
+                    @click=${() => this.follow.toggle()}
                   >
-                    ${this.followLive ? 'Pause follow' : 'Follow live'}
+                    ${this.follow.following ? 'Pause follow' : 'Follow live'}
                   </sl-button>
                 `
               : nothing

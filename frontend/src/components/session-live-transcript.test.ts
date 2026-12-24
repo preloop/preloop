@@ -1,4 +1,4 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { setConsoleSession } from '../console-session';
 import type { ReaderTurn, TurnWindow } from '../session-reader-api';
@@ -401,6 +401,34 @@ describe('session-live-transcript', () => {
     respond = () => json(page([turn(1), turn(2), turn(3)]));
     jump.click();
     await waitUntil(() => text(el).includes('Following live'));
+  });
+
+  it('keeps following when a long turn grows under our own scroll', async () => {
+    const el = await mount();
+    const box = el.shadowRoot!.querySelector<HTMLElement>('.scroller')!;
+    box.style.maxHeight = '240px';
+    const long = (n: number) => turn(n, { answer: 'long answer '.repeat(900) });
+    el.arrive([long(3), long(4)]);
+    await el.updateComplete;
+    for (let i = 0; i < 4; i++) await nextFrame();
+    // Late layout inside the last turn, with no update of the transcript.
+    [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>('li.row'),
+    ].pop()!.style.paddingBottom = '700px';
+    box.dispatchEvent(new Event('scroll'));
+    await nextFrame();
+    await nextFrame();
+    await el.updateComplete;
+    expect(text(el)).to.contain('Following live');
+    expect(box.scrollHeight - box.scrollTop - box.clientHeight).to.be.at.most(
+      1
+    );
+    // A small wheel up is a person: it holds, even close to the end.
+    box.dispatchEvent(new WheelEvent('wheel', { deltaY: -10 }));
+    box.scrollTop -= 10;
+    await nextFrame();
+    await el.updateComplete;
+    expect(text(el)).to.contain('Paused');
   });
 
   it('withdraws earlier spend on an empty refused delta and tolerates missing values', async () => {
