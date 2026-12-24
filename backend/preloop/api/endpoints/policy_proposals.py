@@ -16,7 +16,7 @@ from preloop.api.endpoints.policies import (
 )
 from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
-from preloop.models.crud import crud_user, crud_user_role, tool_sets
+from preloop.models.crud import approval_readiness, crud_user, crud_user_role, tool_sets
 from preloop.models.db.session import get_db_session
 from preloop.route_fields import RouteFields
 from preloop.schemas.management_tools import Change, RuleOperation
@@ -29,6 +29,7 @@ from preloop.services.policy.schema import (
     is_known_tool_source,
 )
 from preloop.services.policy_proposals import display, review_change
+from preloop.services.proposal_effect import scoped_effect, tool_revision, tool_effect
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -250,6 +251,7 @@ def propose(
             {"user_id": str(current_user.id), "source": "console"},
             live,
             change,
+            origins=origins,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -273,6 +275,7 @@ def pending(
     current_user: Human,
     offset: int = Query(0, ge=0),
     proposal: UUID | None = None,
+    prefix: str = Query("", pattern=r"^[a-fA-F0-9]{0,32}$"),
 ) -> list[dict[str, Any]]:
     """List pending reviews or follow a notification to the exact decision."""
     ensure_permission_in_oss(db, current_user, "manage_policies")
@@ -281,22 +284,39 @@ def pending(
         row = queue.fetch(db, current_user.account_id, proposal)
         rows = [row] if row else []
     else:
-        rows = queue.page(db, current_user.account_id, offset=offset)
-    return [
-        {**display(row), "own_proposal": _own_proposal(row, current_user)}
-        for row in rows
-    ]
+        rows = queue.page(db, current_user.account_id, offset=offset, prefix=prefix)
+    if not rows:
+        return []
+    names = {
+        str(u.id): u.full_name or u.username
+        for u in approval_readiness.members(db, account_id=current_user.account_id)
+    }
+    results = []
+    for row in rows:
+        item = display(row)
+        item["own_proposal"] = _own_proposal(row, current_user)
+        item["proposer_name"] = names.get(row.proposer.get("user_id", ""))
+        change = row.patch.get("scoped_rule") or row.patch.get("member_rule")
+        if change and change.get("member_id") and item.get("effect"):
+            item["effect"] = {
+                **item["effect"],
+                "caller": names.get(change["member_id"]),
+            }
+        results.append(item)
+    return results
 
 
-def locked(db: Session, user: models.User, pid: UUID) -> models.PolicyProposal:
+def locked(
+    db: Session, user: models.User, pid: UUID, *, allow_conflict: bool = False
+) -> models.PolicyProposal:
     """Only one reviewer may transition a pending proposal."""
     ensure_permission_in_oss(db, user, "manage_policies")
     row = queue.fetch(db, user.account_id, pid, lock=True)
     if not row:
         raise HTTPException(404, "Proposal unavailable")
-    if row.status == "pending" and row.expires_at <= datetime.now(UTC):
+    if row.status in ("pending", "conflict") and row.expires_at <= datetime.now(UTC):
         queue.finish(db, row, "expired", None)
-    if row.status != "pending":
+    if row.status != "pending" and not (allow_conflict and row.status == "conflict"):
         raise HTTPException(409, f"Proposal already {row.status}")
     if _own_proposal(row, user):
         queue.record_attempt(db, user.account_id, user.id, pid)
@@ -304,12 +324,26 @@ def locked(db: Session, user: models.User, pid: UUID) -> models.PolicyProposal:
     return row
 
 
+class DeclineReason(BaseModel, extra="forbid"):
+    """Reviewer feedback for the proposer and audit trail."""
+
+    reason: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+
+
 @router.post("/{pid}/decline")
 @require_permission("manage_policies")
-def decline(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
+def decline(
+    pid: UUID, db: Db, current_user: Human, body: DeclineReason | None = None
+) -> dict[str, Any]:
     """Decline without touching any policy objects."""
-    row = locked(db, current_user, pid)
+    from preloop.services.policy_proposal_delivery import notify_decline
+
+    row = locked(db, current_user, pid, allow_conflict=True)
+    if body:
+        row.review = {**row.review, "reason": body.reason.strip()}
     queue.finish(db, row, "declined", current_user.id)
+    if body:
+        notify_decline(db, row)
     return display(row)
 
 
@@ -347,8 +381,38 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
             queue.record_attempt(db, account, actor, pid)
             raise HTTPException(403, "Permission to manage approval routes required")
     queue.lock_policy(db, account)
-    live = export_current_policy(db, account_id=account, include_credentials=False)
-    if base_digest(live) != row.base_digest:
+    proposer = crud_user.lock(db, user_id=UUID(row.proposer["user_id"]))
+    if (
+        not proposer
+        or not proposer.is_active
+        or proposer.account_id != account
+        or (
+            (
+                not editor.may(db, proposer, "view_policies")
+                or (
+                    row.patch.get("tools")
+                    and not editor.may(db, proposer, "view_tools")
+                )
+            )
+            if row.proposer.get("source") == "console"
+            else not tool_sets.can_manage(db, proposer)
+        )
+    ):
+        queue.finish(db, row, "conflict", actor)
+        raise HTTPException(
+            409, "The proposer no longer has permission to request these rules."
+        )
+    origins = PolicyExportOrigins()
+    live = export_current_policy(
+        db, account_id=account, include_credentials=False, origins=origins
+    )
+    if expected := row.review.get("tool_revision"):
+        document = PolicyDocument.model_validate(row.patch)
+        if tool_revision(db, proposer, live, document, origins) != expected:
+            row.review = {**row.review, "current_effect": tool_effect(live, document)}
+            queue.finish(db, row, "conflict", actor)
+            raise HTTPException(409, "A selected tool, rule or approval route changed.")
+    elif base_digest(live) != row.base_digest:
         queue.finish(db, row, "conflict", actor)
         raise HTTPException(
             409, "Policy changed since this proposal. Request a fresh diff."
@@ -393,7 +457,7 @@ def _propose_scoped(
         raise HTTPException(422, "Select up to 100 tools per proposal.")
     if len(set(change.ids)) != len(change.ids):
         raise HTTPException(422, "Select each tool only once.")
-    account, targets, routing, revision = editor.review(
+    account, targets, routing, _ = editor.review(
         db, user, change, proposal="personal" if personal else "scoped"
     )
     kind, label = (
@@ -404,6 +468,15 @@ def _propose_scoped(
     subject = {f"{kind}_id": change.subject[1]}
     proposer = {"user_id": str(user.id), "source": "console"}
     chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
+    revision, effect = scoped_effect(
+        db,
+        user,
+        account,
+        chosen,
+        change,
+        routing,
+        (user.full_name or user.username) if personal else label,
+    )
     operation = "remove" if change.remove else "replace" if change.rule_id else "add"
     changes = []
     for target in chosen:
@@ -460,21 +533,21 @@ def _propose_scoped(
             )
         },
         review={
+            "effect": effect,
             "diff": {"changes": changes, "has_changes": True},
             "summary": {
                 "added": len(changes) if operation == "add" else 0,
                 "removed": int(change.remove),
                 "changed": int(operation == "replace"),
-                "loosens": bool(change.rule_id) or change.action != "deny",
+                "loosens": effect["risk"] == "loosens",
+                "impact_unknown": effect["risk"] == "unknown",
             },
             "checks": {
                 "schema": "passed",
                 "examples": [],
-                "warnings": [
-                    "Only the account owner can approve this member rule. Historical calls were not replayed."
-                    if personal
-                    else "Historical calls were not replayed."
-                ],
+                "warnings": ["Only the account owner can approve this member rule."]
+                if personal
+                else [],
             },
             "simulation": {
                 "days": 0,
@@ -515,15 +588,27 @@ def _apply_scoped(
             raise HTTPException(
                 403, "A different account owner must approve this proposal."
             )
-    member = crud_user.get(db, id=UUID(row.proposer["user_id"]))
+    member = crud_user.lock(db, user_id=UUID(row.proposer["user_id"]))
     if not member or not member.is_active or member.account_id != account.id:
         queue.finish(db, row, "conflict", reviewer.id)
         raise HTTPException(409, "The requesting member is unavailable.")
     try:
-        _, targets, _, revision = editor.review(
+        _, targets, routing, revision = editor.review(
             db, member, change, lock=True, proposal="personal" if personal else "scoped"
         )
-    except HTTPException as exc:
+        if "effect" in row.review:
+            caller = (
+                (member.full_name or member.username)
+                if personal
+                else editor.proposal_subject(db, member, change)[1]
+            )
+            chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
+            revision, current = scoped_effect(
+                db, member, account, chosen, change, routing, caller
+            )
+            if revision != row.base_digest:
+                row.review = {**row.review, "current_effect": current}
+    except (HTTPException, ValueError, LookupError) as exc:
         queue.finish(db, row, "conflict", reviewer.id)
         raise HTTPException(409, "Review the caller and current rules again.") from exc
     if row.base_digest != revision:

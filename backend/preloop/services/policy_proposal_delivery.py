@@ -27,8 +27,10 @@ logger = logging.getLogger(__name__)
 
 def message(summary: dict[str, Any]) -> tuple[str, str]:
     """Describe impact without including agent-supplied policy text."""
-    title = "Rule change for review"
+    title = "Rule proposal for review"
     warning = "May loosen access" if summary["loosens"] else "No loosening detected"
+    if summary.get("impact_unknown"):
+        warning = "Impact unknown · check before applying"
     noun = "rule" if summary["added"] == 1 else "rules"
     return (
         f"{warning} · {title}",
@@ -91,3 +93,32 @@ def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
                     logger.warning("Policy proposal email failed")
     except Exception:
         logger.warning("Policy proposal email recipients unavailable")
+
+
+def notify_decline(db: Session, row: models.PolicyProposal) -> None:
+    """Send private feedback only to the active proposer in this account."""
+    from uuid import UUID
+    from preloop.models.crud import crud_user
+
+    try:
+        user = crud_user.get(db, id=UUID(row.proposer["user_id"]))
+        if (
+            not user
+            or not user.is_active
+            or user.account_id != row.account_id
+            or not user.email
+        ):
+            return
+        prefs = notification_preferences.get_by_user(db, user.id)
+        if prefs and not prefs.enable_email:
+            return
+        title = f"Rule proposal #{str(row.id)[:8]} declined"
+        reason = row.review["reason"]
+        send_email(
+            user.email,
+            title,
+            f"{title}\n{reason}",
+            f"<strong>{title}</strong><p>{escape(reason)}</p>",
+        )
+    except Exception:
+        logger.warning("Rule proposal feedback delivery failed")

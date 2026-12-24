@@ -189,6 +189,8 @@ describe('Rule review links', () => {
         expect(card.querySelector('details')!.open).to.equal(false);
         await sendKeys({ press: 'Space' });
         await sendKeys({ press: 'Tab' });
+        expect(card.activeElement?.textContent).to.contain('#00000000');
+        for (let i = 0; i < 2; i++) await sendKeys({ press: 'Tab' });
         expect(card.activeElement?.textContent?.trim()).to.equal('Apply');
         const apply = card.activeElement;
         await sendKeys({ press: 'Enter' });
@@ -200,7 +202,9 @@ describe('Rule review links', () => {
         await sendKeys({ press: 'Escape' });
         await waitUntil(() => card.activeElement === apply);
         await sendKeys({ press: 'Tab' });
-        expect(card.activeElement?.textContent?.trim()).to.equal('Decline');
+        expect(card.activeElement?.textContent?.trim()).to.equal(
+          'Decline with reason'
+        );
         expect(document.documentElement.scrollWidth).to.be.at.most(width + 1);
       }
     );
@@ -223,10 +227,14 @@ describe('Rule review links', () => {
       );
     await refreshInboxPolicies(cache);
     const card = review(await rules('/console/rules'))!;
-    await waitUntil(() => card.querySelectorAll('summary').length === 50);
+    await waitUntil(
+      () => card.querySelectorAll('sl-card > details > summary').length === 50
+    );
     answer = () => Response.json([proposal(second)]);
     card.querySelector<HTMLElement>('sl-card > sl-button')!.click();
-    await waitUntil(() => card.querySelectorAll('summary').length === 51);
+    await waitUntil(
+      () => card.querySelectorAll('sl-card > details > summary').length === 51
+    );
     expect(reads()).to.eql(['?offset=0', '?offset=0', '?offset=50']);
     expect(policyPreview(cache)).to.include({ count: 50, partial: true });
     expect(policyPreview(cache)?.first?.id).to.equal(first);
@@ -362,7 +370,7 @@ describe('Rule review links', () => {
         card
           .querySelector<HTMLElement>(`sl-button[variant=${variant}]`)!
           .click();
-        await answerConfirmDialog(true);
+        await answerConfirmDialog(true, apply ? undefined : 'Please revise');
         await waitUntil(() => writes.length === 1);
         // Another surface regained focus while this decision was in flight.
         await refreshInboxPolicies(cache);
@@ -403,10 +411,13 @@ describe('Rule review links', () => {
           : 'sl-button[variant=danger]';
         card.querySelector<HTMLElement>(selector)!.click();
         expect(writes).to.be.empty;
-        await answerConfirmDialog(true);
+        await answerConfirmDialog(true, apply ? undefined : 'Please revise');
         await waitUntil(() => !card.querySelector('summary'));
-        const receipt = apply ? 'Rule change applied' : 'Rule change declined';
-        expect(document.body.textContent).to.include(receipt);
+        const receipt = card.querySelector('.receipt')!.textContent!;
+        expect(receipt).to.include(apply ? 'applied' : 'declined');
+        expect(receipt).to.include('View rules');
+        expect(receipt).to.include('Review next');
+        if (!apply) expect(receipt).to.include('Please revise');
         expect(writes).to.eql([endpoint + '/' + first + '/' + action]);
         expect(applied.callCount).to.equal(apply ? 1 : 0);
         expect(requests.some((url) => url.pathname.includes('/console/rules')))

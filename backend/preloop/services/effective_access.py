@@ -675,6 +675,7 @@ def preview_access(
     | None = None,
     arguments_known: bool = True,
     show_conditions: bool = False,
+    include_scoped_match: bool = False,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -682,6 +683,7 @@ def preview_access(
         arguments_known: False for an example call without inputs. Rules that
             read the arguments are then shown with their condition.
         show_conditions: Whether the reader may see that condition's text.
+        include_scoped_match: Bind proposal evidence to a caller rule internally.
         agent_overlay: Server-validated agent, owner, service and endpoint choices.
         preview_scoped: Proposed rules for this agent only.
         preview_rules: Validated ordered rules on this exact route.
@@ -1214,6 +1216,8 @@ def preview_access(
             if getattr(decision, "source", None) == "rule"
             and not errors
             and not open_policy
+            else getattr(decision, "scoped_rule_id", None)
+            if include_scoped_match and not errors and not open_policy
             else None
         ),
     )

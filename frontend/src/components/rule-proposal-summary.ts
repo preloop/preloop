@@ -1,0 +1,135 @@
+import { html, nothing } from 'lit';
+import type { PolicyProposal, RuleEffect } from '../policy-proposals-api';
+import { formatFutureRelativeTime } from '../utils/date';
+import { showToast } from './confirm-dialog';
+
+export const missingMember = 'Member unavailable · verify before applying';
+
+export function proposalPrefix(query: string): string {
+  const value = query.trim().replace(/^#/, '').replace(/-/g, '');
+  return /^[a-f0-9]{1,32}$/i.test(value) ? value.toLowerCase() : '';
+}
+
+export function scope(effect: RuleEffect): string {
+  const counts = new Map<string, number>();
+  for (const { server, tools } of effect.groups)
+    counts.set(server, (counts.get(server) ?? 0) + tools.length);
+  return [...counts]
+    .map(([server, n]) => `${n} ${server} tool${n === 1 ? '' : 's'}`)
+    .join(', ');
+}
+
+export function ruleCount(row: PolicyProposal): string {
+  const count = row.summary.added + row.summary.removed + row.summary.changed;
+  return count + (count === 1 ? ' rule' : ' rules');
+}
+
+export function sentence(row: PolicyProposal): string {
+  const e = row.effect;
+  if (!e) return 'Review the proposed changes to the active rules.';
+  if (!e.caller) return missingMember;
+  if (e.caller === 'All callers')
+    return `Apply ${ruleCount(row)} to ${scope(e)} at account level.`;
+  const target = scope(e);
+  const when =
+    e.condition && e.condition !== 'true' ? ' when the condition matches' : '';
+  const uncertain = e.groups.some((g) => g.after === 'Impact unknown');
+  if (
+    uncertain ||
+    (e.decision === 'Allow' &&
+      e.groups.some((g) => g.after !== 'Explicitly allowed')) ||
+    (e.decision === 'Ask' && e.groups.some((g) => !g.after.startsWith('Ask ')))
+  ) {
+    return `Set ${e.decision} for ${e.caller} on ${target}${when}. Check the effective outcomes below.`;
+  }
+  if (e.decision === 'Ask' && e.recipient) {
+    if (e.cadence === 'every call')
+      return `Ask ${e.recipient} to approve every call ${e.caller === e.recipient ? 'they make' : e.caller + ' makes'} to ${target}${when}.`;
+    return `Ask ${e.recipient} to approve calls by ${e.caller} to ${target} ${e.cadence}${when}.`;
+  }
+  if (e.decision === 'Allow')
+    return `Allow ${e.caller} to use ${target} without approval${when}.`;
+  if (e.decision === 'Deny')
+    return `Block calls by ${e.caller} to ${target}${when}.`;
+  return `${['Remove', 'Disable'].includes(e.decision) ? e.decision : 'Change'} ${ruleCount(row)} for ${e.caller} on ${target}.`;
+}
+
+export function riskLabel(row: PolicyProposal): string {
+  switch (row.effect?.risk) {
+    case 'tightens':
+      return 'Tightens access';
+    case 'same':
+      return 'Same effective access';
+    case 'loosens':
+      return 'May loosen access';
+    default:
+      return !row.effect && row.summary.loosens
+        ? 'May loosen access'
+        : 'Impact unknown · check before applying';
+  }
+}
+
+export function copyId(id: string): unknown {
+  const prefix = id.slice(0, 8);
+  return html`<button
+    type="button"
+    class="copy-id"
+    title="Copy proposal ID"
+    aria-label=${'Copy proposal ID ' + prefix}
+    @click=${async (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(prefix);
+        showToast('Proposal ID copied', 'success');
+      } catch {
+        showToast('Select the proposal ID to copy it.', 'warning');
+      }
+    }}
+  >
+    #${prefix} ⧉
+  </button>`;
+}
+
+export type ProposalPreview = Pick<
+  PolicyProposal,
+  'id' | 'status' | 'effect' | 'proposer_name' | 'expires_at'
+>;
+
+export function people(row: ProposalPreview): string {
+  const e = row.effect;
+  return `Caller · ${e?.caller ?? missingMember} · Proposed by ${row.proposer_name || missingMember} · Approval route (who approves future calls) · ${e?.recipient || (e && ['Allow', 'Deny'].includes(e.decision) ? 'No approval needed' : 'Check rules')}`;
+}
+
+export function inboxRow(row: ProposalPreview, target: string): unknown {
+  if (!row.effect) return nothing;
+  const title = row.effect.decision + ' · ' + scope(row.effect);
+  return html`<div class="proposal-link">
+    <a href=${target + '?proposal=' + encodeURIComponent(row.id)}>
+      <span
+        ><strong>${title}</strong>
+        · ${row.status === 'conflict' ? 'Conflict · ' : ''}Expires
+        ${formatFutureRelativeTime(row.expires_at, new Date())}
+        <br />${people(row)}</span
+      > </a
+    >${copyId(row.id)}
+  </div>`;
+}
+
+export function receipt(
+  row: PolicyProposal,
+  modern: boolean,
+  next?: string
+): unknown {
+  const rules = modern ? '/console/rules' : '/console/policies';
+  return html`<div role="status" tabindex="-1" class="receipt">
+    <strong>Rule proposal #${row.id.slice(0, 8)} ${row.status}</strong>
+    <p>${sentence(row)}</p>
+    ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
+    <a href=${rules}>View rules</a> ·
+    <a
+      href=${next ? rules + '?proposal=' + encodeURIComponent(next) : rules + '?review=next'}
+      >Review next</a
+    >
+  </div>`;
+}

@@ -10,6 +10,7 @@ import {
   InboxPolicyReview,
   policyReviewStyles,
 } from '../../components/inbox-policy-review';
+import { proposalPrefix } from '../../components/rule-proposal-summary';
 import { policyReviews } from '../../components/policy-proposals';
 import '../../components/access-request-dialog';
 import type { AccessLaunch } from '../../components/access-request-dialog';
@@ -338,6 +339,7 @@ export class InboxView extends LitElement {
   );
   private policies = new InboxPolicyReview(this, () =>
     this.showPolicyReviews &&
+    !this.filters.q &&
     !this.filters.kind &&
     this.proposalId === null &&
     !this.lastLinked &&
@@ -2873,7 +2875,13 @@ export class InboxView extends LitElement {
       </div>`;
     if (!pager.ready) return this.renderSkeleton();
     if (!pager.rows.length) {
-      if (this.policies.visible) return nothing;
+      if (
+        this.policies.visible ||
+        (this.canReviewPolicies &&
+          this.showPolicyReviews &&
+          proposalPrefix(this.filters.q))
+      )
+        return nothing;
       if (this.counts?.partial && this.filters.state === 'waiting')
         return html`<p class="empty">No matches in the available items.</p>`;
       if (
@@ -3108,7 +3116,8 @@ export class InboxView extends LitElement {
       this.filters.state === 'waiting' &&
       (!this.filters.kind || this.filters.kind === 'approvals') &&
       (this.proposalId !== null ||
-        (!this.filters.q && this.filters.range === '30d'))
+        ((!this.filters.q || !!proposalPrefix(this.filters.q)) &&
+          this.filters.range === '30d'))
     );
   }
 
@@ -3143,14 +3152,22 @@ export class InboxView extends LitElement {
           : html`<inbox-summary mode="decided"></inbox-summary>`
       }
       ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
+      ${this.renderFinding()} ${this.renderFilters()}
       ${
         this.showPolicyReviews &&
         this.permissions !== undefined &&
-        (this.proposalId !== null || this.filters.kind === 'approvals')
-          ? policyReviews(this.cache!, this.proposalId, this.canReviewPolicies)
+        (this.proposalId !== null ||
+          this.filters.kind === 'approvals' ||
+          !!proposalPrefix(this.filters.q))
+          ? policyReviews(
+              this.cache!,
+              this.proposalId,
+              this.canReviewPolicies,
+              undefined,
+              this.filters.q
+            )
           : this.policies.render()
       }
-      ${this.renderFinding()} ${this.renderFilters()}
       ${
         this.countFailed
           ? html`<div role="alert">

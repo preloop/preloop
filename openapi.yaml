@@ -47076,6 +47076,14 @@ paths:
             format: uuid
           - type: 'null'
           title: Proposal
+      - name: prefix
+        in: query
+        required: false
+        schema:
+          type: string
+          pattern: ^[a-fA-F0-9]{0,32}$
+          default: ''
+          title: Prefix
       responses:
         '200':
           description: Successful Response
@@ -47117,6 +47125,14 @@ paths:
           type: string
           format: uuid
           title: Pid
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/DeclineReason'
+              - type: 'null'
+              title: Body
       responses:
         '200':
           description: Successful Response
@@ -74012,6 +74028,20 @@ components:
       - entries
       title: DecisionSetJson
       description: '``GET /claude-org/devices/decisions`` with ``Accept: application/json``.'
+    DeclineReason:
+      properties:
+        reason:
+          type: string
+          maxLength: 1000
+          minLength: 1
+          pattern: \S
+          title: Reason
+      additionalProperties: false
+      type: object
+      required:
+      - reason
+      title: DeclineReason
+      description: Reviewer feedback for the proposer and audit trail.
     DefaultBranchCiCheck:
       properties:
         id:

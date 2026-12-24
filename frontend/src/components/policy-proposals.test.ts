@@ -1,3 +1,4 @@
+import { setViewport } from '@web/test-runner-commands';
 import { html, fixture, expect, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import { invalidateUserProfileCache } from '../api';
@@ -117,7 +118,7 @@ describe('Rule proposals', () => {
           const details = el.shadowRoot!.querySelector('details')!;
           expect(details.open).to.equal(linked);
           expect(
-            details.querySelector('[title]')?.getAttribute('title')
+            details.querySelector('[role=status]')?.getAttribute('title')
           ).to.equal(first.expires_at);
           expect(
             details.querySelectorAll('sl-button:not([disabled])')
@@ -142,7 +143,7 @@ describe('Rule proposals', () => {
       );
       await finishRead(el);
       await clock.tickAsync(14999);
-      const [last, next] = el.shadowRoot!.querySelectorAll('details');
+      const [last, next] = el.shadowRoot!.querySelectorAll('sl-card > details');
       const button = next.querySelector<HTMLElement>('sl-button')!;
       button.focus();
       expect(el.shadowRoot!.activeElement).to.equal(button);
@@ -184,7 +185,7 @@ describe('Rule proposals', () => {
       expect(el.shadowRoot!.querySelector('sl-button')).to.be.null;
       expect(el.shadowRoot!.textContent).to.contain('Recording decision');
       expect(el.shadowRoot!.textContent).not.to.match(/expired/i);
-      el['finalStatus'] = 'Conflict';
+      el['conflict'] = { ...first, status: 'conflict' };
       el['busy'] = undefined;
       await el.updateComplete;
       expect(el.shadowRoot!.textContent).to.contain('Conflict');
@@ -369,7 +370,10 @@ describe('Rule proposals', () => {
       await waitUntil(() => root.querySelector('summary'));
       root.querySelector('details')!.open = true;
       root.querySelector<HTMLElement>(`sl-button[variant=${variant}]`)!.click();
-      await answerConfirmDialog(true);
+      await answerConfirmDialog(
+        true,
+        action === 'decline' ? 'Please revise' : undefined
+      );
       await waitUntil(() => !root.querySelector('summary'));
       expect(withLiveApprovalCount(readAttentionSummary(), 2)?.total).to.equal(
         2
@@ -463,4 +467,115 @@ describe('Rule proposals', () => {
       }
     );
   }
+
+  for (const enabled of [false, true]) {
+    it(`reviews an exact proposal at phone width in ${enabled ? 'New' : 'Classic'}`, async () => {
+      await setViewport({ width: 390, height: 844 });
+      const cache = new ConsoleReadCache({
+        person: 'person',
+        effectivePerson: 'person',
+        account: 'account',
+        scope: 'account',
+        accessRevision: '1',
+      });
+      setConsoleSession({ enabled, cache, permissions: ['manage_policies'] });
+      try {
+        const row = {
+          ...proposal,
+          id: 'abcdef12-0000-4000-8000-000000000001',
+          proposer_name: 'Jane Doe',
+          summary: { added: 29, changed: 0, removed: 0, loosens: false },
+          effect: {
+            caller: 'Billing operator',
+            decision: 'Ask',
+            recipient: 'Billing operator',
+            cadence: 'every call',
+            risk: 'tightens',
+            groups: [
+              {
+                server: 'Billing',
+                tools: Array.from({ length: 29 }, (_, i) => 'tool_' + i),
+                before: 'Allowed by default',
+                after: 'Ask Billing operator every call',
+              },
+            ],
+          },
+          simulation: { days: 0, sampled: 0, compared: 0, changed: 0 },
+        };
+        const request = sinon
+          .stub(window, 'fetch')
+          .callsFake(async (_, opts) =>
+            opts?.method === 'POST'
+              ? Response.json({ detail: 'Route changed' }, { status: 409 })
+              : Response.json([row])
+          );
+        const el = await fixture<PolicyProposals>(
+          html`<policy-proposals
+            prefix="abcdef12"
+            .cache=${enabled ? cache : undefined}
+          ></policy-proposals>`
+        );
+        const root = el.shadowRoot!;
+        await waitUntil(() => root.querySelector('details[open]'));
+        expect(String(request.firstCall.args[0])).to.include('prefix=abcdef12');
+        const summary = root.querySelector('summary')!.textContent!;
+        for (const label of [
+          'Ask',
+          'Billing',
+          '29',
+          'Billing operator',
+          'Jane Doe',
+          '#abcdef12',
+          'Expires',
+        ])
+          expect(summary).to.contain(label);
+        expect(root.textContent).to.include('No past calls checked');
+        expect(root.textContent).not.to.match(
+          /May loosen access|0 of 0|Member [0-9a-f]{8}/
+        );
+        const tools = root.querySelector('details details')!;
+        tools.open = true;
+        const last = tools.querySelector('li:last-child')!;
+        last.scrollIntoView({ block: 'center' });
+        await nextFrame();
+        const actions = root.querySelector('.actions')!;
+        expect(getComputedStyle(actions).position).to.equal('sticky');
+        expect(actions.getBoundingClientRect().bottom).to.be.at.most(845);
+        expect(
+          root.querySelector('.headline')!.getBoundingClientRect().top
+        ).to.be.at.least(-1);
+        expect(el.scrollWidth).to.be.at.most(390);
+        actions.querySelector<HTMLElement>('sl-button')!.click();
+        const question = await answerConfirmDialog(true);
+        expect(question).to.include('Apply 29 rules for Billing operator');
+        expect(question).to.include(
+          'Ask Billing operator to approve every call'
+        );
+        await waitUntil(
+          () => root.activeElement?.getAttribute('role') === 'alert'
+        );
+        expect(root.querySelector('.actions')!.textContent).to.include(
+          'Route changed'
+        );
+        expect(root.textContent).to.include('Compare');
+        expect(root.textContent).to.include('Request an update');
+      } finally {
+        setConsoleSession(null);
+        cache.dispose();
+        await setViewport({ width: 1280, height: 800 });
+      }
+    });
+  }
+
+  it('keeps colliding references collapsed until the reviewer chooses one', async () => {
+    const rows = ['abcd1234', 'abcd5678'].map((id) => ({ ...proposal, id }));
+    sinon.stub(window, 'fetch').resolves(Response.json(rows));
+    const el = await fixture<PolicyProposals>(
+      html`<policy-proposals prefix="abcd"></policy-proposals>`
+    );
+    await waitUntil(
+      () => el.shadowRoot!.querySelectorAll('sl-card > details').length === 2
+    );
+    expect(el.shadowRoot!.querySelector('details[open]')).to.be.null;
+  });
 });

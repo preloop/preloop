@@ -28,7 +28,17 @@ import {
   formatRelativeTime,
   parseUtc,
 } from '../utils/date';
-import { confirmDialog, showToast } from './confirm-dialog';
+import {
+  copyId,
+  people,
+  proposalPrefix,
+  receipt,
+  riskLabel,
+  ruleCount,
+  scope,
+  sentence,
+} from './rule-proposal-summary';
+import { confirmDialog } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
 const unavailable = 'This rule proposal is unavailable.';
@@ -40,18 +50,20 @@ export function policyReviews(
   cache: ConsoleReadCache,
   focusId: string | null,
   allowed: boolean,
-  onApplied?: () => void
+  onApplied?: () => void,
+  query = ''
 ): unknown {
   if (!allowed)
     return focusId === null ? nothing : html`<p role="status">${denied}</p>`;
   return keyed(
     cache,
     keyed(
-      focusId,
+      focusId ?? proposalPrefix(query),
       html`<policy-proposals
         scoped
         .cache=${cache}
         .focusId=${focusId}
+        .prefix=${proposalPrefix(query)}
         @policy-applied=${onApplied ?? nothing}
       ></policy-proposals>`
     )
@@ -64,7 +76,13 @@ export class PolicyProposals extends LitElement {
   /** The attention inbox supplies one review and owns its refresh cycle. */
   @property({ attribute: false }) proposal?: Proposal;
   @property({ type: Boolean }) expanded = false;
-  @state() private finalStatus = '';
+  @property() prefix = '';
+  @state() private result?: Proposal;
+  @state() private conflict?: Proposal;
+  @state() private problem = '';
+  @state() private problemId = '';
+  @state() private comparing = '';
+  @state() private searches: Record<string, string> = {};
   @property({ attribute: false }) cache?: ConsoleReadCache;
   @property({ attribute: false }) focusId = new URLSearchParams(
     location.search
@@ -150,9 +168,95 @@ export class PolicyProposals extends LitElement {
         margin: 8px 0;
         overflow-wrap: anywhere;
       }
+      sl-card::part(base) {
+        overflow: visible;
+      }
+      sl-card::part(body) {
+        min-width: 0;
+      }
+      details {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .headline,
+      .actions {
+        position: sticky;
+        z-index: 1;
+        background: var(--console-surface, var(--sl-panel-background-color));
+        padding: 12px 0;
+      }
+      .headline {
+        top: 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      .actions {
+        bottom: 0;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .actions sl-button {
+        max-width: 100%;
+      }
+      .actions sl-button::part(label) {
+        white-space: normal;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+      }
+      .actions sl-button::part(base) {
+        align-items: center;
+        height: auto;
+      }
+      .copy-id,
+      a {
+        color: var(--sl-color-primary-600);
+      }
+      .copy-id {
+        font: inherit;
+        border: 0;
+        background: none;
+        cursor: pointer;
+        padding: 6px;
+      }
+      .comparison,
+      .receipt {
+        padding: 12px 0;
+      }
+      .comparison strong {
+        display: block;
+        margin-bottom: 6px;
+      }
+      .tools {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+      }
+      .tools li {
+        border-top: 1px solid var(--console-hairline);
+        padding: 9px 0;
+      }
+      input[type='search'] {
+        box-sizing: border-box;
+        font: inherit;
+        color: inherit;
+        width: 100%;
+        padding: 10px;
+        background: var(--sl-input-background-color);
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: 6px;
+      }
+      .actions [role='alert'] {
+        flex: 1 0 100%;
+        color: var(--sl-color-warning-700);
+      }
+      .receipt {
+        padding: 18px;
+        border-left: 3px solid var(--sl-color-success-600);
+        background: var(--console-surface, var(--sl-panel-background-color));
+        border-radius: var(--sl-border-radius-medium);
+        overflow-wrap: anywhere;
+      }
       .actions {
         display: flex;
-        gap: var(--sl-spacing-large);
+        gap: 8px;
         margin-top: 16px;
         flex-wrap: wrap;
       }
@@ -186,7 +290,7 @@ export class PolicyProposals extends LitElement {
     // Use one instant for the rendered choices and the next wake-up. Timers
     // can be delayed in background tabs or capped for distant deadlines.
     this.now = Date.now();
-    const rows = this.proposal ? [this.proposal] : this.rows;
+    const rows = this.proposal ? [this.conflict ?? this.proposal] : this.rows;
     let next = Infinity;
     for (const row of rows) {
       const deadline = this.activeDeadline(row, this.now);
@@ -224,6 +328,7 @@ export class PolicyProposals extends LitElement {
       'visible',
       Boolean(
         (this.proposal && !this.lifetime.signal.aborted) ||
+        this.result ||
         this.error ||
         this.rows.length ||
         (this.cache && this.loading && !this.known)
@@ -257,6 +362,9 @@ export class PolicyProposals extends LitElement {
     this.confirming = undefined;
     this.busy = undefined;
     this.rows = [];
+    this.conflict = this.result = undefined;
+    this.problem = this.problemId = this.comparing = '';
+    this.searches = {};
     this.error = '';
     this.loading = this.retry = this.more = this.known = false;
     this.requestUpdate();
@@ -281,7 +389,9 @@ export class PolicyProposals extends LitElement {
     const id = this.focusId;
     if (id !== null && !id.trim()) return [];
     const query =
-      id === null ? 'offset=' + offset : 'proposal=' + encodeURIComponent(id);
+      id === null
+        ? 'offset=' + offset + (this.prefix ? '&prefix=' + this.prefix : '')
+        : 'proposal=' + encodeURIComponent(id);
     const response = await fetchWithAuth(endpoint + '?' + query, {
       signal,
       isCurrent: () => this.current(signal),
@@ -296,7 +406,11 @@ export class PolicyProposals extends LitElement {
       throw new Error();
     }
     return page.filter(
-      (row) => row.kind === 'policy_change' && (id === null || row.id === id)
+      (row) =>
+        row.kind === 'policy_change' &&
+        (id !== null
+          ? row.id === id
+          : row.id.replace(/-/g, '').toLowerCase().startsWith(this.prefix))
     );
   }
 
@@ -316,7 +430,11 @@ export class PolicyProposals extends LitElement {
               {
                 resource: endpoint,
                 filters:
-                  this.focusId === null ? {} : { proposal: this.focusId },
+                  this.focusId === null
+                    ? this.prefix
+                      ? { prefix: this.prefix }
+                      : {}
+                    : { proposal: this.focusId },
               },
               (request) => this.read(0, request),
               signal
@@ -334,6 +452,15 @@ export class PolicyProposals extends LitElement {
       this.rows = append ? [...this.rows, ...page] : page;
       this.more = this.focusId === null && page.length === 50;
       if (this.focusId !== null && !page.length) this.error = unavailable;
+      if (
+        !append &&
+        this.focusId === null &&
+        !page.length &&
+        new URLSearchParams(location.search).get('review') === 'next'
+      )
+        this.error = 'No more rule proposals to review.';
+      if (this.prefix && !this.rows.length)
+        this.error = 'No rule proposals match this ID.';
     } catch (error) {
       if (!this.current(signal)) return;
       if (error instanceof SectionRefused) {
@@ -361,7 +488,11 @@ export class PolicyProposals extends LitElement {
   }
 
   private activeDeadline(row: Proposal, now: number): number | undefined {
-    if (this.finalStatus || row.status !== 'pending') return;
+    if (
+      this.result?.id === row.id ||
+      !['pending', 'conflict'].includes(row.status)
+    )
+      return;
     const deadline = parseUtc(row.expires_at);
     if (deadline !== null && deadline > now) return deadline;
   }
@@ -369,7 +500,9 @@ export class PolicyProposals extends LitElement {
   private canDecide(row: Proposal, signal: AbortSignal): boolean {
     if (
       !this.current(signal) ||
-      (this.proposal ? this.proposal !== row : !this.rows.includes(row))
+      (this.proposal
+        ? (this.conflict ?? this.proposal) !== row
+        : !this.rows.includes(row))
     )
       return false;
     if (this.activeDeadline(row, Date.now()) !== undefined) return true;
@@ -401,21 +534,46 @@ export class PolicyProposals extends LitElement {
     // Keep the trigger focusable until the dialog has returned focus on Escape.
     const controller = new AbortController();
     this.confirming = { row, trigger, controller };
-    const label = apply ? 'Apply' : 'Decline';
+    const updating = row.status === 'conflict';
+    const label = apply ? 'Apply' : updating ? 'Request an update' : 'Decline';
+    const reason = document.createElement('textarea');
+    reason.rows = 3;
+    reason.required = true;
+    reason.maxLength = 1000;
+    reason.placeholder = 'Explain what should change';
+    if (updating)
+      reason.value =
+        'Please review the current rules and submit an updated rule proposal.';
+    const content = document.createElement('label');
+    content.textContent =
+      'Reason shared with the proposer and recorded in audit';
+    content.append(reason);
     try {
       const confirmed = await confirmDialog({
         signal: controller.signal,
-        consoleForm: !!this.cache,
+        consoleForm: true,
         returnFocusOnCancel: trigger,
-        title: label + ' this rule change?',
-        message: apply
-          ? 'This will update the active rules.'
-          : 'The active rules will stay unchanged.',
+        title: updating
+          ? 'Decline and request an update?'
+          : label + ' this rule proposal?',
+        message: sentence(row),
+        content: apply ? undefined : content,
+        validate: apply
+          ? undefined
+          : () => {
+              reason.setCustomValidity(
+                reason.value.trim() ? '' : 'Enter a reason.'
+              );
+              return reason.reportValidity();
+            },
         detail:
-          apply && row.summary.loosens
+          apply && riskLabel(row) === 'May loosen access'
             ? 'This change may loosen access.'
             : undefined,
-        confirmLabel: label,
+        confirmLabel:
+          apply && row.effect?.caller
+            ? 'Apply ' + ruleCount(row) + ' for ' + row.effect.caller
+            : label,
         variant: apply ? 'primary' : 'danger',
       });
       // Recheck even on cancel: the timer may not have run while away.
@@ -435,6 +593,12 @@ export class PolicyProposals extends LitElement {
           (apply ? '/apply' : '/decline'),
         {
           method: 'POST',
+          ...(apply
+            ? {}
+            : {
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: reason.value.trim() }),
+              }),
           signal,
           noReplay: true,
           isCurrent: () => this.current(signal),
@@ -452,40 +616,52 @@ export class PolicyProposals extends LitElement {
               ? unavailable
               : 'You cannot ' +
                 label.toLowerCase() +
-                ' this rule change. Check your access and reload the review.';
+                ' this rule proposal. Check your access and reload the review.';
           this.retry = response.status !== 404;
           return;
         }
         const body = await response.json().catch(() => ({}));
         if (!this.current(signal)) return;
-        this.error =
+        this.problemId = row.id;
+        this.problem =
           typeof body.detail === 'string'
             ? body.detail
             : 'Could not record this decision.';
         if (response.status === 409 && !response.headers.has('Retry-After')) {
-          if (this.cache) invalidateInboxPolicies(this.cache);
-          if (this.proposal) this.finalStatus = 'Conflict';
-          this.rows = this.rows.map((r) =>
-            r === row ? { ...row, status: 'Conflict' } : r
-          );
+          if (this.cache) {
+            invalidateInboxPolicies(this.cache);
+            void refreshInboxPolicies(this.cache);
+          }
+          const terminal =
+            /^(?:Proposal already |Proposal )(applied|declined|expired)$/.exec(
+              this.problem
+            );
+          const changed = { ...row, status: terminal?.[1] ?? 'conflict' };
+          if (this.proposal) this.conflict = changed;
+          this.rows = this.rows.map((r) => (r === row ? changed : r));
         }
+        await this.focusResult('[data-decision-error]');
         return;
       }
+      this.result = {
+        ...row,
+        status: apply ? 'applied' : 'declined',
+        reason: apply ? undefined : reason.value.trim(),
+      };
+      this.problemId = this.problem = '';
       this.rows = this.rows.filter((r) => r !== row);
       this.error = '';
       if (this.cache) {
         invalidateInboxPolicies(this.cache);
         void refreshInboxPolicies(this.cache);
       } else if (!this.proposal) void this.refreshClassicBell(signal);
-      showToast(
-        apply ? 'Rule change applied' : 'Rule change declined',
-        'success'
-      );
-      if (this.proposal) {
-        this.finalStatus = apply ? 'Applied' : 'Declined';
-        this.dispatchEvent(new CustomEvent('policy-decided'));
+      if (this.proposal || this.prefix) {
+        this.dispatchEvent(
+          new CustomEvent('policy-decided', { detail: this.result })
+        );
       }
       if (apply) this.dispatchEvent(new CustomEvent('policy-applied'));
+      await this.focusResult('.receipt');
     } catch {
       if (!this.current(signal)) return;
       if (this.cache) {
@@ -503,86 +679,220 @@ export class PolicyProposals extends LitElement {
     }
   }
 
+  private async focusResult(selector: string): Promise<void> {
+    await this.updateComplete;
+    const target = Array.from(
+      this.shadowRoot?.querySelectorAll<HTMLElement>(selector) ?? []
+    ).find((el) => !el.closest('details:not([open])'));
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private async compare(row: Proposal): Promise<void> {
+    this.comparing = row.id;
+    if (!row.current_effect) {
+      const { signal } = this.lifetime;
+      try {
+        const response = await fetchWithAuth(
+          endpoint + '?proposal=' + encodeURIComponent(row.id),
+          { signal, isCurrent: () => this.current(signal) }
+        );
+        if (!response.ok) throw new Error();
+        const [fresh] = (await response.json()) as Proposal[];
+        if (
+          !this.current(signal) ||
+          fresh?.id !== row.id ||
+          this.result?.id === row.id
+        )
+          return;
+        if (this.proposal) this.conflict = fresh;
+        this.rows = this.rows.map((r) => (r === row ? fresh : r));
+      } catch {
+        if (!signal.aborted)
+          this.problem = 'Could not check the current rules.';
+      }
+    }
+    await this.focusResult('.versions');
+  }
+
   private review(row: Proposal): unknown {
-    const { summary, simulation, checks } = row;
-    const status = this.finalStatus || row.status;
-    const pending = this.activeDeadline(row, this.now) !== undefined;
-    const timing = pending
-      ? 'Expires ' +
+    const { effect, simulation, checks } = row;
+    const active = this.activeDeadline(row, this.now) !== undefined;
+    const conflict = row.status === 'conflict';
+    const status = active
+      ? (conflict ? 'Conflict · ' : '') +
+        'Expires ' +
         formatFutureRelativeTime(row.expires_at, new Date(this.now))
       : this.busy?.id === row.id
         ? 'Recording decision…'
-        : 'Review expired';
-    const principal = row.proposer.managed_agent_id
-      ? 'Managed agent'
-      : row.proposer.oauth_client_id
-        ? 'Connected client'
-        : row.proposer.api_key_id
-          ? 'API key'
-          : 'Member';
-    const identity =
-      row.proposer.managed_agent_id ||
-      row.proposer.oauth_client_id ||
-      row.proposer.api_key_id ||
-      row.proposer.user_id;
-    return html`<details ?open=${this.expanded || row.id === this.focusId}>
+        : conflict
+          ? 'Conflict'
+          : row.status === 'pending'
+            ? 'Review expired'
+            : row.status;
+    const problem = this.problemId === row.id ? this.problem : '';
+    const expanded =
+      this.expanded ||
+      row.id === this.focusId ||
+      (this.prefix && this.rows.length === 1) ||
+      (new URLSearchParams(location.search).get('review') === 'next' &&
+        row === this.rows[0]);
+    const search = this.searches[row.id] ?? '';
+    const tools =
+      effect?.groups.flatMap((g) =>
+        g.tools.map((name) => ({ name, server: g.server }))
+      ) ?? [];
+    const matches = tools.filter((t) =>
+      t.name.toLowerCase().includes(search.toLowerCase())
+    );
+    const risk = riskLabel(row);
+    return html`<details ?open=${expanded}>
       <summary>
-        <strong>Rule change</strong>
-        ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
-        <span class="counts"
-          >${summary.added} rules added · ${summary.changed} changed ·
-          ${summary.removed} removed</span
+        <strong
+          >${effect ? effect.decision + ' · ' + scope(effect) : 'Rule proposal · ' + ruleCount(row)}</strong
         >
-        <div class="meta">
-          ${principal} ${identity?.slice(0, 8)} ·
-          ${status === 'pending' ? html`<span role="status" title=${row.expires_at}>${timing}</span>` : status}
-        </div>
+        Rule proposal ${copyId(row.id)}
+        <span class="counts" role="status" title=${row.expires_at}
+          >${status}</span
+        >
+        <div class="meta">${people(row)}</div>
       </summary>
-      ${row.diff.changes.map(
-        (change) =>
-          html`<div class="diff">
-            <strong>${change.path}</strong>
-            <div class="columns">
-              <div>
-                Current
-                <pre>${JSON.stringify(change.old_value, null, 2) ?? '—'}</pre>
-              </div>
-              <div>
-                Proposed
-                <pre>${JSON.stringify(change.new_value, null, 2) ?? '—'}</pre>
-              </div>
-            </div>
+      <div class="headline">
+        <strong>${sentence(row)}</strong>
+        <div>
+          ${
+            risk === 'May loosen access' || risk.startsWith('Impact')
+              ? html`<sl-badge class="chip" pill variant="warning"
+                  >${risk}</sl-badge
+                >`
+              : html`<sl-badge class="chip" pill variant="neutral"
+                  >${risk}</sl-badge
+                >`
+          }
+        </div>
+      </div>
+      ${effect?.condition && effect.condition !== 'true' ? html`<p>Condition · <code>${effect.condition}</code></p>` : nothing}
+      ${effect?.groups.map(
+        (group) =>
+          html`<div class="comparison">
+            <strong
+              >${group.server} · ${group.before} → ${group.after} ·
+              ${group.tools.length}</strong
+            >
+            ${group.tools.slice(0, 3).join(', ')}${group.tools.length > 3 ? ' …' : ''}
           </div>`
       )}
-      <strong>Schema ${checks.schema}</strong> · ${checks.examples.length}
-      ${checks.examples.length === 1 ? 'example call' : 'example calls'}
-      ${checks.examples.map((e) => html`<p class="meta">${e.label} · ${e.before} → ${e.after}</p>`)}
-      ${checks.warnings.map((w) => html`<p>${w}</p>`)}
-      <div class="meta">
-        Last ${simulation.days} days · ${simulation.changed} of
-        ${simulation.compared} decisions would change ·
-        ${simulation.sampled - simulation.compared} skipped
-      </div>
       ${
-        pending && row.own_proposal
+        this.comparing === row.id
+          ? html`<div class="versions" tabindex="-1">
+              <strong>Current rules compared with the proposal</strong>
+              ${
+                row.current_effect?.groups.map(
+                  (g) =>
+                    html`<p>
+                      ${g.server} · ${g.before} → ${g.after} ·
+                      ${g.tools.join(', ')}
+                    </p>`
+                ) ??
+                html`<p>
+                  The original change can no longer be evaluated.
+                  <a
+                    href=${currentConsoleSession()?.enabled ? '/console/rules' : '/console/policies'}
+                    >View current rules</a
+                  >
+                </p>`
+              }
+            </div>`
+          : nothing
+      }
+      <div class="meta">
+        ${simulation.compared ? `Last ${simulation.days} days · ${simulation.changed} of ${simulation.compared} decisions would change · ${simulation.sampled - simulation.compared} skipped` : 'No past calls checked'}
+      </div>
+      ${checks.warnings.map((w) => html`<p>${w}</p>`)}
+      ${
+        tools.length
+          ? html`<details>
+              <summary>Show all ${tools.length} tools</summary>
+              <input
+                type="search"
+                aria-label="Search tools"
+                placeholder="Search tools"
+                .value=${search}
+                @input=${(event: Event) => {
+                  this.searches = {
+                    ...this.searches,
+                    [row.id]: (event.target as HTMLInputElement).value,
+                  };
+                }}
+              />
+              <ul class="tools">
+                ${matches.map((t) => html`<li>${t.server} · ${t.name}</li>`)}
+              </ul>
+              ${matches.length ? nothing : 'No matching tools'}
+            </details>`
+          : nothing
+      }
+      <details>
+        <summary>Technical details</summary>
+        <p>Rule proposal · ${row.id}</p>
+        <pre>
+${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2)}</pre>
+        <strong>Schema ${checks.schema}</strong>
+        ${checks.examples.map((e) => html`<p>${e.label} · ${e.before} → ${e.after}</p>`)}
+        <details>
+          <summary>Raw diff</summary>
+          ${row.diff.changes.map(
+            (c) =>
+              html`<div class="diff">
+                <strong>${c.path}</strong>
+                <div class="columns">
+                  <div>
+                    Current
+                    <pre>${JSON.stringify(c.old_value, null, 2) ?? '—'}</pre>
+                  </div>
+                  <div>
+                    Proposed
+                    <pre>${JSON.stringify(c.new_value, null, 2) ?? '—'}</pre>
+                  </div>
+                </div>
+              </div>`
+          )}
+        </details>
+      </details>
+      ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
+      ${
+        active && row.own_proposal
           ? html`<p>
               You submitted this proposal. Another reviewer must decide it.
             </p>`
-          : pending
+          : active || problem
             ? html`<div class="actions">
-                <sl-button
-                  variant="primary"
-                  ?disabled=${this.disabled}
-                  @click=${(event: Event) => this.decide(row, true, event.currentTarget as HTMLElement)}
-                  >Apply</sl-button
-                >
-                <sl-button
-                  variant="danger"
-                  outline
-                  ?disabled=${this.disabled}
-                  @click=${(event: Event) => this.decide(row, false, event.currentTarget as HTMLElement)}
-                  >Decline</sl-button
-                >
+                ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'Conflict · The rules, caller, approval route or permissions changed.'}</div>` : nothing}
+                ${
+                  active
+                    ? html`${
+                          conflict
+                            ? html`<sl-button
+                                ?disabled=${this.disabled}
+                                @click=${() => this.compare(row)}
+                                >Compare</sl-button
+                              >`
+                            : html`<sl-button
+                                variant="primary"
+                                ?disabled=${this.disabled}
+                                @click=${(event: Event) => this.decide(row, true, event.currentTarget as HTMLElement)}
+                                >Apply</sl-button
+                              >`
+                        }
+                        <sl-button
+                          variant="danger"
+                          outline
+                          ?disabled=${this.disabled}
+                          @click=${(event: Event) => this.decide(row, false, event.currentTarget as HTMLElement)}
+                          >${conflict ? 'Request an update' : 'Decline with reason'}</sl-button
+                        >`
+                    : nothing
+                }
               </div>`
             : nothing
       }
@@ -612,11 +922,23 @@ export class PolicyProposals extends LitElement {
         : nothing
     }
     ${
+      this.result
+        ? receipt(
+            this.result,
+            !!currentConsoleSession()?.enabled,
+            this.rows[0]?.id
+          )
+        : nothing
+    }
+    ${
       this.proposal
-        ? this.review(this.proposal)
+        ? this.result
+          ? nothing
+          : this.review(this.conflict ?? this.proposal)
         : this.rows.length
-          ? html`<sl-card
-              >${repeat(
+          ? html`<sl-card>
+              ${this.rows.some((r) => r.status === 'conflict') ? html`<strong>${this.rows.filter((r) => r.status === 'conflict').length} in conflict</strong>` : nothing}
+              ${repeat(
                 this.rows,
                 (row) => row.id,
                 (row) => this.review(row)

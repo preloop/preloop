@@ -385,4 +385,71 @@ describe('Pending rule reviews in the new Inbox', () => {
     await home();
     expect(reads).to.eql([]);
   });
+
+  it('keeps individual rule proposals visible in the waiting list', async () => {
+    answer = () =>
+      Response.json(
+        ['abcd1234', 'abcd5678'].map((id, i) => ({
+          ...review(id),
+          status: i ? 'conflict' : 'pending',
+          proposer_name: 'Jane Doe',
+          effect: {
+            decision: 'Deny',
+            caller: 'Billing operator',
+            groups: [
+              {
+                server: 'Billing',
+                tools: ['refund'],
+                before: 'Allowed',
+                after: 'Blocked',
+              },
+            ],
+            risk: 'tightens',
+          },
+        }))
+      );
+    const view = await inbox();
+    await waitUntil(
+      () => view.shadowRoot!.querySelectorAll('.proposal-link').length === 2
+    );
+    expect(text(view)).to.include('Deny · 1 Billing tool');
+    expect(text(view)).to.include('Conflict');
+    expect(text(view)).to.include('#abcd1234');
+    expect(text(view)).to.include('#abcd5678');
+  });
+  it('finds a conflict by prefix and opens the only matching review', async () => {
+    answer = () =>
+      Response.json([
+        {
+          ...review('abcdef12-0000-4000-8000-000000000001'),
+          status: 'conflict',
+          proposer_name: 'Jane Doe',
+          proposer: { user_id: 'example' },
+          effect: {
+            decision: 'Deny',
+            caller: 'Billing operator',
+            groups: [
+              {
+                server: 'Billing',
+                tools: ['refund'],
+                before: 'Allowed',
+                after: 'Blocked',
+              },
+            ],
+            risk: 'tightens',
+          },
+          checks: { examples: [], warnings: [] },
+          simulation: { compared: 0 },
+          diff: { changes: [] },
+        },
+      ]);
+    const view = await inbox('?q=ABCDEF12');
+    const card = () =>
+      view.shadowRoot!.querySelector('policy-proposals')?.shadowRoot;
+    await waitUntil(() => card()?.querySelector('details[open]'));
+    expect(reads).to.include('?offset=0&prefix=abcdef12');
+    expect(card()!.textContent).to.include('Request an update');
+    expect(card()!.textContent).to.include('Billing operator');
+    expect(card()!.textContent).to.include('Jane Doe');
+  });
 });

@@ -191,6 +191,7 @@ class Routing:
         flow: models.ApprovalWorkflow,
         *,
         tool: str = "",
+        include_usage: bool = True,
     ) -> dict[str, Any]:
         """Resolve active direct/team reviewers and the effective unanswered outcome.
 
@@ -280,7 +281,7 @@ class Routing:
         seconds = resolve_approval_window(
             requested_seconds=flow.timeout_seconds, account=self.account
         ).seconds
-        labels = sorted(self.dependencies.get(flow.id, []))
+        labels = sorted(self.dependencies.get(flow.id, [])) if include_usage else []
         hidden = len(eligible) - len(names)
         if hidden:
             names.append(
@@ -615,6 +616,7 @@ def compare(
     routing: Routing,
     *,
     saved_only: bool = False,
+    include_scoped_match: bool = False,
     show_conditions: bool = False,
 ) -> list[dict[str, Any]]:
     """Test the exact principal and order without creating a call or approval.
@@ -709,6 +711,7 @@ def compare(
             arguments=args,
             arguments_known=bool(args),
             show_conditions=show_conditions,
+            include_scoped_match=include_scoped_match,
             preview_scoped=scoped if after else None,
             preview_rules=(config, live) if after and scoped is None else None,
         )
@@ -745,7 +748,8 @@ def compare(
             signin=preview.signin,
             if_signed_in=preview.if_signed_in,
             rule_id="draft"
-            if preview.matched_rule_id == str(draft.id)
+            if (after or not include_scoped_match)
+            and preview.matched_rule_id == str(draft.id)
             else preview.matched_rule_id,
         )
 

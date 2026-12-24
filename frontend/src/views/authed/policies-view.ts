@@ -100,6 +100,7 @@ import type {
 } from '../../components/sensitive-data-panel';
 import '../../components/view-header';
 import '../../components/policy-proposals';
+import { proposalPrefix } from '../../components/rule-proposal-summary';
 import '../../components/permission-denied';
 import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
@@ -2758,7 +2759,7 @@ export class PoliciesView extends LitElement {
           data-testid="rule-search"
           size="small"
           clearable
-          placeholder="Search rules, tools or servers"
+          placeholder="Search rules, tools, servers or proposal ID"
           label="Search rules"
           class="rule-search"
           .value=${this._ruleQuery}
@@ -4368,7 +4369,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>`) : nothing}
+          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, keyed(proposalPrefix(this._ruleQuery), html`<policy-proposals .prefix=${proposalPrefix(this._ruleQuery)} @policy-applied=${() => this.loadData()}></policy-proposals>`)) : nothing}
           ${
             this._error
               ? html`

@@ -155,8 +155,16 @@ can use the bare name and retains its own rules and approval route.
 [Management tools](../guide/tools/management.md) use the governed MCP dispatcher.
 Proposal diffs and replay evidence live separately from executable tool approvals.
 Only the console decision routes can commit a reviewed change. They lock the
-account policy, compare the export fingerprint, repeat validation and commit the
-policy, status and audit entry together. Delivery links carry no decision token.
+account policy, repeat validation and commit the rules, status and audit entry
+together. Delivery links carry no decision token.
+
+An individual tool proposal binds the selected tool identities, ordered rules,
+defaults and approval routes. A caller proposal also compares saved and proposed
+access for that caller. Changes to other tools can proceed independently.
+Broader imports and older proposals without this evidence still need their
+original base. A conflict stays in the queue until expiry or a reviewer requests
+an update. Declining with a reason records it in the proposal and audit log
+and emails the proposer when their notification settings allow it.
 
 A batch of tool edits shares one proposal, expiry and decision. General
 rules use the policy import transaction. Caller rules use one explicit list
