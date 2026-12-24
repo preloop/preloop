@@ -175,8 +175,8 @@ def _routes(
         r.is_enabled.is_(True),
         r.tool_configuration_id == c.id,
     )
-    explicit = select(r.id).where(active).exists() if rules else literal(False)
-    approval = (
+    explicit: Any = select(r.id).where(active).exists() if rules else literal(False)
+    approval: Any = (
         select(r.id).where(active, r.action == "require_approval").exists()
         if rules
         else literal(False)
@@ -214,6 +214,7 @@ def _routes(
             c.approval_workflow_id,
             t.shadowed,
             t.annotations.contains({"readOnlyHint": True}).label("read_hint"),
+            _kind(t.annotations).label("kind"),
             coverage.label("coverage"),
             func.coalesce(c.is_enabled, True).label("is_enabled"),
             or_(approval, c.approval_workflow_id.is_not(None)).label("approval"),
@@ -237,6 +238,57 @@ def _routes(
         .order_by(server.id, t.name, t.id, c.id)
     ).cte("inventory")
     return sources, tools
+
+
+def _kind(hints: Any) -> Any:
+    """Group a tool by what its own server says about it, never by its name.
+
+    A server that marks nothing has said nothing. The protocol's default for a
+    missing hint is a guess, so those tools stay apart from marked changes.
+    """
+    return case(
+        (hints.contains({"readOnlyHint": True}), "read"),
+        (
+            or_(
+                hints.contains({"readOnlyHint": False}),
+                hints.contains({"destructiveHint": True}),
+                hints.contains({"destructiveHint": False}),
+            ),
+            "change",
+        ),
+        else_="unmarked",
+    )
+
+
+def descriptions(db: Session, ids: Sequence[UUID]) -> dict[UUID, str]:
+    """Read the servers' own one-line descriptions, clipped for a list."""
+    tool = models.MCPTool
+    return {
+        key: " ".join((text or "").split())
+        for key, text in db.execute(
+            select(tool.id, func.left(tool.description, 400)).where(tool.id.in_(ids))
+        )
+    }
+
+
+def visible_servers(db: Session, user: models.User) -> list[dict[str, Any]]:
+    """Name the servers this user can see, in name order and without settings."""
+    server = models.MCPServer
+    return [
+        dict(row)
+        for row in db.execute(
+            select(
+                server.id,
+                server.name,
+                server.status,
+                server.connection_mode,
+                server.auth_type,
+                (server.account_id != user.account_id).label("shared"),
+            )
+            .where(_visible(db, user))
+            .order_by(func.lower(server.name), server.id)
+        ).mappings()
+    ]
 
 
 def _coverage(t: Any, value: str) -> Any:
@@ -276,11 +328,16 @@ def inventory(
     statuses: Sequence[str] = (),
     workflows: Sequence[UUID] = (),
     caller_rules: dict[str, list[dict[str, Any]]] | None = None,
+    kind: str = "",
+    ids: Sequence[UUID] | None = None,
+    everything: bool = False,
 ) -> dict[str, Any]:
     """Filter the page and its independent count from identical route predicates.
 
     The plural filters keep old multi-select bookmarks: values of one filter
-    match any of them, and different filters must all match.
+    match any of them, and different filters must all match. ``ids`` keeps
+    only those tools; an empty list keeps none. ``everything`` returns every
+    matching tool route once, for outcomes that are decided in bulk.
     """
     from preloop.services.code_call_profiles import EXECUTOR_NAMES
 
@@ -320,6 +377,10 @@ def inventory(
         filters.append(
             t.read_hint.is_(True) if hint == "read" else t.read_hint.is_not(True)
         )
+    if kind:
+        filters.append(t.kind == kind)
+    if ids is not None:
+        filters.append(t.id.in_(list(ids)))
     flows = list(dict.fromkeys(workflows)) or ([workflow] if workflow else [])
     if flows and rules:
         rule = models.ToolAccessRule
@@ -342,13 +403,21 @@ def inventory(
                 .exists(),
             )
         )
+    if everything:
+        found = db.execute(select(inventory).where(*filters)).mappings()
+        return {"items": [dict(row) for row in found], "rules_available": rules}
     matches = select(inventory).where(*filters).cte("matching_tools")
     unmatched = matches.c.coverage == "no_rules"
     columns: dict[str, Any]
     if tools:
         rows: Any = matches
         total = select(func.count()).select_from(inventory)
-        columns = {"coverage": rows.c.coverage, "server": rows.c.source_name}
+        rank = case({"read": "0", "change": "1"}, value=rows.c.kind, else_="2")
+        columns = {
+            "coverage": rows.c.coverage,
+            "server": rows.c.source_name,
+            "kind": rank + func.lower(rows.c.name).cast(String),
+        }
     else:
         grouped = (
             select(
@@ -446,10 +515,12 @@ def inventory(
             row["personal_state"] = personal.state if personal else None
             row["personal_sign_in_error"] = personal.sign_in_error if personal else None
     if tools:
+        about = descriptions(db, [item["id"] for item in result["items"]])
         # Offer conditional decisions without loading schemas for every row.
         # Dispatch checks the configured profile and requires approval otherwise.
         for item in result["items"]:
             item["code_executor"] = item["upstream_name"] in EXECUTOR_NAMES
+            item["description"] = about.get(item["id"], "")
     return {**result, "rules_available": rules}
 
 

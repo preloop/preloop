@@ -79,13 +79,16 @@ def fetch(
     account: UUID,
     pid: UUID,
     *,
-    author: str | None = None,
+    authors: tuple[str, ...] | None = None,
+    proposer_id: UUID | None = None,
     lock: bool = False,
 ) -> models.PolicyProposal | None:
     """Lock a single pending decision or read a credential's own proposal."""
     query = select(Proposal).where(Proposal.account_id == account, Proposal.id == pid)
-    if author:
-        query = query.where(Proposal.author == author)
+    if proposer_id is not None:
+        query = query.where(Proposal.proposer["user_id"].astext == str(proposer_id))
+    if authors is not None:
+        query = query.where(Proposal.author.in_(authors))
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return db.scalar(query)
@@ -95,7 +98,8 @@ def page(
     db: Session,
     account: UUID,
     *,
-    author: str | None = None,
+    authors: tuple[str, ...] | None = None,
+    proposer_id: UUID | None = None,
     offset: int = 0,
     limit: int = 50,
     prefix: str = "",
@@ -110,8 +114,10 @@ def page(
                 UUID(prefix.ljust(32, "0")), UUID(prefix.ljust(32, "f"))
             )
         )
-    if author:
-        query = query.where(Proposal.author == author)
+    if proposer_id is not None:
+        query = query.where(Proposal.proposer["user_id"].astext == str(proposer_id))
+    if authors is not None:
+        query = query.where(Proposal.author.in_(authors))
     else:
         query = query.where(
             Proposal.status.in_(("pending", "conflict")),

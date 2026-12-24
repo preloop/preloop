@@ -39,4 +39,30 @@ describe('account-login-chooser', () => {
     expect(nest?.getAttribute('label')).to.equal('Under Spacecode AI Inc.');
     expect(buttons[0].querySelector('sl-icon[slot="prefix"]')).to.equal(null);
   });
+
+  it('lists every level under its parent and says when a parent is hidden', async () => {
+    const chooser = await fixture<AccountLoginChooser>(html`
+      <account-login-chooser
+        .memberships=${[
+          m('g', 'Grand', 'c'),
+          m('b', 'Beta', 'root'),
+          m('c', 'Child', 'root'),
+          m('root', 'Root', null),
+          m('stray', 'Stray', 'hidden'),
+        ]}
+      ></account-login-chooser>
+    `);
+    const buttons = [...chooser.shadowRoot!.querySelectorAll('sl-button')];
+    expect(buttons.map((b) => b.dataset.account)).to.eql([
+      'root',
+      'b',
+      'c',
+      'g',
+      'stray',
+    ]);
+    expect(buttons[3].querySelector('sl-icon')!.getAttribute('label')).to.equal(
+      'Under Root › Child'
+    );
+    expect(buttons[4].textContent).to.contain('Sub-account');
+  });
 });

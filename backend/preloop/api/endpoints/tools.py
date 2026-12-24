@@ -34,7 +34,7 @@ from preloop.models.crud import (
     crud_tracker,
     tool_sets,
 )
-from preloop.route_fields import RouteFields, route_output
+from preloop.route_fields import RouteFields, tool_output
 from preloop.schemas.management_tools import MANAGEMENT_NAMES, MANAGEMENT_TOOLS
 from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
@@ -715,16 +715,7 @@ def list_all_tools(
 ) -> List[Dict]:
     """Return full tool definitions, preserving the existing API contract."""
     tools = _list_tools(account=account, db=db, current_user=current_user)
-    return [route_output(_with_rule_route_names(tool)) for tool in tools]
-
-
-def _with_rule_route_names(tool: dict[str, Any]) -> dict[str, Any]:
-    """Return a tool row whose nested rules carry both approval route names."""
-    return tool | {
-        key: [route_output(rule) for rule in tool[key]]
-        for key in ("access_rules", "caller_rules")
-        if key in tool
-    }
+    return [tool_output(tool) for tool in tools]
 
 
 def _filter_tools(
@@ -839,10 +830,7 @@ def list_tool_summaries(
     if limit is not None:
         response.headers["X-Total-Count"] = str(len(matches))
         matches = _page_tools(matches, limit=limit, offset=offset)
-    rows = [
-        ToolSummaryResponse.model_validate(_with_rule_route_names(row))
-        for row in matches
-    ]
+    rows = [ToolSummaryResponse.model_validate(tool_output(row)) for row in matches]
     if surface:
         for tool in rows:
             if tool.source == "agent":
@@ -945,7 +933,7 @@ def list_tool_rules(
     fields = ToolRuleIndexRow.model_fields
     return [
         ToolRuleIndexRow.model_validate(
-            _with_rule_route_names({key: row[key] for key in fields if key in row})
+            tool_output({key: row[key] for key in fields if key in row})
         )
         for row in _list_tools(account, db, current_user)
     ]

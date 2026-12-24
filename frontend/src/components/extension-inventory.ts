@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { pinControl, readPinOptions } from './pin-view';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing } from 'lit';
@@ -2088,12 +2089,12 @@ export class ExtensionInventory extends LitElement {
     const children = childrenOf(this.grouped().children, row);
     const open = this.openBundles.has(detailKey(row));
     return html`${this.extensionRow(row, children.length)}
-    ${this.expanded === detailKey(row) ? html`${this.detailsRow(row)}${'fingerprint' in row ? nothing : this.hashList(row)}` : nothing}
+    ${disclose(this.expanded === detailKey(row), () => html`${this.detailsRow(row)}${'fingerprint' in row ? nothing : this.hashList(row)}`)}
     ${
       open
         ? children.map(
             (child) =>
-              html`${this.extensionRow(child, 0, true)}${this.expanded === detailKey(child) ? html`${this.detailsRow(child)}${'fingerprint' in child ? nothing : this.hashList(child)}` : nothing}`
+              html`${this.extensionRow(child, 0, true)}${disclose(this.expanded === detailKey(child), () => html`${this.detailsRow(child)}${'fingerprint' in child ? nothing : this.hashList(child)}`)}`
           )
         : nothing
     }`;

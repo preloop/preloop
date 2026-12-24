@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import type { SavedRead } from '../../console-read-cache';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -1201,77 +1202,75 @@ export class DeviceCoverage extends LitElement {
       >
         ${this.grouped ? 'Show list' : 'Group by source'}
       </button>
-      ${
-        this.filtersOpen || this.secondaryCount
-          ? html`<div class="secondary" role="group" aria-label="More filters">
-              ${this.select(
-                'Decision applied',
-                q.settings,
-                [
-                  ['', 'Any settings'],
-                  ['current', 'Settings current'],
-                  ['failed', 'Write failed'],
-                  ['locked', 'Settings locked'],
-                  ['manual', 'Reported manually'],
-                  ['stale', 'Older settings'],
-                  ['removed', 'Settings removed'],
-                  ['unverified', 'Settings unverified'],
-                  ['missing', 'No settings receipt'],
-                ],
-                (settings) =>
-                  this.setQuery({
-                    settings: settings as ProgressQuery['settings'],
-                  })
-              )}
-              ${this.select(
-                'Enrollment source',
-                q.channel,
-                [
-                  ['', 'All sources'],
-                  ...(Object.entries(CHANNEL_LABEL) as [Channel, string][]),
-                ],
-                (channel) =>
-                  this.setQuery({
-                    channel: channel as ProgressQuery['channel'],
-                  })
-              )}
-              ${this.select(
-                'Governed status',
-                q.governance,
-                [
-                  ['', 'Any agents'],
-                  ['governed', 'Governed agents'],
-                  ['discovered', 'Discovered agents'],
-                  ['unassigned', 'Unassigned person'],
-                ],
-                (governance) =>
-                  this.setQuery({
-                    governance: governance as ProgressQuery['governance'],
-                  })
-              )}
-              ${this.renderFleetFilters()}
-              ${this.select(
-                'Roster',
-                q.scope,
-                [
-                  ['', 'All machines'],
-                  ['expected', 'On the roster'],
-                  ['unmatched', 'Not on the roster'],
-                ],
-                (scope) =>
-                  this.setQuery({ scope: scope as ProgressQuery['scope'] })
-              )}
-              ${this.select(
-                'Report age',
-                this.window,
-                Object.entries(WINDOWS).map(
-                  ([k, [text]]) => [k, text] as const
-                ),
-                (window) => this.setQuery({}, { window })
-              )}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        this.filtersOpen || this.secondaryCount,
+        () =>
+          html`<div class="secondary" role="group" aria-label="More filters">
+            ${this.select(
+              'Decision applied',
+              q.settings,
+              [
+                ['', 'Any settings'],
+                ['current', 'Settings current'],
+                ['failed', 'Write failed'],
+                ['locked', 'Settings locked'],
+                ['manual', 'Reported manually'],
+                ['stale', 'Older settings'],
+                ['removed', 'Settings removed'],
+                ['unverified', 'Settings unverified'],
+                ['missing', 'No settings receipt'],
+              ],
+              (settings) =>
+                this.setQuery({
+                  settings: settings as ProgressQuery['settings'],
+                })
+            )}
+            ${this.select(
+              'Enrollment source',
+              q.channel,
+              [
+                ['', 'All sources'],
+                ...(Object.entries(CHANNEL_LABEL) as [Channel, string][]),
+              ],
+              (channel) =>
+                this.setQuery({
+                  channel: channel as ProgressQuery['channel'],
+                })
+            )}
+            ${this.select(
+              'Governed status',
+              q.governance,
+              [
+                ['', 'Any agents'],
+                ['governed', 'Governed agents'],
+                ['discovered', 'Discovered agents'],
+                ['unassigned', 'Unassigned person'],
+              ],
+              (governance) =>
+                this.setQuery({
+                  governance: governance as ProgressQuery['governance'],
+                })
+            )}
+            ${this.renderFleetFilters()}
+            ${this.select(
+              'Roster',
+              q.scope,
+              [
+                ['', 'All machines'],
+                ['expected', 'On the roster'],
+                ['unmatched', 'Not on the roster'],
+              ],
+              (scope) =>
+                this.setQuery({ scope: scope as ProgressQuery['scope'] })
+            )}
+            ${this.select(
+              'Report age',
+              this.window,
+              Object.entries(WINDOWS).map(([k, [text]]) => [k, text] as const),
+              (window) => this.setQuery({}, { window })
+            )}
+          </div>`
+      )}
       ${
         this.filtered
           ? html`<a

@@ -3094,6 +3094,22 @@ describe('console frame in the shell', () => {
         .callsFake(async () =>
           json({ features: { policies_console: true, rbac: true } })
         );
+      fetchStub
+        .withArgs('/api/v1/policies/proposals/mine?offset=0')
+        .callsFake(async () =>
+          json([
+            {
+              id: 'personal',
+              kind: 'policy_change',
+              status: 'pending',
+              submitted_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              targets: ['Personal target'],
+              summary: { added: 1, removed: 0, changed: 0, loosens: false },
+              can_withdraw: true,
+            },
+          ])
+        );
       fetchStub.withArgs('/api/v1/tools/rules').callsFake(async () => json([]));
       fetchStub
         .withArgs('/api/v1/policies/model-io-rules')
@@ -3166,7 +3182,16 @@ describe('console frame in the shell', () => {
       expect(shell.canReadPolicies).to.be.true;
       expect(shell.firstElementChild).to.equal(page);
       expect(dialog.open).to.be.false;
-      expect(root().querySelectorAll('policy-proposals')).to.have.length(0);
+      expect(root().querySelectorAll('policy-proposals')).to.have.length(1);
+      const personal = root().querySelector('policy-proposals')!.shadowRoot!;
+      await waitUntil(() => personal.textContent?.includes('Personal target'));
+      expect(personal.querySelector('.diff')).to.be.null;
+      expect(personal.textContent).not.to.include('decisions would change');
+      expect(
+        Array.from(personal.querySelectorAll('.actions sl-button'), (button) =>
+          button.textContent?.trim()
+        )
+      ).to.eql(['Withdraw']);
       await waitUntil(() => entry()?.disabled === false);
       expect(root().querySelector('policy-generate-dialog')!.proposalOnly).to.be
         .true;
@@ -3192,7 +3217,9 @@ describe('console frame in the shell', () => {
       await renew(['view_tools']);
       expect(shell.canReadPolicies).to.be.false;
       expect(
-        page.shadowRoot!.querySelector('rule-directory, .access-rule-card')
+        page.shadowRoot!.querySelector(
+          'rule-directory, .access-rule-card, policy-proposals'
+        )
       ).to.be.null;
       await renew(manage);
       await waitUntil(() => entry()?.disabled === false);

@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { toolLabel } from '../../utils/tool-label';
 import { focusConsoleHeading } from '../../console-transition';
@@ -3212,7 +3213,7 @@ export class PoliciesView extends LitElement {
               `
             : ''
         }
-        ${this._showSimulation ? html`<policy-simulator .draftYaml=${this._yamlDraft}></policy-simulator>` : ''}
+        ${disclose(this._showSimulation, () => html`<policy-simulator .draftYaml=${this._yamlDraft}></policy-simulator>`)}
         ${
           // An empty editor would read as an empty policy. When the export
           // failed and nothing has been typed, say so and offer a retry.
@@ -4369,7 +4370,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, keyed(proposalPrefix(this._ruleQuery), html`<policy-proposals .prefix=${proposalPrefix(this._ruleQuery)} @policy-applied=${() => this.loadData()}></policy-proposals>`)) : nothing}
+          ${this._canReadPolicies ? keyed(currentConsoleSession()?.cache, keyed(JSON.stringify([this._canManagePolicies, proposalPrefix(this._ruleQuery)]), html`<policy-proposals .prefix=${proposalPrefix(this._ruleQuery)} .mine=${!this._canManagePolicies} @policy-applied=${() => this.loadData()}></policy-proposals>`)) : nothing}
           ${
             this._error
               ? html`

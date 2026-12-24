@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { Router } from '../../router';
 import { SessionsRoute } from './sessions-route';
 import { SessionCostAccess } from '../../controllers/session-cost-access';
@@ -2683,14 +2684,14 @@ export class RuntimeSessionsView extends LitElement {
             : 'Semantic search settings'
         }
       </button>
-      ${
-        this.embeddingSettingsOpen
-          ? html`<session-embedding-settings
-              class="embedding-settings"
-              @session-embedding-changed=${this.handleEmbeddingChanged}
-            ></session-embedding-settings>`
-          : nothing
-      }
+      ${disclose(
+        this.embeddingSettingsOpen,
+        () =>
+          html`<session-embedding-settings
+            class="embedding-settings"
+            @session-embedding-changed=${this.handleEmbeddingChanged}
+          ></session-embedding-settings>`
+      )}
     `;
   }
 

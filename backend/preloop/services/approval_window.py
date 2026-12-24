@@ -53,6 +53,47 @@ PROTECTED_TIMEOUT_TOOLS = frozenset(
 )
 
 
+#: Rule context flag for a question the asking program also puts to its own
+#: user. Nobody answering here is not a refusal: the question goes back.
+ASKED_LOCALLY_ON_EXPIRY = "asked_locally_on_expiry"
+
+#: Timeline and comment text for such a question once it expires.
+HANDED_BACK_DETAIL = (
+    "Expired: not answered in Preloop. The question went back to Claude Code "
+    "in its terminal."
+)
+
+
+def asked_locally_on_expiry(rule_context: Any) -> bool:
+    """Whether the request was stored as a question its program also asks.
+
+    Args:
+        rule_context: The request's rule context, if any.
+
+    Returns:
+        True only when the server set the flag on this request.
+    """
+    return (
+        isinstance(rule_context, dict)
+        and rule_context.get(ASKED_LOCALLY_ON_EXPIRY) is True
+    )
+
+
+def expiry_detail(rule_context: Any, default: str) -> str:
+    """Text for an expired request: handed back, or the given default.
+
+    Args:
+        rule_context: The request's rule context, if any.
+        default: Text for a request whose expiry denies the call.
+
+    Returns:
+        The text shown to operators.
+    """
+    if asked_locally_on_expiry(rule_context):
+        return HANDED_BACK_DETAIL
+    return default
+
+
 def is_timeout_protected_tool(tool_name: str) -> bool:
     """Identify operations that keep their human approval controls."""
     return tool_name.casefold().rsplit("__", 1)[-1] in PROTECTED_TIMEOUT_TOOLS

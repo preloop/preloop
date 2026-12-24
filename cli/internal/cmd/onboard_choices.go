@@ -14,7 +14,7 @@ import (
 // answers independent and never stores a config path, token or account ID.
 func onboardingChoicePath(agent AgentConfig, capability string) (string, error) {
 	switch capability {
-	case "full", "approvals", "control":
+	case "full", "approvals", "control", claudePromptsCapability:
 	default:
 		return "", fmt.Errorf("unknown onboarding capability %q", capability)
 	}

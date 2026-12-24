@@ -207,6 +207,11 @@ describe('Hand off', () => {
     const host = await fixture<PlanStepDialogs>(
       html`<plan-step-dialogs></plan-step-dialogs>`
     );
+    // Closed dialogs take no box, so a column with gaps shows none for them.
+    for (const name of ['plan-handoff', 'plan-handback', 'plan-skip'])
+      expect(
+        getComputedStyle(host.shadowRoot!.querySelector(name)!).display
+      ).to.equal('contents');
     host.dispatchEvent(new CustomEvent('plan-handoff', { detail: step }));
     await host.updateComplete;
     const handoff = host.shadowRoot!.querySelector('plan-handoff')!;

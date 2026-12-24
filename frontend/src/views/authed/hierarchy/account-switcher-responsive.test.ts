@@ -1,16 +1,17 @@
 import { html, fixture, expect, waitUntil } from '@open-wc/testing';
-import { setViewport } from '@web/test-runner-commands';
+import { sendKeys, setViewport } from '@web/test-runner-commands';
 import './account-switcher';
 import type { AccountSwitcher } from './account-switcher';
 import type { Membership } from '../../../hierarchy-api';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import { mockApi, type MockApi } from '../../../test-helpers/capability-api';
+import { portableSwitchUrl } from '../../../components/console-launchers';
 import {
-  membershipKind,
+  isOrphanMembership,
   membershipPath,
-  portableSwitchUrl,
-} from '../../../components/console-launchers';
+  membershipTree,
+} from './membership-order';
 
 /** Account and scope in the new console frame (issue #3235). */
 
@@ -80,50 +81,97 @@ describe('account and scope (new frame)', () => {
     ...menuOf(el).querySelectorAll<HTMLElement>('sl-menu-item[data-account]'),
   ];
 
-  it('shows a single account with its kind and New account', async () => {
+  const names = (el: AccountSwitcher) =>
+    items(el).map((i) => i.querySelector('.name')!.textContent!.trim());
+  const levels = (el: AccountSwitcher) =>
+    items(el).map((i) => i.querySelectorAll('.rail').length);
+
+  it('shows a single account and New account', async () => {
     const { el } = await render([m('acc-root', 'Root')]);
     expect(el.hasAttribute('new-frame')).to.equal(true);
     expect(menuOf(el).getAttribute('aria-label')).to.equal('Account and scope');
     expect(menuOf(el).textContent).to.contain('Account and scope');
-    expect(
-      items(el).map(
-        (i) =>
-          `${i.querySelector('.name')!.textContent} ${i.querySelector('.kind')!.textContent}`
-      )
-    ).to.eql(['Root Account']);
+    expect(names(el)).to.eql(['Root']);
+    expect(items(el)[0].querySelector('.kind')).to.equal(null);
     const last = menuOf(el).lastElementChild as HTMLElement;
     expect(last.dataset.testid).to.equal('new-account');
     expect(last.textContent!.trim()).to.equal('New account');
   });
 
-  it('names the full breadcrumb on the trigger and each sub-account parent', async () => {
+  it('draws sub-accounts under their parent, by name, without repeating it', async () => {
     const { el } = await render([
+      m('labs', 'Labs', 'acc-root'),
+      m('eu-ops', 'Operations', 'eu'),
       m('eu', 'EU', 'acc-root'),
       m('acc-root', 'Root'),
-      m('labs', 'Labs', 'acc-root'),
+      m('stray', 'Stray', 'not-visible'),
     ]);
-    // The profile fixture says acc-root is current.
     const trigger = el.shadowRoot!.querySelector(
       '[data-testid="account-trigger"]'
     )!;
     expect(trigger.getAttribute('aria-label')).to.equal(
       'Account and scope: Root'
     );
-    const text = items(el).map((i) => i.querySelector('.kind')!.textContent);
-    expect(text).to.include('Account');
-    expect(text).to.include('Sub-account of Root');
+    expect(names(el)).to.eql(['Root', 'EU', 'Operations', 'Labs', 'Stray']);
+    expect(levels(el)).to.eql([0, 1, 2, 1, 0]);
+    expect(menuOf(el).textContent).not.to.contain('Sub-account of');
+    // Only an account whose parent is hidden says what it is.
+    expect(
+      items(el).map((i) => i.querySelector('.kind')?.textContent ?? '')
+    ).to.eql(['', '', '', '', 'Sub-account']);
+    expect(items(el).map((i) => i.getAttribute('aria-label'))).to.eql([
+      'Root',
+      'Root › EU',
+      'Root › EU › Operations',
+      'Root › Labs',
+      'Stray, sub-account',
+    ]);
+    expect(items(el)[2].title).to.equal('Root › EU › Operations');
+    // The profile fixture says acc-root is current.
+    expect(items(el).filter((i) => (i as any).checked)).to.eql([items(el)[0]]);
   });
 
-  it('tells identical names apart by their full path', async () => {
+  it('keeps one plain menu: every direct child is an item or presentational', async () => {
+    const { el } = await render([
+      m('acc-root', 'Root'),
+      m('eu', 'EU', 'acc-root'),
+    ]);
+    await (menuOf(el) as any).updateComplete;
+    expect(menuOf(el).getAttribute('role')).to.equal('menu');
+    for (const child of menuOf(el).children)
+      expect(child.getAttribute('role')).to.be.oneOf([
+        'menuitemcheckbox',
+        'menuitem',
+        'separator',
+        'presentation',
+      ]);
+  });
+
+  it('moves through the tree with the arrow keys', async () => {
+    const { el } = await render([
+      m('eu', 'EU', 'acc-root'),
+      m('acc-root', 'Root'),
+    ]);
+    const trigger = el.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="account-trigger"]'
+    )!;
+    trigger.focus();
+    await sendKeys({ press: 'ArrowDown' });
+    const at = () =>
+      (el.shadowRoot!.activeElement as HTMLElement | null)?.dataset.account;
+    await waitUntil(() => at() === 'acc-root', 'first item not focused');
+    await sendKeys({ press: 'ArrowDown' });
+    expect(at()).to.equal('eu');
+  });
+
+  it('tells identical names apart by place and full path', async () => {
     const { el } = await render([
       m('acc-root', 'Root'),
       m('other', 'Other'),
       m('eu-1', 'EU', 'acc-root'),
       m('eu-2', 'EU', 'other'),
     ]);
-    const labels = items(el).map((i) =>
-      i.querySelector('.name')!.textContent!.trim()
-    );
+    const labels = items(el).map((i) => i.getAttribute('aria-label'));
     expect(labels).to.include('Root › EU');
     expect(labels).to.include('Other › EU');
   });
@@ -133,14 +181,30 @@ describe('account and scope (new frame)', () => {
     for (let i = 1; i <= 9; i++)
       many.push(m(`sub-${i}`, `Team ${i}`, 'acc-root'));
     const { el } = await render(many);
+    await (el.shadowRoot!.querySelector('sl-dropdown') as any).show();
     const search = el.shadowRoot!.querySelector(
       '[data-testid="account-search"]'
     ) as any;
     expect(search, 'search box').to.exist;
+    const headings = el.shadowRoot!.querySelectorAll('.menu-heading');
+    expect(headings).to.have.length(1);
+    expect(
+      headings[0].compareDocumentPosition(search) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      'heading above the search'
+    ).to.be.above(0);
     search.value = 'root › team 3';
     search.dispatchEvent(new Event('sl-input'));
     await el.updateComplete;
-    expect(items(el).map((i) => i.dataset.account)).to.eql(['sub-3']);
+    // The parent stays above the match, so its place is still readable.
+    expect(items(el).map((i) => i.dataset.account)).to.eql([
+      'acc-root',
+      'sub-3',
+    ]);
+    expect(items(el)[0].querySelector('.context')).to.exist;
+    search.focus();
+    await sendKeys({ press: 'ArrowDown' });
+    expect(el.shadowRoot!.activeElement).to.equal(items(el)[0]);
     search.value = 'nothing like it';
     search.dispatchEvent(new Event('sl-input'));
     await el.updateComplete;
@@ -330,12 +394,24 @@ describe('account and scope helpers', () => {
     expect(membershipPath(list[3], list)).to.equal('Orphan');
   });
 
-  it('names the kind without inferring access to a hidden parent', () => {
-    expect(membershipKind(list[0], list)).to.equal('Account');
-    expect(membershipKind(list[2], list)).to.equal(
-      'Sub-account of Root › Child'
-    );
-    expect(membershipKind(list[3], list)).to.equal('Sub-account');
+  it('marks only an account whose parent is hidden as an orphan', () => {
+    expect(list.map((entry) => isOrphanMembership(entry, list))).to.eql([
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it('continues a connector only while siblings follow', () => {
+    const rows = membershipTree([...list, m('z', 'Zed', 'r')]);
+    expect(rows.map((row) => [row.membership.account_id, row.rails])).to.eql([
+      ['o', []],
+      ['r', []],
+      ['c', [true]],
+      ['g', [true, false]],
+      ['z', [false]],
+    ]);
   });
 
   it('lands Home for object links, free text and unknown pages', () => {

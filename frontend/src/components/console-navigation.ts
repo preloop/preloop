@@ -1,3 +1,4 @@
+import { disclose, motionSettled } from '../console-motion';
 import { pressConsoleLink } from '../console-transition';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
@@ -1071,6 +1072,12 @@ export class ConsoleNavigation extends LitElement {
     const row = panel?.previousElementSibling;
     const list = panel?.closest<HTMLElement>('.navmain');
     if (!panel || !row || !list) return;
+    if (panel.dataset.disclose !== undefined) {
+      void motionSettled(panel).then(() => {
+        if (panel.isConnected) this._revealGroup(panelId);
+      });
+      return;
+    }
     const box = list.getBoundingClientRect();
     const top = row.getBoundingClientRect().top - box.top;
     const bottom = panel.getBoundingClientRect().bottom - box.top;
@@ -1238,30 +1245,30 @@ export class ConsoleNavigation extends LitElement {
           ></sl-icon>
         </button>
       </div>
-      ${
-        expanded
-          ? html`<div
-              class="more-panel"
-              id=${panel}
-              role="group"
-              aria-label="${entry.label} pages"
-            >
-              ${links.map(
-                (link) =>
-                  html`<a
-                    href=${link.href}
-                    aria-current=${link === sub ? 'page' : nothing}
-                    @pointerdown=${pressConsoleLink}
-                    @focus=${() => this._rest(link.href)}
-                    @pointerenter=${() => this._rest(link.href)}
-                    @pointerleave=${this._leave}
-                    @click=${(e: MouseEvent) => this._follow(e, link.href)}
-                    >${link.label}</a
-                  >`
-              )}
-            </div>`
-          : nothing
-      }`;
+      ${disclose(
+        expanded,
+        () =>
+          html`<div
+            class="more-panel"
+            id=${panel}
+            role="group"
+            aria-label="${entry.label} pages"
+          >
+            ${links.map(
+              (link) =>
+                html`<a
+                  href=${link.href}
+                  aria-current=${link === sub ? 'page' : nothing}
+                  @pointerdown=${pressConsoleLink}
+                  @focus=${() => this._rest(link.href)}
+                  @pointerenter=${() => this._rest(link.href)}
+                  @pointerleave=${this._leave}
+                  @click=${(e: MouseEvent) => this._follow(e, link.href)}
+                  >${link.label}</a
+                >`
+            )}
+          </div>`
+      )}`;
   }
 
   private _tree(place: 'static' | 'vnav'): TemplateResult[] {

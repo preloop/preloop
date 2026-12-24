@@ -33,10 +33,10 @@ type PageRead = BriefingSection<InventoryDetails, InventoryRow>;
 
 const INVENTORY_COUNT_LABELS: Partial<Record<InventoryTab, string>> = {
   agents: 'Managed agents',
-  flows: 'Non-retired account flows',
+  flows: 'Flows',
   models: 'Models and aliases',
   tools: 'Enabled tools',
-  devices: 'Discovery devices',
+  devices: 'Devices',
 };
 
 /** What a count includes, where another page counts a wider set. */

@@ -539,6 +539,10 @@ export interface GatewayUsageByModel {
    */
   unpriced_request_count?: number;
   zero_priced_request_count?: number;
+  /** Attention item that stores whether this model is free, when it has $0 requests. */
+  zero_price_item_id?: string | null;
+  /** Newest of the $0 requests. Later priced requests do not move it. */
+  zero_priced_last_at?: string | null;
   /**
    * Requests covered by a subscription. Null or absent when the server did
    * not check price coverage, so the two counts above are not a claim.
@@ -3146,6 +3150,8 @@ export type ApprovalRuleContextSource =
  */
 export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
+  /** The asking program puts the question to its own user when this expires. */
+  asked_locally_on_expiry?: boolean;
   upstream_identity?: {
     mode: string;
     credential_kind?: string;

@@ -2425,7 +2425,12 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           ? html`
               <sl-alert variant="warning" open class="expired-banner">
                 <sl-icon slot="icon" name="clock-history"></sl-icon>
-                <strong>Timed out:</strong> no response within the window
+                <strong>Timed out:</strong>
+                ${
+                  this.approvalRequest.rule_context?.asked_locally_on_expiry
+                    ? 'not answered here. The question went back to Claude Code in its terminal.'
+                    : 'no response within the window'
+                }
               </sl-alert>
             `
           : ''

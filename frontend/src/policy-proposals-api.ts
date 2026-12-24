@@ -33,6 +33,7 @@ export interface PolicyProposal {
   id: string;
   proposer: Record<string, string>;
   own_proposal?: boolean;
+  can_withdraw?: boolean;
   expires_at: string;
   status: string;
   summary: {

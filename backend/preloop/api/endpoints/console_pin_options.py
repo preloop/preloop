@@ -215,7 +215,9 @@ OPTIONS = {
         "hint": "read other",
         "mcp_server": "@server",
         "mcp_workflow": "@workflow",
-        "mcp_sort": sorts("name status no_rule tools mode scan coverage server"),
+        "mcp_outcome": "allowed approval blocked depends unknown",
+        "mcp_kind": "read change unmarked",
+        "mcp_sort": sorts("name status no_rule tools mode scan coverage server kind"),
     },
     "models": {
         **MODEL,

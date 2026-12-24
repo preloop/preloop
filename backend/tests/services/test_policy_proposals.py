@@ -149,11 +149,12 @@ async def test_review(
     ):
         vars(test_user)["_auth_session_digest"] = "session"
         vars(test_user)[field] = True
-        for action in ("apply", "decline"):
+        for action in ("apply", "decline", "withdraw"):
             assert client.post(f"{url}/{action}").status_code == 403
         del vars(test_user)[field]
     response = client.post(f"{url}/apply")
     assert response.status_code == 200, response.text
+    assert client.post(f"{url}/withdraw").status_code == 409
     assert client.post(f"{url}/decline").status_code == 409
     assert any(
         t.conditions
@@ -406,7 +407,9 @@ async def test_server_and_set(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["apply", "withdraw"])
 async def test_yaml_expiration(
+    decision: str,
     caller: UserContext,
     test_user: models.User,
     client: TestClient,
@@ -428,7 +431,7 @@ async def test_yaml_expiration(
         None,
     )
     vars(test_user)["_auth_session_digest"] = "session"
-    response = client.post(f"{ROOT}/{result['id']}/apply")
+    response = client.post(f"{ROOT}/{result['id']}/{decision}")
     assert response.status_code == 409 and "expired" in response.text
     assert (await mcp._read("list_policy_proposals", {}, None))[0][
         "status"
@@ -470,8 +473,12 @@ def test_card() -> None:
     assert text == "1 rule added, 2 changed, 3 removed"
 
 
+@pytest.mark.parametrize("channel", ["slack", "teams"])
 def test_delivery(
-    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+    channel: str,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Use review-only email and chat links and audit delivery without the patch."""
     from unittest.mock import Mock
@@ -500,7 +507,7 @@ def test_delivery(
         delivery.crud_approval_workflow, "get_default", lambda *a, **kw: object()
     )
     monkeypatch.setattr(
-        delivery, "resolve_webhook_target", lambda *_: ("slack", "https://example.com")
+        delivery, "resolve_webhook_target", lambda *_: (channel, "https://example.com")
     )
     monkeypatch.setattr(delivery, "sync_shim_endpoint", lambda *_: object())
     monkeypatch.setattr(delivery.outbox, "enqueue_raw_delivery", enqueue)
@@ -516,6 +523,20 @@ def test_delivery(
         "policy_proposal_proposed",
         "policy_proposal_notification_requested",
     }
+    initial_key = enqueue.call_args.kwargs["natural_key"]
+    policy_proposal.finish(db_session, row, "withdrawn", test_user.id)
+    delivery.notify(db_session, row, url)
+    assert enqueue.call_args.kwargs["natural_key"] != initial_key
+    assert enqueue.call_args.kwargs["event_type"] == "policy.withdrawn"
+    if channel == "teams":
+        card = enqueue.call_args.kwargs["payload"]["attachments"][0]["content"]
+        assert card["actions"][0]["title"] == "View"
+        assert card["body"][1]["facts"][-1]["value"] == "WITHDRAWN"
+    for payload in (str(mail.call_args.args), str(enqueue.call_args.kwargs["payload"])):
+        assert "withdrawn" in payload and url in payload
+        assert (
+            "Review in the console" not in payload and "not-for-delivery" not in payload
+        )
 
 
 @pytest.mark.asyncio
@@ -1508,6 +1529,9 @@ def test_review_effect_and_feedback(
     )
     [receipt] = client.get(ROOT, params={"proposal": pid}).json()
     assert receipt["reason"] == reason
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    [feedback] = client.get(ROOT + "/mine", params={"proposal": pid}).json()
+    assert feedback["reason"] == reason and "diff" not in feedback
     sent.assert_called_once()
     assert sent.call_args.args[0] == test_user.email
     assert reason in sent.call_args.args[2]
@@ -1561,3 +1585,90 @@ def test_review_deny_to_allow(
     [group] = review["effect"]["groups"]
     assert group["before"] == "Blocked"
     assert group["after"] == "Explicitly allowed"
+
+
+@pytest.mark.asyncio
+async def test_member_withdrawal(
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
+    app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the human proposer can retire their pending request, exactly once."""
+    from preloop.services import policy_proposal_delivery
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    member = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="member",
+            email="member@example.com",
+            is_active=True,
+        ),
+    )
+    role = crud_role.get_by_name(db_session, name="viewer")
+    assert role
+    crud_user_role.assign_role(db_session, user_id=member.id, role_id=role.id)
+    other = await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+    caller.user_id = str(member.id)
+    monkeypatch.setattr(tool_sets, "can_manage", lambda *_: False)
+    vars(member)["_auth_session_digest"] = "member-session"
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    body = {
+        "member_rule": dict(
+            ids=["agent/Bash"],
+            action="deny",
+            member_only=True,
+            member_id=str(member.id),
+        )
+    }
+    pid = client.post(ROOT, json=body).json()["id"]
+    url = f"{ROOT}/{pid}/withdraw"
+    mine = ROOT + "/mine"
+    assert client.get(ROOT).status_code == 403
+    assert client.get(mine, params={"proposal": other["id"]}).json() == []
+    assert client.post(f"{ROOT}/{other['id']}/withdraw").status_code == 404
+    rows = client.get(mine).json()
+    assert [row["id"] for row in rows] == [pid]
+    assert rows[0]["can_withdraw"] and "simulation" not in rows[0]
+    assert "patch" not in rows[0] and "diff" not in rows[0]
+    for action in ("apply", "decline"):
+        assert client.post(f"{ROOT}/{pid}/{action}").status_code == 403
+    assert [r["id"] for r in await mcp._read("list_policy_proposals", {}, None)] == [
+        pid
+    ]
+    with pytest.raises(ToolError, match="unavailable"):
+        await mcp._read("get_policy_proposal", {"proposal_id": other["id"]}, None)
+    with pytest.raises(ToolError, match="administrator"):
+        await mcp._read("propose_policy_change", {"operations": [ADD]}, None)
+    vars(test_user)["_auth_session_digest"] = "review-session"
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    assert client.post(url).status_code == 404
+    assert not client.get(ROOT, params={"proposal": pid}).json()[0]["can_withdraw"]
+    app.dependency_overrides[get_current_active_user] = lambda: member
+    notify = Mock()
+    monkeypatch.setattr(policy_proposal_delivery, "notify", notify)
+    response = client.post(url)
+    assert response.status_code == 200 and response.json()["status"] == "withdrawn"
+    assert client.post(url).status_code == 409
+    notify.assert_called_once()
+    assert notify.call_args.args[1].status == "withdrawn"
+    assert client.get(mine).json() == []
+    assert not client.get(mine, params={"proposal": pid}).json()[0]["can_withdraw"]
+    result = await mcp._read("get_policy_proposal", {"proposal_id": pid}, None)
+    assert result["status"] == "withdrawn" and "simulation" not in result
+    app.dependency_overrides[get_current_active_user] = lambda: test_user
+    assert [item["id"] for item in client.get(ROOT).json()] == [other["id"]]
+    assert client.post(f"{ROOT}/{pid}/apply").status_code == 409
+    assert client.post(f"{ROOT}/{pid}/decline").status_code == 409
+    events = crud_audit_log.get_by_account(
+        db_session, account_id=test_user.account_id, resource_id=pid
+    )
+    assert [
+        event.user_id for event in events if event.action == "policy_proposal_withdrawn"
+    ] == [member.id]

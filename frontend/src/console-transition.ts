@@ -1,5 +1,10 @@
 import { css } from 'lit';
-import { lastInputModality, trackInputModality } from './utils/input-modality';
+import { MOTION } from './motion-tokens';
+import {
+  hasUserInput,
+  lastInputModality,
+  trackInputModality,
+} from './utils/input-modality';
 
 trackInputModality();
 
@@ -26,13 +31,13 @@ export function focusConsoleHeading(heading: HTMLElement): void {
 }
 
 const motion = '(prefers-reduced-motion: reduce)';
-const navigation = { duration: 180, easing: 'ease-out' };
+const navigation = MOTION;
 const active = new WeakMap<HTMLElement, () => void>();
 
 /** Import in drawers and panels. Scope document rules to the lifetime of a swap. */
 export const consolePanelMotion = css`
   :host {
-    --console-panel-duration: 220ms;
+    --console-panel-duration: var(--console-motion-duration, 180ms);
   }
   [data-console-panel] {
     transition: transform var(--console-panel-duration) ease-out;
@@ -43,6 +48,28 @@ export const consolePanelMotion = css`
     }
     :host {
       --console-panel-duration: 0ms;
+    }
+  }
+`;
+
+/** For a native dialog: it fades in, and out before it leaves the top layer. */
+export const consoleDialogMotion = css`
+  dialog,
+  dialog::backdrop {
+    opacity: 0;
+    transition-property: opacity, display, overlay;
+    transition-duration: var(--console-motion-duration, 180ms);
+    transition-timing-function: var(--console-motion-easing, ease-out);
+    transition-behavior: allow-discrete;
+  }
+  dialog[open],
+  dialog[open]::backdrop {
+    opacity: 1;
+  }
+  @starting-style {
+    dialog[open],
+    dialog[open]::backdrop {
+      opacity: 0;
     }
   }
 `;
@@ -208,13 +235,27 @@ export function pressConsoleLink(event: PointerEvent): void {
   }, 250);
 }
 
-/** Continue the outlet's entrance if the route module replaced a placeholder. */
+/** The entrance now running. A page and its host never fade on top of it. */
+let entrance: { page: HTMLElement; finish: () => void } | undefined;
+
+function holds(outer: Node, inner: Node): boolean {
+  let node: Node | null = inner;
+  while (node && node !== outer)
+    node = node.parentNode ?? (node as ShadowRoot).host ?? null;
+  return !!node;
+}
+
+/**
+ * Continue the outlet's entrance if the route module replaced a placeholder.
+ * One page change is one fade, and a first load has none.
+ */
 export function enterConsolePage(
   page: HTMLElement,
   start?: number
 ): () => void {
   const preference = window.matchMedia(motion);
-  if (preference.matches || !page.animate) return () => {};
+  if (preference.matches || !page.animate || !hasUserInput()) return () => {};
+  if (entrance && holds(entrance.page, page)) return () => {};
   const now = document.timeline.currentTime;
   if (
     start !== undefined &&
@@ -222,6 +263,7 @@ export function enterConsolePage(
     now - start >= navigation.duration
   )
     return () => {};
+  if (entrance && holds(page, entrance.page)) entrance.finish();
   const animation = page.animate(
     [
       { opacity: 0, transform: 'translateY(8px)' },
@@ -234,7 +276,9 @@ export function enterConsolePage(
   const finish = (): void => {
     preference.removeEventListener('change', finish);
     animation.cancel();
+    if (entrance?.finish === finish) entrance = undefined;
   };
+  entrance = { page, finish };
   preference.addEventListener('change', finish);
   void animation.finished.then(finish, finish);
   return finish;

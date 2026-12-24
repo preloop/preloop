@@ -147,8 +147,8 @@ def test_model_failures_group_per_model_with_samples(
     assert [r["id"] for r in found] == ["model:example-model"]
     evidence = found[0]["evidence"]
     assert evidence["count"] == 3
-    assert len(evidence["failures"]) == 3
-    assert evidence["failures"][0]["status_code"] == 502
+    # Three identical errors are one group with a count.
+    assert [(f["status_code"], f["count"]) for f in evidence["failures"]] == [(502, 3)]
     assert found[0]["fingerprint"].startswith("last:")
     counts = crud.read_counts(db_session, test_user, EVERYTHING)
     assert counts["by_kind"]["failures"] == 1

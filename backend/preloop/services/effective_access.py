@@ -19,9 +19,10 @@ The result never contains argument values, credentials or connection ids.
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import Any, Literal
 from uuid import UUID
 
@@ -38,6 +39,7 @@ from preloop.models.crud import (
 )
 from preloop.models.crud import upstream_connections as connections
 from preloop.models.crud.tool_configuration import get_tool_config_for_route
+from preloop.services.policy_reads import PolicyReads, read_once
 
 Outcome = Literal["allowed", "approval_required", "blocked", "indeterminate"]
 StageOutcome = Literal["pass", "approval", "block", "unknown"]
@@ -132,6 +134,8 @@ class Preview:
     #: The outcome once those sign-ins exist; never a verified result.
     if_signed_in: Outcome | None = None
     matched_rule_id: str | None = None
+    #: The rules read arguments nobody supplied, so a call may go either way.
+    conditional: bool = False
 
 
 @dataclass(frozen=True)
@@ -570,6 +574,8 @@ def _credential_stage(
     )
 
 
+OPEN_CODE = "Depends on the code each call sends"
+
 #: Words of a rule condition as a sentence, with its presence checks left out.
 _CONDITION_WORDS = (
     (r"\bhas\(\s*args\.\w+\s*\)\s*&&\s*", ""),
@@ -582,17 +588,28 @@ _CONDITION_WORDS = (
 _OUTCOME_WORDS = {"allow": "allowed", "require_approval": "held", "deny": "refused"}
 
 
-def _reads_arguments(expression: str | None) -> bool:
+def every_call(expression: str | None) -> bool:
+    """Whether a rule has no condition."""
+    return (expression or "").strip().lower() in {"", "true"}
+
+
+def _reads_arguments(row: dict[str, Any]) -> bool:
     """Whether a rule's condition reads what a call sends.
 
-    ``pii`` bindings are computed from the arguments too. Quoted text never
-    counts, so a rule on the literal ``"args"`` is not one of these.
+    ``pii``, ``code`` and ``sql`` are computed from the arguments too, and the
+    simple grammar reads ``amount > 100`` as an argument without its prefix.
+    Quoted text never counts, so a rule on the literal ``"args"`` is not one.
     """
-    bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", expression or "")
-    return re.search(r"\b(args|pii)\b", bare) is not None
+    expression = row["expression"]
+    if every_call(expression) or expression.strip().lower() == "false":
+        return False
+    if row.get("condition_type") == "simple":
+        return True
+    bare = re.sub(r"\"[^\"]*\"|'[^']*'", "", expression)
+    return re.search(r"\b(args|pii|code|sql)\b", bare) is not None
 
 
-def _condition_phrase(expression: str) -> str:
+def condition_phrase(expression: str) -> str:
     """Write a condition the way a person reads it, clipped to one line."""
     text = " ".join(expression.split())
     for pattern, word in _CONDITION_WORDS:
@@ -601,7 +618,12 @@ def _condition_phrase(expression: str) -> str:
 
 
 def open_policy_stage(
-    trace: list[dict[str, Any]], decision: Any, *, show_conditions: bool
+    trace: list[dict[str, Any]],
+    decision: Any,
+    *,
+    show_conditions: bool,
+    caller_known: bool = True,
+    words: Mapping[str, str] = _OUTCOME_WORDS,
 ) -> tuple[Stage, Any] | None:
     """Explain rules that need the arguments a sample call does not have.
 
@@ -614,18 +636,33 @@ def open_policy_stage(
         trace: Rules in the order the evaluator read them.
         decision: The evaluator's result for the empty call.
         show_conditions: Whether the reader may see the rule text.
+        caller_known: False when no caller was chosen. A condition can name
+            the caller, so every condition is then open.
+        words: Outcome words of the page that shows the sentence.
 
     Returns:
         The policy stage and the workflow a hold would use, or None when no
         rule reads the arguments.
     """
-    open_rules = [row for row in trace if _reads_arguments(row["expression"])]
+
+    def intent(row: dict[str, Any]) -> str:
+        # A sample call without arguments makes some conditions fail, and the
+        # evaluator then holds the call. The rule itself may refuse or allow.
+        return str(row.get("rule_action") or row["action"])
+
+    open_rules = [
+        row
+        for row in trace
+        if (
+            _reads_arguments(row) if caller_known else not every_call(row["expression"])
+        )
+    ]
     if not open_rules:
         return None
     phrases = [
-        f"{_OUTCOME_WORDS.get(row['action'], 'checked')} when "
+        f"{words.get(intent(row), 'checked')} when "
         + (
-            _condition_phrase(row["expression"])
+            condition_phrase(row["expression"])
             if show_conditions
             else "its arguments match a rule"
         )
@@ -635,15 +672,15 @@ def open_policy_stage(
     settled = open_rules[-1] is not trace[-1] or not (
         trace[-1]["matched"] or trace[-1]["error"]
     )
-    actions = {row["action"] for row in open_rules}
+    actions = {intent(row) for row in open_rules}
     if settled:
         actions.add(decision.action)
-        phrases.append("otherwise " + _OUTCOME_WORDS.get(decision.action, "allowed"))
+        phrases.append("otherwise " + words.get(decision.action, "allowed"))
     if actions == {"allow"} and settled:
         return None
     detail = ", ".join(dict.fromkeys(phrases[:3] + phrases[3:][-1:]))
     detail = detail[0].upper() + detail[1:]
-    held = next((r for r in open_rules if r["action"] == "require_approval"), None)
+    held = next((r for r in open_rules if intent(r) == "require_approval"), None)
     if held is not None:
         return Stage("policy", "Policy", "approval", detail), held["workflow_id"]
     if settled and decision.action == "require_approval":
@@ -676,6 +713,8 @@ def preview_access(
     arguments_known: bool = True,
     show_conditions: bool = False,
     include_scoped_match: bool = False,
+    condition_words: Mapping[str, str] = _OUTCOME_WORDS,
+    reads: PolicyReads | None = None,
 ) -> Preview:
     """Explain the decision a live call would get, without side effects.
 
@@ -684,6 +723,9 @@ def preview_access(
             read the arguments are then shown with their condition.
         show_conditions: Whether the reader may see that condition's text.
         include_scoped_match: Bind proposal evidence to a caller rule internally.
+        condition_words: Outcome words of the page that shows that text.
+        reads: Rows shared by one request that previews many tools for the
+            same saved caller. Not used together with a proposal.
         agent_overlay: Server-validated agent, owner, service and endpoint choices.
         preview_scoped: Proposed rules for this agent only.
         preview_rules: Validated ordered rules on this exact route.
@@ -720,6 +762,8 @@ def preview_access(
     from preloop.services.sensitive_data.tool_policy import evaluate_tool_target
     from preloop.services.tool_set_access import builtin_enabled_for_replay
 
+    if reads is not None and (proposal or agent_overlay or invitee or issued_key):
+        raise ValueError("Shared rows only describe saved access")
     server_id, tool_name = parse_tool_id(tool_id)
     invitee_sources: list[tool_sets.AssignmentSource] | None = None
     user_id: UUID | None
@@ -767,9 +811,12 @@ def preview_access(
         user_id = agent_id = bound = None
         invitee_sources = _invitee_sources(db, account_id, invitee or Invitee())
     else:
-        caller, membership, user_id, agent_id, bound = _resolve_subject(
-            db, account_id, subject_kind, subject_id
+        caller, membership, user_id, agent_id, bound = read_once(
+            reads,
+            ("subject", subject_kind, subject_id),
+            lambda: _resolve_subject(db, account_id, subject_kind, subject_id),
         )
+        caller = replace(caller)
     if agent_overlay:
         user_id = agent_overlay.owner_id
         # The owner contributes limits, never a human identity to policy checks.
@@ -796,8 +843,10 @@ def preview_access(
         stages.append(Stage("tool", "Tool", "pass", "Built-in tool"))
     else:
         try:
-            server, introspection, configured = agent_access.server_metadata(
-                db, account_id, server_id
+            server, introspection, configured = read_once(
+                reads,
+                ("server", server_id),
+                lambda: agent_access.server_metadata(db, account_id, server_id),
             )
         except LookupError:
             raise PreviewNotFoundError("Tool not found") from None
@@ -806,11 +855,15 @@ def preview_access(
             stages.append(
                 Stage("tool", "Connection", "block", f"Server is {server.status}")
             )
-        elif (
-            crud_mcp_tool.get_by_server_and_name(
-                db, server_id=server.id, name=tool_name
-            )
-            is None
+        elif not read_once(
+            reads,
+            ("tool", server_id, tool_name),
+            lambda: (
+                crud_mcp_tool.get_by_server_and_name(
+                    db, server_id=server_id, name=tool_name
+                )
+                is not None
+            ),
         ):
             stages.append(
                 Stage("tool", "Tool", "block", "Not in the discovered inventory")
@@ -821,8 +874,12 @@ def preview_access(
     sources = (
         invitee_sources
         if invitee_sources is not None
-        else tool_sets.assignment_sources(
-            db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+        else read_once(
+            reads,
+            ("sources",),
+            lambda: tool_sets.assignment_sources(
+                db, account_id, user_id=user_id, agent_id=agent_id, bound_id=bound
+            ),
         )
     )
     if proposal is not None and assign_proposal:
@@ -837,8 +894,11 @@ def preview_access(
             )
         sources.append(tool_sets.AssignmentSource("client", "Endpoint", endpoint_id))
     for assignment_source in sources:
-        private = agent_access.private_owner(
-            db, account_id, assignment_source.tool_set_id
+        set_id = assignment_source.tool_set_id
+        private = read_once(
+            reads,
+            ("private", set_id),
+            partial(agent_access.private_owner, db, account_id, set_id),
         )
         if private and (
             private != agent_id or assignment_source.source in {"member", "team"}
@@ -847,13 +907,19 @@ def preview_access(
                 Stage("tool_set", "Tool set", "block", "Private agent selection")
             )
             break
-    surface = _surface(db, account_id, sources, proposal)
+    surface = read_once(
+        reads, ("surface",), lambda: _surface(db, account_id, sources, proposal)
+    )
     if agent_id:
-        limit = tool_sets.agent_limit(
-            db,
-            account_id,
-            agent_id,
-            owner_id=agent_overlay.owner_id if agent_overlay else None,
+        limit = read_once(
+            reads,
+            ("agent_limit",),
+            lambda: tool_sets.agent_limit(
+                db,
+                account_id,
+                agent_id,
+                owner_id=agent_overlay.owner_id if agent_overlay else None,
+            ),
         )
         if limit:
             if subject_kind == "agent":
@@ -861,7 +927,11 @@ def preview_access(
             if surface:
                 limit = replace(limit, inherited=(*limit.inherited, surface))
             surface = limit
-    names = tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources})
+    names = read_once(
+        reads,
+        ("set_names",),
+        lambda: tool_sets.set_names(db, account_id, {s.tool_set_id for s in sources}),
+    )
     if proposal is not None:
         names[proposal.tool_set_id] = proposal.name
     names[NO_TOOLS] = "No tools"
@@ -891,6 +961,7 @@ def preview_access(
     ]
     set_action = "allow"
     set_rule = ""
+    open_set = False
     if surface is None:
         stages.append(
             Stage("tool_set", "Tool set", "pass", "No tool set assigned; no ceiling")
@@ -902,8 +973,16 @@ def preview_access(
         source = "direct assignment" if has_direct else "inherited assignment"
         if issued_key or proposal and proposal.key_binding:
             source = "key and caller limits"
+        # A set can let reading code run and hold the rest. Without the code
+        # the answer is open, not a refusal.
+        open_set = (
+            not arguments_known
+            and surface.decision(server_id, tool_name)[0] != set_action
+        )
         stages.append(
-            Stage(
+            Stage("tool_set", "Tool set", "unknown", f"{set_name}: {OPEN_CODE}")
+            if open_set
+            else Stage(
                 "tool_set",
                 "Tool set",
                 {"deny": "block", "require_approval": "approval"}.get(
@@ -959,13 +1038,17 @@ def preview_access(
             db, caller.account_id, tool_name, user_context, scoped=scoped
         )
     else:
-        config = get_tool_config_for_route(
-            db,
-            account_id=caller.account_id,
-            tool_name=exposed,
-            tool_source="mcp",
-            mcp_server_id=str(server.id),
-            upstream_name=tool_name,
+        config = read_once(
+            reads,
+            ("config", server_id, tool_name),
+            lambda: get_tool_config_for_route(
+                db,
+                account_id=caller.account_id,
+                tool_name=exposed,
+                tool_source="mcp",
+                mcp_server_id=str(server_id),
+                upstream_name=tool_name,
+            ),
         )
         enabled = config is None or bool(config.is_enabled)
     stages.append(
@@ -1012,12 +1095,17 @@ def preview_access(
                 "pending": True,
             }
         else:
-            stage, upstream = _credential_stage(
-                db,
-                server,
-                caller,
-                subject_kind=subject_kind,
-                proposed_owner=agent_overlay.owner_id if agent_overlay else None,
+            signed_server = server
+            stage, upstream = read_once(
+                reads,
+                ("credential", server_id),
+                lambda: _credential_stage(
+                    db,
+                    signed_server,
+                    caller,
+                    subject_kind=subject_kind,
+                    proposed_owner=agent_overlay.owner_id if agent_overlay else None,
+                ),
             )
         if (draft or issued_key) and upstream.get("missing") == "own_sign_in":
             stage = Stage("credential", "Sign-in", "unknown", "Provider sign-in needed")
@@ -1052,10 +1140,16 @@ def preview_access(
         "runtime_principal_id": caller.runtime_principal_id,
         "runtime_principal_name": caller.runtime_principal_name,
     }
-    sensitive_config = load_sensitive_data_config(db, account_id, strict=True)
+    sensitive_config = read_once(
+        reads,
+        ("sensitive_data",),
+        lambda: load_sensitive_data_config(db, account_id, strict=True),
+    )
     sensitive = evaluate_tool_target(
         config=sensitive_config,
-        detector_config=detector_config_from(sensitive_config),
+        detector_config=read_once(
+            reads, ("detectors",), lambda: detector_config_from(sensitive_config)
+        ),
         target="tool.args",
         payload=arguments,
         tool_name=exposed,
@@ -1083,6 +1177,7 @@ def preview_access(
         trace=trace,
         preview_scoped=preview_scoped,
         preview_rules=preview_rules,
+        reads=reads,
     )
     errors = [r for r in trace if r.get("error")]
     approval_workflow = decision.approval_workflow_id
@@ -1118,7 +1213,12 @@ def preview_access(
     open_policy = (
         None
         if arguments_known
-        else open_policy_stage(trace, decision, show_conditions=show_conditions)
+        else open_policy_stage(
+            trace,
+            decision,
+            show_conditions=show_conditions,
+            words=condition_words,
+        )
     )
     if open_policy:
         stages.append(open_policy[0])
@@ -1178,7 +1278,11 @@ def preview_access(
                 else (surface.write_workflows if surface else {})
             )
             workflow_id = workflows.get((server_id, tool_name))
-        route = _workflow_route(db, account_id, workflow_id)
+        route = read_once(
+            reads,
+            ("route", str(workflow_id) if workflow_id else None),
+            lambda: _workflow_route(db, account_id, workflow_id),
+        )
         # A proposed personal destination is only materialized on apply.
         if (
             workflow_id
@@ -1220,6 +1324,7 @@ def preview_access(
             if include_scoped_match and not errors and not open_policy
             else None
         ),
+        conditional=open_policy is not None or open_set,
     )
 
 

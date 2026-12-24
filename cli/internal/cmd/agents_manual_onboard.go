@@ -407,6 +407,9 @@ func buildManualApplyPlan(in *manualEnrollmentInputs) (manualApplyPlan, []string
 				approvalHookConfigPathOverrides[source] = staged.ConfigPath
 			}
 			hookErr := installApprovalHooks(agent, in.BaseURL, token, in.detail())
+			if hookErr == nil {
+				printClaudePromptNotice(in.Output, agent, in.Client, in.BaseURL, in.ManagedAgent.ID)
+			}
 			delete(approvalHookConfigPathOverrides, source)
 			if hookErr != nil {
 				return plan, nil, hookErr

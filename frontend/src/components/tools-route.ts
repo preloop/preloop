@@ -123,6 +123,8 @@ export function inventoryFilters(
     coverage: one('mcp_rule'),
     hint: params.get('hint') || '',
     workflow: one('mcp_workflow'),
+    outcome: params.getAll('mcp_outcome').join(','),
+    kind: params.get('mcp_kind') || '',
     ...lists,
   };
 }
@@ -143,10 +145,16 @@ export const builtinColumns: ConsoleColumn[] = [
 ];
 export const toolColumns: ConsoleColumn[] = [
   { label: 'Tool', sort: 'name' },
-  { label: 'Rule state', sort: 'coverage' },
-  { label: 'Access' },
+  { label: 'When an agent calls it', wrap: true },
   { label: 'Server', sort: 'server' },
 ];
+/** One server's tools: grouped by the server's own hints until sorted by name. */
+export function serverToolColumns(calls: boolean): ConsoleColumn[] {
+  return [
+    ...toolColumns.slice(0, 2),
+    calls ? { label: 'Recent call' } : { label: 'Server' },
+  ];
+}
 
 export function tabs(
   active: string,
@@ -667,6 +675,15 @@ const placeholderStyles = css`
   [data-skeleton-facts] .reserve {
     width: min(100%, 32rem);
   }
+  /* The three group cards of a server and the note under them. */
+  .groups-slot {
+    height: calc(var(--target) + 6.9rem);
+  }
+  @media (max-width: 767px) {
+    .groups-slot {
+      height: 19.9rem;
+    }
+  }
   .default {
     width: 13rem;
   }
@@ -871,9 +888,7 @@ export function toolsRoute(
       ? {
           heading: 'Server',
           state: nothing,
-          columns: can('view_audit_logs')
-            ? [...toolColumns.slice(0, 3), { label: 'Recent call' }]
-            : toolColumns,
+          columns: serverToolColumns(can('view_audit_logs')),
           action: canReviewToolRule(permissions) && 'Write a rule',
         }
       : {
@@ -926,11 +941,12 @@ export function toolsRoute(
           server && detail === 'connections'
             ? nothing
             : html`
+                ${server && detail === 'tools' ? html`<div class="groups-slot" aria-hidden="true"></div>` : nothing}
                 <div class="bar" inert aria-hidden="true">
                   <span
                     class=${rules ? 'search-slot search' : 'search-slot'}
                   ></span>
-                  ${!tools ? html`<span class="filter-slot"></span>` : nothing}
+                  ${!tools || (inventory && detail === 'tools') ? html`<span class="filter-slot"></span>` : nothing}
                   ${rules || (inventory && detail !== 'rules') ? html`<span class="filter-slot"></span>` : nothing}
                   ${rules ? html`<sl-button class="phone" size="small" disabled>Filters</sl-button>` : nothing}
                   ${inventory ? html`<sl-button size="small" disabled>Filters</sl-button>` : nothing}

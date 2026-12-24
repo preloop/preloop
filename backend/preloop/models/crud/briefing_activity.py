@@ -1,5 +1,6 @@
 """One newest-first activity stream with caller filtering before aggregation."""
 
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 from uuid import UUID
@@ -641,6 +642,81 @@ def _call_chart(read: Read) -> Result | None:
     )
 
 
+#: Refusals and failures shown before the routine work, folded.
+MAX_EXCEPTIONS = 4
+MAX_ROUTINE = 5
+WAITING_STATES = (pulse.HELD_STATUS, "pending", "held")
+
+
+def _digest(
+    rows: list[Any],
+    item: Callable[[Any], dict[str, Any]],
+    request: Callable[[Any], str | None],
+) -> dict[str, Any]:
+    """Put what failed, was refused or waits first, and fold the rest by caller.
+
+    One refused call can leave a tool record, a rule record and a request.
+    They are the same event here, so a group counts the largest of them.
+
+    Args:
+        rows: The newest events already read for the list, newest first.
+        item: Builds the list entry of one row.
+        request: The tool of the approval request a row belongs to, if any.
+
+    Returns:
+        ``exceptions`` as list entries with their number, how many ``more``
+        kinds exist, the ``events`` read, and one ``routine`` line per caller.
+    """
+    unusual: dict[Any, tuple[Any, Counter[str], list[str]]] = {}
+    routine: dict[Any, tuple[Any, Counter[str]]] = {}
+    for row in rows:
+        who = row.actor or row.caller
+        bad = row.status in ERROR_STATES or row.subject == "policy_deny"
+        if bad or row.status in WAITING_STATES:
+            rule = row.kind == "audit" and row.subject in POLICY_ACTIONS
+            asked = request(row)
+            key = (
+                ("request", asked, bad)
+                if asked
+                else (who, row.object_name if rule else row.subject, bad)
+            )
+            first, counts, ids = unusual.setdefault(key, (row, Counter(), []))
+            counts[row.subject if row.kind == "audit" else row.kind] += 1
+            if len(ids) < 50 and row.kind == first.kind:
+                ids.append(row.id)
+        else:
+            _, counts = routine.setdefault(who, (row, Counter()))
+            counts[
+                "calls"
+                if row.kind == "tool"
+                else "allowed"
+                if row.subject == "policy_allow"
+                else "other"
+            ] += 1
+    shown = list(unusual.values())[:MAX_EXCEPTIONS]
+    lines = sorted(
+        routine.values(),
+        key=lambda line: -max(line[1]["calls"], line[1]["allowed"], line[1]["other"]),
+    )
+    return {
+        "exceptions": [
+            {**item(row), "count": max(counts.values()), "ids": ids}
+            for row, counts, ids in shown
+        ],
+        "more": len(unusual) - len(shown),
+        "events": len(rows),
+        "routine": [
+            {
+                key: value
+                for key, value in item(row).items()
+                if key in ("agent_id", "agent_name", "actor_name", "at")
+            }
+            | {key: counts[key] for key in ("calls", "allowed", "other")}
+            for row, counts in lines[:MAX_ROUTINE]
+        ],
+    }
+
+
 def activity(
     read: Read,
     kind: str | None,
@@ -718,57 +794,66 @@ def activity(
             )
         }
     refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
-    previous = None
-    last = None
-    for row in rows[:MAX_EVENTS]:
+
+    def context(row: Any) -> tuple[Any, str | None, str | None]:
         approval = approvals.get(
             ("id", row.approval) if row.approval else ("call", row.correlation)
         )
+        run = row.execution if row.execution in runs else None
+        return approval, run, refused_by.get(row.id)
+
+    def item(row: Any) -> dict[str, Any]:
+        approval, run, refused = context(row)
         aid = approval[0] if approval else None
         target = row.object_name
         if approval and row.kind == "audit" and row.subject.startswith("approval_"):
             target = approval[1]
-        run = row.execution if row.execution in runs else None
-        refused = refused_by.get(row.id)
+        return {
+            "id": row.id,
+            "kind": row.kind,
+            "at": pulse.aware(row.at),
+            "status": row.status,
+            "subject": row.subject,
+            "count": 1,
+            "ids": [row.id],
+            "case_id": aid or run or (row.id if row.kind == "session" else None),
+            "approval_id": aid,
+            "execution_id": run,
+            "flow_id": row.flow_id,
+            "agent_id": row.actor if row.actor in agents else None,
+            "agent_name": agents.get(row.actor),
+            "actor_name": callers.get(row.caller) if not row.actor else None,
+            "object_name": target,
+            **({"tool_set": refused} if refused else {}),
+            **(
+                {"estimated_cost": costs.get(row.id)}
+                if row.kind == "run" and "cost" in read.rights
+                else {}
+            ),
+            "audit_id": row.id
+            if row.kind in ("tool", "audit") and "audit" in read.rights
+            else None,
+        }
+
+    if read.anchor is None and kind is None and mode == "all":
+        result.details["digest"] = _digest(
+            rows[:MAX_EVENTS], item, lambda row: (context(row)[0] or (None, None))[1]
+        )
+    previous = None
+    last = None
+    for row in rows[:MAX_EVENTS]:
+        approval, run, refused = context(row)
+        aid = approval[0] if approval else None
         fold = (row.subject, row.actor, row.caller, row.status, aid, run, refused)
         if row.kind == "tool" and previous == fold:
-            item = result.items[-1]
-            item["count"] += 1
-            if len(item["ids"]) < 50:
-                item["ids"].append(row.id)
+            entry = result.items[-1]
+            entry["count"] += 1
+            if len(entry["ids"]) < 50:
+                entry["ids"].append(row.id)
         else:
             if len(result.items) == read.limit:
                 break
-            result.items.append(
-                {
-                    "id": row.id,
-                    "kind": row.kind,
-                    "at": pulse.aware(row.at),
-                    "status": row.status,
-                    "subject": row.subject,
-                    "count": 1,
-                    "ids": [row.id],
-                    "case_id": aid
-                    or run
-                    or (row.id if row.kind == "session" else None),
-                    "approval_id": aid,
-                    "execution_id": run,
-                    "flow_id": row.flow_id,
-                    "agent_id": row.actor if row.actor in agents else None,
-                    "agent_name": agents.get(row.actor),
-                    "actor_name": callers.get(row.caller) if not row.actor else None,
-                    "object_name": target,
-                    **({"tool_set": refused} if refused else {}),
-                    **(
-                        {"estimated_cost": costs.get(row.id)}
-                        if row.kind == "run" and "cost" in read.rights
-                        else {}
-                    ),
-                    "audit_id": row.id
-                    if row.kind in ("tool", "audit") and "audit" in read.rights
-                    else None,
-                }
-            )
+            result.items.append(item(row))
         previous = fold if row.kind == "tool" else None
         last = row
     result.coverage = {

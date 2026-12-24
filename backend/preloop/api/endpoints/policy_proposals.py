@@ -294,6 +294,9 @@ def pending(
     results = []
     for row in rows:
         item = display(row)
+        item["can_withdraw"] = row.status == "pending" and row.proposer.get(
+            "user_id"
+        ) == str(current_user.id)
         item["own_proposal"] = _own_proposal(row, current_user)
         item["proposer_name"] = names.get(row.proposer.get("user_id", ""))
         change = row.patch.get("scoped_rule") or row.patch.get("member_rule")
@@ -306,18 +309,73 @@ def pending(
     return results
 
 
-def locked(
-    db: Session, user: models.User, pid: UUID, *, allow_conflict: bool = False
+@router.get("/mine")
+@require_permission("view_policies")
+def mine(
+    db: Db,
+    current_user: Human,
+    offset: int = Query(0, ge=0),
+    proposal: UUID | None = None,
+    prefix: str = Query("", pattern=r"^[a-fA-F0-9]{0,32}$"),
+) -> list[dict[str, Any]]:
+    """List my pending requests or follow a link to one of my past requests."""
+    ensure_permission_in_oss(db, current_user, "view_policies")
+    account, actor = current_user.account_id, current_user.id
+    if proposal:
+        queue.expire(db, account)
+        row = queue.fetch(db, account, proposal, proposer_id=actor)
+        rows = [row] if row else []
+    else:
+        rows = queue.page(db, account, proposer_id=actor, offset=offset, prefix=prefix)
+    return [
+        {
+            **display(row, summary_only=True),
+            "can_withdraw": row.status == "pending",
+            "reason": row.review.get("reason"),
+        }
+        for row in rows
+    ]
+
+
+def _lock_pending(
+    db: Session,
+    user: models.User,
+    pid: UUID,
+    *,
+    proposer_id: UUID | None = None,
+    allow_conflict: bool = False,
 ) -> models.PolicyProposal:
-    """Only one reviewer may transition a pending proposal."""
-    ensure_permission_in_oss(db, user, "manage_policies")
-    row = queue.fetch(db, user.account_id, pid, lock=True)
+    """Serialize review and withdrawal and check expiry after acquiring the lock."""
+    row = queue.fetch(db, user.account_id, pid, proposer_id=proposer_id, lock=True)
     if not row:
         raise HTTPException(404, "Proposal unavailable")
     if row.status in ("pending", "conflict") and row.expires_at <= datetime.now(UTC):
         queue.finish(db, row, "expired", None)
     if row.status != "pending" and not (allow_conflict and row.status == "conflict"):
         raise HTTPException(409, f"Proposal already {row.status}")
+    return row
+
+
+@router.post("/{pid}/withdraw")
+@require_permission("view_policies")
+def withdraw(pid: UUID, db: Db, current_user: Human) -> dict[str, Any]:
+    """Cancel only the signed-in member's pending request without applying it."""
+    from preloop.services.policy_proposal_delivery import notify
+
+    ensure_permission_in_oss(db, current_user, "view_policies")
+    row = _lock_pending(db, current_user, pid, proposer_id=current_user.id)
+    queue.finish(db, row, "withdrawn", current_user.id)
+    result = display(row, summary_only=True)
+    notify(db, row, result["console_url"])
+    return result
+
+
+def locked(
+    db: Session, user: models.User, pid: UUID, *, allow_conflict: bool = False
+) -> models.PolicyProposal:
+    """Require a manager and enforce independent review where necessary."""
+    ensure_permission_in_oss(db, user, "manage_policies")
+    row = _lock_pending(db, user, pid, allow_conflict=allow_conflict)
     if _own_proposal(row, user):
         queue.record_attempt(db, user.account_id, user.id, pid)
         raise HTTPException(403, "A different reviewer must decide this proposal.")

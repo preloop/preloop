@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 /**
  * Runners, grouped by pool or owner, for people on the new console.
@@ -1065,7 +1066,7 @@ export class ConsoleRunnersPage extends RunnersView {
           this.menu.toggle
         )}
       </div>
-      ${this.renderNotice(row)} ${open ? this.renderDetail(row) : nothing}`;
+      ${this.renderNotice(row)} ${disclose(open, () => this.renderDetail(row))}`;
   }
 
   private groupFacts(group: RunnerGroup): string {
@@ -1113,85 +1114,85 @@ export class ConsoleRunnersPage extends RunnersView {
           </span>
         </button>
       </div>
-      ${
-        members
-          ? html`<div class="members">
-              <div class="group-tools">
-                <span class="grow"
-                  >${formatCount(Math.min(members.rows.length, group.runners))}
-                  of ${plural(group.runners, 'runner')}</span
-                >
-                ${
-                  this.canExecute
-                    ? html`<button
-                        type="button"
-                        class="btn"
-                        data-anchor=${'select:' + group.key}
-                        @click=${() => {
-                          if (this.selection.isGroupSelected(group.key))
-                            this.selection.clear();
-                          else
-                            this.selection.selectGroup(
-                              {
-                                by: this.view.by,
-                                key: group.key,
-                                label: group.label,
-                                count: group.runners,
-                              },
-                              filtersKey
-                            );
-                          this.requestUpdate();
-                        }}
-                      >
-                        ${
-                          this.selection.isGroupSelected(group.key)
-                            ? 'Clear group'
-                            : `Select ${formatCount(group.runners)}`
-                        }
-                      </button>`
-                    : nothing
-                }
-              </div>
+      ${disclose(
+        members,
+        (members) =>
+          html`<div class="members">
+            <div class="group-tools">
+              <span class="grow"
+                >${formatCount(Math.min(members.rows.length, group.runners))} of
+                ${plural(group.runners, 'runner')}</span
+              >
               ${
-                members.failed
-                  ? html`<div class="notice member-notice" role="alert">
-                      Could not load the runners of this group.
-                      <button
-                        type="button"
-                        class="btn"
-                        @click=${() => void members.retry()}
-                      >
-                        Retry
-                      </button>
-                    </div>`
+                this.canExecute
+                  ? html`<button
+                      type="button"
+                      class="btn"
+                      data-anchor=${'select:' + group.key}
+                      @click=${() => {
+                        if (this.selection.isGroupSelected(group.key))
+                          this.selection.clear();
+                        else
+                          this.selection.selectGroup(
+                            {
+                              by: this.view.by,
+                              key: group.key,
+                              label: group.label,
+                              count: group.runners,
+                            },
+                            filtersKey
+                          );
+                        this.requestUpdate();
+                      }}
+                    >
+                      ${
+                        this.selection.isGroupSelected(group.key)
+                          ? 'Clear group'
+                          : `Select ${formatCount(group.runners)}`
+                      }
+                    </button>`
                   : nothing
               }
-              <div role="list" aria-label=${'Runners in ' + group.label}>
-                ${
-                  !members.ready && members.loading
-                    ? html`<div class="member placeholder" aria-hidden="true">
-                        <span class="stroke wide"></span>
-                      </div>`
-                    : members.rows.map((item) => this.renderMember(item, group))
-                }
-              </div>
+            </div>
+            ${
+              members.failed
+                ? html`<div class="notice member-notice" role="alert">
+                    Could not load the runners of this group.
+                    <button
+                      type="button"
+                      class="btn"
+                      @click=${() => void members.retry()}
+                    >
+                      Retry
+                    </button>
+                  </div>`
+                : nothing
+            }
+            <div role="list" aria-label=${'Runners in ' + group.label}>
               ${
-                members.hasMore
-                  ? html`<div class="more-row">
-                      <button
-                        type="button"
-                        class="btn"
-                        ?disabled=${members.loading}
-                        @click=${() => void members.more()}
-                      >
-                        Show more
-                      </button>
+                !members.ready && members.loading
+                  ? html`<div class="member placeholder" aria-hidden="true">
+                      <span class="stroke wide"></span>
                     </div>`
-                  : nothing
+                  : members.rows.map((item) => this.renderMember(item, group))
               }
-            </div>`
-          : nothing
-      }
+            </div>
+            ${
+              members.hasMore
+                ? html`<div class="more-row">
+                    <button
+                      type="button"
+                      class="btn"
+                      ?disabled=${members.loading}
+                      @click=${() => void members.more()}
+                    >
+                      Show more
+                    </button>
+                  </div>`
+                : nothing
+            }
+          </div>`
+      )}
     </div>`;
   }
 
@@ -1303,7 +1304,7 @@ export class ConsoleRunnersPage extends RunnersView {
         @sl-after-hide=${() => (this.filtersOpen = false)}
         >${panel}</sl-drawer
       >`;
-    return this.filtersOpen ? panel : nothing;
+    return disclose(this.filtersOpen, () => panel);
   }
 
   private addCommand(): string {
@@ -1692,24 +1693,24 @@ export class ConsoleRunnersPage extends RunnersView {
             </div>`
           : nothing
       }
-      ${
-        this.notice || this.error
-          ? html`<div class="notice" role="alert">
-              ${this.notice || this.error}
-              <button
-                type="button"
-                class="btn text"
-                @click=${() => {
-                  this.notice = '';
-                  this.error = null;
-                }}
-              >
-                Dismiss
-              </button>
-            </div>`
-          : nothing
-      }
-      ${this.renderBody()}
+      ${disclose(
+        this.notice || this.error,
+        (message) =>
+          html`<div class="notice" role="alert">
+            ${message}
+            <button
+              type="button"
+              class="btn text"
+              @click=${() => {
+                this.notice = '';
+                this.error = null;
+              }}
+            >
+              Dismiss
+            </button>
+          </div>`
+      )}
+      <div data-tab-panel>${this.renderBody()}</div>
       <runner-compliance></runner-compliance>
       <capability-extension
         name="runner-pools"

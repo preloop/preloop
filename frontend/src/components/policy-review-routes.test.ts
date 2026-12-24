@@ -95,7 +95,8 @@ describe('Rule review links', () => {
         writes.push(url.pathname);
         return decision ?? Response.json({}, { status: 403 });
       }
-      if (url.pathname === endpoint) return answer();
+      if (url.pathname === endpoint || url.pathname === endpoint + '/mine')
+        return answer();
       if (url.pathname.endsWith('/auth/users/me'))
         return Response.json({ permissions });
       if (url.pathname.endsWith('/features'))
@@ -252,7 +253,59 @@ describe('Rule review links', () => {
     expect(reads()).to.eql(['?proposal=' + first]);
   });
 
-  for (const grants of [['view_policies'], ['manage_policies'], []]) {
+  for (const enabled of [true, false]) {
+    it(
+      'withdraws a member request in ' + (enabled ? 'Rules' : 'Classic'),
+      async () => {
+        signIn(['view_policies'], 'member', enabled);
+        answer = () =>
+          Response.json([
+            {
+              id: first,
+              kind: 'policy_change',
+              status: 'pending',
+              can_withdraw: true,
+              submitted_at: new Date().toISOString(),
+              expires_at: new Date(Date.now() + 3600000).toISOString(),
+              targets: ['Only member · lookup'],
+              summary: { added: 1, removed: 0, changed: 0, loosens: false },
+            },
+          ]);
+        history.replaceState(null, '', bookmark);
+        const page = await fixture(html`<policies-view></policies-view>`);
+        const root = enabled
+          ? page.shadowRoot!.querySelector('rule-directory')!.shadowRoot!
+          : page.shadowRoot!;
+        await waitUntil(() => review(root)?.querySelector('details[open]'));
+        const card = review(root)!;
+        expect(card.textContent).to.contain('Only member · lookup');
+        expect(reads()).to.eql([]);
+        expect(
+          requests.some(
+            (u) =>
+              u.pathname === endpoint + '/mine' &&
+              u.searchParams.get('proposal') === first
+          )
+        ).to.be.true;
+        const buttons =
+          card.querySelectorAll<HTMLElement>('.actions sl-button');
+        expect(Array.from(buttons, (b) => b.textContent?.trim())).to.eql([
+          'Withdraw',
+        ]);
+        buttons[0].click();
+        expect(await answerConfirmDialog(false)).to.contain('Withdraw');
+        await nextFrame();
+        expect(writes).to.eql([]);
+        decision = Response.json({ status: 'withdrawn' });
+        buttons[0].click();
+        await answerConfirmDialog(true);
+        await waitUntil(() => !card.querySelector('summary'));
+        expect(writes).to.eql([endpoint + '/' + first + '/withdraw']);
+      }
+    );
+  }
+
+  for (const grants of [['manage_policies'], []]) {
     it('withholds the linked review with only ' + grants.join(), async () => {
       signIn(grants);
       const root = await rules();

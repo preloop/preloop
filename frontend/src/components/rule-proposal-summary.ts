@@ -19,12 +19,17 @@ export function scope(effect: RuleEffect): string {
     .join(', ');
 }
 
-export function ruleCount(row: PolicyProposal): string {
+type ReviewSummary = Pick<
+  PolicyProposal,
+  'summary' | 'id' | 'effect' | 'status' | 'reason'
+>;
+
+export function ruleCount(row: ReviewSummary): string {
   const count = row.summary.added + row.summary.removed + row.summary.changed;
   return count + (count === 1 ? ' rule' : ' rules');
 }
 
-export function sentence(row: PolicyProposal): string {
+export function sentence(row: ReviewSummary): string {
   const e = row.effect;
   if (!e) return 'Review the proposed changes to the active rules.';
   if (!e.caller) return missingMember;
@@ -54,7 +59,7 @@ export function sentence(row: PolicyProposal): string {
   return `${['Remove', 'Disable'].includes(e.decision) ? e.decision : 'Change'} ${ruleCount(row)} for ${e.caller} on ${target}.`;
 }
 
-export function riskLabel(row: PolicyProposal): string {
+export function riskLabel(row: ReviewSummary): string {
   switch (row.effect?.risk) {
     case 'tightens':
       return 'Tightens access';
@@ -117,7 +122,7 @@ export function inboxRow(row: ProposalPreview, target: string): unknown {
 }
 
 export function receipt(
-  row: PolicyProposal,
+  row: ReviewSummary,
   modern: boolean,
   next?: string
 ): unknown {

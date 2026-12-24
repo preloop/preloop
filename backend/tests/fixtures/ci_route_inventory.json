@@ -449,6 +449,7 @@
   "GET /api/v1/policies/notices/blocks": "deny",
   "GET /api/v1/policies/notices/summary": "deny",
   "GET /api/v1/policies/proposals": "deny",
+  "GET /api/v1/policies/proposals/mine": "deny",
   "GET /api/v1/policies/schema": "deny",
   "GET /api/v1/policies/sensitive-data/directory": "deny",
   "GET /api/v1/policies/sensitive-data/types": "deny",
@@ -905,6 +906,7 @@
   "POST /api/v1/policies/proposals": "deny",
   "POST /api/v1/policies/proposals/{pid}/apply": "deny",
   "POST /api/v1/policies/proposals/{pid}/decline": "deny",
+  "POST /api/v1/policies/proposals/{pid}/withdraw": "deny",
   "POST /api/v1/policies/prune-plan": "deny",
   "POST /api/v1/policies/review": "deny",
   "POST /api/v1/policies/sensitive-data/apply-to-stored": "deny",
@@ -1117,5 +1119,11 @@
   "POST /api/v1/console/briefing/delivery/preview": "deny",
   "PUT /api/v1/console/briefing/delivery/definition": "deny",
   "GET /api/v1/console/plan/preview": "deny",
-  "DELETE /api/v1/console/outcomes/{choice}": "deny"
+  "DELETE /api/v1/console/outcomes/{choice}": "deny",
+  "GET /api/v1/auth/users/me/servers": "deny",
+  "GET /api/v1/auth/users/me/servers/{server_id}/tools": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/propose": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/review": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/undo": "deny"
 }

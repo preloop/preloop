@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
 import { pinControl } from '../../components/pin-view';
 /**
@@ -1642,18 +1643,18 @@ export class ConsoleRunsPage extends LitElement {
           </div>
         </td>
       </tr>
-      ${
-        expanded
-          ? html`<tr class="run-details" role="presentation">
-              <td
-                role="presentation"
-                colspan=${this.table.visibleColumns.length + 1}
-              >
-                ${this.detailFields(run)}
-              </td>
-            </tr>`
-          : nothing
-      }
+      ${disclose(
+        expanded,
+        () =>
+          html`<tr class="run-details" role="presentation">
+            <td
+              role="presentation"
+              colspan=${this.table.visibleColumns.length + 1}
+            >
+              ${this.detailFields(run)}
+            </td>
+          </tr>`
+      )}
     </tbody>`;
   }
 
@@ -1844,66 +1845,66 @@ export class ConsoleRunsPage extends LitElement {
           ${this.groupStat(group)}
         </button>
       </div>
-      ${
-        members
-          ? html`<div class="members">
-              <div class="group-tools">
-                <span class="grow" role="status">
-                  ${this.state.sort === '-started' ? 'Latest first · ' : nothing}
-                  ${members.ready ? members.rows.length.toLocaleString() : nothing}
-                  ${members.ready && this.memberCount !== undefined ? html`of ${this.memberCount.toLocaleString()} ${this.memberCount === 1 ? 'run' : 'runs'}` : nothing}
-                  ${this.memberCountFailed ? html`Count unavailable. ${this.age(this.memberCountTime)} <button class="btn" @click=${() => this.readMemberCount()}>Retry</button>` : nothing}
-                </span>
-                ${
-                  stoppable
-                    ? html`<button
-                        type="button"
-                        class="btn stop-group"
-                        ?disabled=${!this.state.asOf}
-                        data-anchor=${'stop:' + group.key}
-                        @click=${(event: Event) => this.stopGroup(group, event.currentTarget as HTMLElement)}
-                      >
-                        Stop running
-                      </button>`
-                    : nothing
-                }
-                ${this.compact ? nothing : html`<span class="columns-tool">${renderHeaderColumnPicker(this.table, false)}</span>`}
-              </div>
+      ${disclose(
+        members,
+        (members) =>
+          html`<div class="members">
+            <div class="group-tools">
+              <span class="grow" role="status">
+                ${this.state.sort === '-started' ? 'Latest first · ' : nothing}
+                ${members.ready ? members.rows.length.toLocaleString() : nothing}
+                ${members.ready && this.memberCount !== undefined ? html`of ${this.memberCount.toLocaleString()} ${this.memberCount === 1 ? 'run' : 'runs'}` : nothing}
+                ${this.memberCountFailed ? html`Count unavailable. ${this.age(this.memberCountTime)} <button class="btn" @click=${() => this.readMemberCount()}>Retry</button>` : nothing}
+              </span>
               ${
-                members.failed
-                  ? html`<div class="notice member-notice" role="alert">
-                      Could not load the runs of this group.
-                      ${this.age(members.savedAt)}
-                      <button
-                        type="button"
-                        class="btn"
-                        @click=${() => void members.retry()}
-                      >
-                        Retry
-                      </button>
-                    </div>`
+                stoppable
+                  ? html`<button
+                      type="button"
+                      class="btn stop-group"
+                      ?disabled=${!this.state.asOf}
+                      data-anchor=${'stop:' + group.key}
+                      @click=${(event: Event) => this.stopGroup(group, event.currentTarget as HTMLElement)}
+                    >
+                      Stop running
+                    </button>`
                   : nothing
               }
-              ${this.compact ? this.sortPicker() : nothing}
-              ${this.memberRows('Runs in ' + group.label, members)}
-              ${
-                members.hasMore
-                  ? html`<div class="more-row">
-                      <button
-                        type="button"
-                        class="btn"
-                        data-more="members"
-                        ?disabled=${members.loading}
-                        @click=${() => void members.more()}
-                      >
-                        Show more
-                      </button>
-                    </div>`
-                  : nothing
-              }
-            </div>`
-          : nothing
-      }
+              ${this.compact ? nothing : html`<span class="columns-tool">${renderHeaderColumnPicker(this.table, false)}</span>`}
+            </div>
+            ${
+              members.failed
+                ? html`<div class="notice member-notice" role="alert">
+                    Could not load the runs of this group.
+                    ${this.age(members.savedAt)}
+                    <button
+                      type="button"
+                      class="btn"
+                      @click=${() => void members.retry()}
+                    >
+                      Retry
+                    </button>
+                  </div>`
+                : nothing
+            }
+            ${this.compact ? this.sortPicker() : nothing}
+            ${this.memberRows('Runs in ' + group.label, members)}
+            ${
+              members.hasMore
+                ? html`<div class="more-row">
+                    <button
+                      type="button"
+                      class="btn"
+                      data-more="members"
+                      ?disabled=${members.loading}
+                      @click=${() => void members.more()}
+                    >
+                      Show more
+                    </button>
+                  </div>`
+                : nothing
+            }
+          </div>`
+      )}
     </div>`;
   }
 
@@ -2063,7 +2064,7 @@ export class ConsoleRunsPage extends LitElement {
           Show runs
         </button></sl-drawer
       >`;
-    return this.filtersOpen ? panel : nothing;
+    return disclose(this.filtersOpen, () => panel);
   }
 
   private renderNoRuns(): unknown {
@@ -2383,7 +2384,7 @@ export class ConsoleRunsPage extends LitElement {
             </div>`
           : nothing
       }
-      ${this.renderBody()}
+      <div data-tab-panel>${this.renderBody()}</div>
       <work-selection-dialog></work-selection-dialog>
     </section>`;
   }

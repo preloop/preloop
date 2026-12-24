@@ -315,6 +315,14 @@ def _response(read: Read, result: Result) -> BriefingSection:
     for plane in result.details.get("planes", {}).values():
         for limit in plane.get("limits", []):
             _labels(limit)
+        for group in plane.get("failures", []):
+            _labels(group)
+            for caller in group["callers"]:
+                _labels(caller)
+            group["callers"] = [c for c in group["callers"] if c["name"]]
+    digest = result.details.get("digest", {})
+    for row in (*digest.get("exceptions", ()), *digest.get("routine", ())):
+        _labels(row)
     data = vars(result).copy()
     if sum(value is not None for value in (result.series or [])) < 2:
         del data["series"]

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import {
@@ -200,37 +201,38 @@ export class UsageNudgeBanner extends LitElement {
 
   render() {
     const visible = visibleNudges(this.nudges, this.dismissals, this.ladder);
-    if (visible.length === 0) return nothing;
-
-    return html`
-      <div class="banner" role="status">
-        ${visible.map(
-          (nudge) => html`
-            <div class="row" data-nudge=${nudge.key}>
-              <span class="icon" aria-hidden="true">&#9432;</span>
-              <span
-                class="message"
-                title=${
-                  nudge.key === 'byok_ingest_tokens_monthly'
-                    ? ANALYSIS_QUOTA_EXPLANATION
-                    : ''
-                }
-                >${nudgeMessage(nudge)}</span
-              >
-              <a class="plans" href=${nudgeLink(nudge.key)}>See plans</a>
-              <button
-                class="dismiss"
-                aria-label="Dismiss"
-                title="Dismiss"
-                @click=${() => this.handleDismiss(nudge)}
-              >
-                &times;
-              </button>
-            </div>
-          `
-        )}
-      </div>
-    `;
+    return disclose(
+      visible.length > 0,
+      () => html`
+        <div class="banner" role="status">
+          ${visible.map(
+            (nudge) => html`
+              <div class="row" data-nudge=${nudge.key}>
+                <span class="icon" aria-hidden="true">&#9432;</span>
+                <span
+                  class="message"
+                  title=${
+                    nudge.key === 'byok_ingest_tokens_monthly'
+                      ? ANALYSIS_QUOTA_EXPLANATION
+                      : ''
+                  }
+                  >${nudgeMessage(nudge)}</span
+                >
+                <a class="plans" href=${nudgeLink(nudge.key)}>See plans</a>
+                <button
+                  class="dismiss"
+                  aria-label="Dismiss"
+                  title="Dismiss"
+                  @click=${() => this.handleDismiss(nudge)}
+                >
+                  &times;
+                </button>
+              </div>
+            `
+          )}
+        </div>
+      `
+    );
   }
 }
 

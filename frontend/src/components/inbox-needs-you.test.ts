@@ -250,7 +250,7 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
   });
 
-  it('shows both counts and keeps View all in reach at 390px', async () => {
+  it('shows both counts and keeps Open Inbox in reach at 390px', async () => {
     await setViewport({ width: 390, height: 844 });
     await loadShoelaceTokens();
     document.body.style.margin = '0';
@@ -315,7 +315,7 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('3 of 5 waiting');
   });
 
-  it('links to the setup command in Inbox instead of copying it unseen from Home', async () => {
+  it('shows the setup command on Home with the button that copies it', async () => {
     const agent = {
       ...row(1),
       title: 'Monitor',
@@ -349,16 +349,16 @@ describe('Needs you and the Inbox badge', () => {
     );
     await waitUntil(() => el.shadowRoot!.querySelector('inbox-notice'));
     const body = el.shadowRoot!.querySelector('inbox-notice')!.shadowRoot!;
-    expect(body.textContent).not.to.contain('preloop agents onboard');
-    expect(body.querySelector('sl-copy-button')).to.equal(null);
+    // The command is on show beside its button, so nothing is copied unseen.
+    expect(body.querySelector('.actions code')!.textContent).to.equal(
+      "preloop agents onboard 'Monitor'"
+    );
+    expect(body.querySelector('sl-button')!.textContent!.trim()).to.equal(
+      'Copy command'
+    );
     expect(body.textContent).not.to.contain('Snooze');
     const links = [...body.querySelectorAll('a')];
     expect(links[0].getAttribute('href')).to.equal('/console/agents/one');
-    const setup = links.find((a) => a.textContent === 'Setup command')!;
-    expect(setup.getAttribute('href')).to.equal(
-      '/console/inbox?item=agent%3Aone'
-    );
-    expect(setup.getAttribute('aria-label')).to.contain('shown in Inbox');
     // The title shares the line with the links: it is slotted into the head.
     const slot = body.querySelector(
       '.head slot[name="title"]'
@@ -393,7 +393,7 @@ describe('Needs you and the Inbox badge', () => {
     expect(badge).to.equal(0);
   });
 
-  it('heads View all at the unfiltered Waiting tab', async () => {
+  it('heads Open Inbox at the unfiltered Waiting tab', async () => {
     const el = await fixture<InboxNeedsYou>(
       html`<inbox-needs-you></inbox-needs-you>`
     );
@@ -470,7 +470,7 @@ describe('Needs you and the Inbox badge', () => {
       notice
         .shadowRoot!.querySelector('p.short')!
         .textContent!.replace(/\s+/g, ' ')
-    ).to.contain('2 of 9 requests failed. Last session started');
+    ).to.contain('2 of 9 requests failed. Its last session started');
     expect(
       notice.shadowRoot!.querySelector('p.short time')?.getAttribute('datetime')
     ).to.equal(agent.evidence.started_at);
@@ -521,11 +521,16 @@ describe('Needs you and the Inbox badge', () => {
     page.resolve(json({ items: [row(1)], next_cursor: null }));
     await waitUntil(() => label(el) === '1 of 11 waiting');
     expect(reserved).to.equal(3);
-    expect(el.shadowRoot!.querySelectorAll('article.notice')).to.have.length(1);
+    expect(el.shadowRoot!.querySelectorAll('article.agent')).to.have.length(1);
   });
 
-  for (const width of [320, 390])
-    it(`keeps the late queue count and scroll boundary clear at ${width}`, async () => {
+  // Wider letters stand in for the wider fonts of other systems.
+  for (const [width, spacing] of [
+    [320, 0],
+    [390, 0],
+    [390, 1],
+  ])
+    it(`keeps the late queue count and scroll boundary clear at ${width}, letters ${spacing}px apart`, async () => {
       await setViewport({ width, height: 844 });
       await loadShoelaceTokens();
       const counts = {
@@ -540,7 +545,7 @@ describe('Needs you and the Inbox badge', () => {
       );
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you
-          style="width:calc(100vw - 2rem);font:14px system-ui"
+          style="width:calc(100vw - 2rem);font:14px system-ui;letter-spacing:${spacing}px"
         ></inbox-needs-you>`
       );
       await waitUntil(() => badge === 3);
@@ -806,9 +811,9 @@ describe('Needs you and the Inbox badge', () => {
       k.startsWith('preloop.console.home.needs-you:')
     )!;
     expect(JSON.parse(localStorage.getItem(stored)!)).to.deep.equal([
-      'notice',
-      'notice',
-      'notice',
+      'agent',
+      'agent',
+      'agent',
     ]);
     expect(localStorage.getItem(stored)).not.to.contain('Example');
     first.remove();
@@ -839,9 +844,9 @@ describe('Needs you and the Inbox badge', () => {
     );
     const rows = second.shadowRoot!.querySelectorAll('[data-skeleton-row]');
     expect([...rows].map((r) => r.className)).to.deep.equal([
-      'notice',
-      'notice',
-      'notice',
+      'agent',
+      'agent',
+      'agent',
     ]);
   });
 
@@ -1172,6 +1177,34 @@ describe('Needs you: hide and dismiss on Home', () => {
     expect(label(el)).to.equal('3 of 5 waiting');
   });
 
+  it('hides a held call from its More menu, with no second control', async () => {
+    items[0] = {
+      ...items[0],
+      id: 'approval:r1',
+      kind: 'approvals',
+      eligible: true,
+      state: 'waiting',
+      evidence: {
+        request_id: 'r1',
+        status: 'pending',
+        tool: 'publish_change',
+        agent: 'Review worker',
+        can_approve: true,
+        arguments_complete: true,
+        arguments: {},
+      },
+    };
+    const el = await ready();
+    expect(hideButton(el, 'approval:r1')).to.equal(null);
+    const body = root(el).querySelector(
+      'article[data-id="approval:r1"] inbox-decision'
+    )!;
+    body.shadowRoot!.querySelector<HTMLElement>('[value="hide"]')!.click();
+    await el.updateComplete;
+    expect(ids(el)).not.to.contain('approval:r1');
+    expect(writes).to.deep.equal([]);
+  });
+
   it('keeps a hide per person and brings the item back when it changes', async () => {
     let el = await ready();
     hideButton(el, items[0].id).click();
@@ -1248,12 +1281,12 @@ describe('Needs you: hide and dismiss on Home', () => {
       '/attention/dismissals/' + encodeURIComponent(items[0].id)
     );
     expect(writes[0].body).to.deep.equal({
-      fingerprint: 'fp-1',
+      fingerprint: '*',
       reason: 'snoozed',
       snooze_days: 7,
     });
     expect(root(el).querySelector('.receipt')?.textContent).to.contain(
-      'Snoozed for 7 days'
+      'hidden for everyone for 7 days'
     );
 
     failWrites = true;
@@ -1314,6 +1347,16 @@ describe('Needs you: hide and dismiss on Home', () => {
       expect(labels).to.deep.equal(['Only you', 'Everyone in this account']);
       const note = menu.querySelector<HTMLElement>('.scope-note')!;
       expect(note.textContent).to.contain('for every member');
+      expect(
+        [...menu.querySelectorAll('sl-menu-item')].map((i) =>
+          i.textContent!.trim()
+        )
+      ).to.deep.equal([
+        'Hide from Home',
+        'This is expected, do not tell me again',
+        'Remind me in 7 days',
+        'I fixed it, tell me if it returns',
+      ]);
       expect(getComputedStyle(note).display).not.to.equal('none');
       // The whole note is readable: it wraps instead of being clipped.
       trigger.click();
@@ -1359,7 +1402,7 @@ describe('Needs you: hide and dismiss on Home', () => {
     await waitUntil(() => writes.length === 1);
     await el.updateComplete;
     expect(root(el).querySelector('.receipt')?.textContent).to.contain(
-      'for everyone in this account'
+      'marked as expected for everyone'
     );
   });
 
@@ -1372,6 +1415,53 @@ describe('Needs you: hide and dismiss on Home', () => {
       root(el).querySelector('.receipt')?.textContent?.includes('Already')
     );
     expect(writes).to.deep.equal([]);
+  });
+
+  it('answers the $0 question on Home, keeps the result line and takes it back', async () => {
+    session(['manage_agents', 'edit_ai_models']);
+    items = [
+      {
+        ...row(1),
+        id: 'pricing:zero-priced:tiny-model',
+        kind: 'limits',
+        title: 'tiny-model costs $0',
+        fingerprint: 'zero:tiny-model',
+        evidence: {
+          source: 'zero_price',
+          model: 'tiny-model',
+          requests: 12,
+          can_accept: true,
+          can_set_price: true,
+        },
+      },
+      row(2),
+      row(3),
+    ];
+    waiting = 3;
+    const el = await ready();
+    const notice = root(el).querySelector(
+      'article[data-id="pricing:zero-priced:tiny-model"] inbox-notice'
+    )!;
+    const buttons = [
+      ...notice.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'),
+    ];
+    expect(buttons.map((b) => b.textContent!.trim())).to.deep.equal([
+      'Yes, it is free',
+      'No, set a price',
+    ]);
+    buttons[0].click();
+    await waitUntil(() => writes.length === 1);
+    expect(writes[0].body).to.deep.equal({
+      fingerprint: 'zero:tiny-model',
+      reason: 'expected',
+    });
+    expect(root(el).querySelector('.receipt')!.textContent).to.contain(
+      'tiny-model is free. You will not be asked about it again.'
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    root(el).querySelector<HTMLButtonElement>('.receipt button')!.click();
+    await waitUntil(() => writes.length === 2);
+    expect(writes[1].method).to.equal('DELETE');
   });
 
   it('says the outcome is unknown after a server error and never resends', async () => {

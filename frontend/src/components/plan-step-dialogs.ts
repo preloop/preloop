@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -87,6 +88,13 @@ export class PlanStepDialogs extends LitElement {
     css`
       :host {
         display: block;
+      }
+      /* A closed dialog takes no room: Home lays these out in a column with
+         gaps, and each empty box added one. */
+      plan-handoff,
+      plan-handback,
+      plan-skip {
+        display: contents;
       }
       sl-drawer {
         --size: 44rem;
@@ -549,7 +557,7 @@ export class PlanStepDialogs extends LitElement {
                   : html`<span class="need">Ask an admin</span>`
               }
             </div>
-            ${this.control === control.id ? this.renderEditor() : nothing}`
+            ${disclose(this.control === control.id, () => this.renderEditor())}`
       )}
     </sl-drawer>`;
   }

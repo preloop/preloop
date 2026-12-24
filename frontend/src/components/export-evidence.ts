@@ -2,7 +2,7 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
-import { consolePanelMotion } from '../console-transition';
+import { consolePanelMotion, consoleDialogMotion } from '../console-transition';
 import { currentConsoleSession } from '../console-session';
 import { listSigningKeys, type SigningKey } from '../records-api';
 import { downloadBlob } from '../utils/records-format';
@@ -566,6 +566,7 @@ export class ExportEvidence extends LitElement {
     unsafeCSS(consoleStyles),
     recordStyles,
     consolePanelMotion,
+    consoleDialogMotion,
     css`
       dialog {
         color: inherit;

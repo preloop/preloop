@@ -24,6 +24,22 @@ from preloop.services.approval_service import ApprovalService
 from preloop.services.policy_evaluator import PolicyDecision
 
 
+def simulated(state: str | None, workflow: Any) -> PolicyDecision:
+    """Decide an unmatched route from its saved review, without recording it."""
+    state = state or "pending"
+    return PolicyDecision(
+        "allow"
+        if state == "approved"
+        else "deny"
+        if state == "denied"
+        else "require_approval",
+        workflow.id if workflow and state == "pending" else None,
+        f"MCP tool registry: {state} (simulation)",
+        matched=False,
+        source="registry",
+    )
+
+
 async def observe(
     db: Any,
     *,
@@ -60,18 +76,7 @@ async def observe(
                 tool_name=registry_name,
             )
         )
-        state = existing.state if existing else "pending"
-        return PolicyDecision(
-            "allow"
-            if state == "approved"
-            else "deny"
-            if state == "denied"
-            else "require_approval",
-            workflow.id if workflow and state == "pending" else None,
-            f"MCP tool registry: {state} (simulation)",
-            matched=False,
-            source="registry",
-        )
+        return simulated(existing.state if existing else None, workflow)
     from preloop.models.crud import crud_account_halt
 
     await db.run_sync(

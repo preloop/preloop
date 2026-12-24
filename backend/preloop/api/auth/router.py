@@ -1768,6 +1768,48 @@ def read_my_access(
     return personal_access(db, current_user)
 
 
+@router.get("/users/me/servers")
+def read_my_servers(
+    response: Response,
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """List the signed-in member's servers, sign-ins and callable tools."""
+    from preloop.services.my_access import personal_servers
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return personal_servers(db, current_user)
+
+
+@router.get("/users/me/servers/{server_id}/tools")
+def read_my_server_tools(
+    server_id: UUID,
+    response: Response,
+    query: str = Query("", max_length=255),
+    outcome: str = Query("", max_length=64),
+    cursor: int = Query(0, ge=0, le=100_000),
+    limit: int = Query(50, ge=1, le=50),
+    current_user: UserModel = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> dict[str, Any]:
+    """Show what happens when this member calls each tool, and why."""
+    from preloop.services.my_access import personal_tools
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return personal_tools(
+            db,
+            current_user,
+            server_id,
+            query=query,
+            outcome=outcome,
+            offset=cursor,
+            limit=limit,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
 @router.put("/users/me", response_model=AuthUserResponse)
 def update_user_me(
     *,

@@ -1442,10 +1442,11 @@ export class RuleDirectory extends LitElement {
           size="small"
           class="phone"
           aria-expanded=${this.phoneFilters}
+          aria-controls="rule-choices"
           @click=${() => (this.phoneFilters = !this.phoneFilters)}
           >Filters${active ? ' (' + active + ')' : nothing}</sl-button
         >
-        <div class="choices">
+        <div class="choices" id="rule-choices">
           ${choice(
             'state',
             'All states',
@@ -1589,7 +1590,7 @@ export class RuleDirectory extends LitElement {
         ? policyReviews(
             this.session.cache,
             new URL(this.address).searchParams.get('proposal'),
-            this.can('manage_policies'),
+            this.can('manage_policies') || 'mine',
             this.changed,
             this.filters.q
           )

@@ -208,6 +208,21 @@ class GatewayUsageByModel(ManagedAgentUsageByModel):
     estimated_cost: float = 0.0
 
 
+class AccountUsageByModel(GatewayUsageByModel):
+    """Account usage of one model, with the item that asks if it is free."""
+
+    zero_price_item_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Attention item that stores whether this model is really free. "
+            "Null when no request was recorded at $0."
+        ),
+    )
+    zero_priced_last_at: Optional[datetime] = Field(
+        default=None, description="Newest request recorded at $0."
+    )
+
+
 class GatewayToolUsageByAgent(BaseModel):
     """Tool activity attributed to one runtime principal (managed agent)."""
 
@@ -1731,7 +1746,7 @@ class AccountGatewayUsageSummaryResponse(BaseModel):
     unpriced_tokens: int = 0
     budget: GatewayBudgetSummary
     requests_by_day: List[GatewayUsageByDay] = Field(default_factory=list)
-    usage_by_model: List[GatewayUsageByModel] = Field(default_factory=list)
+    usage_by_model: List[AccountUsageByModel] = Field(default_factory=list)
     usage_by_flow: List[GatewayUsageByFlow] = Field(default_factory=list)
     usage_by_session: List[GatewayUsageBySession] = Field(default_factory=list)
     total_sessions: Optional[int] = Field(

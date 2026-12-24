@@ -1,10 +1,7 @@
+import { disclose, motionSettled } from '../../console-motion';
 import { inboxToolLabel } from '../../utils/tool-label';
 import '../../components/browser-alerts';
 import '../../components/pin-view';
-import {
-  InboxPriceReview,
-  priceReviewStyles,
-} from '../../components/inbox-price-review';
 import { inboxPin } from '../../console-pins';
 import {
   InboxPolicyReview,
@@ -125,6 +122,7 @@ import { unifiedWebSocketManager } from '../../services/unified-websocket-manage
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
+import { dismissBody, dismissedText } from '../../utils/inbox-wording';
 import { randomUuid } from '../../utils/random-uuid';
 
 /** Icons the mock uses per kind, from the product's icon set. */
@@ -200,6 +198,13 @@ function rowSource(
   };
 }
 
+/** What became of a row, in the place it had. */
+interface ResultLine extends Omit<DecidedLine, 'href'> {
+  href?: string;
+  undo?: () => Promise<void>;
+  after: string | null;
+}
+
 /** Confirmations of the person's own decisions kept in the list at once. */
 const DECIDED_LINES = 5;
 /** The advisory rows somebody hid. None of them offers a decision. */
@@ -214,7 +219,16 @@ function groupTitle(row: InboxRow): string {
   if (DECISION_KINDS.has(row.kind)) return DECISION_GROUP;
   if (row.kind === 'limits' && row.priority <= STOPPING_PRIORITY)
     return 'Limits stopping work';
+  if (row.kind === 'failures')
+    return row.evidence.setup === true ? 'Setup' : 'Failures';
   return INBOX_KINDS.find(([kind]) => kind === row.kind)?.[1] ?? 'Notices';
+}
+
+/** A row Review next stops at: something waits for this person's answer. */
+function needsReview(row: InboxRow): boolean {
+  return (
+    row.eligible && (DECISION_KINDS.has(row.kind) || row.kind === 'discoveries')
+  );
 }
 
 /** A held call this person may decide now. Questions need an answer instead. */
@@ -325,18 +339,6 @@ export class InboxView extends LitElement {
   @state() private reviewAt?: string;
   @state() private reviewEnd = false;
   private reviewedPolicy?: string;
-  private prices = new InboxPriceReview(this, () =>
-    this.filters.state === 'waiting' &&
-    (!this.filters.kind || this.filters.kind === 'limits') &&
-    !this.filters.q &&
-    this.filters.range === '30d' &&
-    !this.lastLinked &&
-    !this.proposalId &&
-    this.permissions !== undefined &&
-    hasPermission(this.permissions, 'view_cost')
-      ? this.cache
-      : undefined
-  );
   private policies = new InboxPolicyReview(this, () =>
     this.showPolicyReviews &&
     !this.filters.q &&
@@ -547,7 +549,6 @@ export class InboxView extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     policyReviewStyles,
-    priceReviewStyles,
     reducedMotionStyles,
     css`
       :host {
@@ -848,8 +849,16 @@ export class InboxView extends LitElement {
       .row[aria-expanded='true'] .chevron {
         transform: rotate(90deg);
       }
+      /* Aligned with the title: icon plus gap, and the checkbox column
+         when rows can be selected. */
       .body {
-        padding: 0 0 var(--sl-spacing-medium) 0;
+        --body-indent: calc(20px + var(--sl-spacing-small));
+        padding: 0 0 var(--sl-spacing-medium) var(--body-indent);
+      }
+      .body.picking {
+        --body-indent: calc(
+          20px + var(--sl-spacing-x-small) + 20px + var(--sl-spacing-small)
+        );
       }
       .advisory-actions {
         display: flex;
@@ -1066,6 +1075,16 @@ export class InboxView extends LitElement {
         }
         .row > sl-icon:first-child {
           display: none;
+        }
+        .body,
+        .row-rule {
+          --body-indent: 0px;
+          padding-left: 0;
+        }
+        .body.picking,
+        .row-rule.picking {
+          --body-indent: calc(44px + var(--sl-spacing-x-small));
+          padding-left: var(--body-indent);
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
@@ -1717,12 +1736,22 @@ export class InboxView extends LitElement {
       void refreshInboxCount();
   }
 
+  /** One row is open at a time; the row pressed stays under the pointer. */
   private toggle(row: InboxRow): void {
-    const next = new Set(this.expanded);
-    if (next.has(row.id)) next.delete(row.id);
-    else next.add(row.id);
+    const opening = !this.expanded.has(row.id);
+    for (const id of this.expanded) this.heights.delete(id);
     this.heights.delete(row.id);
-    this.expanded = next;
+    const control = this.renderRoot.querySelector<HTMLElement>(
+      `article[data-id="${CSS.escape(row.id)}"] .row`
+    );
+    const top = control?.getBoundingClientRect().top;
+    this.expanded = new Set(opening ? [row.id] : []);
+    if (!opening || !control || top === undefined) return;
+    void this.updateComplete.then(() => {
+      const moved = control.getBoundingClientRect().top - top;
+      if (control.isConnected && Math.abs(moved) > 1)
+        (this.scroller ?? window).scrollBy(0, moved);
+    });
   }
 
   private resetReview(): void {
@@ -1814,7 +1843,7 @@ export class InboxView extends LitElement {
       }
       const after = (): number => {
         const from = this.reviewEnd ? -1 : this.reviewAnchor(pager.rows);
-        return pager.rows.findIndex((row, i) => i > from && row.eligible);
+        return pager.rows.findIndex((row, i) => i > from && needsReview(row));
       };
       // Say at once that the press is working, and drop the stale
       // "Reviewing ..." text, whenever it has to wait for a read.
@@ -1906,7 +1935,7 @@ export class InboxView extends LitElement {
       this.windowStart =
         Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
     this.includeRow(position - this.windowStart);
-    this.expanded = new Set([...this.expanded, target.id]);
+    this.expanded = new Set([target.id]);
     await this.updateComplete;
     if (!live()) return;
     const article = this.renderRoot.querySelector<HTMLElement>(
@@ -1921,7 +1950,10 @@ export class InboxView extends LitElement {
     >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
     if (body?.updateComplete) await body.updateComplete;
     if (!live()) return;
-    article.scrollIntoView({ block: 'nearest' });
+    const opened = article.querySelector<HTMLElement>('.body') ?? article;
+    void motionSettled(opened).then(() =>
+      article.scrollIntoView({ block: 'nearest' })
+    );
     // A click on Review next leaves no keyboard modality, so ask for the
     // focus ring explicitly: the person must see where they landed.
     const options = { preventScroll: true, focusVisible: true } as FocusOptions;
@@ -1930,20 +1962,29 @@ export class InboxView extends LitElement {
   }
 
   /** The person's own decisions, each in the place its row had. */
-  @state() private decided: (DecidedLine & { after: string | null })[] = [];
+  @state() private decided: ResultLine[] = [];
 
   /** Say what was decided once the row itself has left the list. */
-  private keepLine(detail?: InboxDecidedDetail): void {
+  private keepLine(
+    detail?: Pick<InboxDecidedDetail, 'id' | 'text'> &
+      Pick<ResultLine, 'href' | 'undo'>
+  ): void {
     const rows = this.pager?.rows ?? [];
     const at = detail ? rows.findIndex((row) => row.id === detail.id) : -1;
     if (!detail?.text || at < 0) return;
     const after = rows[at - 1]?.id ?? null;
     this.decided = [
       // A line that followed this row now follows the one before it.
-      ...this.decided.map((line) =>
-        line.after === detail.id ? { ...line, after } : line
-      ),
-      { id: detail.id, text: detail.text, href: detail.href, after },
+      ...this.decided
+        .filter((line) => line.id !== detail.id)
+        .map((line) => (line.after === detail.id ? { ...line, after } : line)),
+      {
+        id: detail.id,
+        text: detail.text,
+        href: detail.href,
+        undo: detail.undo,
+        after,
+      },
     ].slice(-DECIDED_LINES);
   }
 
@@ -1960,7 +2001,17 @@ export class InboxView extends LitElement {
         (line) =>
           html`<div class="decided-line" data-decided=${line.id}>
             <span role="status">${line.text}</span>
-            <a href=${line.href}>Open case</a>
+            ${line.href ? html`<a href=${line.href}>Open case</a>` : nothing}
+            ${
+              line.undo
+                ? html`<sl-button
+                    size="small"
+                    ?loading=${this.undoing === line.id}
+                    @click=${() => void this.undoLine(line)}
+                    >Undo</sl-button
+                  >`
+                : nothing
+            }
           </div>`
       );
   }
@@ -1976,10 +2027,16 @@ export class InboxView extends LitElement {
     }, 1500);
   }
 
-  private async dismiss(
-    row: InboxRow,
-    reason: 'expected' | 'snoozed' | 'fixed'
-  ): Promise<void> {
+  /**
+   * Record a dismissal, or a fix made in the row, and leave one line with
+   * Undo where the row was.
+   */
+  private async dismiss({
+    row,
+    reason,
+    text,
+    undo,
+  }: NoticeDismissDetail): Promise<void> {
     if (
       !row.fingerprint ||
       this.cache?.disposed ||
@@ -1988,20 +2045,50 @@ export class InboxView extends LitElement {
       !hasPermission(this.permissions, 'manage_agents')
     )
       return;
+    this.notice = '';
     try {
-      await dismissAttentionItem(row.id, {
-        fingerprint: row.fingerprint,
-        reason,
-        ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
-      });
+      await dismissAttentionItem(row.id, dismissBody(row, reason));
       if (this.cache?.disposed || !this.isConnected) return;
+      this.keepLine({
+        id: row.id,
+        text: text ?? dismissedText(row, reason),
+        undo: async () => {
+          await undo?.();
+          await restoreAttentionItem(row.id);
+        },
+      });
       this.cache?.invalidate('console.home.inbox');
       window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
     } catch {
-      this.notice =
-        'Could not update this item. Check its state and try again.';
+      this.notice = text
+        ? `${text} The notice could not be put away. Dismiss it, or try again.`
+        : 'Could not update this item. Check its state and try again.';
     }
   }
+
+  /** Take back a result line: the row returns with the next read. */
+  private async undoLine(line: ResultLine): Promise<void> {
+    if (!line.undo || this.undoing) return;
+    this.undoing = line.id;
+    this.notice = '';
+    try {
+      await line.undo();
+      if (this.cache?.disposed || !this.isConnected) return;
+      this.decided = this.decided.filter((item) => item.id !== line.id);
+      this.cache?.invalidate('console.home.inbox');
+      window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+      await this.updateComplete;
+      this.renderRoot
+        .querySelector<HTMLElement>('h1')
+        ?.focus({ preventScroll: true });
+    } catch {
+      this.notice = 'Could not undo this. Check its state and try again.';
+    } finally {
+      this.undoing = undefined;
+    }
+  }
+
+  @state() private undoing?: string;
 
   private async restore(row: DismissedRow): Promise<void> {
     if (
@@ -2222,7 +2309,7 @@ export class InboxView extends LitElement {
   }
 
   private onNoticeDismiss(event: CustomEvent<NoticeDismissDetail>): void {
-    void this.dismiss(event.detail.row, event.detail.reason);
+    void this.dismiss(event.detail);
   }
 
   private set<K extends keyof InboxFilters>(
@@ -2300,7 +2387,11 @@ export class InboxView extends LitElement {
     const rows = this.pager?.rows ?? [];
     const actionable = decided
       ? rows.length > 0
-      : !!this.policies.preview?.first || rows.some((row) => row.eligible);
+      : !!this.policies.preview?.first ||
+        rows.some(
+          (row) =>
+            needsReview(row) && !(this.folding && row.kind === 'discoveries')
+        );
     const approvals =
       this.permissions !== undefined &&
       hasPermission(this.permissions, 'view_approvals');
@@ -2663,7 +2754,7 @@ export class InboxView extends LitElement {
     try {
       const opened = !this.expanded.has(row.id);
       if (opened) {
-        this.expanded = new Set(this.expanded).add(row.id);
+        this.expanded = new Set([row.id]);
         await this.updateComplete;
       }
       if (approve && opened) {
@@ -2765,7 +2856,7 @@ export class InboxView extends LitElement {
         </button>
       </div>
       ${open ? nothing : rowRuleLink(row, this.selecting)}
-      ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
+      ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId}>${this.renderBody(row)}</div>`)}
     </article>`;
   }
 
@@ -3065,10 +3156,10 @@ export class InboxView extends LitElement {
               ${rowTitle(row)} ·
               ${
                 row.reason === 'snoozed'
-                  ? `Snoozed until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`
+                  ? `Hidden until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`
                   : row.reason === 'fixed'
-                    ? 'Marked fixed'
-                    : 'Expected'
+                    ? 'Marked as fixed'
+                    : 'Expected, not told again'
               }
               ${row.dismissed_at ? html` · ${formatRelativeTime(row.dismissed_at)}` : nothing}
               <sl-button
@@ -3179,7 +3270,7 @@ export class InboxView extends LitElement {
           : nothing
       }
       ${this.notice ? html`<div role="alert">${this.notice}</div>` : nothing}
-      ${this.renderDismissed()}
+      ${this.renderList()} ${this.renderDismissed()}
       ${
         this.filters.state === 'waiting'
           ? html`<price-gap-dismissed
@@ -3187,7 +3278,6 @@ export class InboxView extends LitElement {
             ></price-gap-dismissed>`
           : nothing
       }
-      ${this.renderList()} ${this.prices.render()}
       <spend-outlier-settings-dialog
         ?open=${this.spendAlerts}
         @spend-outlier-settings-hide=${() => (this.spendAlerts = false)}

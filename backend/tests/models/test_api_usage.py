@@ -859,6 +859,7 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
     assert row["estimated_cost"] == 0.25
     # The newest call, not the newest priced one.
     assert row["last_request_at"] is not None
+    assert row["zero_priced_last_at"] is not None
     age = datetime.now(timezone.utc) - row["last_request_at"].replace(
         tzinfo=timezone.utc
     )
@@ -871,7 +872,8 @@ def test_get_gateway_usage_by_model_separates_unpriced_from_zero_priced(
         include_zero_priced_count=False,
     )
     assert rows_without_zero_priced_count == [
-        dict(item, zero_priced_request_count=0) for item in rows
+        dict(item, zero_priced_request_count=0, zero_priced_last_at=None)
+        for item in rows
     ]
 
 

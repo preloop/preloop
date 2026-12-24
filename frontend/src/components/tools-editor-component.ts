@@ -465,8 +465,9 @@ export class ToolsEditorComponent extends LitElement {
       grid-template-rows: 1fr;
       opacity: 1;
       transition:
-        grid-template-rows 200ms ease,
-        opacity 200ms ease;
+        grid-template-rows var(--console-motion-duration)
+          var(--console-motion-easing),
+        opacity var(--console-motion-duration) var(--console-motion-easing);
     }
     .server-panel[hidden] {
       display: none;

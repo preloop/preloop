@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { consoleHref } from '../../console-route-aliases';
 import {
   html,
@@ -419,14 +420,14 @@ export class WorkItemCostView extends AuthedElement {
           ${formatWorkItemCost(group.estimated_cost)}${group.partial ? '*' : ''}
         </td>
       </tr>
-      ${
-        open
-          ? html`<tr class="detail-row">
-              <td></td>
-              <td colspan="6">${this.renderDetail(group)}</td>
-            </tr>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<tr class="detail-row">
+            <td></td>
+            <td colspan="6">${this.renderDetail(group)}</td>
+          </tr>`
+      )}`;
   }
 
   private renderTable(report: WorkItemCostReport): TemplateResult {

@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { consoleHref } from '../../console-route-aliases';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import { ConsoleStatus } from '../../controllers/console-status';
@@ -845,15 +846,9 @@ export class IssueCostView extends AuthedElement {
         @click=${() => void this.toggleUnassigned()}
         >${this.unassignedRuns ? 'Hide runs' : 'Show runs'}</sl-button
       >
-      ${
-        this.unassignedRuns
-          ? this.renderExecutionTable(
-              this.unassignedRuns,
-              'Unassigned executions',
-              true
-            )
-          : nothing
-      }
+      ${disclose(this.unassignedRuns, (runs) =>
+        this.renderExecutionTable(runs, 'Unassigned executions', true)
+      )}
     </sl-card>`;
   }
 

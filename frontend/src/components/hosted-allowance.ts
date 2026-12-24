@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { parseUTCDate } from '../utils/date';
 import { LitElement, html, css, nothing } from 'lit';
@@ -77,21 +78,21 @@ export class HostedAllowance extends LitElement {
         ${allowance.kind === 'one_time' ? 'One-time credit does not reset.' : allowance.reset_at ? `Resets ${parseUTCDate(allowance.reset_at).toLocaleDateString()}.` : 'Monthly reset date is not yet verified.'}
       </p>
       ${allowance.coverage !== 'known' ? html`<p>Some balances are not yet verified. Unverified figures are not zero usage.</p>` : nothing}
-      ${
-        this.showModels
-          ? html`<ul>
-              ${models.map(
-                (model) =>
-                  html`<li>
-                    <strong>${model.name}</strong> · ${model.provider_name} ·
-                    <code>${model.alias}</code>
-                    ${model.tariff ? html`<p>Tariff: ${model.tariff.input_price_per_1k == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.input_price_per_1k * 1000)}>${formatUsd(model.tariff.input_price_per_1k * 1000)}</span>`} / million input tokens; ${model.tariff.output_price_per_1k == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.output_price_per_1k * 1000)}>${formatUsd(model.tariff.output_price_per_1k * 1000)}</span>`} / million output tokens; ${model.tariff.request_price == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.request_price)}>${formatUsd(model.tariff.request_price)}</span>`} / request.</p>` : html`<p>Tariff not verified; this model is unavailable.</p>`}
-                    ${model.own_alias_shadowing ? html`<p>Your own model uses this alias and takes precedence. Calls to that alias use your key.</p>` : nothing}
-                  </li>`
-              )}
-            </ul>`
-          : nothing
-      }
+      ${disclose(
+        this.showModels,
+        () =>
+          html`<ul>
+            ${models.map(
+              (model) =>
+                html`<li>
+                  <strong>${model.name}</strong> · ${model.provider_name} ·
+                  <code>${model.alias}</code>
+                  ${model.tariff ? html`<p>Tariff: ${model.tariff.input_price_per_1k == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.input_price_per_1k * 1000)}>${formatUsd(model.tariff.input_price_per_1k * 1000)}</span>`} / million input tokens; ${model.tariff.output_price_per_1k == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.output_price_per_1k * 1000)}>${formatUsd(model.tariff.output_price_per_1k * 1000)}</span>`} / million output tokens; ${model.tariff.request_price == null ? 'Not verified' : html`<span title=${formatUsdExact(model.tariff.request_price)}>${formatUsd(model.tariff.request_price)}</span>`} / request.</p>` : html`<p>Tariff not verified; this model is unavailable.</p>`}
+                  ${model.own_alias_shadowing ? html`<p>Your own model uses this alias and takes precedence. Calls to that alias use your key.</p>` : nothing}
+                </li>`
+            )}
+          </ul>`
+      )}
     </section>`;
   }
   private renderCompact() {

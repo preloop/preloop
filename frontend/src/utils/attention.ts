@@ -116,6 +116,9 @@ export interface AttentionUnpricedModel {
   tokens: number;
   lastRequestAt: string | null;
   aiModelId: string | null;
+  /** Item that stores this model's own $0 answer, named by the server. */
+  zeroPriceItemId?: string | null;
+  zeroPricedLastAt?: string | null;
 }
 
 /** One sentence about an agent, with the thing to do about it. */
@@ -1587,6 +1590,8 @@ function zeroPricedModelsOf(
     .map((model) => ({
       ...unpricedModelOf(model),
       requests: model.zero_priced_request_count || 0,
+      zeroPriceItemId: model.zero_price_item_id,
+      zeroPricedLastAt: model.zero_priced_last_at,
     }))
     .sort((left, right) => right.requests - left.requests);
 }
@@ -1597,9 +1602,24 @@ function zeroPricedModelsOf(
  * price, a zero-priced model needs somebody to confirm the zero.
  */
 function zeroPricedItem(
-  usageSummary: AccountGatewayUsageSummaryResponse
+  usageSummary: AccountGatewayUsageSummaryResponse,
+  dismissals: readonly AttentionDismissalRecord[],
+  now: Date
 ): AttentionItem[] {
-  const models = zeroPricedModelsOf(usageSummary);
+  // A model answered on its own in the new Inbox is not asked about again.
+  const answers = new Map(dismissals.map((row) => [row.item_id, row]));
+  const models = zeroPricedModelsOf(usageSummary).filter((model) => {
+    const answer = answers.get(model.zeroPriceItemId ?? '');
+    return !(
+      answer &&
+      dismissalHidesFingerprint(
+        answer,
+        `zero:${model.alias}`,
+        now,
+        model.zeroPricedLastAt ?? model.lastRequestAt
+      )
+    );
+  });
   if (models.length === 0) {
     return [];
   }
@@ -1639,7 +1659,7 @@ function pricingItems(
   }
   const gaps = advice?.gaps;
   const overrideKeys = pricedByOverrideKeys(priceOverrides, now);
-  const zeroPriced = zeroPricedItem(usageSummary);
+  const zeroPriced = zeroPricedItem(usageSummary, dismissals, now);
   const catalog = usageSummary.price_catalog;
   const fetchedAt = catalog?.fetched_at || null;
   const modelCount = catalog?.model_count ?? null;
@@ -1833,13 +1853,25 @@ export function sortAttentionItems(items: AttentionItem[]): AttentionItem[] {
  * Exported so pages that derive one item from a summary rather than from the
  * whole inbox (the Models page, the model detail page) match a dismissal by
  * this rule and not by one of their own.
+ *
+ * The new Inbox also records `*` ("do not tell me again": whatever changes)
+ * and `last:<time>` ("fixed": nothing newer than the event the person saw).
  */
 export function dismissalHidesFingerprint(
   dismissal: AttentionDismissalRecord,
   fingerprint: string,
-  now: Date
+  now: Date,
+  newestAt?: string | null
 ): boolean {
-  if (dismissal.fingerprint !== fingerprint) {
+  const until =
+    newestAt && dismissal.fingerprint.startsWith('last:')
+      ? timestampOf(dismissal.fingerprint.slice('last:'.length))
+      : NaN;
+  if (
+    dismissal.fingerprint !== fingerprint &&
+    dismissal.fingerprint !== '*' &&
+    !(timestampOf(newestAt ?? null) <= until)
+  ) {
     return false;
   }
   if (dismissal.snooze_until) {

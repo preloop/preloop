@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -136,34 +137,34 @@ export class SessionArtifactSummary extends LitElement {
         >
           <sl-icon name="paperclip"></sl-icon> No artifacts
         </button>
-        ${
-          this.helpOpen
-            ? html`<div
-                id="artifact-help"
-                class="popover"
-                role="dialog"
-                aria-label="About artifacts"
-                data-testid="artifact-empty-state"
-              >
-                <p>
-                  No artifacts yet. Agents can save transcripts, screenshots and
-                  files with the deposit_artifact tool or the API.
-                </p>
-                <div class="links">
-                  <a
-                    href=${ARTIFACTS_DOCS_HREF}
-                    target="_blank"
-                    rel="noopener"
-                    data-testid="artifact-docs-link"
-                    >Artifacts docs</a
-                  >
-                  <a href=${TOOLS_PAGE_HREF} data-testid="artifact-tools-link"
-                    >Tools page</a
-                  >
-                </div>
-              </div>`
-            : nothing
-        }
+        ${disclose(
+          this.helpOpen,
+          () =>
+            html`<div
+              id="artifact-help"
+              class="popover"
+              role="dialog"
+              aria-label="About artifacts"
+              data-testid="artifact-empty-state"
+            >
+              <p>
+                No artifacts yet. Agents can save transcripts, screenshots and
+                files with the deposit_artifact tool or the API.
+              </p>
+              <div class="links">
+                <a
+                  href=${ARTIFACTS_DOCS_HREF}
+                  target="_blank"
+                  rel="noopener"
+                  data-testid="artifact-docs-link"
+                  >Artifacts docs</a
+                >
+                <a href=${TOOLS_PAGE_HREF} data-testid="artifact-tools-link"
+                  >Tools page</a
+                >
+              </div>
+            </div>`
+        )}
       </div>`;
     }
     return html`<div class="bar" data-testid="artifact-summary">

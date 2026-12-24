@@ -2712,3 +2712,91 @@ async def test_release_never_bypasses_a_central_gate(guard: dict[str, Any]) -> N
 
     assert decision != "release"
     create.assert_awaited_once()
+
+
+_HUMAN_ROUTE = models.ApprovalWorkflow(
+    id=uuid.uuid4(),
+    name="Standard",
+    approval_type=DEFAULT_APPROVAL_TYPE,
+    timeout_seconds=300,
+)
+
+
+@pytest.mark.asyncio
+async def test_allow_rule_does_not_answer_claude_codes_own_prompt() -> None:
+    """The rule satisfied PreToolUse; the harness's own check asks a person."""
+    allow_rule = ("allow", "Allow shell", None, None)
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "claude_code", workflow=_HUMAN_ROUTE, rule_outcome=allow_rule
+    )
+    assert decision == "allow"
+    create.assert_not_awaited()
+
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        rule_outcome=allow_rule,
+        hook_event_name="PermissionRequest",
+    )
+    create.assert_awaited_once()
+    # A remembered approval may neither answer this question nor be made of it.
+    context = create.await_args.kwargs["rule_context"]
+    assert context["approval_behavior"] == "every_call"
+    assert context["rule_name"] == "Claude Code safety prompt"
+    assert context["asked_locally_on_expiry"] is True
+
+
+@pytest.mark.asyncio
+async def test_codex_permission_request_keeps_its_allow_rule() -> None:
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "codex_cli",
+        workflow=_HUMAN_ROUTE,
+        rule_outcome=("allow", "Allow shell", None, None),
+        hook_event_name="PermissionRequest",
+    )
+    assert decision == "allow"
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_deny_rule_answers_claude_codes_own_prompt() -> None:
+    (decision, reason, request_id, _), _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        rule_outcome=("deny", "No deletes", None, None),
+        hook_event_name="PermissionRequest",
+    )
+    assert (decision, reason, request_id) == ("deny", "No deletes", None)
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_require_rule_keeps_its_context_on_claude_codes_own_prompt() -> None:
+    rule = {"source": "tool_access_rule", "rule_name": "Ask about shell"}
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        rule_outcome=("require_approval", "Ask about shell", None, rule),
+        hook_event_name="PermissionRequest",
+    )
+    context = create.await_args.kwargs["rule_context"]
+    assert context == {
+        **rule,
+        "approval_behavior": "every_call",
+        "asked_locally_on_expiry": True,
+    }
+    assert "approval_behavior" not in rule
+
+
+@pytest.mark.asyncio
+async def test_approvals_off_leaves_claude_codes_own_prompt_local() -> None:
+    """Nobody is asked, so nothing may be recorded as approved either."""
+    (decision, reason, request_id, _), _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off=True,
+        hook_event_name="PermissionRequest",
+    )
+    assert (decision, request_id) == ("release", None)
+    assert "switched off" in reason
+    create.assert_not_awaited()

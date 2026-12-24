@@ -1376,7 +1376,15 @@ async def test_challenged_parent_resource_after_slash_retry(
         (ROOT_METADATA, "https://other.example.com"),
         (ROOT_METADATA + "/other", ORIGIN + "/other"),
         (ROOT_METADATA + "/mc", ORIGIN + "/mc"),
-        (ROOT_METADATA, RESOURCE),
+        (ROOT_METADATA, RESOURCE + "/"),
+        (ROOT_METADATA, RESOURCE + "/other"),
+        (ROOT_METADATA, RESOURCE + "?extra=true"),
+        (ROOT_METADATA, RESOURCE + "#fragment"),
+        (ROOT_METADATA, ORIGIN + ":8443/mcp"),
+        (ROOT_METADATA, "http://resource.example.com/mcp"),
+        (ROOT_METADATA, "https://other.example.com/mcp"),
+        (ROOT_METADATA, "https://[invalid"),
+        (ROOT_METADATA + "-other", RESOURCE),
         (METADATA, ORIGIN),
         (ORIGIN + "/metadata", RESOURCE),
         (
@@ -1407,6 +1415,36 @@ async def test_resource_must_match_metadata_url_and_endpoint(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("suffix", "audience"),
+    [
+        ("", RESOURCE),
+        ("/", RESOURCE + "/"),
+        ("?mode=split", RESOURCE + "?mode=split"),
+        ("", "https://RESOURCE.example.com:443/mcp"),
+    ],
+)
+async def test_root_challenge_exact_endpoint(
+    provider: tuple[OAuthHTTP, dict, list], suffix: str, audience: str
+) -> None:
+    """Root discovery can identify the transport itself, including its query."""
+    http, routes, _ = provider
+    routes[RESOURCE + suffix] = (
+        401,
+        {},
+        {"www-authenticate": f'Bearer resource_metadata="{ROOT_METADATA}"'},
+    )
+    routes[ROOT_METADATA] = (
+        200,
+        {"resource": audience, "authorization_servers": [ISSUER]},
+        {},
+    )
+    result = await discover(RESOURCE + suffix, {}, http)
+    assert result["resource"] == audience
+    assert result["server_url"] == RESOURCE + suffix
+
+
+@pytest.mark.asyncio
 async def test_resource_matches_final_metadata_location(
     provider: tuple[OAuthHTTP, dict, list],
 ) -> None:
@@ -1414,8 +1452,10 @@ async def test_resource_matches_final_metadata_location(
     http, routes, _ = provider
     routes[ROOT_METADATA] = routes[METADATA]
     routes[METADATA] = (302, {}, {"location": ROOT_METADATA})
+    assert (await discover(RESOURCE, {}, http))["resource"] == RESOURCE
+    routes[RESOURCE + "/child"] = routes[RESOURCE]
     with pytest.raises(OAuthError, match="does not match"):
-        await discover(RESOURCE, {}, http)
+        await discover(RESOURCE + "/child", {}, http)
 
 
 @pytest.mark.asyncio
@@ -1479,7 +1519,7 @@ async def test_same_origin_redirect_to_slash_root_metadata(
     ("metadata_query", "audience_query", "valid"),
     [
         ("?split=true", "?split=true", True),
-        ("", "?split=true", False),
+        ("", "?split=true", True),
         ("?split=true", "", False),
         ("?split=false", "?split=false", False),
     ],
@@ -1490,7 +1530,7 @@ async def test_challenged_resource_query_binding(
     audience_query: str,
     valid: bool,
 ) -> None:
-    """A query audience requires the same query at both discovery URLs."""
+    """An exact endpoint audience does not require a query on the metadata URL."""
     http, routes, _ = provider
     endpoint = RESOURCE + "?split=true"
     location = METADATA + metadata_query

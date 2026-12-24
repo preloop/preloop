@@ -1,3 +1,4 @@
+import { motionSettled } from '../console-motion';
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
@@ -20,6 +21,7 @@ import {
 import { type ConsoleReadCache } from '../console-read-cache';
 import { type ConsoleSession } from '../console-session';
 import { formatRelativeTime } from '../utils/date';
+import type { ToolOutcomeFields } from './tool-outcomes';
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
@@ -44,6 +46,13 @@ export interface ToolRoute {
   is_enabled: boolean;
   shadowed: boolean;
   approval: boolean;
+  /** What a call would do, decided on the server for this reader. */
+  outcome?: ToolOutcomeFields['outcome'];
+  outcome_reason?: string;
+  control?: ToolOutcomeFields['control'];
+  rule_id?: string | null;
+  kind?: ToolOutcomeFields['kind'];
+  description?: string;
 }
 export interface ServerSummary {
   id: string;
@@ -441,12 +450,6 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       row = {
         ...row,
         activate: inspect,
-        facts: [
-          html`<button class="coverage" @click=${inspect}>
-            ${row.facts[0]}
-          </button>`,
-          ...row.facts.slice(1),
-        ],
       };
     }
     return super.renderCells(row, index, open, detailId);
@@ -461,10 +464,12 @@ export class ToolDirectoryList extends ConsoleWindowedList {
     this.renderRoot.addEventListener('click', (event: Event) => {
       const action = (event.target as Element).closest('button[aria-expanded]');
       if (!action || this.label === 'Tools') return;
-      void this.updateComplete.then(() => {
-        const section = action
+      void this.updateComplete.then(async () => {
+        const details = action
           .closest('tr')
-          ?.querySelector('.details > section');
+          ?.querySelector<HTMLElement>('.details');
+        if (details) await motionSettled(details);
+        const section = details?.querySelector(':scope > section');
         if (
           section &&
           section.getBoundingClientRect().top > window.innerHeight - 180
@@ -568,11 +573,57 @@ export class ToolDirectoryList extends ConsoleWindowedList {
           align-content: center;
         }
       }
-      .coverage {
-        background: transparent;
-        border: none;
-        padding: 0;
-        min-height: var(--hit);
+      :host([label='Tools']) .name {
+        padding-block: var(--sl-spacing-x-small);
+      }
+      :host([label='Tools']) .name a {
+        line-height: 1.6;
+        min-height: 0;
+      }
+      :host([label='Tools']) .name small {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 1;
+        overflow: hidden;
+        overflow-wrap: anywhere;
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
+        line-height: 1.45;
+      }
+      :host([label='Tools']) {
+        --console-columns: minmax(0, 1.2fr) minmax(0, 2.6fr) 7rem 3.5rem;
+      }
+      :host([label='Tools']) .fact:nth-child(2) {
+        overflow: visible;
+      }
+      :host([label='Tools']) .details > div {
+        display: none;
+      }
+      @media (max-width: 1199px) {
+        :host([label='Tools']) tr {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 6rem 3.5rem;
+        }
+      }
+      @media (max-width: 899px) {
+        :host([label='Tools']) tr.data {
+          grid-template-columns: minmax(0, 1fr) var(--hit);
+          grid-template-rows: auto;
+        }
+        :host([label='Tools']) .data .fact:nth-child(2) {
+          grid-area: 2/1/3/3;
+          width: auto;
+          text-align: left;
+          padding-block: 0;
+        }
+        :host([label='Tools']) .data .fact:nth-child(3) {
+          grid-area: 3/1/4/3;
+        }
+        :host([label='Tools']) .data .action {
+          grid-area: 1/2/2/3;
+        }
+        :host([label='Tools']) .fact:nth-child(2) .label {
+          display: none;
+        }
       }
       .details:has(inspect-tool) {
         display: contents;

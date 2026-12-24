@@ -1,3 +1,4 @@
+import { consoleDialogMotion } from '../console-transition';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
@@ -18,6 +19,7 @@ export class ToolDescription extends LitElement {
 
   static styles = [
     unsafeCSS(markdownBodyCss),
+    consoleDialogMotion,
     css`
       :host {
         display: block;

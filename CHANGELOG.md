@@ -9,19 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code: the prompts it still raises itself, also with
+  `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
+  adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,
+  accept the offer and restart sessions. The approval route's timeout decides
+  how long it waits, and an unanswered prompt goes back to the terminal.
+  `preloop agents status` shows whether it works. While the hook is installed
+  Claude Code ignores
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
+  leaves the hook out.
+- New console: a server's **Tools** tab says what happens when an agent calls
+  each tool: Allowed, Needs approval, Blocked, or Depends with the rule's
+  sentence. Tools are grouped by what the server says about them. Search and
+  filter by outcome, and **Test a call** without running it.
+- New console: allow, ask or block a tool in the list, with **Undo**, or a
+  whole group after a review. Tools with a conditional rule keep it. People who
+  cannot save rules can propose the change where proposals are allowed.
+- New console: **My access** lists your servers, your sign-in to each one and
+  the tools you can call, with the reason.
 - New console: **All runs** lists every run in order with sortable columns.
   Home shows what agents are working on now. The Agents list has a column
   chooser with usage, cost and last activity.
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
-
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
 
 ### Changed
 
+- New console: rows, groups, filters, banners, menus and tabs open, close and
+  switch with one short motion. A page change fades once. Nothing moves on a
+  first load, on a live update or with reduced motion.
+- New console: the account menu shows accounts as a tree, with a search box
+  when there are more than eight.
+- Live logs and transcripts stay on the newest line until you scroll away, and
+  then say how many lines arrived since. Growing output or a resized window no
+  longer stops them from following.
+- New console, **Inbox**: every item says what happened, names the likely cause
+  and has one button that fixes it there. Failed requests are grouped by error
+  and caller. Each model recorded at $0 is asked about on its own. A dismissed
+  or fixed item leaves one line with **Undo**.
+- New console, **Home**: a closed row says whether it is fine and carries the
+  fix. "Needs you" uses the same items, words and buttons as the Inbox. Activity
+  shows exceptions first and folds routine events into one line.
+- New console, **Spend**: **Pricing** has its own tab with models without a
+  price, models at $0, price overrides and **Apply to past usage**. **Breakdowns**
+  and **Imports and reconciliation** are pages under Spend instead of a second
+  page below the chart. Old links open the matching page.
 - Renamed approval workflows to approval routes. The intentional observable
   change is human-readable text in errors, hook reasons, diagnostics, CLI
   output and MCP results (`Route used:`). Match `error_code`, `reason_code`,

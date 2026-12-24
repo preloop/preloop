@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { caseLines, readPull, type PullDetail } from '../../pull-request-cost';
 import { SpendReadError } from '../../spend-api';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
@@ -34,6 +35,10 @@ import { repeat } from 'lit/directives/repeat.js';
 import { keyed } from 'lit/directives/keyed.js';
 import { flowRuntimeLabel } from '../../utils/flow-runtime';
 import { ConsoleStatus } from '../../controllers/console-status';
+import {
+  FollowLatest,
+  jumpToLatestLabel,
+} from '../../controllers/follow-latest';
 import { formatUsd } from '../../utils/money';
 import { errorHeadline } from '../../utils/attention';
 import { verdictChip } from '../../utils/delivery-report';
@@ -367,7 +372,6 @@ type ExecutionTab = (typeof EXECUTION_TABS)[number];
 const TAB_STORAGE_KEY = 'preloop.execution-view.tab';
 
 /** Same threshold the session widget uses before it offers "jump to latest". */
-const TIMELINE_FOLLOW_THRESHOLD_PX = 48;
 
 function isExecutionTab(value: unknown): value is ExecutionTab {
   return (
@@ -1165,6 +1169,9 @@ export class FlowExecutionView extends LitElement {
         display: block;
         width: fit-content;
         margin: -12px auto 0;
+        /* It floats over the lines, so they must not show through it. */
+        --console-button-face: var(--sl-panel-background-color);
+        --console-button-face-hover: var(--sl-color-neutral-100);
       }
       .output-panel,
       .input-panel {
@@ -1526,9 +1533,6 @@ export class FlowExecutionView extends LitElement {
   }
 
   @state()
-  private isAutoScroll = true;
-
-  @state()
   private loadingError: string | null = null;
 
   @state()
@@ -1583,12 +1587,34 @@ export class FlowExecutionView extends LitElement {
   @state()
   private evidenceStatus: EvidenceStatus | null = null;
 
-  /** Whether the timeline pins itself to the newest entry as items arrive. */
-  @state()
-  private followLive = true;
+  /** Keeps the timeline at its newest entry while the run is live. */
+  private readonly timelineFollow = new FollowLatest(this, {
+    container: () =>
+      this.renderRoot?.querySelector<HTMLElement>('.timeline-stream'),
+    // An older page of the timeline ends before the newest entry.
+    canResume: () => !this.timelineEndKey,
+    newest: () => this.getTimelineRows().slice(-1)[0]?.key,
+  });
 
-  @state()
-  private atTimelineBottom = true;
+  /** The same for the log tab, whose box holds a window of the lines. */
+  private readonly logFollow = new FollowLatest(this, {
+    container: () =>
+      this.renderRoot?.querySelector<HTMLElement>('.log-container'),
+    // The box holds the newest lines there were when following was paused.
+    canResume: () =>
+      this.logWindowStart + this.LOG_WINDOW_SIZE + this.newLogLines() >=
+      this.getFilteredLogs().length,
+    onPause: () => {
+      this.logWindowStart = Math.max(
+        0,
+        this.getFilteredLogs().length - this.LOG_WINDOW_SIZE
+      );
+    },
+    newest: () => {
+      const [last] = this.getFilteredLogs().slice(-1);
+      return last && executionLogIdentity(last);
+    },
+  });
 
   @state()
   private logSearchQuery = '';
@@ -1871,22 +1897,10 @@ export class FlowExecutionView extends LitElement {
     }
   }
 
-  private logContainerRef?: HTMLElement;
   private wsConnected = false;
-  private autoScrollInterval?: number;
   private unsubscribe?: () => void;
   /** The connection-state listener, kept so it can be dropped on disconnect. */
   private unsubscribeState?: () => void;
-  /**
-   * The scroll listener the auto-scroll checker installs. One bound reference,
-   * added and removed as a pair: `startAutoScrollChecker` runs again on every
-   * reconnect and on every scroll back to the bottom, and an anonymous arrow
-   * per call could never be removed.
-   */
-  private readonly handleLogScroll = () => this.handleScroll();
-  /** The element `handleLogScroll` is currently attached to, if any. */
-  private scrollListenerTarget?: HTMLElement;
-
   // Buffered log rendering - prevents scroll issues when many lines arrive at once
   private logBuffer: FlowExecutionUpdate[] = [];
   private bufferFlushInterval?: number;
@@ -2419,16 +2433,6 @@ export class FlowExecutionView extends LitElement {
     // status turns terminal.
     this.syncDurationTicker();
 
-    // While following, every new timeline entry pulls the stream down with
-    // it; a paused stream stays exactly where the operator left it.
-    if (
-      this.followLive &&
-      this.activeTab === 'timeline' &&
-      this.isExecutionRunning()
-    ) {
-      this.scrollTimelineToBottom();
-    }
-
     // When executionId property changes, fetch execution data
     const renewed =
       !this.accessWithdrawn &&
@@ -2469,16 +2473,9 @@ export class FlowExecutionView extends LitElement {
         ];
       }
 
-      // Scroll to bottom after logs are loaded
-      if (this.logs.length > 0) {
-        setTimeout(() => this.scrollToBottom(), 100);
-      }
-
       // Only connect to WebSocket if execution is still running
       if (isRunning) {
         this.wsConnected = true;
-        this.isAutoScroll = true; // Enable auto-scroll for streaming
-        this.startAutoScrollChecker(); // Start periodic scroll checker
         this.startBufferFlush(); // Start buffered log rendering
 
         // Subscribe to flow execution updates for this specific execution
@@ -2523,15 +2520,9 @@ export class FlowExecutionView extends LitElement {
               if (!wasConnected) this.scheduleRealtimeRecovery();
               // A reconnect has to put back what the drop stopped, or the
               // logs stay frozen for the rest of the session: the socket is
-              // delivering lines again but nothing flushes the buffer and
-              // nothing follows the stream down.
-              if (this.isExecutionRunning()) {
-                this.startAutoScrollChecker();
-                this.startBufferFlush();
-              }
+              // delivering lines again but nothing flushes the buffer.
+              if (this.isExecutionRunning()) this.startBufferFlush();
             } else {
-              // Stop auto-scroll and buffer flush when disconnected
-              this.stopAutoScrollChecker();
               this.stopBufferFlush();
             }
           }
@@ -2557,16 +2548,9 @@ export class FlowExecutionView extends LitElement {
     const FETCH_LIMIT = 500;
 
     try {
-      // Remember the current scroll position so we can restore it after adding logs at the top
-      const scrollElement =
-        this.logContainerRef ||
-        (this.shadowRoot?.querySelector('.log-container') as HTMLElement);
-      let prevScrollHeight = 0;
-      let prevScrollTop = 0;
-      if (scrollElement) {
-        prevScrollHeight = scrollElement.scrollHeight;
-        prevScrollTop = scrollElement.scrollTop;
-      }
+      const scrollElement = this.shadowRoot?.querySelector(
+        '.log-container'
+      ) as HTMLElement | null;
 
       const logsResult = await getFlowExecutionLogs(executionId, {
         signal: this.detailRead?.signal,
@@ -2591,9 +2575,12 @@ export class FlowExecutionView extends LitElement {
           seen.add(id);
           return true;
         });
+        this.logFollow.pause();
+        // Measured now, not before the read: lines arrive in between.
+        const prevScrollHeight = scrollElement?.scrollHeight ?? 0;
+        const prevScrollTop = scrollElement?.scrollTop ?? 0;
         this.logs = [...older, ...this.logs];
         this.logWindowStart += older.length;
-        this.isAutoScroll = false;
         this.hydrateToolActivityLogs();
         // `logsSkip` counts the newest rows already read, so the next page
         // starts where this one ended whatever size the first read was.
@@ -2605,9 +2592,10 @@ export class FlowExecutionView extends LitElement {
           // Wait for render cycle to complete
           this.updateComplete.then(() => {
             if (!current()) return;
-            const newScrollHeight = scrollElement.scrollHeight;
-            scrollElement.scrollTop =
-              prevScrollTop + (newScrollHeight - prevScrollHeight);
+            this.logFollow.move(() => {
+              scrollElement.scrollTop =
+                prevScrollTop + (scrollElement.scrollHeight - prevScrollHeight);
+            });
           });
         }
       } else {
@@ -2826,11 +2814,6 @@ export class FlowExecutionView extends LitElement {
         if (typeof message.payload.budget_used === 'number')
           this.budgetUsed = message.payload.budget_used;
       }
-
-      // For non-buffered messages, scroll immediately
-      if (message.type !== 'agent_log_line' && this.isAutoScroll) {
-        this.updateComplete.then(() => this.scrollToBottom());
-      }
     }
   }
 
@@ -2875,50 +2858,8 @@ export class FlowExecutionView extends LitElement {
     );
   }
 
-  startAutoScrollChecker() {
-    // Clear any existing interval and the listener that went with it
-    this.stopAutoScrollChecker();
-
-    this.logContainerRef = this.shadowRoot?.querySelector(
-      '.log-container'
-    ) as HTMLElement;
-    if (this.logContainerRef) {
-      this.logContainerRef.addEventListener('scroll', this.handleLogScroll);
-      this.scrollListenerTarget = this.logContainerRef;
-    }
-    // Fallback: check scroll position every 500ms and force scroll if needed
-    // Primary scrolling is done via updateComplete in handleWebSocketMessage
-    this.autoScrollInterval = window.setInterval(() => {
-      if (this.isAutoScroll && this.logContainerRef) {
-        const { scrollTop, scrollHeight, clientHeight } = this.logContainerRef;
-        const isAtBottom = scrollHeight - scrollTop - clientHeight < 50;
-
-        // If not at bottom, force scroll (fallback for missed updates)
-        if (!isAtBottom) {
-          this.logContainerRef.scrollTop = this.logContainerRef.scrollHeight;
-        }
-      }
-    }, 500);
-  }
-
-  stopAutoScrollChecker() {
-    if (this.autoScrollInterval) {
-      clearInterval(this.autoScrollInterval);
-      this.autoScrollInterval = undefined;
-    }
-    // The listener is the checker's, so it goes when the checker goes.
-    if (this.scrollListenerTarget) {
-      this.scrollListenerTarget.removeEventListener(
-        'scroll',
-        this.handleLogScroll
-      );
-      this.scrollListenerTarget = undefined;
-    }
-  }
-
   /** A router id change and a detach both end ownership of queued logs. */
   private resetLogStream() {
-    this.stopAutoScrollChecker();
     if (this.bufferFlushInterval !== undefined)
       clearInterval(this.bufferFlushInterval);
     if (this.bufferDrainTimer !== undefined)
@@ -2929,7 +2870,8 @@ export class FlowExecutionView extends LitElement {
     this.logIdentitySource = undefined;
     this.logIdentities.clear();
     this.logWindowStart = 0;
-    this.isAutoScroll = true;
+    this.logFollow.resume();
+    this.timelineFollow.resume();
     this.isFetchingMoreLogs = false;
   }
 
@@ -2979,54 +2921,6 @@ export class FlowExecutionView extends LitElement {
     if (linesToAdd.length === 0) return;
     this.logs = [...this.logs, ...linesToAdd];
     this.logIdentitySource = this.logs;
-
-    // Scroll after adding lines
-    if (this.isAutoScroll) {
-      this.updateComplete.then(() => this.scrollToBottom());
-    }
-  }
-
-  scrollToBottom() {
-    // Get fresh reference in case DOM was updated
-    const container =
-      this.logContainerRef ||
-      (this.shadowRoot?.querySelector('.log-container') as HTMLElement);
-    if (container) {
-      this.logContainerRef = container;
-      // Use requestAnimationFrame for smoother scrolling after DOM paint
-      requestAnimationFrame(() => {
-        container.scrollTop = container.scrollHeight;
-      });
-    }
-  }
-
-  handleScroll() {
-    if (!this.logContainerRef) return;
-
-    // Check if user scrolled away from bottom
-    const { scrollTop, scrollHeight, clientHeight } = this.logContainerRef;
-    const isAtBottom = scrollHeight - scrollTop - clientHeight < 50; // 50px threshold
-
-    // Disable auto-scroll when user manually scrolls away from bottom
-    if (!isAtBottom && this.isAutoScroll) {
-      this.logWindowStart = Math.max(
-        0,
-        this.getFilteredLogs().length - this.LOG_WINDOW_SIZE
-      );
-      this.isAutoScroll = false;
-    } else if (
-      isAtBottom &&
-      !this.isAutoScroll &&
-      this.logWindowStart + this.LOG_WINDOW_SIZE >=
-        this.getFilteredLogs().length
-    ) {
-      // Re-enable auto-scroll when user scrolls back to bottom
-      this.isAutoScroll = true;
-      // Restart the checker if execution is still running
-      if (this.wsConnected) {
-        this.startAutoScrollChecker();
-      }
-    }
   }
 
   gatewayEventsLoaded = false;
@@ -4312,49 +4206,18 @@ export class FlowExecutionView extends LitElement {
     }
   }
 
-  /**
-   * Pause/resume for the live stream. Pausing is how an operator reads
-   * something that would otherwise scroll away; resuming snaps back to the
-   * newest item, which is what "follow" means.
-   */
-  private toggleFollowLive() {
-    this.followLive = !this.followLive;
-    if (this.followLive) {
-      this.jumpToLatest();
-    }
-  }
-
   private jumpToLatest() {
     this.timelineEndKey = undefined;
     this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
-    this.followLive = true;
-    this.scrollTimelineToBottom();
+    this.timelineFollow.resume();
   }
 
-  private scrollTimelineToBottom() {
-    const stream = this.shadowRoot?.querySelector(
-      '.timeline-stream'
-    ) as HTMLElement | null;
-    if (!stream) return;
-    requestAnimationFrame(() => {
-      stream.scrollTop = stream.scrollHeight;
-      this.atTimelineBottom = true;
-    });
-  }
-
-  private handleTimelineScroll(event: Event) {
-    const stream = event.currentTarget as HTMLElement;
-    const distance =
-      stream.scrollHeight - stream.scrollTop - stream.clientHeight;
-    const atBottom = distance < TIMELINE_FOLLOW_THRESHOLD_PX;
-    if (atBottom !== this.atTimelineBottom) {
-      this.atTimelineBottom = atBottom;
-    }
-    // Scrolling away from the newest item is the operator saying "hold
-    // still"; the pill then offers the way back.
-    if (!atBottom && this.followLive) {
-      this.followLive = false;
-    }
+  /** Log lines that arrived while the reader held the log still. */
+  private newLogLines(): number {
+    return this.logFollow.newSince(
+      this.getFilteredLogs(),
+      executionLogIdentity
+    );
   }
 
   private setEntryExpanded(
@@ -4590,13 +4453,13 @@ export class FlowExecutionView extends LitElement {
               ></sl-icon>
               ${count} log line${count === 1 ? '' : 's'}
             </button>
-            ${
-              expanded
-                ? html`<div class="log-group-lines">
-                    ${row.logs.map((log) => this.renderLogEntry(log))}
-                  </div>`
-                : ''
-            }
+            ${disclose(
+              expanded,
+              () =>
+                html`<div class="log-group-lines">
+                  ${row.logs.map((log) => this.renderLogEntry(log))}
+                </div>`
+            )}
           </div>
         </div>
       `;
@@ -4699,7 +4562,7 @@ export class FlowExecutionView extends LitElement {
       index + Math.floor(TIMELINE_ROWS_SHOWN / 2)
     );
     this.timelineEndKey = end < rows.length ? rows[end - 1].key : undefined;
-    this.followLive = false;
+    this.timelineFollow.pause();
     this.expandedToolEntries.add(key);
     this.activeTab = 'timeline';
     this.rememberTab('timeline');
@@ -4726,7 +4589,12 @@ export class FlowExecutionView extends LitElement {
       ? rows.findIndex((row) => row.key === this.timelineEndKey)
       : -1;
     const end = anchor < 0 ? rows.length : anchor + 1;
-    const hiddenRows = Math.max(0, end - this.timelineRowsShown);
+    // Paused, the first row shown stays the first: arrivals only add below.
+    const arrived = this.timelineFollow.newSince(rows, (row) => row.key);
+    const hiddenRows = Math.max(
+      0,
+      end - this.timelineRowsShown - (anchor < 0 ? arrived : 0)
+    );
     const visibleRows = rows.slice(hiddenRows, end);
     const repeatedBilling = this.repeatedBillingKeys(visibleRows);
     // The case already has status rows while logs and model calls arrive.
@@ -4748,13 +4616,16 @@ export class FlowExecutionView extends LitElement {
                     variant="text"
                     class="follow-pill"
                     data-testid="follow-live"
-                    @click=${this.toggleFollowLive}
+                    @click=${() =>
+                      this.timelineFollow.following
+                        ? this.timelineFollow.pause()
+                        : this.jumpToLatest()}
                   >
                     <sl-icon
                       slot="prefix"
-                      name=${this.followLive ? 'pause-fill' : 'play-fill'}
+                      name=${this.timelineFollow.following ? 'pause-fill' : 'play-fill'}
                     ></sl-icon>
-                    ${this.followLive ? 'Following live' : 'Paused'}
+                    ${this.timelineFollow.following ? 'Following live' : 'Paused'}
                   </sl-button>
                 `
               : ''
@@ -4764,109 +4635,113 @@ export class FlowExecutionView extends LitElement {
           class="timeline-stream ${running ? 'is-live' : ''}"
           data-testid="timeline-stream"
           aria-busy=${isNewConsole() ? String(timelineLoading) : nothing}
-          @scroll=${this.handleTimelineScroll}
         >
-          ${
-            hiddenRows > 0
-              ? html`<div
-                  class="load-previous"
-                  data-testid="timeline-earlier-entries"
-                >
-                  <sl-button
-                    size="small"
-                    variant="default"
-                    @click=${() => {
-                      this.timelineRowsShown += TIMELINE_ROWS_STEP;
-                    }}
+          <div data-follow-content>
+            ${
+              hiddenRows > 0
+                ? html`<div
+                    class="load-previous"
+                    data-testid="timeline-earlier-entries"
                   >
-                    Show ${Math.min(hiddenRows, TIMELINE_ROWS_STEP)} earlier
-                    entr${Math.min(hiddenRows, TIMELINE_ROWS_STEP) === 1 ? 'y' : 'ies'}
-                  </sl-button>
-                </div>`
-              : ''
-          }
-          ${
-            this.gatewayEventsTruncated && hiddenRows === 0
-              ? html`<div
-                  class="load-previous timeline-truncated"
-                  data-testid="timeline-truncated"
-                >
-                  <span>
-                    Showing the latest
-                    ${this.gatewayEvents.filter(isModelGatewayCall).length}
-                    model
-                    calls${
+                    <sl-button
+                      size="small"
+                      variant="default"
+                      @click=${() => {
+                        this.timelineRowsShown += TIMELINE_ROWS_STEP;
+                      }}
+                    >
+                      Show ${Math.min(hiddenRows, TIMELINE_ROWS_STEP)} earlier
+                      entr${Math.min(hiddenRows, TIMELINE_ROWS_STEP) === 1 ? 'y' : 'ies'}
+                    </sl-button>
+                  </div>`
+                : ''
+            }
+            ${
+              this.gatewayEventsTruncated && hiddenRows === 0
+                ? html`<div
+                    class="load-previous timeline-truncated"
+                    data-testid="timeline-truncated"
+                  >
+                    <span>
+                      Showing the latest
+                      ${this.gatewayEvents.filter(isModelGatewayCall).length}
+                      model
+                      calls${
+                        this.gatewayEventsBounded
+                          ? '.'
+                          : ', the most one read returns. The summary totals still cover the whole run.'
+                      }
+                    </span>
+                    ${
                       this.gatewayEventsBounded
-                        ? '.'
-                        : ', the most one read returns. The summary totals still cover the whole run.'
+                        ? html`<sl-button
+                            size="small"
+                            variant="default"
+                            data-testid="load-earlier-calls"
+                            ?loading=${this.isLoadingGatewayEvents}
+                            @click=${() => void this.loadGatewayEvents(true)}
+                          >
+                            Load earlier model calls
+                          </sl-button>`
+                        : ''
                     }
-                  </span>
-                  ${
-                    this.gatewayEventsBounded
-                      ? html`<sl-button
-                          size="small"
-                          variant="default"
-                          data-testid="load-earlier-calls"
-                          ?loading=${this.isLoadingGatewayEvents}
-                          @click=${() => void this.loadGatewayEvents(true)}
-                        >
-                          Load earlier model calls
-                        </sl-button>`
-                      : ''
-                  }
-                </div>`
-              : ''
-          }
-          ${
-            rows.length === 0 && !timelineLoading
-              ? html`<div class="panel-empty">
-                  Nothing recorded for this run yet.
-                </div>`
-              : repeat(
-                  visibleRows,
-                  (row) => row.key,
-                  (row) =>
-                    this.renderTimelineRow(row, repeatedBilling.has(row.key))
-                )
-          }
-          ${
-            end < rows.length
-              ? html`<div class="load-previous">
-                  <sl-button
-                    size="small"
-                    data-testid="timeline-later"
-                    @click=${() => {
-                      const next = end + TIMELINE_ROWS_SHOWN;
-                      this.timelineEndKey =
-                        next < rows.length ? rows[next - 1].key : undefined;
-                      this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
-                    }}
-                    >Show later entries</sl-button
+                  </div>`
+                : ''
+            }
+            ${
+              rows.length === 0 && !timelineLoading
+                ? html`<div class="panel-empty">
+                    Nothing recorded for this run yet.
+                  </div>`
+                : repeat(
+                    visibleRows,
+                    (row) => row.key,
+                    (row) =>
+                      this.renderTimelineRow(row, repeatedBilling.has(row.key))
+                  )
+            }
+            ${
+              end < rows.length
+                ? html`<div class="load-previous">
+                    <sl-button
+                      size="small"
+                      data-testid="timeline-later"
+                      @click=${() => {
+                        const next = end + TIMELINE_ROWS_SHOWN;
+                        this.timelineEndKey =
+                          next < rows.length ? rows[next - 1].key : undefined;
+                        this.timelineRowsShown = TIMELINE_ROWS_SHOWN;
+                      }}
+                      >Show later entries</sl-button
+                    >
+                    <sl-button size="small" @click=${this.jumpToLatest}
+                      >Latest entries</sl-button
+                    >
+                  </div>`
+                : nothing
+            }
+            ${
+              timelineLoading && (!isNewConsole() || !visibleRows.length)
+                ? html`<div
+                    class="panel-loading"
+                    data-testid="timeline-loading"
                   >
-                  <sl-button size="small" @click=${this.jumpToLatest}
-                    >Latest entries</sl-button
-                  >
-                </div>`
-              : nothing
-          }
-          ${
-            timelineLoading && (!isNewConsole() || !visibleRows.length)
-              ? html`<div class="panel-loading" data-testid="timeline-loading">
-                  ${isNewConsole() ? html`<span aria-hidden="true" class="case-stroke"></span>` : html`<sl-spinner></sl-spinner>`}
-                  Loading activity…
-                </div>`
-              : ''
-          }
+                    ${isNewConsole() ? html`<span aria-hidden="true" class="case-stroke"></span>` : html`<sl-spinner></sl-spinner>`}
+                    Loading activity…
+                  </div>`
+                : ''
+            }
+          </div>
         </div>
         ${
-          running && !this.atTimelineBottom
+          running && this.timelineFollow.away
             ? html`<sl-button
                 class="jump-latest"
                 data-testid="jump-latest"
                 size="small"
                 pill
                 @click=${this.jumpToLatest}
-                >Jump to latest</sl-button
+                >${jumpToLatestLabel(arrived, 'entry')}</sl-button
               >`
             : ''
         }
@@ -5173,7 +5048,7 @@ ${execution.model_output_summary}</pre>
           .hasMoreEvents=${this.transcriptNextCursor !== null}
           .loadingMoreEvents=${this.transcriptLoadingMore}
           @session-events-page-requested=${() => void this.loadTranscript(true)}
-          .followLive=${running && this.followLive}
+          .followLive=${running && this.timelineFollow.following}
           ?scrollable=${running}
           emptyText="No model conversation was captured for this run."
         ></session-chat-view>
@@ -5213,7 +5088,7 @@ ${execution.model_output_summary}</pre>
   private renderLogsPanel(running: boolean) {
     const filtered = this.getFilteredLogs();
     const lastStart = Math.max(0, filtered.length - this.LOG_WINDOW_SIZE);
-    const start = this.isAutoScroll
+    const start = this.logFollow.following
       ? lastStart
       : Math.min(this.logWindowStart, lastStart);
     const visible = filtered.slice(start, start + this.LOG_WINDOW_SIZE);
@@ -5259,15 +5134,14 @@ ${execution.model_output_summary}</pre>
                     variant="text"
                     data-testid="follow-logs"
                     @click=${() => {
-                      this.logWindowStart = start;
-                      this.isAutoScroll = !this.isAutoScroll;
+                      this.logFollow.toggle();
                     }}
                   >
                     <sl-icon
                       slot="prefix"
-                      name=${this.isAutoScroll ? 'pause-fill' : 'play-fill'}
+                      name=${this.logFollow.following ? 'pause-fill' : 'play-fill'}
                     ></sl-icon>
-                    ${this.isAutoScroll ? 'Following live' : 'Paused'}
+                    ${this.logFollow.following ? 'Following live' : 'Paused'}
                   </sl-button>`
                 : ''
             }
@@ -5280,7 +5154,7 @@ ${execution.model_output_summary}</pre>
                   size="small"
                   ?disabled=${start === 0}
                   @click=${() => {
-                    this.isAutoScroll = false;
+                    this.logFollow.pause();
                     this.logWindowStart = Math.max(
                       0,
                       start - this.LOG_WINDOW_SIZE
@@ -5297,7 +5171,7 @@ ${execution.model_output_summary}</pre>
                   size="small"
                   ?disabled=${start >= lastStart}
                   @click=${() => {
-                    this.isAutoScroll = false;
+                    this.logFollow.pause();
                     this.logWindowStart = Math.min(
                       lastStart,
                       start + this.LOG_WINDOW_SIZE
@@ -5309,39 +5183,58 @@ ${execution.model_output_summary}</pre>
               </div>`
             : ''
         }
-        <div class="log-container">
-          ${
-            this.hasMoreLogs && !query
-              ? html`
-                  <div class="load-previous">
-                    <sl-button
-                      size="small"
-                      variant="default"
-                      ?loading=${this.isFetchingMoreLogs}
-                      @click=${this.loadPreviousLogs}
-                    >
-                      Load previous logs
-                    </sl-button>
-                  </div>
-                `
-              : ''
-          }
-          ${
-            filtered.length === 0
-              ? html`<div class="empty-logs">
-                  <p>
-                    ${
-                      query
-                        ? `No log line matches "${query}".`
-                        : this.isLoadingLogs
-                          ? 'Loading logs…'
-                          : 'Waiting for logs…'
-                    }
-                  </p>
-                </div>`
-              : visible.map((log) => this.renderLogEntry(log))
-          }
+        <div
+          class="log-container"
+          tabindex="0"
+          role="region"
+          aria-label="Execution log"
+        >
+          <div data-follow-content>
+            ${
+              this.hasMoreLogs && !query
+                ? html`
+                    <div class="load-previous">
+                      <sl-button
+                        size="small"
+                        variant="default"
+                        ?loading=${this.isFetchingMoreLogs}
+                        @click=${this.loadPreviousLogs}
+                      >
+                        Load previous logs
+                      </sl-button>
+                    </div>
+                  `
+                : ''
+            }
+            ${
+              filtered.length === 0
+                ? html`<div class="empty-logs">
+                    <p>
+                      ${
+                        query
+                          ? `No log line matches "${query}".`
+                          : this.isLoadingLogs
+                            ? 'Loading logs…'
+                            : 'Waiting for logs…'
+                      }
+                    </p>
+                  </div>`
+                : visible.map((log) => this.renderLogEntry(log))
+            }
+          </div>
         </div>
+        ${
+          running && this.logFollow.away
+            ? html`<sl-button
+                class="jump-latest"
+                data-testid="jump-latest-line"
+                size="small"
+                pill
+                @click=${() => this.logFollow.resume()}
+                >${jumpToLatestLabel(this.newLogLines(), 'line')}</sl-button
+              >`
+            : nothing
+        }
       </div>
     `;
   }
@@ -7433,10 +7326,7 @@ ${log.payload.content}</pre>
         console.error('Failed to fetch logs after stop:', error);
       }
 
-      // Stop auto-scroll checker and flush remaining buffer
-      this.stopAutoScrollChecker();
       this.stopBufferFlush();
-      this.isAutoScroll = false;
 
       // Force UI update
       this.requestUpdate();
