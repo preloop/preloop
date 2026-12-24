@@ -307,6 +307,12 @@ export class InboxNotice extends LitElement {
       :host([compact]) {
         container-type: inline-size;
       }
+      /* Not hoisted: a size container is no longer the containing block of
+         fixed content, and Shoelace's own maths still assumes it is, which
+         puts a hoisted menu far from its button. */
+      sl-dropdown {
+        position: relative;
+      }
       .head {
         display: grid;
         grid-template-columns: minmax(0, 1fr) auto;
@@ -619,7 +625,7 @@ export class InboxNotice extends LitElement {
 
   private renderDismiss(): unknown {
     if (!this.mayDismiss || !this.row.fingerprint) return nothing;
-    return html`<sl-dropdown hoist placement="bottom-end">
+    return html`<sl-dropdown placement="bottom-end">
       <sl-button slot="trigger" size="small" caret>Dismiss</sl-button>
       <sl-menu
         @sl-select=${(event: CustomEvent<{ item: { value: NoticeDismissal } }>) => this.dismiss(event.detail.item.value)}
@@ -1061,7 +1067,7 @@ export class InboxNotice extends LitElement {
       case 'priced_since':
         return `${name} has a price now. These requests came before it.`;
       default:
-        return `${name} has no price.`;
+        return `Spend for ${alias} reads low until it has a price.`;
     }
   }
 
@@ -1315,7 +1321,7 @@ export class InboxNotice extends LitElement {
     const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
     return html`<div class="head">
         <slot name="title"></slot>
-        <p class="short">Its spend reads low. ${this.priceCause()}</p>
+        <p class="short">${this.priceCause()}</p>
         <nav class="actions" aria-label=${`${this.row.title}: actions`}>
           ${editor ? this.priceButton() : html`<a href=${inbox}>Open in Inbox</a>`}
           ${
@@ -1342,24 +1348,9 @@ export class InboxNotice extends LitElement {
   private renderPriceGap(): unknown {
     if (this.compact) return this.renderPriceGapCompact();
     if (this.dismissed) return this.renderDismissed();
-    const e = this.evidence;
-    const requests = Number(e.requests ?? 0);
-    const providers = Array.isArray(e.providers) ? e.providers.map(String) : [];
     const editor = this.priceEditor();
-    return html`<p>
-        ${requests.toLocaleString()}
-        request${requests === 1 ? ' has' : 's have'} no price, so spend for
-        ${e.model} reads low. A measured zero is not listed here.
-        ${this.priceCause()}
-      </p>
-      ${this.facts([
-        ['Model', String(e.model ?? '')],
-        ['Provider', providers.length ? providers.join(', ') : 'Unknown'],
-        ['Model record', String(e.model_name || 'None')],
-        ['Unpriced requests', requests.toLocaleString()],
-        ['First unpriced', dated(e.first_at)],
-        ['Latest unpriced', dated(e.last_at)],
-      ])}
+    // The row already says how many requests have no price.
+    return html`${this.saved ? nothing : html`<p>${this.priceCause()}</p>`}
       ${
         !editor && !this.mayPricePast
           ? html`<p class="note">${this.priceUnavailable()}</p>`

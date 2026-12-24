@@ -226,6 +226,69 @@ describe('inbox-decision', () => {
     }
   });
 
+  it('keeps one link on Home and puts the rest behind More', async () => {
+    const cache = new ConsoleReadCache({
+      scope: 'current',
+      account: 'team',
+      person: 'member',
+      effectivePerson: 'member',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: [
+        'view_approvals',
+        'decide_approvals',
+        'manage_tools',
+        'manage_policies',
+      ],
+    });
+    try {
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision compact .row=${row()}></inbox-decision>`
+      );
+      const root = el.shadowRoot!;
+      const items = () =>
+        [...root.querySelectorAll('.actions sl-menu-item')].map((item) =>
+          item.textContent!.trim()
+        );
+      expect(
+        [...root.querySelectorAll('.actions a')].map((a) =>
+          a.textContent!.trim()
+        )
+      ).to.deep.equal(['Open case']);
+      expect(items()).to.deep.equal([
+        'Rule from this call',
+        'Add a reason',
+        'Hide from Home',
+      ]);
+      root.querySelector<HTMLElement>('button.more')!.click();
+      const dropdown = root.querySelector('sl-dropdown')!;
+      await waitUntil(() => dropdown.open);
+      // The menu hangs from its own button, also inside a size container.
+      const menu = root.querySelector('sl-menu')!;
+      await waitUntil(() => menu.getBoundingClientRect().width > 0);
+      const button = root.querySelector('button.more')!;
+      await waitUntil(
+        () =>
+          Math.abs(
+            menu.getBoundingClientRect().top -
+              button.getBoundingClientRect().bottom
+          ) < 12
+      );
+      root.querySelector<HTMLElement>('[value="reason"]')!.click();
+      await waitUntil(() => root.activeElement?.localName === 'textarea');
+      expect(items()).to.deep.equal(['Rule from this call', 'Hide from Home']);
+      const hide = sinon.spy();
+      el.addEventListener('inbox-hide', hide);
+      root.querySelector<HTMLElement>('[value="hide"]')!.click();
+      expect(hide.calledOnce).to.equal(true);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('summarises forty arguments on Home and never approves from the summary (#3355)', async () => {
     const args: Record<string, string> = {};
     for (let n = 0; n < 40; n++) args[`field_${n}`] = 'f'.repeat(64) + n;

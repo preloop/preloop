@@ -258,6 +258,14 @@ describe('Home Briefing sections', () => {
     const row = (id: string) =>
       el.shadowRoot!.querySelector(`li[data-section="${id}"]`)!;
     const button = (id: string) => row(id).querySelector('sl-button');
+    // The chevron closes every row in one column, button or not.
+    const edges = [
+      ...el.shadowRoot!.querySelectorAll<HTMLElement>('.chevron'),
+    ].map((c) => c.getBoundingClientRect().right);
+    expect(edges.length).to.equal(rows(el).length);
+    expect(new Set(edges).size).to.equal(1);
+    for (const line of el.shadowRoot!.querySelectorAll('.line'))
+      expect(line.lastElementChild!.className).to.equal('chevron');
     expect(rows(el)).to.deep.equal([
       'usage',
       'activity',

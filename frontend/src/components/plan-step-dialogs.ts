@@ -89,6 +89,13 @@ export class PlanStepDialogs extends LitElement {
       :host {
         display: block;
       }
+      /* A closed dialog takes no room: Home lays these out in a column with
+         gaps, and each empty box added one. */
+      plan-handoff,
+      plan-handback,
+      plan-skip {
+        display: contents;
+      }
       sl-drawer {
         --size: 44rem;
       }

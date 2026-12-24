@@ -11,6 +11,7 @@ import type {
 } from '../console-briefing-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
+  spentBudget,
   calendarRange,
   priorWords,
   RANGE_LABEL,
@@ -387,7 +388,8 @@ export class BriefingUsage extends LitElement {
             : nothing
         }
         ${
-          unpriced
+          // The row above says it, unless a reached limit took its place.
+          unpriced && spentBudget(data.details)
             ? html`<p class="note">
                 ${plural(unpriced, 'request')} without a price: spend counts
                 known prices only.

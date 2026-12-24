@@ -249,7 +249,7 @@ export class BriefingSections extends LitElement {
         display: grid;
         grid-template-columns:
           1.25rem minmax(6.5rem, 8rem) minmax(7rem, 10rem) 6.5rem
-          minmax(0, 1fr) 1rem;
+          minmax(0, 1fr);
         align-items: center;
         column-gap: var(--sl-spacing-medium);
         inline-size: 100%;
@@ -272,10 +272,14 @@ export class BriefingSections extends LitElement {
       .line button.head {
         flex: 1 1 0;
         min-inline-size: 0;
+        padding-inline-end: var(--sl-spacing-medium);
       }
       .line sl-button {
         flex: none;
-        margin-inline-end: var(--sl-spacing-large);
+      }
+      .line:hover {
+        background: var(--console-hover-tint);
+        border-radius: var(--sl-border-radius-large);
       }
       /* Something here needs a person. The row keeps its place. */
       .mark {
@@ -289,9 +293,6 @@ export class BriefingSections extends LitElement {
       }
       .needs .sentence {
         color: inherit;
-      }
-      button.head:hover {
-        background: var(--console-hover-tint);
       }
       button.head:focus-visible {
         outline: 2px solid var(--sl-color-primary-500);
@@ -324,11 +325,23 @@ export class BriefingSections extends LitElement {
         min-width: 0;
         overflow-wrap: anywhere;
       }
+      /* Last on every row, after the button, so the column never moves. The
+         row's own button is the control; this is only a larger target. */
       .chevron {
+        flex: none;
+        box-sizing: content-box;
+        inline-size: 1rem;
+        padding-block: var(--sl-spacing-small);
+        padding-inline: var(--sl-spacing-medium) var(--sl-spacing-large);
+        text-align: center;
         color: var(--console-meta-color);
+        cursor: pointer;
+      }
+      .chevron span {
+        display: inline-block;
         transition: transform 120ms ease;
       }
-      [aria-expanded='true'] .chevron {
+      .open .chevron span {
         transform: rotate(90deg);
       }
       .body {
@@ -452,7 +465,7 @@ export class BriefingSections extends LitElement {
         button.head {
           grid-template-columns:
             1.25rem minmax(6rem, 8rem) minmax(0, 1fr)
-            6.5rem 1rem;
+            6.5rem;
           row-gap: 2px;
         }
         .sentence {
@@ -484,7 +497,7 @@ export class BriefingSections extends LitElement {
           grid-row: 1 / 3;
         }
         button.head {
-          grid-template-columns: max-content minmax(0, 1fr) 4.5rem 1rem;
+          grid-template-columns: max-content minmax(0, 1fr) 4.5rem;
           column-gap: var(--sl-spacing-x-small);
           padding-inline: var(--sl-spacing-medium);
           min-height: 44px;
@@ -493,16 +506,24 @@ export class BriefingSections extends LitElement {
           display: none;
         }
         .sentence {
-          grid-column: 1/5;
+          grid-column: 1 / 4;
         }
         .line {
-          flex-wrap: wrap;
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          align-items: start;
         }
         .line button.head {
-          flex-basis: 100%;
+          padding-inline-end: 0;
+        }
+        .line .chevron {
+          grid-area: 1 / 2;
+          padding-inline: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         }
         .line sl-button {
           --sl-input-height-small: 44px;
+          grid-column: 1 / -1;
+          justify-self: start;
           margin: 0 var(--sl-spacing-medium) var(--sl-spacing-x-small);
         }
         .figure {
@@ -1006,7 +1027,7 @@ export class BriefingSections extends LitElement {
       data-section=${id}
       aria-busy=${status === 'loading' ? 'true' : 'false'}
     >
-      <div class=${text.action ? 'line needs' : 'line'}>
+      <div class=${`line${text.action ? ' needs' : ''}${open ? ' open' : ''}`}>
         <button
           class="head"
           aria-expanded=${open ? 'true' : 'false'}
@@ -1026,9 +1047,11 @@ export class BriefingSections extends LitElement {
           <span class="sentence" id=${`say-${id}`}
             >${text.action ? html`<span class="mark" role="img" aria-label="Needs attention"></span>` : nothing}${text.sentence}</span
           >
-          <span class="chevron" aria-hidden="true">›</span>
         </button>
         ${text.action ? this.actionButton(id, text.action) : nothing}
+        <span class="chevron" aria-hidden="true" @click=${() => this.toggle(id)}
+          ><span>›</span></span
+        >
       </div>
       ${this.refused === id ? html`<p class="notice" role="status">Could not remember ${NAMES[id]} ${open ? 'open' : 'closed'}. This choice applies only to this visit.</p>` : nothing}
       ${

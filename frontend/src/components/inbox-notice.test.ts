@@ -447,8 +447,13 @@ describe('inbox-notice', () => {
         { fingerprint: null }
       )
     );
-    expect(text(element)).to.contain('7 requests have no price');
-    expect(text(element)).to.contain('A measured zero is not listed here');
+    // One sentence and the action: the row already names model and count.
+    expect(
+      [...element.shadowRoot!.querySelectorAll('p')].map((p) =>
+        p.textContent!.trim()
+      )
+    ).to.deep.equal(['Spend for example reads low until it has a price.']);
+    expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
     expect(!!element.shadowRoot!.querySelector('sl-dropdown')).to.equal(false);
     button(element, 'Set price')!.click();
     await waitUntil(

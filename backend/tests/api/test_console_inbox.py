@@ -931,3 +931,76 @@ def test_builtin_approval_labels(
     for item in (client.get(queue).json()[0], client.get(f"{queue}/{row.id}").json()):
         assert item["tool_name"] == "search"
         assert item["tool_source"] == "builtin"
+
+
+def test_a_held_call_names_its_agent_or_flow(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Ids alone name the asker: by agent, by session, then by flow."""
+    route = workflow(db_session, test_user, users=[test_user.id])
+    other = models.Account(organization_name=f"Other {uuid4().hex}")
+    db_session.add(other)
+    db_session.flush()
+
+    def agent(name: str, account_id: Any) -> models.ManagedAgent:
+        row = models.ManagedAgent(
+            account_id=account_id,
+            display_name=name,
+            agent_kind="codex",
+            session_source_type="client",
+            session_source_id=uuid4().hex,
+            lifecycle_updated_at=utcnow(),
+            last_seen_at=utcnow(),
+            lifecycle_state="active",
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row
+
+    named = agent("Release helper", test_user.account_id)
+    foreign = agent("Another account", other.id)
+    session = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="client",
+        session_source_id=uuid4().hex,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(named.id),
+        started_at=utcnow(),
+    )
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Nightly triage",
+        prompt_template="Triage",
+        agent_type="codex",
+        agent_config={},
+    )
+    db_session.add_all([session, flow])
+    db_session.flush()
+    run = models.FlowExecution(flow_id=flow.id, status="RUNNING")
+    db_session.add(run)
+    db_session.flush()
+
+    def ask(**values: Any) -> str:
+        execution = values.pop("execution_id", None)
+        row = request(db_session, test_user, route, managed_agent_name=None, **values)
+        if execution is not None:
+            row.execution_id = str(execution)
+            db_session.flush()
+        return str(row.id)
+
+    expected = {
+        ask(managed_agent_id=named.id): "Release helper",
+        ask(runtime_session_id=session.id): "Release helper",
+        ask(execution_id=run.id): "Nightly triage",
+        ask(managed_agent_id=foreign.id): "An agent",
+        ask(): "An agent",
+    }
+    found = {
+        i["evidence"]["request_id"]: i
+        for i in page(db_session, test_user)
+        if i["evidence"].get("request_id") in expected
+    }
+    assert {key: i["evidence"]["agent"] for key, i in found.items()} == expected
+    assert {i["title"] for i in found.values()} == {
+        f"{name} asks to run stripe_create_refund" for name in expected.values()
+    }

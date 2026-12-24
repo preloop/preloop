@@ -239,19 +239,33 @@ describe('Home Usage and Gateway bodies', () => {
     expect(list.getAttribute('aria-label')).to.equal('Usage facts');
   });
 
-  it('names unpriced requests and configures limits here', async () => {
+  it('leaves unpriced requests to the row, unless a reached limit took its place', async () => {
+    const data = (spend: number) =>
+      usage(
+        {
+          current: { ...facts, dollars: null, unpriced: 7 },
+          can_manage: true,
+          budgets: [
+            {
+              id: 'monthly',
+              period: 'monthly',
+              soft: null,
+              hard: 100,
+              spend,
+              unpriced: 7,
+            },
+          ],
+        },
+        { coverage: { unpriced: 7 } }
+      );
     const el = await fixture<BriefingUsage>(
-      html`<briefing-usage
-        .data=${usage(
-          {
-            current: { ...facts, dollars: null, unpriced: 7 },
-            can_manage: true,
-          },
-          { coverage: { unpriced: 7 } }
-        )}
-      ></briefing-usage>`
+      html`<briefing-usage .data=${data(10)}></briefing-usage>`
     );
-    expect(el.shadowRoot!.textContent).to.contain('7 requests without a price');
+    const said = '7 requests without a price';
+    expect(el.shadowRoot!.textContent).not.to.contain(said);
+    el.data = data(100);
+    await el.updateComplete;
+    expect(el.shadowRoot!.textContent).to.contain(said);
     const configure = [...el.shadowRoot!.querySelectorAll('button')].find((b) =>
       b.textContent!.includes('Configure limits')
     )!;

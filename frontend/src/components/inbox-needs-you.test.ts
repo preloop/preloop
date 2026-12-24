@@ -1172,6 +1172,34 @@ describe('Needs you: hide and dismiss on Home', () => {
     expect(label(el)).to.equal('3 of 5 waiting');
   });
 
+  it('hides a held call from its More menu, with no second control', async () => {
+    items[0] = {
+      ...items[0],
+      id: 'approval:r1',
+      kind: 'approvals',
+      eligible: true,
+      state: 'waiting',
+      evidence: {
+        request_id: 'r1',
+        status: 'pending',
+        tool: 'publish_change',
+        agent: 'Review worker',
+        can_approve: true,
+        arguments_complete: true,
+        arguments: {},
+      },
+    };
+    const el = await ready();
+    expect(hideButton(el, 'approval:r1')).to.equal(null);
+    const body = root(el).querySelector(
+      'article[data-id="approval:r1"] inbox-decision'
+    )!;
+    body.shadowRoot!.querySelector<HTMLElement>('[value="hide"]')!.click();
+    await el.updateComplete;
+    expect(ids(el)).not.to.contain('approval:r1');
+    expect(writes).to.deep.equal([]);
+  });
+
   it('keeps a hide per person and brings the item back when it changes', async () => {
     let el = await ready();
     hideButton(el, items[0].id).click();

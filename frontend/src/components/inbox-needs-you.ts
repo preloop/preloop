@@ -38,6 +38,7 @@ import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
 import './inbox-access';
 import {
+  hasMoreMenu,
   timeLeft,
   type DecidedLine,
   type InboxDecidedDetail,
@@ -639,6 +640,12 @@ export class InboxNeedsYou extends LitElement {
           clip-path: inset(50%);
           white-space: nowrap;
         }
+      }
+      /* Not hoisted: a size container is no longer the containing block of
+         fixed content, and Shoelace's own maths still assumes it is, which
+         puts a hoisted menu far from its button. */
+      sl-dropdown {
+        position: relative;
       }
       /* Wide enough for the scope note on two lines, never past a phone. */
       .dismiss sl-menu {
@@ -1412,7 +1419,11 @@ export class InboxNeedsYou extends LitElement {
     switch (row.kind) {
       case 'approvals':
       case 'questions':
-        return html`<inbox-decision compact .row=${row}></inbox-decision>`;
+        return html`<inbox-decision
+          compact
+          .row=${row}
+          @inbox-hide=${() => this.hide(row)}
+        ></inbox-decision>`;
       case 'access':
         return html`<inbox-access
           .row=${row}
@@ -1745,11 +1756,13 @@ export class InboxNeedsYou extends LitElement {
   private own(row: InboxRow): unknown {
     // A price gap carries its own Dismiss for me.
     if (row.evidence.price_gap === true) return nothing;
+    // A held call has Hide from Home in its More menu.
+    if (hasMoreMenu(row)) return nothing;
     // A notice the person may dismiss for the account offers both scopes in
     // one menu, each under a heading that says who it affects, so the choice
     // is clear before anything is picked, on phones too.
     if (this.dismissible(row))
-      return html`<sl-dropdown class="dismiss" hoist placement="bottom-end">
+      return html`<sl-dropdown class="dismiss" placement="bottom-end">
         <button
           slot="trigger"
           class="link own"

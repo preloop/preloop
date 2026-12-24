@@ -109,12 +109,8 @@ describe('inbox-notice: unpriced models', () => {
     expect(
       hrefs(element).some((a) => (a.href ?? '').includes('/console/models?q='))
     ).to.equal(false);
-    // Dates and context.
-    expect(text(element)).to.contain('example-provider');
-    expect(element.shadowRoot!.querySelector(`time[datetime="${FIRST}"]`)).to
-      .exist;
-    expect(element.shadowRoot!.querySelector(`time[datetime="${LAST}"]`)).to
-      .exist;
+    // The row's own title and count are not repeated as a list of facts.
+    expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
     expect(button(element, 'Dismiss for me')).to.exist;
   });
 

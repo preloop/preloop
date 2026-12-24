@@ -531,6 +531,77 @@ def _requesters(
     }
 
 
+def _askers(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, str]:
+    """Name the agent or flow behind each request that stored no agent name.
+
+    A request can carry only ids. The agent is found by its id, else by the
+    session the call was made in, else the flow whose run made it is named.
+    Reads nothing when every request already has a name, and only this
+    account's records.
+    """
+    bare = [row for row in rows if not (row.managed_agent_name or "").strip()]
+    if not bare:
+        return {}
+    agent = models.ManagedAgent
+    session = models.RuntimeSession
+    acting: dict[UUID, str] = {}
+    sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
+    if sessions:
+        acting = {
+            found: principal
+            for found, principal in db.execute(
+                select(session.id, session.runtime_principal_id).where(
+                    session.id.in_(sessions),
+                    session.account_id == user.account_id,
+                    session.runtime_principal_type == "managed_agent",
+                )
+            )
+            if principal
+        }
+    agent_ids = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
+    agent_ids |= set(acting.values())
+    agents: dict[str, str] = {}
+    if agent_ids:
+        agents = {
+            key: name.strip()
+            for key, name in db.execute(
+                select(cast(agent.id, Text), agent.display_name).where(
+                    cast(agent.id, Text).in_(agent_ids),
+                    agent.account_id == user.account_id,
+                )
+            )
+            if (name or "").strip()
+        }
+    names: dict[UUID, str] = {}
+    runs: dict[UUID, UUID] = {}
+    for row in bare:
+        name = agents.get(str(row.managed_agent_id)) or (
+            agents.get(acting.get(row.runtime_session_id, ""))
+            if row.runtime_session_id
+            else None
+        )
+        if name:
+            names[row.id] = name
+            continue
+        try:
+            runs[row.id] = UUID(str(row.execution_id))
+        except ValueError:
+            continue
+    if runs:
+        from preloop.models.crud import crud_flow_execution
+
+        found = crud_flow_execution.get_for_attribution(
+            db, ids=list(set(runs.values())), account_ids=[user.account_id]
+        )
+        for request_id, run_id in runs.items():
+            _, flow = found.get(run_id, (None, None))
+            if flow is not None and (flow.name or "").strip():
+                names[request_id] = flow.name.strip()
+    return names
+
+
 def _approval_vote(vote: dict[str, Any]) -> bool | None:
     """Read both current decision receipts and older boolean votes."""
     if vote.get("decision") in ("approved", "declined"):
@@ -549,12 +620,14 @@ def _approval_entry(
     state: str,
     now: datetime,
     requester: str | None = None,
+    asker: str | None = None,
     tool_source: str | None = None,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
     ``requester`` names the person whose credential made the call, so a row
-    can say who asked as well as which agent.
+    can say who asked as well as which agent. ``asker`` names the agent or
+    flow when the request itself stored no name.
     """
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
@@ -569,7 +642,7 @@ def _approval_entry(
     kind = "questions" if question else "approvals"
     expires = _aware(row.expires_at)
     status = "expired" if expired else row.status
-    agent = row.managed_agent_name or "An agent"
+    agent = (row.managed_agent_name or "").strip() or asker or "An agent"
     summary = row.summary or f"{agent} asks to run {row.tool_name}"
     workflow: models.ApprovalWorkflow | None = row.approval_workflow
     if workflow is not None and workflow.account_id != user.account_id:
@@ -1792,6 +1865,7 @@ def read_page(
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
+            askers = _askers(db, user, requests)
             sources = crud_approval_request.tool_sources(db, user.account_id, requests)
             for row, own, can_approve, expired in rows:
                 candidates.append(
@@ -1810,6 +1884,7 @@ def read_page(
                             else None
                         ),
                         requester=names.get(row.api_key_id) if row.api_key_id else None,
+                        asker=askers.get(row.id),
                     )
                 )
     if not routed_to_me and not history_filter and kind in (None, "access"):

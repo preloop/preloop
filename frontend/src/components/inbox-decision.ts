@@ -8,6 +8,10 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
+import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import '@shoelace-style/shoelace/dist/components/menu/menu.js';
+import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { approveRequest, declineRequest } from '../api';
 import {
   hasDecisionFacts,
@@ -16,6 +20,7 @@ import {
 } from '../console-inbox-item';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
+import { Router } from '../router';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
@@ -289,6 +294,17 @@ function refusal(error: unknown): string {
     : 'Could not update this request.';
 }
 
+/** Whether Home shows this row with its actions, and so with a More menu. */
+export function hasMoreMenu(row: InboxRow): boolean {
+  return (
+    row.kind === 'approvals' &&
+    row.state !== 'decided' &&
+    row.eligible &&
+    row.evidence.own !== true &&
+    hasDecisionFacts(row)
+  );
+}
+
 /**
  * Facts, consequence and one decision for a held call or a question.
  *
@@ -529,6 +545,18 @@ export class InboxDecision extends LitElement {
       :host([compact]) .decide {
         gap: var(--sl-spacing-small);
         margin-inline-start: auto;
+      }
+
+      /* Not hoisted: a size container is no longer the containing block of
+         fixed content, and Shoelace's own maths still assumes it is, which
+         puts a hoisted menu far from its button. */
+      sl-dropdown {
+        position: relative;
+      }
+      .more {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--sl-spacing-3x-small);
       }
 
       :host([compact]) label {
@@ -789,11 +817,7 @@ export class InboxDecision extends LitElement {
     return html`<button
       type="button"
       class="link-button"
-      @click=${async () => {
-        this.reasonOpen = true;
-        await this.updateComplete;
-        this.renderRoot.querySelector('textarea')?.focus();
-      }}
+      @click=${() => void this.openReason()}
     >
       Add a reason
     </button>`;
@@ -895,6 +919,51 @@ export class InboxDecision extends LitElement {
     ></question-answer-panel>`;
   }
 
+  private async openReason(): Promise<void> {
+    this.reasonOpen = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector('textarea')?.focus();
+  }
+
+  /** Home keeps one link in view; the rest wait behind More. */
+  private renderMore(evidence: ApprovalEvidence): unknown {
+    const rule = ruleLink(evidence);
+    return html`<sl-dropdown placement="bottom-end">
+      <button
+        slot="trigger"
+        type="button"
+        class="link-button more"
+        aria-label=${`More for ${this.row?.title ?? 'this request'}`}
+      >
+        More<sl-icon name="chevron-down" aria-hidden="true"></sl-icon>
+      </button>
+      <sl-menu
+        @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
+          switch (event.detail.item.value) {
+            case 'rule':
+              if (rule) Router.go(rule.href);
+              break;
+            case 'reason':
+              void this.openReason();
+              break;
+            case 'hide':
+              this.dispatchEvent(
+                new CustomEvent('inbox-hide', { bubbles: true, composed: true })
+              );
+          }
+        }}
+      >
+        ${rule ? html`<sl-menu-item value="rule">${rule.label}</sl-menu-item>` : nothing}
+        ${
+          this.reasonOpen || evidence.require_reason
+            ? nothing
+            : html`<sl-menu-item value="reason">Add a reason</sl-menu-item>`
+        }
+        <sl-menu-item value="hide">Hide from Home</sl-menu-item>
+      </sl-menu>
+    </sl-dropdown>`;
+  }
+
   /**
    * Approve, Deny, Open case and Add a reason. Home (compact) reads them as
    * the mock does, link first and the decision last at the right edge; the
@@ -929,8 +998,7 @@ export class InboxDecision extends LitElement {
       ? html`<a data-rule href=${rule.href}>${rule.label}</a>`
       : nothing;
     return this.compact
-      ? html`<span class="links"
-            >${open}${draft}${this.renderReasonLink(evidence)}</span
+      ? html`<span class="links">${open}${this.renderMore(evidence)}</span
           ><span class="decide">${deny}${approve}</span>`
       : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
   }
