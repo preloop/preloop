@@ -294,6 +294,27 @@ echo "$out" |  grep -A4 'name: DATABASE_URL' | grep -q 'name: "my-db-secret"' \
 echo "$out" | grep -q "t-preloop-credentials" \
   && fail "chart credentials Secret rendered even though urlFromSecret is set"
 
+echo "==> credentials: gateway can use a runtime-only Secret"
+gw=$(render --show-only templates/gateway-deployment.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+api=$(render --show-only templates/api-deployment.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+mig=$(render --show-only templates/migration-job.yaml \
+  --set database.urlFromSecret.name=owner \
+  --set gateway.databaseUrlSecret=runtime)
+echo "$gw" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  || fail "gateway.databaseUrlSecret not honoured"
+echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "API left the owner database Secret when gateway.databaseUrlSecret is set"
+echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "owner"' \
+  || fail "migration Job left the owner database Secret when gateway.databaseUrlSecret is set"
+echo "$api" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  && fail "API used the gateway runtime database Secret"
+echo "$mig" | grep -A4 'name: DATABASE_URL' | grep -q 'name: "runtime"' \
+  && fail "migration Job used the gateway runtime database Secret"
+
 echo "==> superuser access can be disabled"
 out=$(render --set database.cnpg.enableSuperuserAccess=false)
 echo "$out" | grep -q "enableSuperuserAccess: false" \

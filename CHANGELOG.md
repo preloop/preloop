@@ -272,6 +272,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop runner rename <name>` changes it, restarting an installed service.
   `runner fg` without `--name` now keeps the saved name instead of resetting
   it to the hostname.
+- Helm: `gateway.databaseUrlSecret` lets the gateway Deployment read
+  `DATABASE_URL` from its own Secret. Migration and init jobs keep
+  `database.urlFromSecret`.
 
 ## [1.1.0-rc.13] - 2026-12-09
 
