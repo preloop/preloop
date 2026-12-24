@@ -58739,7 +58739,6 @@ components:
             type: string
           type: array
           maxItems: 50
-          minItems: 1
           title: Reads
         writes:
           items:
@@ -58773,7 +58772,6 @@ components:
       - operation_id
       - display_name
       - owner_user_id
-      - reads
       - revision
       title: AgentAccessCreate
       description: Only confirmation accepts service secrets.
@@ -58931,7 +58929,6 @@ components:
             type: string
           type: array
           maxItems: 50
-          minItems: 1
           title: Reads
         writes:
           items:
@@ -58959,7 +58956,6 @@ components:
       - operation_id
       - display_name
       - owner_user_id
-      - reads
       title: AgentAccessPreview
       description: Optional custom example with a reviewed schema.
     AgentAccessReceipt:

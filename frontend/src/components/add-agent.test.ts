@@ -390,7 +390,7 @@ describe('add-agent', () => {
     clock.restore();
   });
 
-  it('adds only named writes held by a workflow and keeps unhinted tools out', async () => {
+  it('adds only the chosen tools, held by a workflow', async () => {
     const el = await mount();
     handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
       json(
@@ -418,17 +418,49 @@ describe('add-agent', () => {
         })
       );
     await toReview(el, true);
-    expect($(el, `[data-tool="${OTHER}/purge_cache"]`)).to.equal(null);
     const body = sent('POST', '/with-access/preview').pop()!.body!;
     expect(body.writes).to.deep.equal([`${OTHER}/update_ticket`]);
     expect(body.workflow_id).to.equal(FLOW);
     expect($(el, '[data-review-sentence]')!.textContent).to.contain(
-      'Only support-agent may request 1 selected write, with approval.'
+      'support-agent can run 1 named read. 1 chosen tool waits for approval on every call. Every other tool is refused.'
     );
     expect($(el, '[data-workflow]')!.textContent).to.contain('Ready');
   });
 
+  it('is never a dead end when a server marks none of its tools', async () => {
+    handlers['GET /api/v1/tools'] = () =>
+      json(TOOLS.filter((tool) => tool.upstream_name === 'purge_cache'));
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    // Held is the default, and the only destination is already chosen.
+    await waitUntil(() => $(el, `[data-tool="${OTHER}/purge_cache"]`));
+    expect($(el, '[data-list="writes"]')!.textContent).to.contain('Not marked');
+    expect($(el, '[data-unhinted]')!.textContent).to.contain(
+      'every call waits for approval'
+    );
+    expect(primary(el).disabled).to.equal(true);
+    await check(el, `[data-tool="${OTHER}/purge_cache"]`);
+    expect(primary(el).disabled).to.equal(false);
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(review({ read_only: false }));
+    primary(el).click();
+    await waitUntil(() => sent('POST', '/with-access/preview').length);
+    const body = sent('POST', '/with-access/preview')[0].body!;
+    expect(body.reads).to.deep.equal([]);
+    expect(body.writes).to.deep.equal([`${OTHER}/purge_cache`]);
+    expect(body.workflow_id).to.equal(FLOW);
+  });
+
   it('needs a workflow before writes can continue', async () => {
+    handlers['GET /api/v1/console/rules/directory'] = () =>
+      json({
+        items: [
+          { id: FLOW, name: 'Support approvals' },
+          { id: OTHER, name: 'Finance approvals' },
+        ],
+      });
     const el = await mount();
     await waitUntil(() => $(el, 'input[name="display_name"]'));
     await type(el, 'input[name="display_name"]', 'support-agent');

@@ -337,10 +337,24 @@ def test_plan_read_for_single_rail(client: TestClient) -> None:
     assert body["team"] is None
 
 
+def colleague(db: Session, user: models.User) -> models.User:
+    """A second active person in the account."""
+    row = models.User(
+        account_id=user.account_id,
+        username=f"second-{uuid4().hex[:6]}",
+        email=f"{uuid4().hex[:6]}@example.com",
+        is_active=True,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
 def test_plan_read_for_mixed_outcomes(
-    client: TestClient, test_user: models.User
+    client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
-    """Multi-selection keeps all six rows but counts only the chosen outcomes."""
+    """With a colleague, two outcomes keep all six rows and count only their own."""
+    colleague(db_session, test_user)
     client.put(OUTCOMES, json={"choices": ["review", "approve"]})
     body = client.get(PLAN).json()
     assert body["kind"] == "team"
@@ -688,3 +702,215 @@ def test_approval_target_requires_the_same_server_rule_and_member_session(
     token.is_revoked = False
     request.rule_context = {"rule_id": str(uuid4())}
     assert state(mine) == "waiting"
+
+
+def oauth_token(
+    db: Session, user: models.User, **values: Any
+) -> models.OAuthMCPAccessToken:
+    """One sign-in of an app, already past its one hour life by default."""
+    row = models.OAuthMCPAccessToken(
+        **{
+            "token_hash": uuid4().hex,
+            "client_id": f"client-{uuid4().hex[:6]}",
+            "user_id": user.id,
+            "account_id": user.account_id,
+            "auth_context": {},
+            "scopes": [],
+            "expires_at": 1,
+            **values,
+        }
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def agent_key(
+    db: Session, user: models.User, *, used: bool = True
+) -> tuple[models.ManagedAgent, models.ManagedAgentCredential, models.ApiKey]:
+    """An agent with its own key instead of a member sign-in."""
+    agent = models.ManagedAgent(
+        account_id=user.account_id,
+        owner_user_id=user.id,
+        display_name=f"agent-{uuid4().hex[:6]}",
+        agent_kind="custom",
+        session_source_type="custom",
+        session_source_id=uuid4().hex,
+        session_reference=uuid4().hex,
+        lifecycle_state="active",
+        lifecycle_updated_at=datetime.now(UTC).replace(tzinfo=None),
+        last_seen_at=datetime.now(UTC).replace(tzinfo=None),
+    )
+    key = models.ApiKey(
+        account_id=user.account_id,
+        user_id=user.id,
+        name=f"key-{uuid4().hex[:6]}",
+        key_hash=uuid4().hex,
+        key_prefix=uuid4().hex[:8],
+        scopes=["mcp:read"],
+        last_used_at=datetime.now(UTC).replace(tzinfo=None) if used else None,
+    )
+    db.add_all([agent, key])
+    db.flush()
+    credential = models.ManagedAgentCredential(
+        account_id=user.account_id,
+        managed_agent_id=agent.id,
+        api_key_id=key.id,
+        created_by_user_id=user.id,
+        name=key.name,
+        last_issued_at=datetime.now(UTC).replace(tzinfo=None),
+    )
+    db.add(credential)
+    db.flush()
+    return agent, credential, key
+
+
+def test_finished_steps_stay_finished_after_the_sign_in_expires(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An idle app does not undo the plan. Revoking it does."""
+    mine = server(db_session, test_user, scanned=True)
+    token = oauth_token(db_session, test_user)
+    call = held_call(
+        db_session, test_user, target=mine, requester_session_digest=token.token_hash
+    )
+    call.status = "approved"
+
+    def rail() -> list[str]:
+        db_session.flush()
+        return states(
+            setup.rail(
+                db_session,
+                test_user.account_id,
+                "approve",
+                everything,
+                mine,
+                test_user.id,
+            )
+        )
+
+    assert rail() == ["done"] * 4
+    token.is_revoked = True
+    assert rail() == ["done", "done", "todo", "waiting"]
+
+
+def test_an_older_sign_in_generation_does_not_count(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Signing out everywhere ends the connection too."""
+    oauth_token(db_session, test_user)
+    test_user.auth_generation += 1
+    db_session.flush()
+    rail = setup.rail(
+        db_session,
+        test_user.account_id,
+        "approve",
+        everything,
+        None,
+        test_user.id,
+    )
+    assert rail[2].state == "todo"
+
+
+def test_an_agent_with_its_own_key_counts_until_it_is_revoked(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The key must have been used, and the agent, credential and key be live."""
+    mine = server(db_session, test_user, scanned=True)
+    agent, credential, key = agent_key(db_session, test_user, used=False)
+    call = held_call(db_session, test_user, target=mine, api_key_id=key.id)
+    call.status = "declined"
+
+    def rail(user: models.User = test_user) -> list[str]:
+        db_session.flush()
+        return states(
+            setup.rail(
+                db_session,
+                test_user.account_id,
+                "approve",
+                everything,
+                mine,
+                user.id,
+            )
+        )[2:]
+
+    assert rail()[0] == "todo"
+    key.last_used_at = datetime.now(UTC).replace(tzinfo=None)
+    assert rail() == ["done", "done"]
+    for row, name, revoked, live in (
+        (agent, "lifecycle_state", "suspended", "active"),
+        (credential, "status", "revoked", "active"),
+        (key, "is_active", False, True),
+    ):
+        setattr(row, name, revoked)
+        assert rail() == ["todo", "waiting"], name
+        setattr(row, name, live)
+    assert rail() == ["done", "done"]
+
+
+def test_evidence_of_another_account_never_counts(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The same person elsewhere proves nothing here."""
+    other = models.Account(organization_name=f"other-{uuid4().hex[:6]}")
+    db_session.add(other)
+    db_session.flush()
+    oauth_token(db_session, test_user, account_id=other.id)
+    agent, credential, key = agent_key(db_session, test_user)
+    agent.account_id = credential.account_id = key.account_id = other.id
+    db_session.flush()
+    rail = setup.rail(
+        db_session, test_user.account_id, "approve", everything, None, test_user.id
+    )
+    assert rail[2].state == "todo"
+
+
+def test_open_steps_lead_to_their_dialog(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An unfinished step never opens an empty list."""
+    mine = server(db_session, test_user, scanned=True)
+
+    def links(outcome: str, target: Any = None) -> list[str | None]:
+        return [
+            step.href
+            for step in setup.rail(
+                db_session,
+                test_user.account_id,
+                outcome,
+                everything,
+                target,
+                test_user.id,
+            )
+        ]
+
+    assert links("approve", mine)[1:3] == [
+        f"/console/rules?dialog=write&server={mine.id}&plan=approve",
+        "/console/agents/connections?dialog=connect&plan=approve",
+    ]
+    assert links("approve")[1] == "/console/rules?dialog=write&plan=approve"
+    assert links("review")[:2] == ["/console/flows/new?setup=reviews"] * 2
+
+
+def test_one_person_gets_no_team_plan_unless_asked(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Two outcomes stay two short lists until somebody else joins."""
+    saved = client.put(OUTCOMES, json={"choices": ["approve", "review"]}).json()
+    assert saved["plan"] is False
+    body = client.get(PLAN).json()
+    assert body["kind"] == "rail"
+    assert [rail["outcome"] for rail in body["rails"]] == ["approve", "review"]
+    assert body["team"] is None
+
+    colleague(db_session, test_user)
+    body = client.get(PLAN).json()
+    assert body["kind"] == "team"
+    assert len(body["team"]["steps"]) == 6
+
+
+def test_one_person_who_asks_for_a_team_gets_the_team_plan(client: TestClient) -> None:
+    """The team card is the way to ask."""
+    saved = client.put(OUTCOMES, json={"choices": ["team"]}).json()
+    assert saved["plan"] is True
+    assert client.get(PLAN).json()["kind"] == "team"

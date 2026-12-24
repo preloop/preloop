@@ -1076,7 +1076,7 @@ def _assignment_entries(
     from preloop.models.crud import console_setup as setup
 
     chosen = console_outcome.list_outcomes(db, user.account_id)
-    if not console_plan.plan_active(chosen):
+    if not console_plan.plan_active(db, user.account_id, chosen):
         return []
     outcomes = {row.choice: row.targets for row in chosen}
     entries = []
