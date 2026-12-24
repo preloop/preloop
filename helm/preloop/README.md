@@ -463,6 +463,7 @@ The `pre-upgrade` hook runs against the pods that are still serving. See
 | `environment.logFormat`        | Log format                                            | `json`      |
 | `environment.skipExecutionRecovery` | Skip recovering orphaned executions on startup  | `false`     |
 | `gateway.inClusterUrl`         | In-cluster gateway URL for agents and workers (`PRELOOP_MODEL_GATEWAY_URL_K8S`). Empty means the gateway Service this chart deploys | `""` |
+| `gateway.databaseUrlSecret`    | Optional Secret for the gateway `DATABASE_URL` (`database-url` key). Empty keeps `database.urlFromSecret`. Migration and init jobs stay on the owner Secret | `""` |
 
 ### OTLP parameters
 

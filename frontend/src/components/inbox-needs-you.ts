@@ -34,6 +34,8 @@ import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
+import { heldCallNews, NOT_RUN_YET } from '../utils/approvals';
 import { formatCount } from '../utils/count-format';
 import { onLiveReturn } from '../utils/live-return';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -263,7 +265,8 @@ function sameItem(a: InboxRow, b: InboxRow): boolean {
     return false;
   if (!REQUEST_KINDS.has(a.kind)) return a.kind === b.kind;
   const decided = ({ evidence }: InboxRow): string => {
-    const { votes: _votes, ...rest } = evidence;
+    // Votes and when an approved call runs change no fact and no right.
+    const { votes: _votes, awaiting_poll: _later, ...rest } = evidence;
     return JSON.stringify(rest);
   };
   return a.kind === b.kind && decided(a) === decided(b);
@@ -806,9 +809,13 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        /* The 44 px link already carries the space around the line. */
+        /* The 44 px link already carries the space around the line, and
+           below a sentence that takes more than one. */
         article.settled {
           padding-block: 0;
+        }
+        article.settled span {
+          padding-block: var(--sl-spacing-x-small);
         }
         article.notice {
           grid-template-columns: minmax(0, 1fr);
@@ -947,6 +954,10 @@ export class InboxNeedsYou extends LitElement {
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     // The count alone cannot say that one request replaced another.
     this.unwatch = onLiveReturn(this.catchUp);
+    this.unfollow = unifiedWebSocketManager.subscribe(
+      'approvals',
+      this.onHeldCall
+    );
     for (const type of USE_EVENTS)
       window.addEventListener(type, this.used, {
         capture: true,
@@ -994,6 +1005,7 @@ export class InboxNeedsYou extends LitElement {
   }
 
   private unwatch?: () => void;
+  private unfollow?: () => void;
 
   /** A new result needs an explicit reveal if there was no strip to fill. */
   get deferred(): boolean {
@@ -1169,6 +1181,38 @@ export class InboxNeedsYou extends LitElement {
     void this.load(true);
   };
 
+  /** A held call was handed back to its agent, or has run since. */
+  private readonly onHeldCall = (message: unknown): void => {
+    const news = heldCallNews(message);
+    if (!news) return;
+    const { id, awaitingPoll, ended } = news;
+    const old = this.pool.find((row) => row.id === id);
+    if (old && !!old.evidence.awaiting_poll !== awaitingPoll) {
+      // One new object for all lists, so the card keeps its slot.
+      const row: InboxRow = {
+        ...old,
+        evidence: { ...old.evidence, awaiting_poll: awaitingPoll },
+      };
+      const swap = <T extends Slot>(slot: T): T | InboxRow =>
+        'id' in slot && slot.id === id ? row : slot;
+      this.pool = this.pool.map(swap);
+      this.rows = this.rows.map(swap);
+      this.pending = this.pending?.map(swap);
+    }
+    if (ended)
+      this.pending = this.pending?.map((slot) =>
+        'settled' in slot && slot.settled.id === id
+          ? {
+              settled: {
+                ...slot.settled,
+                text: slot.settled.text.replace(NOT_RUN_YET, ended),
+              },
+            }
+          : slot
+      );
+    this.requestUpdate();
+  };
+
   /**
    * One line takes the place of a card this person decided, and what waits
    * next may use the space it gives back.
@@ -1248,6 +1292,7 @@ export class InboxNeedsYou extends LitElement {
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener(INBOX_COUNT_EVENT, this.onCount);
     this.unwatch?.();
+    this.unfollow?.();
     for (const type of USE_EVENTS)
       window.removeEventListener(type, this.used, { capture: true });
     window.clearTimeout(this.revealTimer);

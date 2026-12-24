@@ -347,11 +347,25 @@ def test_workflow_uses_trusted_code_and_overrides_cached_routes() -> None:
     assert watcher["steps"][0]["with"]["persist-credentials"] is False
     assert "workflow_run.head_sha" not in str(watcher["steps"])
     assert "run_attempt == 1" in watcher["if"]
-    runner = load_ci_jobs()["test-backend"]["runs-on"]
-    assert "needs.pick-runner.outputs.routes" in runner
-    for job_def in load_ci_jobs().values():
+    jobs = load_ci_jobs()
+    # Only the approval rerun's own attempt may reuse private routes. The picker
+    # does not re-run with failed shards, so their retry has another number.
+    private_attempt = (
+        "(github.run_attempt == 1 || "
+        "(needs.pick-runner.outputs.tests_only == 'true' && "
+        "needs.pick-runner.outputs.attempt == github.run_attempt))"
+    )
+    assert jobs["pick-runner"]["outputs"]["attempt"] == "${{ github.run_attempt }}"
+    assert jobs["test-backend"]["runs-on"] == (
+        f"${{{{ (fromJSON({private_attempt} && needs.pick-runner.outputs.routes "
+        "|| '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}"
+    )
+    assert private_attempt in jobs["recover-capacity"]["if"]
+    for name, job_def in jobs.items():
         for expr in [job_def.get("runs-on"), *job_def.get("with", {}).values()]:
             if ".outputs.routes" in str(expr):
+                if name == "test-backend":
+                    continue
                 assert "fromJSON(github.run_attempt == 1 && needs." in expr
                 assert "ubuntu-24.04" in expr or "fromJSON('[]')" in expr
 
@@ -647,6 +661,57 @@ def test_completed_job_webhook_only_recovers_infrastructure(
         if should_retry
         else []
     )
+
+
+def lost_shard(**extra: Any) -> dict:
+    """Return a shard whose private runner vanished before its tests ended."""
+    return job(
+        labels=sorted(recovery.UNIFORM_LABELS),
+        status="completed",
+        conclusion="failure",
+        runner_id=10,
+        **extra,
+    )
+
+
+def test_approval_rerun_recovers_a_lost_private_shard_once() -> None:
+    """Attempt two used private capacity; its hosted retry is never retried."""
+    failed = run(run_attempt=2, status="completed", conclusion="failure")
+    api = FakeGitHub([failed])
+    api.jobs = [lost_shard(name="Backend Tests (1/1)")]
+    assert recovery.recover(api, 123) == "requested one retry of failed/canceled jobs"
+    assert api.mutations == ["actions/runs/123/rerun-failed-jobs"]
+
+    retried = FakeGitHub([{**failed, "run_attempt": 3}])
+    retried.jobs = [
+        lost_shard(name="Backend Tests (1/2)") | {"conclusion": "success"},
+        job(
+            name="Backend Tests (2/2)",
+            labels=["ubuntu-24.04"],
+            status="completed",
+            conclusion="failure",
+            steps=[{"name": "Initialize containers", "conclusion": "failure"}],
+        ),
+    ]
+    assert recovery.recover(retried, 123) == (
+        "automatic capacity retry budget exhausted"
+    )
+    assert retried.mutations == []
+
+
+def test_approval_rerun_does_not_retry_a_test_failure() -> None:
+    api = FakeGitHub([run(run_attempt=2, status="completed", conclusion="failure")])
+    api.jobs = [lost_shard(steps=[{"name": "Run tests", "conclusion": "failure"}])]
+    recovery.recover(api, 123)
+    assert api.mutations == []
+
+
+def test_approval_rerun_watcher_waits_for_the_matrix() -> None:
+    """The watcher can start before GitHub lists the rerun's shards."""
+    api = FakeGitHub([run(run_attempt=2)])
+    api.jobs = [job(name="Plan backend shards", labels=["ubuntu-24.04"])]
+    assert recovery.recover(api, 123) == "watch deadline reached; no mutation"
+    assert api.mutations == []
 
 
 @pytest.mark.parametrize(

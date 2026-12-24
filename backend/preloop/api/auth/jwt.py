@@ -289,7 +289,7 @@ def _authenticate_with_api_key(
     runtime_session_id = _runtime_session_id_from_api_key(api_key)
     runtime_session = None
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             session,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,
@@ -443,7 +443,7 @@ def authenticate_runtime_bearer_token(
 
     runtime_session = None
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             session,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,

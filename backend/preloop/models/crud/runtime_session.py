@@ -2857,6 +2857,34 @@ class CRUDRuntimeSession(CRUDBase[RuntimeSession]):
             .first()
         )
 
+    def get_for_key_authentication(
+        self, db: Session, *, account_id: Any, runtime_session_id: Any
+    ) -> Optional[RuntimeSession]:
+        """Resolve the session an API key is bound to, while checking that key.
+
+        No reader is known at this point, so a private conversation would be
+        hidden from its own key by ``get_account_session``. Use this only to
+        decide whether the presented key is valid. The caller still refuses
+        ended sessions and must never return the row to a person: everything
+        a reader sees goes through ``get_account_session``.
+
+        Args:
+            db: Database session.
+            account_id: Account of the key, never one named by the request.
+            runtime_session_id: Session id stored on the key.
+
+        Returns:
+            The bound session in the key's own account, else None.
+        """
+        return (
+            db.query(self.model)
+            .filter(
+                self.model.account_id == account_id,
+                self.model.id == runtime_session_id,
+            )
+            .first()
+        )
+
     #: Source types an Agent Control agent can drive from Talk.
     #: Activity rows that make a session a conversation worth listing.
     CONVERSATION_ACTIVITY_TYPES = (

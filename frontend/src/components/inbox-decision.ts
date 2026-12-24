@@ -22,6 +22,7 @@ import {
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
+import { NOT_RUN_YET, NOT_RUN_YET_LABEL } from '../utils/approvals';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
@@ -64,6 +65,8 @@ export interface ApprovalEvidence {
   status: string;
   /** The agent stopped waiting: approving no longer runs the call. */
   caller_stopped?: boolean;
+  /** The agent got the answer "pending": the call runs when it asks again. */
+  awaiting_poll?: boolean;
   /** Approved after the agent had gone, so nothing ran. */
   did_not_run?: boolean;
   /** Approved without a person: "timeout", "bypass" or a setting. */
@@ -121,7 +124,8 @@ export function decidedText(
   answer?: QuestionAnswerDetail,
   recorded?: string,
   title = '',
-  didNotRun = false
+  didNotRun = false,
+  awaitingPoll = false
 ): string {
   if (question) {
     // Several questions can wait at once, so the line says which one.
@@ -135,6 +139,8 @@ export function decidedText(
     return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
   if (approved && didNotRun)
     return `Approved ${inboxToolLabel(evidence)}, did not run. The agent had stopped waiting.`;
+  if (approved && awaitingPoll)
+    return `Approved ${inboxToolLabel(evidence)}. ${NOT_RUN_YET}`;
   return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
 }
 
@@ -143,6 +149,8 @@ export const STOPPED_WAITING =
   'The agent stopped waiting, so this call will not run';
 
 const DID_NOT_RUN = 'Approved, did not run';
+
+const RUNS_LATER = 'Runs when the agent asks again';
 
 /** Who took part in a decision, as far as this reader may know. */
 function voter(vote: Vote): string {
@@ -201,6 +209,7 @@ export function decidedLine(row: InboxRow): string {
     );
   if (!question) {
     if (evidence.did_not_run) parts.push('The agent had stopped waiting');
+    else if (evidence.awaiting_poll) parts.push(RUNS_LATER);
     const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
     if (args.line)
       parts.push(args.line + (args.hidden ? ` · ${args.hidden} more` : ''));
@@ -212,12 +221,17 @@ export function decidedLine(row: InboxRow): string {
 export function decisionChip(
   status: string,
   question = false,
-  didNotRun = false
+  didNotRun = false,
+  awaitingPoll = false
 ): unknown {
   // Amber: the person said yes and nothing happened.
   if (didNotRun && status === 'approved')
     return html`<sl-badge class="chip" variant="warning" pill
       >${DID_NOT_RUN}</sl-badge
+    >`;
+  if (awaitingPoll && status === 'approved')
+    return html`<sl-badge class="chip" variant="warning" pill
+      >${NOT_RUN_YET_LABEL}</sl-badge
     >`;
   // A question is answered or dismissed; nobody approved anything.
   if (question && status === 'approved')
@@ -429,6 +443,8 @@ export function requestLine(row: InboxRow): string {
   }
   // Once nobody waits, the deadline ends nothing.
   if (row.state === 'waiting' && !stopped) {
+    if (row.kind === 'approvals' && evidence.awaiting_poll)
+      parts.push(RUNS_LATER);
     const left = timeLeft(row.deadline);
     if (left) parts.push(left);
   }
@@ -537,6 +553,8 @@ export class InboxDecision extends LitElement {
   @state() private done: boolean | null = null;
   /** Approved here, and nothing ran. */
   private idle = false;
+  /** Approved here, and it runs when the agent asks again. */
+  private later = false;
   /** The confirmation of the decision made here. */
   private said = '';
   /** Home: the row was opened in place, with everything it left out. */
@@ -845,6 +863,7 @@ export class InboxDecision extends LitElement {
         ? approveRequest(evidence.request_id, options)
         : declineRequest(evidence.request_id, options))) as {
         status?: string;
+        awaiting_poll?: boolean;
         rule_context?: { caller_stopped_at?: string } | null;
       } | null;
       if (this.isConnected && this.row?.id === id) {
@@ -858,6 +877,12 @@ export class InboxDecision extends LitElement {
           !!(
             result?.rule_context?.caller_stopped_at || evidence.caller_stopped
           );
+        this.later =
+          approved &&
+          !question &&
+          !this.idle &&
+          result?.status !== 'pending' &&
+          (result?.awaiting_poll ?? !!evidence.awaiting_poll);
         const text = decidedText(
           evidence,
           question,
@@ -865,7 +890,8 @@ export class InboxDecision extends LitElement {
           answer,
           result?.status,
           this.row?.title,
-          this.idle
+          this.idle,
+          this.later
         );
         this.said = text;
         // Before the counts settle: the last row must not leave the page
@@ -932,8 +958,10 @@ export class InboxDecision extends LitElement {
     const needed = evidence.approvals_required ?? 1;
     const approving =
       needed > 1
-        ? `Approve counts as one of the ${needed} approvals it needs.`
-        : 'Approve lets this call run once.';
+        ? `Approve counts as one of the ${needed} approvals it needs.${evidence.awaiting_poll ? ' The call then runs when the agent asks again.' : ''}`
+        : evidence.awaiting_poll
+          ? 'Approve lets this call run once, when the agent asks again.'
+          : 'Approve lets this call run once.';
     if (evidence.caller_stopped)
       return `${STOPPED_WAITING}. Approve or Deny only records your decision. If the agent tries again, it asks again.`;
     const denying = 'Deny stops it and tells the agent.';
@@ -1099,7 +1127,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence.did_not_run)}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence.did_not_run, evidence.awaiting_poll)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when
@@ -1279,7 +1307,7 @@ export class InboxDecision extends LitElement {
     if (this.bar)
       return this.done !== null
         ? html`<span role="status"
-            >${decisionChip(this.done ? 'approved' : 'declined', false, this.idle)}</span
+            >${decisionChip(this.done ? 'approved' : 'declined', false, this.idle, this.later)}</span
           >`
         : html`<div
               class="actions"
