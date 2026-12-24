@@ -1,3 +1,4 @@
+import { consoleDialogMotion } from '../console-transition';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -51,177 +52,181 @@ export class NavigationMore extends LitElement {
   /** Entries moved in this Edit sidebar, offered Undo until the menu closes. */
   @state() private moved: ReadonlySet<Revealable> = new Set();
 
-  static styles = css`
-    dialog {
-      position: fixed;
-      box-sizing: border-box;
-      inset: auto auto 30px 215px;
-      margin: 0;
-      width: 350px;
-      max-height: calc(100dvh - 60px);
-      padding: 6px;
-      background: var(--console-surface-raised);
-      color: var(--console-body-color);
-      font: inherit;
-      line-height: 1.4;
-      border: none;
-      border-radius: 8px;
-      box-shadow: var(--console-raised-shadow);
-      overscroll-behavior: contain;
-    }
-    dialog::backdrop {
-      background: color-mix(in srgb, var(--console-page) 65%, transparent);
-    }
-    header,
-    .row,
-    button,
-    .error {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    header {
-      justify-content: space-between;
-      padding: 0 4px 6px 10px;
-      font-weight: 600;
-    }
-    button {
-      font: inherit;
-      color: inherit;
-      background: none;
-      border: none;
-      border-radius: 4px;
-      text-align: left;
-      cursor: pointer;
-      min-height: var(--frame-hit, 32px);
-      min-width: var(--frame-hit, 32px);
-      justify-content: center;
-      padding: 0;
-    }
-    button:hover {
-      background: var(--console-hover-tint);
-    }
-    button:focus-visible {
-      outline: 2px solid var(--console-link-color);
-      outline-offset: -2px;
-    }
-    .destination,
-    .command {
-      width: 100%;
-      padding: 8px 10px;
-      justify-content: flex-start;
-    }
-    .destination {
-      flex: 1;
-      min-width: 0;
-    }
-    sl-icon {
-      flex: none;
-      font-size: 18px;
-    }
-    .purpose {
-      display: block;
-      font-size: var(--console-text-meta, 13px);
-      color: var(--console-meta-color);
-    }
-    .commands {
-      border-top: 1px solid var(--console-hairline);
-    }
-    .error {
-      padding: 6px 10px;
-    }
-    .error button {
-      color: var(--console-link-color);
-    }
-    .back {
-      display: none;
-    }
-    .here {
-      margin-left: 8px;
-      padding: 1px 8px;
-      border-radius: 10px;
-      background: var(--console-selected-tint);
-      color: var(--console-link-color);
-      font-size: var(--console-text-meta, 13px);
-      font-weight: 400;
-    }
-    .row.current {
-      background: var(--console-selected-tint);
-      border-radius: 6px;
-    }
-    .edit-head {
-      justify-content: flex-start;
-      gap: 4px;
-      padding: 0 4px 6px 0;
-    }
-    .edit-head .back-edit {
-      color: var(--console-link-color);
-    }
-    .edit-row {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 4px 4px 4px 10px;
-      border-top: 1px solid var(--console-hairline);
-    }
-    .edit-row:first-of-type {
-      border-top: none;
-    }
-    .edit-row .name {
-      flex: 1;
-      min-width: 0;
-      font-weight: 600;
-    }
-    .edit-row .move {
-      padding: 4px 10px;
-      border: 1px solid var(--console-hairline);
-      font-size: var(--console-text-meta, 13px);
-    }
-    .edit-row .done {
-      color: var(--console-meta-color);
-      font-size: var(--console-text-meta, 13px);
-    }
-    .edit-row .undo {
-      padding: 0 8px;
-      color: var(--console-link-color);
-      font-size: var(--console-text-meta, 13px);
-    }
-    .note {
-      margin: 8px 10px 4px;
-      font-size: var(--console-text-meta, 13px);
-      color: var(--console-meta-color);
-    }
-    @media (max-width: 1199px) {
+  static styles = [
+    consoleDialogMotion,
+    css`
       dialog {
-        left: 64px;
+        position: fixed;
+        box-sizing: border-box;
+        inset: auto auto 30px 215px;
+        margin: 0;
+        width: 350px;
+        max-height: calc(100dvh - 60px);
+        padding: 6px;
+        background: var(--console-surface-raised);
+        color: var(--console-body-color);
+        font: inherit;
+        line-height: 1.4;
+        border: none;
+        border-radius: 8px;
+        box-shadow: var(--console-raised-shadow);
+        overscroll-behavior: contain;
       }
-    }
-    @media (max-width: 767px), (pointer: coarse) {
+      dialog::backdrop {
+        background: color-mix(in srgb, var(--console-page) 65%, transparent);
+      }
+      header,
+      .row,
+      button,
+      .error {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      header {
+        justify-content: space-between;
+        padding: 0 4px 6px 10px;
+        font-weight: 600;
+      }
       button {
-        min-width: 44px;
-        min-height: 44px;
+        font: inherit;
+        color: inherit;
+        background: none;
+        border: none;
+        border-radius: 4px;
+        text-align: left;
+        cursor: pointer;
+        min-height: var(--frame-hit, 32px);
+        min-width: var(--frame-hit, 32px);
+        justify-content: center;
+        padding: 0;
       }
-    }
-    @media (max-width: 767px) {
-      dialog {
-        inset: max(6px, env(safe-area-inset-top)) 6px auto;
-        width: auto;
-        max-width: none;
-        max-height: calc(
-          100dvh - 12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
-        );
+      button:hover {
+        background: var(--console-hover-tint);
+      }
+      button:focus-visible {
+        outline: 2px solid var(--console-link-color);
+        outline-offset: -2px;
+      }
+      .destination,
+      .command {
+        width: 100%;
+        padding: 8px 10px;
+        justify-content: flex-start;
+      }
+      .destination {
+        flex: 1;
+        min-width: 0;
+      }
+      sl-icon {
+        flex: none;
+        font-size: 18px;
+      }
+      .purpose {
+        display: block;
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color);
+      }
+      .commands {
+        border-top: 1px solid var(--console-hairline);
+      }
+      .error {
+        padding: 6px 10px;
+      }
+      .error button {
+        color: var(--console-link-color);
       }
       .back {
-        display: flex;
-      }
-      .close {
         display: none;
       }
-      .row {
-        align-items: flex-start;
+      .here {
+        margin-left: 8px;
+        padding: 1px 8px;
+        border-radius: 10px;
+        background: var(--console-selected-tint);
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta, 13px);
+        font-weight: 400;
       }
-    }
-  `;
+      .row.current {
+        background: var(--console-selected-tint);
+        border-radius: 6px;
+      }
+      .edit-head {
+        justify-content: flex-start;
+        gap: 4px;
+        padding: 0 4px 6px 0;
+      }
+      .edit-head .back-edit {
+        color: var(--console-link-color);
+      }
+      .edit-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 4px 4px 4px 10px;
+        border-top: 1px solid var(--console-hairline);
+      }
+      .edit-row:first-of-type {
+        border-top: none;
+      }
+      .edit-row .name {
+        flex: 1;
+        min-width: 0;
+        font-weight: 600;
+      }
+      .edit-row .move {
+        padding: 4px 10px;
+        border: 1px solid var(--console-hairline);
+        font-size: var(--console-text-meta, 13px);
+      }
+      .edit-row .done {
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta, 13px);
+      }
+      .edit-row .undo {
+        padding: 0 8px;
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta, 13px);
+      }
+      .note {
+        margin: 8px 10px 4px;
+        font-size: var(--console-text-meta, 13px);
+        color: var(--console-meta-color);
+      }
+      @media (max-width: 1199px) {
+        dialog {
+          left: 64px;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        button {
+          min-width: 44px;
+          min-height: 44px;
+        }
+      }
+      @media (max-width: 767px) {
+        dialog {
+          inset: max(6px, env(safe-area-inset-top)) 6px auto;
+          width: auto;
+          max-width: none;
+          max-height: calc(
+            100dvh -
+              12px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+          );
+        }
+        .back {
+          display: flex;
+        }
+        .close {
+          display: none;
+        }
+        .row {
+          align-items: flex-start;
+        }
+      }
+    `,
+  ];
 
   protected firstUpdated(): void {
     this.dialog.showModal();

@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { caseLines, readPull, type PullDetail } from '../../pull-request-cost';
 import { SpendReadError } from '../../spend-api';
 import { bindRetryAccess, retryDisplayedRun } from './execution-retry';
@@ -1168,6 +1169,9 @@ export class FlowExecutionView extends LitElement {
         display: block;
         width: fit-content;
         margin: -12px auto 0;
+        /* It floats over the lines, so they must not show through it. */
+        --console-button-face: var(--sl-panel-background-color);
+        --console-button-face-hover: var(--sl-color-neutral-100);
       }
       .output-panel,
       .input-panel {
@@ -4449,13 +4453,13 @@ export class FlowExecutionView extends LitElement {
               ></sl-icon>
               ${count} log line${count === 1 ? '' : 's'}
             </button>
-            ${
-              expanded
-                ? html`<div class="log-group-lines">
-                    ${row.logs.map((log) => this.renderLogEntry(log))}
-                  </div>`
-                : ''
-            }
+            ${disclose(
+              expanded,
+              () =>
+                html`<div class="log-group-lines">
+                  ${row.logs.map((log) => this.renderLogEntry(log))}
+                </div>`
+            )}
           </div>
         </div>
       `;

@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { readPinOptions, pinControl } from '../../components/pin-view';
 import {
   mountReports,
@@ -1456,27 +1457,27 @@ export class GovernanceView extends LitElement {
                       @toggle=${this.toggleDismissed}
                     >
                       <summary>Dismissed findings</summary>
-                      ${this.dismissedOpen ? this.findingList(this.dismissed, true) : nothing}${
-                        this.dismissedOpen
-                          ? html`<div class="pager">
-                              <sl-button
-                                ?disabled=${this.dismissedOffset === 0 || this.loadingDismissed}
-                                @click=${() => {
-                                  this.dismissedOffset -= 50;
-                                  void this.loadDismissed();
-                                }}
-                                >Previous dismissed</sl-button
-                              ><sl-button
-                                ?disabled=${this.dismissed.length < 50 || this.loadingDismissed}
-                                @click=${() => {
-                                  this.dismissedOffset += 50;
-                                  void this.loadDismissed();
-                                }}
-                                >Next dismissed</sl-button
-                              >
-                            </div>`
-                          : nothing
-                      }
+                      ${disclose(this.dismissedOpen, () => this.findingList(this.dismissed, true))}${disclose(
+                        this.dismissedOpen,
+                        () =>
+                          html`<div class="pager">
+                            <sl-button
+                              ?disabled=${this.dismissedOffset === 0 || this.loadingDismissed}
+                              @click=${() => {
+                                this.dismissedOffset -= 50;
+                                void this.loadDismissed();
+                              }}
+                              >Previous dismissed</sl-button
+                            ><sl-button
+                              ?disabled=${this.dismissed.length < 50 || this.loadingDismissed}
+                              @click=${() => {
+                                this.dismissedOffset += 50;
+                                void this.loadDismissed();
+                              }}
+                              >Next dismissed</sl-button
+                            >
+                          </div>`
+                      )}
                     </details>
                   </section>
                   ${this.history()}`

@@ -555,6 +555,8 @@ export class SessionChatView extends LitElement {
       position: absolute;
       transform: translateX(-50%);
       z-index: 1;
+      --console-button-face: var(--sl-panel-background-color);
+      --console-button-face-hover: var(--sl-color-neutral-100);
     }
 
     .jump-latest::part(base) {

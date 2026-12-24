@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { toolLabel } from '../utils/tool-label';
 import { Router } from '../router';
 import { isNewConsole } from '../utils/console-preferences';
@@ -766,28 +767,27 @@ export class ToolSetsPanel extends LitElement {
         void this.save();
       }}
     >
-      ${
-        this.creating
-          ? html`
-              <sl-input
-                label="Name"
-                required
-                maxlength="100"
-                .value=${draft.name}
-                @sl-input=${(e: Event) => {
-                  const name = text(e);
-                  this.change({
-                    name,
-                    ...(!this.editing &&
-                    (!draft.slug || draft.slug === this.slug(draft.name))
-                      ? { slug: this.slug(name) }
-                      : {}),
-                  });
-                }}
-              ></sl-input>
-            `
-          : nothing
-      }
+      ${disclose(
+        this.creating,
+        () => html`
+          <sl-input
+            label="Name"
+            required
+            maxlength="100"
+            .value=${draft.name}
+            @sl-input=${(e: Event) => {
+              const name = text(e);
+              this.change({
+                name,
+                ...(!this.editing &&
+                (!draft.slug || draft.slug === this.slug(draft.name))
+                  ? { slug: this.slug(name) }
+                  : {}),
+              });
+            }}
+          ></sl-input>
+        `
+      )}
       <details>
         <summary>Tool set settings</summary>
         ${

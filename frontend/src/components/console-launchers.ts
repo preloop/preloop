@@ -1,3 +1,5 @@
+import { consoleDialogMotion } from '../console-transition';
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -1090,6 +1092,7 @@ export class ConsoleFindDialog extends LitElement {
 
   static styles = [
     launcherStyles,
+    consoleDialogMotion,
     css`
       :host {
         display: block;
@@ -2114,55 +2117,55 @@ export class ConsoleAddMenu extends LitElement {
       >
         <sl-icon name="plus-lg" aria-hidden="true"></sl-icon> Add
       </button>
-      ${
-        this._open
-          ? html`<div
-              class="menu"
-              role="menu"
-              aria-label="Add"
-              @keydown=${this._onMenuKeydown}
-            >
-              <div class="menu-head" role="presentation">
-                <b aria-live="polite"
-                  >Add ${this._filter ? ' · ' + this._filter : ''}</b
-                >
-                <button
-                  class="icon-button"
-                  type="button"
-                  aria-label="Close"
-                  tabindex="-1"
-                  @click=${() => this.close()}
-                >
-                  <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
-                </button>
-              </div>
-              ${!matches.length ? html`<p role="status">No matches. Use Backspace to clear.</p>` : nothing}
-              ${matches.map(
-                (action) =>
-                  html`<button
-                    class="item"
-                    type="button"
-                    role="menuitem"
-                    data-id=${action.id}
-                    data-label=${action.label}
-                    data-href=${action.href}
-                    @pointerenter=${() => warmDestination(action.href)}
-                    @focus=${() => warmDestination(action.href)}
-                    @click=${() => this._choose(action)}
-                  >
-                    <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
-                    <span class="grow"
-                      ><span class="label">${action.label}</span
-                      ><span class="meta">${action.consequence}</span></span
-                    >
-                  </button>`
-              )}
-              <button class="foot" type="button" @click=${() => this.close()}>
-                Close
+      ${disclose(
+        this._open,
+        () =>
+          html`<div
+            class="menu"
+            role="menu"
+            aria-label="Add"
+            @keydown=${this._onMenuKeydown}
+          >
+            <div class="menu-head" role="presentation">
+              <b aria-live="polite"
+                >Add ${this._filter ? ' · ' + this._filter : ''}</b
+              >
+              <button
+                class="icon-button"
+                type="button"
+                aria-label="Close"
+                tabindex="-1"
+                @click=${() => this.close()}
+              >
+                <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
               </button>
-            </div>`
-          : nothing
-      }`;
+            </div>
+            ${!matches.length ? html`<p role="status">No matches. Use Backspace to clear.</p>` : nothing}
+            ${matches.map(
+              (action) =>
+                html`<button
+                  class="item"
+                  type="button"
+                  role="menuitem"
+                  data-id=${action.id}
+                  data-label=${action.label}
+                  data-href=${action.href}
+                  @pointerenter=${() => warmDestination(action.href)}
+                  @focus=${() => warmDestination(action.href)}
+                  @click=${() => this._choose(action)}
+                >
+                  <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
+                  <span class="grow"
+                    ><span class="label">${action.label}</span
+                    ><span class="meta">${action.consequence}</span></span
+                  >
+                </button>`
+            )}
+            <button class="foot" type="button" @click=${() => this.close()}>
+              Close
+            </button>
+          </div>`
+      )}`;
   }
 }
 

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import './tool-description';
@@ -1029,7 +1030,7 @@ export class ToolListItem extends LitElement {
           }
         </div>
 
-        ${this.expanded ? this._renderExpandedContent() : ''}
+        ${disclose(this.expanded, () => this._renderExpandedContent())}
       </div>
 
       ${this._showJustificationDialog ? this._renderJustificationDialog() : ''}

@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: rows, groups, filters, banners, menus and tabs open, close and
+  switch with one short motion. A page change fades once. Nothing moves on a
+  first load, on a live update or with reduced motion.
+- New console: the account menu shows accounts as a tree, with a search box
+  when there are more than eight.
+- Live logs and transcripts stay on the newest line until you scroll away, and
+  then say how many lines arrived since. Growing output or a resized window no
+  longer stops them from following.
+
 - New console: an approval page shows the whole held call next to the decision,
   and an agent's question opens as its form. **Deny** asks for confirmation.
 - New console: after an emergency stop, areas can be resumed while the example

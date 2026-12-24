@@ -1,3 +1,4 @@
+import { installConsoleMotion } from '../../console-motion';
 import { canStartRunnerSession, hasPermission } from '../../permissions';
 import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
@@ -887,6 +888,7 @@ export class ConsoleShell extends LitElement {
 
   async connectedCallback() {
     super.connectedCallback();
+    installConsoleMotion();
     // Load the authenticated page layouts with their shell, off the public path.
     router.setLoadingRenderer(consoleRouteLoadingRenderer);
     beginConsoleSession();
@@ -2290,10 +2292,14 @@ export class ConsoleShell extends LitElement {
       new URLSearchParams(this._currentSearch).has('dialog')
     )
       return;
-    const page = this.firstElementChild as HTMLElement | null;
+    const page = this.firstElementChild as
+      (HTMLElement & { location?: { transitionStart?: number } }) | null;
     if (!page || page.localName === 'flows-view') return;
     if ('handlesConsoleEntry' in page && page.handlesConsoleEntry) return;
-    this._cancelOutletMotion = enterConsolePage(page);
+    this._cancelOutletMotion = enterConsolePage(
+      page,
+      page.location?.transitionStart
+    );
   }
 
   /**

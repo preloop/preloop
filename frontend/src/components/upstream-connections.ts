@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import {
   getConsoleAuthIdentity,
   getConsoleReaderIdentity,
@@ -1841,7 +1842,7 @@ export class UpstreamConnections extends LitElement {
         ${knownState(row.state) ? this.action(row) : nothing}
         ${knownState(row.state) && row.state !== 'disconnected' ? html`<sl-button size="small" @click=${() => this.act(() => request('/' + row.server_id, 'DELETE'))}>Disconnect</sl-button>` : nothing}
       </div>
-      ${this.editing === row.server_id ? this.editor(row) : nothing}
+      ${disclose(this.editing === row.server_id, () => this.editor(row))}
       ${row.assignments
         ?.filter((a) => a.mode === 'member' && !a.consented_at)
         .map(

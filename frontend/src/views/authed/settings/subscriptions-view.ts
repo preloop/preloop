@@ -1,3 +1,4 @@
+import { disclose } from '../../../console-motion';
 import { pinControl } from '../../../components/pin-view';
 import {
   consoleSessionReady,
@@ -790,39 +791,38 @@ export class SubscriptionsView extends LitElement {
           ${title === seat.assigned_user?.name ? group.plan_label || 'Plan unknown' : (seat.assigned_user?.name ?? 'Unassigned')}${this.renderFullest(row)}</small
         >
       </summary>
-      ${
-        this.opened === id
-          ? html`<div class="entry-body">
-              ${this.renderSeatOwner(seat)}
-              <p>
-                ${group.plan_label || 'Plan not known'} ·
-                ${group.owner?.name || 'No plan owner'} · Identity from
-                ${seat.identity_source.replace(/_/g, ' ')}
-              </p>
-              ${group.unresolved_reason ? html`<p>${group.unresolved_reason}</p>` : nothing}
-              ${seat.source === 'claude_org' ? html`<p>${seat.device_count} enrolled devices · <a href="/console/settings/account/claude-organization">Claude organization</a></p>` : nothing}
-              ${!logins.length && seat.usage_status !== 'no_usage_routed' ? this.renderWindows(seat.windows ?? []) : nothing}
-              ${logins.map(
-                (login) =>
-                  html`<section>
-                    <strong
-                      >${login.models[0]?.name || 'Stored login'} ·
-                      ${login.credential_status === 'active' ? 'Active' : 'Needs sign-in again'}</strong
-                    >
-                    ${login.is_idle ? html`<p>No traffic for ${login.idle_days} days</p>` : nothing}
-                    <p>
-                      Used by
-                      ${login.owners.map((owner) => owner.name).join(', ') || login.quota?.last_user_name || 'Unknown'}
-                    </p>
-                    ${this.renderUsedBy(login)}
-                    <p>Quota windows</p>
-                    ${this.renderQuota(login)}
-                    ${this.renderReading(login.quota)}
-                  </section>`
-              )}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        this.opened === id,
+        () =>
+          html`<div class="entry-body">
+            ${this.renderSeatOwner(seat)}
+            <p>
+              ${group.plan_label || 'Plan not known'} ·
+              ${group.owner?.name || 'No plan owner'} · Identity from
+              ${seat.identity_source.replace(/_/g, ' ')}
+            </p>
+            ${group.unresolved_reason ? html`<p>${group.unresolved_reason}</p>` : nothing}
+            ${seat.source === 'claude_org' ? html`<p>${seat.device_count} enrolled devices · <a href="/console/settings/account/claude-organization">Claude organization</a></p>` : nothing}
+            ${!logins.length && seat.usage_status !== 'no_usage_routed' ? this.renderWindows(seat.windows ?? []) : nothing}
+            ${logins.map(
+              (login) =>
+                html`<section>
+                  <strong
+                    >${login.models[0]?.name || 'Stored login'} ·
+                    ${login.credential_status === 'active' ? 'Active' : 'Needs sign-in again'}</strong
+                  >
+                  ${login.is_idle ? html`<p>No traffic for ${login.idle_days} days</p>` : nothing}
+                  <p>
+                    Used by
+                    ${login.owners.map((owner) => owner.name).join(', ') || login.quota?.last_user_name || 'Unknown'}
+                  </p>
+                  ${this.renderUsedBy(login)}
+                  <p>Quota windows</p>
+                  ${this.renderQuota(login)} ${this.renderReading(login.quota)}
+                </section>`
+            )}
+          </div>`
+      )}
     </details>`;
   }
 

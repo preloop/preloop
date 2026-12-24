@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl, readPinOptions } from '../../components/pin-view';
 import { hasPermission } from '../../permissions';
 import {
@@ -2972,24 +2973,24 @@ export class FlowsView extends LitElement {
               )}
             ${this.renderPageMore(shape.tools ?? [])}
           </div>
-          ${
-            this.paneWidth < 920 && this.filterPanel && !this.selection.count
-              ? html`<div class="extra-filters">
-                  ${this.renderFilters()}
-                  ${
-                    this.phone
-                      ? html`<sl-button
-                          size="small"
-                          @click=${() => {
-                            this.phoneCards = !this.phoneCards;
-                          }}
-                          >${cards ? 'List' : 'Cards'}</sl-button
-                        >`
-                      : nothing
-                  }
-                </div>`
-              : nothing
-          }
+          ${disclose(
+            this.paneWidth < 920 && this.filterPanel && !this.selection.count,
+            () =>
+              html`<div class="extra-filters">
+                ${this.renderFilters()}
+                ${
+                  this.phone
+                    ? html`<sl-button
+                        size="small"
+                        @click=${() => {
+                          this.phoneCards = !this.phoneCards;
+                        }}
+                        >${cards ? 'List' : 'Cards'}</sl-button
+                      >`
+                    : nothing
+                }
+              </div>`
+          )}
           ${
             flat && (this.phone || cards || this.paneWidth < 940)
               ? html` <label class="flow-sort"

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import {
   serviceQuery,
@@ -1437,46 +1438,46 @@ export class ServerInventory extends LitElement {
           >${count ? count.matched + ' of ' + count.total + ' ' + label + (this.list ? ' · ' + count.tools + ' tools' : '') : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}</span
         >
       </div>
-      ${
-        this.advanced
-          ? html`<div class="bar">
-              ${
-                this.list
-                  ? filter(
-                      'All sign-ins',
-                      f.mode,
-                      [
-                        ['shared', 'Shared'],
-                        ['per_member', 'Personal'],
-                      ],
-                      (v) => this.updateFilter('mode', v)
-                    )
-                  : nothing
-              }
-              ${filter(
-                'All access',
-                f.status,
-                [
-                  ['enabled', 'Enabled'],
-                  ['disabled', 'Disabled'],
-                  ['unavailable', 'Unavailable'],
-                ],
-                (v) => this.updateFilter('mcp_status', v)
-              )}
-              ${filter(
-                'All hints',
-                f.hint,
-                [
-                  ['read', 'Read hint'],
-                  ['other', 'No read hint'],
-                ],
-                (v) => this.updateFilter('hint', v)
-              )}
-              ${filter('All workflows', f.workflow, this.workflows || [], (v) => this.updateFilter('mcp_workflow', v))}
-              <a href="/console/tools?mcp_server=preloop">Preloop tools</a>
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        this.advanced,
+        () =>
+          html`<div class="bar">
+            ${
+              this.list
+                ? filter(
+                    'All sign-ins',
+                    f.mode,
+                    [
+                      ['shared', 'Shared'],
+                      ['per_member', 'Personal'],
+                    ],
+                    (v) => this.updateFilter('mode', v)
+                  )
+                : nothing
+            }
+            ${filter(
+              'All access',
+              f.status,
+              [
+                ['enabled', 'Enabled'],
+                ['disabled', 'Disabled'],
+                ['unavailable', 'Unavailable'],
+              ],
+              (v) => this.updateFilter('mcp_status', v)
+            )}
+            ${filter(
+              'All hints',
+              f.hint,
+              [
+                ['read', 'Read hint'],
+                ['other', 'No read hint'],
+              ],
+              (v) => this.updateFilter('hint', v)
+            )}
+            ${filter('All workflows', f.workflow, this.workflows || [], (v) => this.updateFilter('mcp_workflow', v))}
+            <a href="/console/tools?mcp_server=preloop">Preloop tools</a>
+          </div>`
+      )}
       ${anyOfLine(this.groups(), this.removeValue)}
       ${this.many().mcp_server?.includes('preloop') ? html`<small>Preloop tools are listed on their own page. <a href=${'/console/tools?mcp_server=preloop' + this.builtinQuery()}>Preloop tools</a></small>` : nothing}
       ${count?.rules_available === false ? html`<div role="alert">Rule coverage is unavailable. <sl-button size="small" @click=${this.refresh}>Retry</sl-button></div>` : nothing}`;

@@ -1,3 +1,4 @@
+import { disclose } from '../../../console-motion';
 import { ActivityRefresh } from '../../../utils/activity-refresh';
 import {
   SectionRefused,
@@ -4330,7 +4331,7 @@ export class AIModelDetailView extends LitElement {
               </div>`
             : ''
         }
-        ${this.pricingEditOpen ? this.renderPriceForm() : ''}
+        ${disclose(this.pricingEditOpen, () => this.renderPriceForm())}
         ${this.renderRepriceOffer()}
         <div class="price-actions">
           ${

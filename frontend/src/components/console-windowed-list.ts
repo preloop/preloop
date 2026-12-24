@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import {
   LitElement,
   css,
@@ -428,15 +429,15 @@ export class ConsoleWindowedList<
           •••
         </button>
       </td>
-      ${
-        open
-          ? html`<td id=${detailId} class="details">
-              <strong>${row.name}</strong>
-              ${row.detailFacts === false ? nothing : row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
-              ${row.actions}
-            </td>`
-          : nothing
-      }
+      ${disclose(
+        open,
+        () =>
+          html`<td id=${detailId} class="details">
+            <strong>${row.name}</strong>
+            ${row.detailFacts === false ? nothing : row.facts.map((value, i) => html`<div>${this.columns[i + 1]?.label} · ${value}</div>`)}
+            ${row.actions}
+          </td>`
+      )}
     `;
   }
 

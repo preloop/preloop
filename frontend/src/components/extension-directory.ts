@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { pinControl } from './pin-view';
 import { html, css, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
@@ -794,21 +795,21 @@ export class ExtensionDirectory extends AgentCollection<Row> {
               >
             </div>`
       }
-      ${
-        this.extra
-          ? html`<div class="bar extra">
-              ${this.pick('extension_kind', 'All kinds', Object.entries(EXTENSION_KIND_LABELS))}
-              ${this.pick('source_kind', 'All sources', Object.entries(SOURCE_LABELS))}
-              ${this.pick('scope', 'All scopes', [
-                ['user', 'User'],
-                ['project', 'Project'],
-                ['managed', 'Managed'],
-              ])}
-              ${this.pick('capability', 'All capabilities', Object.entries(CAPABILITY_FILTER_LABELS))}
-              ${[['agent_kind', 'Agent type'], ['fingerprint', 'Device fingerprint'], ...(this.can('view_users') ? [['person_id', 'Person ID']] : [])].map(([key, title]) => html`<sl-input size="small" clearable aria-label=${title} placeholder=${title} .value=${f[key]} @sl-change=${(e: Event) => this.change(key, (e.target as HTMLInputElement).value.trim())}></sl-input>`)}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        this.extra,
+        () =>
+          html`<div class="bar extra">
+            ${this.pick('extension_kind', 'All kinds', Object.entries(EXTENSION_KIND_LABELS))}
+            ${this.pick('source_kind', 'All sources', Object.entries(SOURCE_LABELS))}
+            ${this.pick('scope', 'All scopes', [
+              ['user', 'User'],
+              ['project', 'Project'],
+              ['managed', 'Managed'],
+            ])}
+            ${this.pick('capability', 'All capabilities', Object.entries(CAPABILITY_FILTER_LABELS))}
+            ${[['agent_kind', 'Agent type'], ['fingerprint', 'Device fingerprint'], ...(this.can('view_users') ? [['person_id', 'Person ID']] : [])].map(([key, title]) => html`<sl-input size="small" clearable aria-label=${title} placeholder=${title} .value=${f[key]} @sl-change=${(e: Event) => this.change(key, (e.target as HTMLInputElement).value.trim())}></sl-input>`)}
+          </div>`
+      )}
       ${
         this.selecting
           ? html`<div class="bar">

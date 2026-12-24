@@ -30,6 +30,7 @@ describe('Console navigation motion', () => {
       matches: false,
     }) as MediaQueryList;
     sinon.stub(window, 'matchMedia').returns(media);
+    document.dispatchEvent(new Event('pointerdown'));
   });
   afterEach(() => {
     stop?.();
@@ -48,7 +49,9 @@ describe('Console navigation motion', () => {
       .and.include('180ms ease-out')
       .and.include('view-transition-name: none')
       .and.include('prefers-reduced-motion');
-    expect(consolePanelMotion.cssText).to.include('220ms').and.include('0ms');
+    expect(consolePanelMotion.cssText)
+      .to.include('--console-motion-duration')
+      .and.include('0ms');
     await waitUntil(() => outlet.contains(next));
     next.textContent = 'Refresh';
     await waitUntil(() => !next.style.viewTransitionName);
@@ -106,6 +109,27 @@ describe('Console navigation motion', () => {
     media.dispatchEvent(new Event('change'));
     expect(outlet.getAnimations()).to.be.empty;
     enterConsolePage(outlet, now - 60);
+    expect(outlet.getAnimations()).to.be.empty;
+  });
+
+  it('fades a page once when both it and its host ask for an entrance', () => {
+    const inner = outlet.firstElementChild as HTMLElement;
+    const fades = () =>
+      outlet.getAnimations().length + inner.getAnimations().length;
+    enterConsolePage(inner);
+    const release = enterConsolePage(outlet);
+    expect(inner.getAnimations()).to.be.empty;
+    expect(fades()).to.equal(1);
+    release();
+    stop = enterConsolePage(outlet);
+    enterConsolePage(inner);
+    expect(inner.getAnimations()).to.be.empty;
+    expect(fades()).to.equal(1);
+  });
+
+  it('does not animate a page that opens before anyone did anything', () => {
+    resetInputModalityForTests();
+    stop = enterConsolePage(outlet);
     expect(outlet.getAnimations()).to.be.empty;
   });
 

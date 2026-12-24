@@ -1,3 +1,4 @@
+import { disclose } from '../../../console-motion';
 import { currentConsoleSession } from '../../../console-session';
 import { isNewConsole } from '../../../utils/console-preferences';
 import { readPinOptions, pinControl } from '../../../components/pin-view';
@@ -2244,13 +2245,13 @@ export class ComplianceView extends LitElement {
         ${loadedColumn ? html`<td data-col="loaded">${loadedCell(item.loaded)}</td>` : nothing}
         <td class="row-actions">${this.renderRowActions(item)}</td>
       </tr>
-      ${
-        open
-          ? html`<tr class="drill" id=${drillId}>
-              <td colspan=${cols}>${this.renderDrill(item)}</td>
-            </tr>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<tr class="drill" id=${drillId}>
+            <td colspan=${cols}>${this.renderDrill(item)}</td>
+          </tr>`
+      )}`;
   }
 
   private renderAgentPolicy() {

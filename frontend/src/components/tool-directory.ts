@@ -1,3 +1,4 @@
+import { motionSettled } from '../console-motion';
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
 import { toolsLayout } from './tools-route';
@@ -461,10 +462,12 @@ export class ToolDirectoryList extends ConsoleWindowedList {
     this.renderRoot.addEventListener('click', (event: Event) => {
       const action = (event.target as Element).closest('button[aria-expanded]');
       if (!action || this.label === 'Tools') return;
-      void this.updateComplete.then(() => {
-        const section = action
+      void this.updateComplete.then(async () => {
+        const details = action
           .closest('tr')
-          ?.querySelector('.details > section');
+          ?.querySelector<HTMLElement>('.details');
+        if (details) await motionSettled(details);
+        const section = details?.querySelector(':scope > section');
         if (
           section &&
           section.getBoundingClientRect().top > window.innerHeight - 180

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
@@ -375,22 +376,22 @@ export class OutcomeRailView extends LitElement {
           ${this.closed ? 'Expand' : 'Collapse'}
         </button>
       </div>
-      ${
-        this.closed
-          ? nothing
-          : html`<div class="body">
-              ${
-                this.heading
-                  ? nothing
-                  : html`<div class="outcome">${title}</div>
-                      <div class="count">
-                        ${verified} of ${total} steps complete
-                      </div>`
-              }
-              ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
-              ${rail.steps.map((step) => this.renderStep(step, next))}
-            </div>`
-      }
+      ${disclose(
+        !this.closed,
+        () =>
+          html`<div class="body">
+            ${
+              this.heading
+                ? nothing
+                : html`<div class="outcome">${title}</div>
+                    <div class="count">
+                      ${verified} of ${total} steps complete
+                    </div>`
+            }
+            ${rail.target ? html`<plan-target .rail=${rail}></plan-target>` : nothing}
+            ${rail.steps.map((step) => this.renderStep(step, next))}
+          </div>`
+      )}
     </section>`;
   }
 }

@@ -100,10 +100,13 @@ export function peopleFilters(
       class="toggle"
       size="small"
       aria-expanded=${String(open)}
+      aria-controls="people-choices"
       @click=${toggle}
       >Filters</sl-button
     >
-    <div class="choices" ?data-open=${open}>${choices}</div>`;
+    <div class="choices" id="people-choices" ?data-open=${open}>
+      ${choices}
+    </div>`;
 }
 
 export function peopleSelect(

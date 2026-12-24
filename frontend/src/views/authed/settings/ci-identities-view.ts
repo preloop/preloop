@@ -1,3 +1,4 @@
+import { disclose } from '../../../console-motion';
 import '../../../components/view-header';
 import './ci-directory';
 import {
@@ -638,7 +639,7 @@ export class CiIdentitiesView extends LitElement {
                     and credentials.
                   </p>`
                 : html`<div id="ci-setup" ?hidden=${!this.creating}>
-                    ${this.creating ? this.renderSetup() : nothing}
+                    ${disclose(this.creating, () => this.renderSetup())}
                   </div>`
             }
             ${

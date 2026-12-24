@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
 import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
@@ -2920,24 +2921,26 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
       ${
         !this.canSimulate
           ? ladderView
-          : expanded
-            ? html` <rule-call-preview
-                .toolName=${tool.name}
-                .server=${apiServer(tool)}
-                .source=${tool.source}
-                .configId=${tool.config_id || ''}
-                .ruleId=${this.editing?.id || ''}
-                .beforeId=${this.anchor?.id || ''}
-                .draft=${{ action: rule.action, condition_expression: expression, condition_type: rule.condition_type, is_enabled: d.enabled }}
-                .rules=${stored}
-                .calls=${samples}
-                .unavailable=${samples.length ? '' : this.callErrors.get(key) || (this.calls.has(key) ? '' : 'Loading recorded calls…')}
-              >
-                ${ladderView}
-              </rule-call-preview>`
-            : nothing
+          : disclose(
+              expanded,
+              () =>
+                html` <rule-call-preview
+                  .toolName=${tool.name}
+                  .server=${apiServer(tool)}
+                  .source=${tool.source}
+                  .configId=${tool.config_id || ''}
+                  .ruleId=${this.editing?.id || ''}
+                  .beforeId=${this.anchor?.id || ''}
+                  .draft=${{ action: rule.action, condition_expression: expression, condition_type: rule.condition_type, is_enabled: d.enabled }}
+                  .rules=${stored}
+                  .calls=${samples}
+                  .unavailable=${samples.length ? '' : this.callErrors.get(key) || (this.calls.has(key) ? '' : 'Loading recorded calls…')}
+                >
+                  ${ladderView}
+                </rule-call-preview>`
+            )
       }
-      ${expanded || !this.canSimulate ? simulator : nothing}
+      ${disclose(expanded || !this.canSimulate, () => simulator)}
       ${order.some((r, i) => i < (index < 0 ? order.length : index) && r.is_enabled && (!r.condition_expression || r.condition_expression === 'true')) ? html`<p class="warning">An earlier rule already matches every call.</p>` : nothing}
     </section>`;
   }

@@ -8,7 +8,11 @@ import { ApiError, fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { ConsolePager } from '../console-paging';
 import { consoleSessionReady, currentConsoleSession } from '../console-session';
-import { consolePanelMotion, enterConsolePage } from '../console-transition';
+import {
+  consolePanelMotion,
+  enterConsolePage,
+  consoleDialogMotion,
+} from '../console-transition';
 import { Router } from '../router';
 import {
   isNewConsole,
@@ -178,6 +182,7 @@ export class BuiltinAgentSettings extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     consolePanelMotion,
+    consoleDialogMotion,
     css`
       :host {
         display: block;

@@ -1,3 +1,4 @@
+import { disclose, motionSettled } from '../../console-motion';
 import { inboxToolLabel } from '../../utils/tool-label';
 import '../../components/browser-alerts';
 import '../../components/pin-view';
@@ -1918,7 +1919,10 @@ export class InboxView extends LitElement {
     >('inbox-decision, inbox-access, inbox-discovery, inbox-notice');
     if (body?.updateComplete) await body.updateComplete;
     if (!live()) return;
-    article.scrollIntoView({ block: 'nearest' });
+    const opened = article.querySelector<HTMLElement>('.body') ?? article;
+    void motionSettled(opened).then(() =>
+      article.scrollIntoView({ block: 'nearest' })
+    );
     // A click on Review next leaves no keyboard modality, so ask for the
     // focus ring explicitly: the person must see where they landed.
     const options = { preventScroll: true, focusVisible: true } as FocusOptions;
@@ -2756,7 +2760,7 @@ export class InboxView extends LitElement {
         </button>
       </div>
       ${open ? nothing : rowRuleLink(row, this.selecting)}
-      ${open ? html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>` : nothing}
+      ${disclose(open, () => html`<div class="body" id=${bodyId}>${this.renderBody(row)}</div>`)}
     </article>`;
   }
 

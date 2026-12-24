@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, svg, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import type {
@@ -476,6 +477,28 @@ const FORMATS = [
  * or idle with its endpoint, Copy, format, docs, requests, failures and any
  * observed rate limits; then the active key count and Manage keys.
  */
+type Limit = NonNullable<GatewayPlane['limits']>[number];
+
+const limitRow = (limit: Limit): unknown =>
+  html`<li>
+    ${[limit.provider, limit.model].filter(Boolean).join(' · ')}
+    ${
+      limit.requests_limit != null
+        ? html` ·
+          ${limit.requests_remaining == null ? 'Unknown' : formatCount(limit.requests_remaining)}
+          of ${formatCount(limit.requests_limit)} requests left`
+        : nothing
+    }
+    ${
+      limit.tokens_limit != null
+        ? html` ·
+          ${limit.tokens_remaining == null ? 'Unknown' : formatCount(limit.tokens_remaining)}
+          of ${formatCount(limit.tokens_limit)} tokens left`
+        : nothing
+    }
+    ${limit.at ? html` · <time datetime=${limit.at}>${new Date(limit.at).toLocaleString()}</time>` : nothing}
+  </li>`;
+
 @customElement('briefing-gateway')
 export class BriefingGateway extends LitElement {
   @property({ attribute: false }) data?: BriefingSection<GatewayDetails>;
@@ -627,30 +650,8 @@ export class BriefingGateway extends LitElement {
       ${
         plane.limits?.length
           ? html`<ul class="list limits meta">
-                ${plane.limits
-                  .slice(0, this.allLimits ? undefined : 6)
-                  .map(
-                    (limit) =>
-                      html`<li>
-                        ${[limit.provider, limit.model].filter(Boolean).join(' · ')}
-                        ${
-                          limit.requests_limit != null
-                            ? html` ·
-                              ${limit.requests_remaining == null ? 'Unknown' : formatCount(limit.requests_remaining)}
-                              of ${formatCount(limit.requests_limit)} requests
-                              left`
-                            : nothing
-                        }
-                        ${
-                          limit.tokens_limit != null
-                            ? html` ·
-                              ${limit.tokens_remaining == null ? 'Unknown' : formatCount(limit.tokens_remaining)}
-                              of ${formatCount(limit.tokens_limit)} tokens left`
-                            : nothing
-                        }
-                        ${limit.at ? html` · <time datetime=${limit.at}>${new Date(limit.at).toLocaleString()}</time>` : nothing}
-                      </li>`
-                  )}
+                ${plane.limits.slice(0, 6).map(limitRow)}
+                ${disclose(this.allLimits, () => plane.limits!.slice(6).map(limitRow))}
               </ul>
               ${plane.limits.length > 6 ? html`<button class="link" aria-expanded=${this.allLimits} @click=${() => (this.allLimits = !this.allLimits)}>${this.allLimits ? 'Show fewer limits' : 'Show all ' + plane.limits.length + ' limits'}</button>` : nothing}`
           : nothing

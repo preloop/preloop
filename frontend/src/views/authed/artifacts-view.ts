@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 import { fetchWithAuth, hasPermission } from '../../api';
 import { consoleSessionReady } from '../../console-session';
@@ -750,40 +751,40 @@ export class ArtifactsView extends AuthedElement {
             ${pinControl('artifacts', { availability: this.availability, range: this.filters.range || (this.filters.sessionId ? '' : 'any'), agent: this.filters.agent, sessionId: this.filters.sessionId, kind: this.filters.kinds, held: this.filters.held ? '1' : '', view: this.filters.layout, order: this.oldest ? 'oldest' : '', restricted: !!(this.filters.from || this.filters.to || this.filters.tool || this.filters.labels.length) })}
             ${empty ? nothing : list.count()}
           </div>
-          ${
-            this.moreFilters
-              ? html`<div class="record-fields">
-                    <label
-                      >Session ID<input
-                        .value=${this.filters.sessionId ?? ''}
-                        @change=${(e: Event) => this.applyFilters({ sessionId: (e.target as HTMLInputElement).value || undefined })}
-                    /></label>
-                    <label
-                      >Layout<select
-                        .value=${this.filters.layout}
-                        @change=${(e: Event) => this.applyFilters({ layout: (e.target as HTMLSelectElement).value as 'gallery' | 'list' })}
-                      >
-                        <option value="list">List</option>
-                        <option value="gallery">Gallery</option>
-                      </select></label
+          ${disclose(
+            this.moreFilters,
+            () =>
+              html`<div class="record-fields">
+                  <label
+                    >Session ID<input
+                      .value=${this.filters.sessionId ?? ''}
+                      @change=${(e: Event) => this.applyFilters({ sessionId: (e.target as HTMLInputElement).value || undefined })}
+                  /></label>
+                  <label
+                    >Layout<select
+                      .value=${this.filters.layout}
+                      @change=${(e: Event) => this.applyFilters({ layout: (e.target as HTMLSelectElement).value as 'gallery' | 'list' })}
                     >
-                    <label
-                      >Sort by<select
-                        .value=${this.oldest ? 'oldest' : 'newest'}
-                        @change=${(e: Event) => {
-                          this.oldest =
-                            (e.target as HTMLSelectElement).value === 'oldest';
-                          this.applyFilters({});
-                        }}
-                      >
-                        <option value="newest">Newest first</option>
-                        <option value="oldest">Oldest first</option>
-                      </select></label
+                      <option value="list">List</option>
+                      <option value="gallery">Gallery</option>
+                    </select></label
+                  >
+                  <label
+                    >Sort by<select
+                      .value=${this.oldest ? 'oldest' : 'newest'}
+                      @change=${(e: Event) => {
+                        this.oldest =
+                          (e.target as HTMLSelectElement).value === 'oldest';
+                        this.applyFilters({});
+                      }}
                     >
-                  </div>
-                  ${this.renderFilters()}`
-              : nothing
-          }
+                      <option value="newest">Newest first</option>
+                      <option value="oldest">Oldest first</option>
+                    </select></label
+                  >
+                </div>
+                ${this.renderFilters()}`
+          )}
           ${this.filters.sessionId ? html`<div class="record-tools"><a href=${runtimeSessionPathRedirect(this.filters.sessionId, this.filters.position)}>Open session</a><button @click=${() => this.applyFilters({ sessionId: undefined, position: undefined })}>All sessions</button></div>` : nothing}
           <div role="status">${this.fileMessage}</div>
           ${list.render('Files', ['File', 'Availability', 'Session'], (item) => this.fileRow(item), empty ? html`<p>Files saved by agents will appear here. <a href="/console/sessions">Open Sessions</a></p>` : html`<p>No files match. <button @click=${this.clearFilters}>Clear filters</button></p>`)}
