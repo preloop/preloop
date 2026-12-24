@@ -150,6 +150,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
+- Servers that run agents on plain Docker: agent images that do not run as root,
+  such as the default OpenCode and Gemini images, can write `/workspace`. Runs
+  failed there with "Permission denied". No custom image is needed. Kubernetes
+  and private runners were not affected.
+- Built-in Preloop agent: when it repeats a request the person denied, it is
+  told "denied" instead of "held".
 - Hosted OpenCode conversations without a repository, such as the built-in
   Preloop agent, no longer mark a finished answer as failed. The answer, or its
   error, is now read from the OpenCode server.

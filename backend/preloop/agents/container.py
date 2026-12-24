@@ -29,6 +29,7 @@ from preloop.agents.docker_lifecycle import (
     image_pull_timeout,
 )
 from preloop.services.upstream_identity import instance_id
+from preloop.agents.docker_workspace import own_workspace
 from preloop.agents.resources import docker_memory_bytes
 from preloop.services.native_result import (
     NATIVE_RESULT_BUNDLE_PATH,
@@ -1863,6 +1864,11 @@ class ContainerAgentExecutor(AgentExecutor):
             if restore_workspace:
                 await self._restore_docker_workspace(container, execution_context)
 
+            await self._own_docker_workspace(
+                container,
+                container_config.get("WorkingDir") or "/workspace",
+                execution_context,
+            )
             await self._seed_docker_repository_setup(container, execution_context)
 
             if self.check_launch_claim:
@@ -1881,6 +1887,26 @@ class ContainerAgentExecutor(AgentExecutor):
                 f"Failed to start container for execution {execution_id}: {type(e).__name__}"
             )
             raise RuntimeError(f"Failed to start agent container: {e}")
+
+    async def _own_docker_workspace(
+        self, container: Any, working_dir: str, execution_context: Dict[str, Any]
+    ) -> None:
+        """Let a non-root image write its workspace, before it starts.
+
+        Best effort: an image that brings its own writable workspace still
+        starts when its user cannot be resolved here.
+        """
+        clone_config = execution_context.get("git_clone_config") or {}
+        checkouts = [
+            self._resolve_repository_clone_path(repository, index)
+            for index, repository in enumerate(clone_config.get("repositories") or [])
+        ]
+        try:
+            await own_workspace(container, working_dir, checkouts)
+        except (DockerError, KeyError, ValueError, tarfile.TarError) as exc:
+            self.logger.warning(
+                "Could not give the agent user its workspace: %s", type(exc).__name__
+            )
 
     async def _seed_docker_repository_setup(
         self, container: Any, execution_context: Dict[str, Any]
