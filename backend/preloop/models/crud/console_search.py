@@ -1,19 +1,30 @@
 """Names and short, non-sensitive facts for the console's Find dialog."""
 
+import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import case, func, literal_column, or_, select
+from sqlalchemy import and_, case, func, literal_column, or_, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from preloop.models.crud.flow_execution import RunGroupFilter, run_filter_clauses
 from preloop.models.crud.flow_list import listing_scope
+from preloop.models.models.flow_execution import TRIGGER_SUBJECT_KEY
 from preloop.plugins import account_hooks
 
-Kind = Literal["agent", "flow", "server", "model", "person"]
+Kind = Literal["agent", "flow", "server", "model", "person", "run", "pull_request"]
 PER_KIND = 8
+#: Newest runs whose subject Find reads. The subject is part of the stored
+#: trigger, which has no index, so this bound keeps a keystroke cheap. Older
+#: runs are found by run id or by pull request, which have one.
+RECENT_RUNS = 1000
+#: Matching runs read to list the pull requests they worked on.
+_MATCHED_RUNS = 200
+_PULL_REQUEST_URL = r"/(pull|pulls|merge_requests|pull-requests|pullrequest)/[0-9]+"
 
 
 @dataclass(frozen=True)
@@ -24,6 +35,11 @@ class NameMatch:
     id: UUID
     label: str
     detail: str
+    #: Runs and pull requests: when the (newest) run started and its status.
+    at: datetime | None = None
+    state: str | None = None
+    #: Pull requests: the words that list its runs in Runs.
+    runs: str | None = None
 
 
 def normalize_query(query: str) -> str:
@@ -168,3 +184,133 @@ def find_names(
                 NameMatch("person", member_id, display, username or "Member")
             )
     return matches
+
+
+def _run_ids(query: str) -> tuple[UUID, UUID] | None:
+    """Read a pasted run id, or its first eight or more characters, as a range."""
+    digits = query.replace("-", "")
+    if not re.fullmatch(r"[0-9a-f]{8,32}", digits):
+        return None
+    return UUID(digits.ljust(32, "0")), UUID(digits.ljust(32, "f"))
+
+
+def find_runs(
+    db: Session, scope: RunGroupFilter, kinds: set[Kind], query: str
+) -> list[NameMatch]:
+    """Find runs, and the pull requests they worked on, by what started them.
+
+    A run matches by its subject (repository, number, title, event, commit and
+    link) or by its id. The name of its flow is left out: that is the flow's
+    own result.
+
+    Args:
+        db: Request session.
+        scope: What the caller may see in Runs, from ``build_run_filter``.
+        kinds: ``run``, ``pull_request`` or both; other kinds are ignored.
+        query: Plain words from Find.
+
+    Returns:
+        Up to eight results per kind, newest first.
+    """
+    words = normalize_query(query).split()
+    if not words or not kinds & {"run", "pull_request"}:
+        return []
+    run, flow = models.FlowExecution, models.Flow
+    visible = and_(*run_filter_clauses(scope))
+    # The stored trigger can be large: take the subject out of it once.
+    readable = (
+        select(
+            run.id,
+            run.start_time,
+            run.status,
+            flow.name.label("flow"),
+            run.trigger_event_details[TRIGGER_SUBJECT_KEY].label("subject"),
+        )
+        .join(flow, flow.id == run.flow_id)
+        .where(visible)
+    )
+    recent = (
+        readable.order_by(run.start_time.desc(), run.id.desc())
+        .limit(RECENT_RUNS)
+        .subquery()
+    )
+    text, title, url = (
+        recent.c.subject[key].astext for key in ("text", "title", "url")
+    )
+    pull = case((url.op("~")(_PULL_REQUEST_URL), "pr mr"), else_=None)
+    searched = normalized(func.concat_ws(" ", text, title, url, pull))
+    found = {
+        row.id: row
+        for row in db.execute(
+            select(recent)
+            .where(*(matches_word(searched, word) for word in words))
+            .order_by(recent.c.start_time.desc(), recent.c.id.desc())
+            .limit(_MATCHED_RUNS)
+        )
+    }
+
+    def add(condition: Any) -> None:
+        rows = readable.where(condition).order_by(run.start_time.desc(), run.id.desc())
+        for row in db.execute(rows.limit(PER_KIND)):
+            found.setdefault(row.id, row)
+
+    if bounds := _run_ids("".join(words)):
+        add(run.id.between(*bounds))
+    if numbers := [word for word in words if re.fullmatch(r"[#!]?[0-9]+", word)]:
+        # Older runs, through the index of the pull requests runs worked on.
+        worked = models.IssueCostExecution
+        others = [w for w in words if w not in numbers and w not in ("pr", "mr")]
+        add(
+            run.id.in_(
+                select(worked.execution_id)
+                .where(
+                    worked.account_id == scope.account_id,
+                    worked.pr_key.is_not(None),
+                    *(worked.pr_key.endswith("/" + n.lstrip("#!")) for n in numbers),
+                    *(
+                        func.lower(worked.pr_key).contains(w, autoescape=True)
+                        for w in others
+                    ),
+                )
+                .order_by(worked.start_time.desc())
+                .limit(_MATCHED_RUNS)
+            )
+        )
+    rows = sorted(
+        found.values(), key=lambda row: (row.start_time, row.id), reverse=True
+    )
+    result: list[NameMatch] = []
+    if "pull_request" in kinds:
+        pulls: dict[str, NameMatch] = {}
+        for row in rows:
+            fact = row.subject or {}
+            number = fact.get("reference")
+            name = " ".join(part for part in (fact.get("repo"), number) if part)
+            if (
+                name in pulls
+                or not number
+                or not re.search(_PULL_REQUEST_URL, fact.get("url") or "")
+            ):
+                continue
+            pulls[name] = NameMatch(
+                "pull_request",
+                row.id,
+                name,
+                fact.get("title") or "",
+                at=row.start_time,
+                runs=name,
+            )
+        result += list(pulls.values())[:PER_KIND]
+    if "run" in kinds:
+        result += [
+            NameMatch(
+                "run",
+                row.id,
+                (row.subject or {}).get("text") or row.flow,
+                row.flow,
+                at=row.start_time,
+                state=row.status,
+            )
+            for row in rows[:PER_KIND]
+        ]
+    return result

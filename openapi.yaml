@@ -72706,6 +72706,8 @@ components:
             - server
             - model
             - person
+            - run
+            - pull_request
           type: array
           uniqueItems: true
           title: Kinds
@@ -93671,6 +93673,8 @@ components:
           - server
           - model
           - person
+          - run
+          - pull_request
           title: Kind
         id:
           type: string
@@ -93682,6 +93686,22 @@ components:
         detail:
           type: string
           title: Detail
+        at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: At
+        state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: State
+        runs:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Runs
       type: object
       required:
       - kind

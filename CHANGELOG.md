@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool, a rule, another route or an agent uses stays an ordinary route.
   `GET /approval-routes` still returns all of them, marks these with `generated`,
   and leaves them out with `include_generated=false`.
+- **Find** also finds runs and pull requests: by number, title, link or run id.
+  It shows only runs you can open in **Runs**.
 - **Models**: use that a subscription covered no longer reads "$0.00".
 - Home says what its flow and model counts leave out. The cost per output is
   known again when one call failed before it used a token, and Classic no longer
