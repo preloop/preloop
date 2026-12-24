@@ -217,6 +217,7 @@ def test_denied_shell_calls_are_individual_agent_events(
     [
         ("approval_pending", "pending_approval"),
         ("approval_expired", "expired"),
+        ("approval_not_answered", "expired"),
         ("approval_denied", "declined"),
     ],
 )
@@ -241,6 +242,10 @@ def test_shell_approval_outcome(
         )
     ).one()
     assert row.status == status
+    # Claude Code decides an unanswered prompt itself: that is no refusal.
+    handed_back = reason == "approval_not_answered"
+    assert row.details.get("asked_locally") is (True if handed_back else None)
+    assert row.details.get("policy_decision") == (None if handed_back else "deny")
 
 
 def test_denied_shell_command_preview_is_bounded(

@@ -96,8 +96,11 @@ import '../../components/audit-integrity-strip';
 import '../../components/permission-denied';
 import { confirmDialog, showToast } from '../../components/confirm-dialog';
 import {
+  approvalOutcomeLabel,
   approvalStatusLabel,
   approvalStatusVariant,
+  localPromptOutcome,
+  type LocalPromptFacts,
 } from '../../utils/approvals';
 
 interface AuditEvent extends AuditLog {
@@ -711,8 +714,18 @@ export class AuditView extends AuthedElement {
       .filter(Boolean)
       .join(' · ');
   }
+  /** The decision of a prompt Claude Code also asked in its terminal. */
+  private localOutcome(row: AuditEvent): string | null {
+    const facts = {
+      status: row.decision ?? '',
+      rule_context: row.approval?.rule as LocalPromptFacts['rule_context'],
+    };
+    return localPromptOutcome(facts) ? approvalOutcomeLabel(facts) : null;
+  }
   private eventBadge(row: AuditEvent): unknown {
     const state = row.details?.outcome ?? row.status;
+    const local = state === 'expired' && this.localOutcome(row);
+    if (local) return badge(local, 'neutral');
     const label =
       (
         {
@@ -809,7 +822,8 @@ export class AuditView extends AuthedElement {
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
         <div>
-          Decision · ${row.decision || 'No decision recorded'}
+          Decision ·
+          ${this.localOutcome(row) || row.decision || 'No decision recorded'}
           ${row.decider || ''}
         </div>
         <div>${kept(row.retention)}</div>
@@ -906,7 +920,7 @@ export class AuditView extends AuthedElement {
               ${new Date(row.timestamp).toLocaleString()}
             </div>
             <div>
-              ${row.decision ? humaniseAction(row.decision) : 'No decision recorded'}
+              ${this.localOutcome(row) || (row.decision ? humaniseAction(row.decision) : 'No decision recorded')}
               ${row.decider ? 'by ' + row.decider : ''}
             </div>
             ${
@@ -2524,7 +2538,9 @@ export class AuditView extends AuthedElement {
       case 'approval_denied':
         return `Denied${d.approver_id ? ` by ${this._getUserDisplay(d.approver_id)}` : ''}${d.reason ? ` — ${d.reason}` : ''}`;
       case 'approval_expired':
-        return 'Approval timed out';
+        return d.asked_locally
+          ? 'Not answered in Preloop'
+          : 'Approval timed out';
       case 'approval_escalated':
         return `Escalated${d.escalation_reason ? ` — ${d.escalation_reason}` : ''}`;
       case 'approval_notification_sent': {
@@ -3231,7 +3247,9 @@ export class AuditView extends AuthedElement {
       return `automatically approved at timeout${after}`;
     }
     if (resolved.action === 'approval_expired') {
-      return `timed out${after}, nobody decided`;
+      return resolved.details?.asked_locally
+        ? `not answered in Preloop${after}`
+        : `timed out${after}, nobody decided`;
     }
     const who = resolved.details?.approver_id
       ? ` by ${this._getUserDisplay(resolved.details.approver_id)}`
@@ -3247,7 +3265,14 @@ export class AuditView extends AuthedElement {
     const event = group.primary_event;
     const hasSubs = group.sub_events.length > 0;
     const canExpand = this._canExpandGroup(group);
-    const badge = this._getOutcomeBadge(group.outcome);
+    const asked = group.sub_events.find(
+      (sub) => sub.action === 'approval_expired' && sub.details?.asked_locally
+    );
+    const badge =
+      group.outcome === 'expired' &&
+      (asked || group.primary_event.details?.asked_locally)
+        ? { variant: 'neutral', label: 'Not answered in Preloop' }
+        : this._getOutcomeBadge(group.outcome);
     const isToolCall = event.action === 'tool_call';
     const hasAmountSummary = Boolean(event.amount_summary?.length);
     const actor = this._formatActorLabel(event);
@@ -3491,7 +3516,9 @@ export class AuditView extends AuthedElement {
           }
           story += '. ';
         } else if (approvalResolutionSubevent.action === 'approval_expired') {
-          story += `The approval request timed out. `;
+          story += approvalResolutionSubevent.details?.asked_locally
+            ? 'Nobody answered in Preloop. Claude Code may have asked in its terminal. '
+            : `The approval request timed out. `;
         }
       } else {
         story += `It is currently pending approval. `;

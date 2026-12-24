@@ -278,7 +278,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question)}`;
+    }${decisionChip(String(status), question, row.evidence)}`;
   }
   if ((row.evidence as { own?: boolean }).own)
     return html`<sl-badge class="chip" variant="neutral" pill

@@ -2262,8 +2262,10 @@ describe('ApprovalView', () => {
 
     const banner = element.shadowRoot?.querySelector('.expired-banner');
     expect(banner?.textContent).to.contain(
-      'The question went back to Claude Code in its terminal.'
+      'Claude Code may have asked in its terminal.'
     );
+    expect(banner?.textContent).to.contain('Not answered in Preloop');
+    expect(element.shadowRoot?.textContent).to.not.contain('Timed out');
     expect(banner?.textContent).to.not.contain('no response');
   });
 

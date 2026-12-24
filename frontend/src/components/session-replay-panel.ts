@@ -6,7 +6,7 @@ import {
   recordingToolActivity,
 } from '../utils/recording-cue';
 import {
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   normalizeApprovalRequest,
 } from '../utils/approvals';
 import { parseUTCDate } from '../utils/date';
@@ -6295,8 +6295,8 @@ export class SessionReplayPanel extends LitElement {
       // The label the approval card shows ("Denied", "Timed out"), not the
       // raw API status.
       body: [
-        approvalStatusLabel(
-          normalizeApprovalRequest(request, this.approvalState.now).status
+        approvalOutcomeLabel(
+          normalizeApprovalRequest(request, this.approvalState.now)
         ),
       ].filter(Boolean),
     };

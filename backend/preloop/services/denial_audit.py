@@ -45,6 +45,7 @@ REASONS = {
     "approval_unavailable": "The required approval route is unavailable.",
     "approval_denied": "The approval was declined, cancelled or could not be granted.",
     "approval_expired": "The approval expired or the permission check timed out.",
+    "approval_not_answered": "Nobody answered in Preloop. Claude Code may have asked in its terminal.",
     "approval_pending": "The execution is paused pending approval.",
 }
 
@@ -170,6 +171,7 @@ def write_denial(
             status={
                 "approval_pending": "pending_approval",
                 "approval_expired": "expired",
+                "approval_not_answered": "expired",
                 "approval_denied": "declined",
             }.get(reason_code, "denied"),
             details={
@@ -177,7 +179,13 @@ def write_denial(
                 "tool_name": target,
                 "tool_args": arguments,
                 "rule_matched": message,
-                "policy_decision": "deny",
+                # Claude Code decides an unanswered prompt itself, so Preloop
+                # neither refused the call nor knows whether it ran.
+                **(
+                    {"asked_locally": True}
+                    if reason_code == "approval_not_answered"
+                    else {"policy_decision": "deny"}
+                ),
                 "error_code": reason_code,
                 "runtime_principal_type": principal_type,
                 "runtime_principal_id": str(principal_id),
