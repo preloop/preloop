@@ -307,5 +307,9 @@ echo "$ngx" | grep -q 'phpmyadmin' \
   || fail "nginx probe 404 location missing"
 echo "$ngx" | grep -A1 'phpmyadmin' | grep -q 'return 404' \
   || fail "nginx probe location does not return 404"
+for needle in '\.env' '\.git' 'wp-(?:admin'; do
+  echo "$ngx" | grep -q "$needle" \
+    || fail "nginx probe location missing $needle"
+done
 
 echo "All helm render checks passed."
