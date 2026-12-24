@@ -31,6 +31,8 @@ import {
   sessionTools,
   type SessionTool,
 } from '../utils/session-live';
+import { agentText } from '../utils/agent-text';
+import { agentMarkdownCss } from '../utils/markdown';
 import './session-tool-card';
 import { formatEstimate } from '../work-case-api';
 import type { RuntimeSessionActivityItem } from '../types';
@@ -238,6 +240,7 @@ export class SessionLiveTranscript extends LitElement {
 
   static styles = [
     unsafeCSS(consoleStyles),
+    unsafeCSS(agentMarkdownCss),
     css`
       :host {
         display: block;
@@ -306,6 +309,10 @@ export class SessionLiveTranscript extends LitElement {
       .text {
         margin: 4px 0 0;
         white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .reply {
+        margin: 4px 0 0;
         overflow-wrap: anywhere;
       }
       .missing {
@@ -958,7 +965,7 @@ export class SessionLiveTranscript extends LitElement {
                 <span class="who">${this.agentName || 'Agent'}</span>
                 ${prompted ? nothing : facts}
               </div>
-              <p class="text">${answer}${turn.truncated ? '…' : ''}</p>`
+              ${agentText(answer + (turn.truncated ? '…' : ''), 'reply')}`
           : prompted || turn.tool_count || recording?.tools.size
             ? nothing
             : html`<div class="head">

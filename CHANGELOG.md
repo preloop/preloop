@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- New console: a run's page shows why it failed or stopped under the title and
+  lists its sessions beside the calls. The run's last message is shown as text
+  instead of event lines; the **Output** tab keeps the full record. Steps with
+  no rule or approval on record are left out.
+- Agent replies in sessions and reports are shown with their tables, lists and
+  emphasis. The text is sanitised: HTML in it is not run, and images are links.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,

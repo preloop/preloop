@@ -106,6 +106,23 @@ describe('session-live-transcript', () => {
     expect(rows[1]!.textContent).not.to.contain('No prompt text');
   });
 
+  it('renders the reply as Markdown and leaves the prompt as typed', async () => {
+    respond = () =>
+      json(
+        page([
+          turn(1, {
+            prompt: '**as typed**',
+            answer: '**Two** left\n\n<img src=x onerror=alert(1)>',
+          }),
+        ])
+      );
+    const el = await mount();
+    const row = el.shadowRoot!.querySelector('li.row')!;
+    expect(row.querySelector('.reply strong')!.textContent).to.equal('Two');
+    expect(row.querySelector('.text')!.textContent).to.equal('**as typed**');
+    expect(row.querySelector('img')).to.not.exist;
+  });
+
   it('never leaves a turn as an empty row', async () => {
     const bare = {
       prompt: null,

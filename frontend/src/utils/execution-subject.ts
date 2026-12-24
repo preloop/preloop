@@ -313,8 +313,12 @@ export function executionCaseSentence(
   { verified = false }: { verified?: boolean } = {}
 ): string {
   const subject = shortSubject(subjectOf(exec));
-  const on = subject ? ` on ${subject}` : '';
   const name = flowName.trim() || 'This run';
+  // A subject that is only the flow's name would say it twice.
+  const on =
+    subject && subject.toLowerCase() !== name.toLowerCase()
+      ? ` on ${subject}`
+      : '';
   switch ((exec.status || '').toUpperCase()) {
     case 'PENDING':
     case 'STARTING':
