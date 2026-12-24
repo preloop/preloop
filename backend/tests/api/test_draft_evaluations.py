@@ -199,22 +199,78 @@ def test_read_scope_and_missing_signin(
     assert not sample["if_signed_in"]
 
 
-def test_missing_scope_is_not_a_grant(
+def test_missing_scope_leaves_the_answer_to_the_rules(
     client: TestClient, person: models.User, db_session: Session
 ) -> None:
-    """A missing request boundary cannot affirm a call, even for an owner."""
+    """An app may ask for no scope. Its calls then meet the rules and nothing else."""
     server = _server(db_session, person.account_id)
+    _refund_rule(db_session, person.account_id, server)
+    seen = {}
+    for scopes in ("", "mcp:read mcp:write"):
+        draft = REQUEST | {"scopes": scopes}
+        headers = review(client, draft)
+
+        def outcomes(
+            draft: dict[str, Any] = draft,
+            headers: dict[str, str] = headers,
+            **fields: Any,
+        ) -> list[tuple[Any, ...]]:
+            response = client.post(
+                CONSENT + "/preview",
+                headers=headers,
+                json={"request": draft, **fields},
+            )
+            assert response.status_code == 200
+            return [
+                (
+                    row["label"],
+                    row["preview"]["outcome"],
+                    row["preview"]["controlling"],
+                )
+                for row in response.json()["samples"]
+            ]
+
+        seen[scopes] = (
+            outcomes(),
+            outcomes(call=call(client, server, "lookup")),
+            outcomes(call=call(client, server, "refund")),
+        )
+    assert seen[""] == seen["mcp:read mcp:write"]
+    listed, lookup, _ = seen[""]
+    assert listed[0][:2] == ("List available tools", "allowed")
+    assert lookup[0][1] == "allowed"
+
+
+def test_missing_scope_does_not_lift_a_refusal(
+    client: TestClient, person: models.User, db_session: Session
+) -> None:
+    """The person's tool set and an emergency stop still refuse the calls."""
+    server = _server(db_session, person.account_id)
+    limited = _set(
+        db_session, person.account_id, person.id, "Lookups", {(server.id, "lookup")}
+    )
+    tool_sets.bind_principal(
+        db_session, person.account_id, "users", person.id, limited.id
+    )
     draft = REQUEST | {"scopes": ""}
     headers = review(client, draft)
-    for fields in ({}, {"call": call(client, server, "lookup")}):
-        response = client.post(
-            CONSENT + "/preview", headers=headers, json={"request": draft, **fields}
-        )
-        assert response.status_code == 200
-        assert all(
-            row["preview"]["outcome"] == "indeterminate"
-            for row in response.json()["samples"]
-        )
+    refund = {"request": draft, "call": call(client, server, "refund")}
+    lookup = {"request": draft, "call": call(client, server, "lookup")}
+
+    def outcome(body: dict[str, Any]) -> str:
+        response = client.post(CONSENT + "/preview", headers=headers, json=body)
+        return str(response.json()["samples"][0]["preview"]["outcome"])
+
+    assert outcome(refund) == "blocked"
+    assert outcome(lookup) == "allowed"
+    crud_account_halt.set_scopes(
+        db_session,
+        account_id=person.account_id,
+        scopes=["tools"],
+        active=True,
+        user_id=person.id,
+    )
+    assert outcome(lookup) == "blocked"
 
 
 def test_recovery_samples(
