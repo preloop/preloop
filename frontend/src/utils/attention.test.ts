@@ -947,6 +947,49 @@ describe('deriveAttentionItems', () => {
       }
     });
 
+    it('leaves out a $0 model that was answered on its own', () => {
+      const at = minutesAgo(20);
+      const model = (alias: string) => ({
+        ai_model_id: alias,
+        model_alias: alias,
+        provider_name: 'ollama',
+        request_count: 12,
+        token_usage: {
+          prompt_tokens: 1,
+          completion_tokens: 1,
+          total_tokens: 40,
+        },
+        estimated_cost: 0,
+        unpriced_request_count: 0,
+        zero_priced_request_count: 4,
+        zero_price_item_id: `answer-of-${alias}`,
+        last_request_at: at,
+      });
+      const titles = (fingerprint: string) =>
+        derive({
+          usageSummary: summary({
+            price_catalog: { fetched_at: daysAgo(1), model_count: 120 },
+            unpriced_requests: 0,
+            usage_by_model: [model('small'), model('large')],
+          }),
+          dismissals: [
+            {
+              item_id: 'answer-of-small',
+              fingerprint,
+              reason: 'expected',
+              snooze_until: null,
+              dismissed_at: at,
+            } as never,
+          ],
+        }).map((item) => item.title);
+      expect(titles('zero:small')).to.deep.equal(['1 model with $0 requests']);
+      expect(titles('*')).to.deep.equal(['1 model with $0 requests']);
+      expect(titles(`last:${at}`)).to.deep.equal(['1 model with $0 requests']);
+      expect(titles(`last:${minutesAgo(30)}`)).to.deep.equal([
+        '2 models with $0 requests',
+      ]);
+    });
+
     it('raises a low-tone question about models priced at $0', () => {
       const items = derive({
         usageSummary: summary({

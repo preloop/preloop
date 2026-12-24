@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import {
   estimated,
   partCost,
@@ -1202,52 +1203,52 @@ export class DeliveryReportView extends LitElement {
           }
         </span>
       </div>
-      ${
-        open
-          ? html`<div class="detail" id="detail-${key}">
-              ${change.summary ? html`<div>${change.summary}</div>` : nothing}
-              <div class="meta">
-                Verdict
-                ${sourceLabel(change.purpose?.source)}${
-                  change.author ? ` · by ${change.author}` : ''
-                }${change.merged_at ? ' · merged ' : ''}${this.time(change.merged_at)}
-              </div>
-              ${this.criteria(change.purpose?.criteria)}
-              ${
-                flags.length
-                  ? html`<div>Risk</div>
-                      <ul>
-                        ${flags.map(
-                          (f) =>
-                            html`<li>
-                              ${flagLabel(f.flag)}${
-                                f.evidence?.length
-                                  ? `: ${f.evidence.join(', ')}`
-                                  : ''
-                              }
-                            </li>`
-                        )}
-                      </ul>`
-                  : nothing
-              }
-              ${
-                change.evidence_gaps?.length
-                  ? html`<div>Not verified</div>
-                      <ul>
-                        ${change.evidence_gaps.map((g) => html`<li>${g}</li>`)}
-                      </ul>`
-                  : nothing
-              }
-              ${
-                change.metadata_only
-                  ? html`<div class="meta">
-                      Reported from metadata: ${change.metadata_only}
-                    </div>`
-                  : nothing
-              }
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        open,
+        () =>
+          html`<div class="detail" id="detail-${key}">
+            ${change.summary ? html`<div>${change.summary}</div>` : nothing}
+            <div class="meta">
+              Verdict
+              ${sourceLabel(change.purpose?.source)}${
+                change.author ? ` · by ${change.author}` : ''
+              }${change.merged_at ? ' · merged ' : ''}${this.time(change.merged_at)}
+            </div>
+            ${this.criteria(change.purpose?.criteria)}
+            ${
+              flags.length
+                ? html`<div>Risk</div>
+                    <ul>
+                      ${flags.map(
+                        (f) =>
+                          html`<li>
+                            ${flagLabel(f.flag)}${
+                              f.evidence?.length
+                                ? `: ${f.evidence.join(', ')}`
+                                : ''
+                            }
+                          </li>`
+                      )}
+                    </ul>`
+                : nothing
+            }
+            ${
+              change.evidence_gaps?.length
+                ? html`<div>Not verified</div>
+                    <ul>
+                      ${change.evidence_gaps.map((g) => html`<li>${g}</li>`)}
+                    </ul>`
+                : nothing
+            }
+            ${
+              change.metadata_only
+                ? html`<div class="meta">
+                    Reported from metadata: ${change.metadata_only}
+                  </div>`
+                : nothing
+            }
+          </div>`
+      )}
     </li>`;
   }
 
@@ -1320,21 +1321,21 @@ export class DeliveryReportView extends LitElement {
           }
         </span>
       </div>
-      ${
-        open
-          ? html`<div class="detail" id="detail-${key}">
-              <div class="meta">
-                Verdict
-                ${sourceLabel(issue.purpose?.source)}${
-                  issue.closed_by?.length
-                    ? ` · closed by ${issue.closed_by.join(', ')}`
-                    : ''
-                }
-              </div>
-              ${this.criteria(issue.purpose?.criteria)}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        open,
+        () =>
+          html`<div class="detail" id="detail-${key}">
+            <div class="meta">
+              Verdict
+              ${sourceLabel(issue.purpose?.source)}${
+                issue.closed_by?.length
+                  ? ` · closed by ${issue.closed_by.join(', ')}`
+                  : ''
+              }
+            </div>
+            ${this.criteria(issue.purpose?.criteria)}
+          </div>`
+      )}
     </li>`;
   }
 

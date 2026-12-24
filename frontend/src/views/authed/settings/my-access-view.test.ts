@@ -56,7 +56,12 @@ describe('My access', () => {
       );
       const text = () => page.shadowRoot!.textContent!;
       await waitUntil(() => text().includes('Operations'));
-      expect(fetch.calledOnceWith('/api/v1/auth/users/me/access')).to.be.true;
+      expect(
+        fetch
+          .getCalls()
+          .map((call) => String(call.args[0]))
+          .filter((url) => !url.endsWith('/users/me/servers'))
+      ).to.deep.equal(['/api/v1/auth/users/me/access']);
       expect(text())
         .to.include('Direct, Team · Operations')
         .and.include('Approvals')

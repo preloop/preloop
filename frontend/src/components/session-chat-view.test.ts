@@ -930,6 +930,29 @@ describe('session-chat-view in the talk window', () => {
     expect(distanceFromBottom(thread)).to.be.lessThan(2);
   });
 
+  it('keeps following when a long reply lands during a scroll down', async () => {
+    const el = await fixture<SessionChatView>(
+      html`<session-chat-view
+        scrollable
+        followLive
+        style="height: 200px"
+        .events=${manyEvents(12)}
+      ></session-chat-view>`
+    );
+    await el.updateComplete;
+    const thread = el.shadowRoot!.querySelector('.thread') as HTMLElement;
+    await waitForStableScroll(thread);
+    thread.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }));
+    const grown = document.createElement('div');
+    grown.style.height = '800px';
+    el.shadowRoot!.querySelector('.thread-content')!.append(grown);
+    thread.dispatchEvent(new Event('scroll'));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector('[data-testid="jump-latest"]')).to.not
+      .exist;
+    expect(distanceFromBottom(thread)).to.be.lessThan(2);
+  });
+
   it('never yanks a reader who scrolled up with a gesture', async () => {
     const el = await fixture<SessionChatView>(
       html`<session-chat-view

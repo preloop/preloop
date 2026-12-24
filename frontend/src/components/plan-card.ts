@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -644,11 +645,7 @@ export class PlanCard extends LitElement {
       </div>
       ${
         this.open
-          ? html`<plan-rows
-              .steps=${plan.steps}
-              .rails=${plan.rails}
-              ?editor=${this.editor}
-            ></plan-rows>`
+          ? nothing
           : html`<div
               class="bar"
               role="progressbar"
@@ -662,6 +659,15 @@ export class PlanCard extends LitElement {
               ></span>
             </div>`
       }
+      ${disclose(
+        this.open,
+        () =>
+          html`<plan-rows
+            .steps=${plan.steps}
+            .rails=${plan.rails}
+            ?editor=${this.editor}
+          ></plan-rows>`
+      )}
     </section>`;
   }
 }

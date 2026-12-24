@@ -1,4 +1,5 @@
 /** Optimize mode for the session case. Playback never enters this controller. */
+import { consoleDialogMotion } from '../console-transition';
 import { css, html, nothing, type LitElement } from 'lit';
 import { live } from 'lit/directives/live.js';
 import {
@@ -1248,248 +1249,251 @@ export class CaseOptimization {
   }
 }
 
-export const caseOptimizationStyles = css`
-  .analysis .problem {
-    margin: 4px 0 0;
-    color: var(--sl-color-warning-700);
-  }
-  .analysis .range {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 12px;
-    min-width: 0;
-  }
-  .analysis .range .problem {
-    grid-column: 1/-1;
-    margin: 0;
-  }
-  .analysis {
-    font-size: var(--console-text-body);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    min-width: 0;
-  }
-  .analysis h2 {
-    font-size: var(--console-stat-value);
-    font-weight: 600;
-    margin: 0 0 16px;
-  }
-  .analysis h3 {
-    font-size: var(--console-text-card-title);
-    font-weight: 600;
-    margin: 0;
-    flex: 1 1 60%;
-  }
-  .analysis p {
-    margin: 8px 0;
-  }
-  .analysis sl-badge::part(base) {
-    background: color-mix(
-      in srgb,
-      var(--sl-color-neutral-500) 16%,
-      transparent
-    );
-    color: var(--sl-color-neutral-800);
-    border: none;
-    padding: 2px 8px;
-    font-weight: 500;
-  }
-  .analysis .meta,
-  .analysis .metrics {
-    font-size: var(--console-text-meta);
-    color: var(--console-meta-color);
-  }
-  .analysis .line,
-  .analysis footer,
-  .analysis label {
-    display: flex;
-    align-items: center;
-    gap: 8px 16px;
-    flex-wrap: wrap;
-  }
-  .analysis .changes {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-  .analysis .changes:not(:has(sl-button)) {
-    display: none;
-  }
-  .analysis .controls {
-    gap: 8px;
-    margin-top: 8px;
-  }
-  .analysis .metrics {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 16px;
-    margin: 20px 0 12px;
-  }
-  .analysis .metrics strong {
-    display: block;
-    color: var(--sl-color-neutral-900);
-    font-size: var(--console-stat-value);
-    font-weight: 600;
-  }
-  .analysis article,
-  .analysis details:not(.scope) {
-    border-top: 1px solid var(--console-hairline);
-    padding: 16px 0;
-  }
-  .analysis summary {
-    font-weight: 600;
-    cursor: pointer;
-    line-height: 32px;
-  }
-  .analysis fieldset {
-    margin: 0;
-    padding: 8px 0;
-    border: 0;
-    min-width: 0;
-  }
-  .analysis .fields {
-    display: grid;
-    grid-template-columns: 2fr 3fr;
-    gap: 12px;
-    margin-bottom: 8px;
-  }
-  .analysis label {
-    min-height: 32px;
-    gap: 6px;
-    cursor: pointer;
-  }
-  .analysis .field {
-    display: grid;
-    min-width: 0;
-    font-size: var(--console-text-meta);
-  }
-  .analysis input[type='checkbox'] {
-    margin: 0;
-    accent-color: var(--sl-color-primary-600);
-  }
-  .analysis input[type='number'],
-  .analysis select {
-    background: var(--console-surface);
-    color: inherit;
-    min-height: 32px;
-    font: inherit;
-    border-radius: var(--sl-border-radius-medium);
-    border: 1px solid var(--sl-color-neutral-300);
-    min-width: 0;
-    max-width: 100%;
-    padding: 0 8px;
-    box-sizing: border-box;
-  }
-  .analysis .field input,
-  .analysis .field select {
-    width: 100%;
-  }
-  .analysis .link {
-    padding: 0;
-    text-align: left;
-  }
-  .analysis a {
-    color: var(--console-link-color);
-  }
-  .analysis .stroke {
-    height: 12px;
-    background: var(--console-hairline);
-    width: 75%;
-    margin: 16px 0;
-    border-radius: var(--sl-border-radius-small);
-  }
-  .analysis .stroke:first-child {
-    width: 32%;
-  }
-  dialog.analysis {
-    background: var(--console-surface-raised);
-    color: var(--sl-color-neutral-900);
-    box-sizing: border-box;
-    width: min(32rem, 100%);
-    max-height: 90dvh;
-    padding: 0;
-    border: none;
-    border-radius: var(--console-card-radius);
-    box-shadow: var(--console-raised-shadow);
-  }
-  dialog.analysis[open] {
-    display: flex;
-    flex-direction: column;
-  }
-  dialog.analysis::backdrop {
-    background: var(--sl-overlay-background-color);
-  }
-  dialog.analysis h2,
-  dialog.analysis footer {
-    padding: 20px 24px;
-    margin: 0;
-  }
-  dialog.analysis .body {
-    overflow: auto;
-    min-height: 0;
-    padding: 0 24px;
-  }
-  dialog.analysis label {
-    flex-wrap: nowrap;
-  }
-  dialog.analysis footer {
-    justify-content: flex-end;
-    gap: 8px;
-  }
-  @media (max-width: 767px) {
-    .analysis .fields {
-      grid-template-columns: 1fr;
+export const caseOptimizationStyles = [
+  consoleDialogMotion,
+  css`
+    .analysis .problem {
+      margin: 4px 0 0;
+      color: var(--sl-color-warning-700);
     }
+    .analysis .range {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      min-width: 0;
+    }
+    .analysis .range .problem {
+      grid-column: 1/-1;
+      margin: 0;
+    }
+    .analysis {
+      font-size: var(--console-text-body);
+      font-variant-numeric: tabular-nums;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    .analysis h2 {
+      font-size: var(--console-stat-value);
+      font-weight: 600;
+      margin: 0 0 16px;
+    }
+    .analysis h3 {
+      font-size: var(--console-text-card-title);
+      font-weight: 600;
+      margin: 0;
+      flex: 1 1 60%;
+    }
+    .analysis p {
+      margin: 8px 0;
+    }
+    .analysis sl-badge::part(base) {
+      background: color-mix(
+        in srgb,
+        var(--sl-color-neutral-500) 16%,
+        transparent
+      );
+      color: var(--sl-color-neutral-800);
+      border: none;
+      padding: 2px 8px;
+      font-weight: 500;
+    }
+    .analysis .meta,
     .analysis .metrics {
-      grid-template-columns: 1fr;
+      font-size: var(--console-text-meta);
+      color: var(--console-meta-color);
+    }
+    .analysis .line,
+    .analysis footer,
+    .analysis label {
+      display: flex;
+      align-items: center;
+      gap: 8px 16px;
+      flex-wrap: wrap;
+    }
+    .analysis .changes {
+      display: flex;
+      flex-wrap: wrap;
       gap: 8px;
     }
-    .analysis .metrics > div {
+    .analysis .changes:not(:has(sl-button)) {
+      display: none;
+    }
+    .analysis .controls {
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .analysis .metrics {
       display: grid;
-      grid-template-columns: 1fr auto;
-      align-items: center;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+      margin: 20px 0 12px;
     }
     .analysis .metrics strong {
-      font-size: var(--console-text-card-title);
-      text-align: right;
+      display: block;
+      color: var(--sl-color-neutral-900);
+      font-size: var(--console-stat-value);
+      font-weight: 600;
     }
-    dialog.analysis {
-      inset: 0;
-      max-width: 100vw;
-      width: 100vw;
-      height: 100dvh;
-      max-height: 100dvh;
-      border-radius: 0;
-    }
-    dialog.analysis .body {
-      flex: 1;
-    }
-    dialog.analysis footer {
-      padding-bottom: max(20px, env(safe-area-inset-bottom));
-    }
-  }
-  @media (max-width: 767px), (pointer: coarse) {
-    .analysis input[type='number'],
-    .analysis select,
-    .analysis label,
-    .analysis summary,
-    .analysis button.link,
-    button.link.return-analysis,
-    .analysis sl-button::part(base) {
-      min-height: 44px;
-      min-width: 44px;
-    }
-    .analysis sl-button::part(base) {
-      align-items: center;
-    }
-    .analysis a {
-      display: inline-flex;
-      align-items: center;
-      min-height: 44px;
+    .analysis article,
+    .analysis details:not(.scope) {
+      border-top: 1px solid var(--console-hairline);
+      padding: 16px 0;
     }
     .analysis summary {
-      line-height: 44px;
+      font-weight: 600;
+      cursor: pointer;
+      line-height: 32px;
     }
-  }
-`;
+    .analysis fieldset {
+      margin: 0;
+      padding: 8px 0;
+      border: 0;
+      min-width: 0;
+    }
+    .analysis .fields {
+      display: grid;
+      grid-template-columns: 2fr 3fr;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .analysis label {
+      min-height: 32px;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .analysis .field {
+      display: grid;
+      min-width: 0;
+      font-size: var(--console-text-meta);
+    }
+    .analysis input[type='checkbox'] {
+      margin: 0;
+      accent-color: var(--sl-color-primary-600);
+    }
+    .analysis input[type='number'],
+    .analysis select {
+      background: var(--console-surface);
+      color: inherit;
+      min-height: 32px;
+      font: inherit;
+      border-radius: var(--sl-border-radius-medium);
+      border: 1px solid var(--sl-color-neutral-300);
+      min-width: 0;
+      max-width: 100%;
+      padding: 0 8px;
+      box-sizing: border-box;
+    }
+    .analysis .field input,
+    .analysis .field select {
+      width: 100%;
+    }
+    .analysis .link {
+      padding: 0;
+      text-align: left;
+    }
+    .analysis a {
+      color: var(--console-link-color);
+    }
+    .analysis .stroke {
+      height: 12px;
+      background: var(--console-hairline);
+      width: 75%;
+      margin: 16px 0;
+      border-radius: var(--sl-border-radius-small);
+    }
+    .analysis .stroke:first-child {
+      width: 32%;
+    }
+    dialog.analysis {
+      background: var(--console-surface-raised);
+      color: var(--sl-color-neutral-900);
+      box-sizing: border-box;
+      width: min(32rem, 100%);
+      max-height: 90dvh;
+      padding: 0;
+      border: none;
+      border-radius: var(--console-card-radius);
+      box-shadow: var(--console-raised-shadow);
+    }
+    dialog.analysis[open] {
+      display: flex;
+      flex-direction: column;
+    }
+    dialog.analysis::backdrop {
+      background: var(--sl-overlay-background-color);
+    }
+    dialog.analysis h2,
+    dialog.analysis footer {
+      padding: 20px 24px;
+      margin: 0;
+    }
+    dialog.analysis .body {
+      overflow: auto;
+      min-height: 0;
+      padding: 0 24px;
+    }
+    dialog.analysis label {
+      flex-wrap: nowrap;
+    }
+    dialog.analysis footer {
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    @media (max-width: 767px) {
+      .analysis .fields {
+        grid-template-columns: 1fr;
+      }
+      .analysis .metrics {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .analysis .metrics > div {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+      }
+      .analysis .metrics strong {
+        font-size: var(--console-text-card-title);
+        text-align: right;
+      }
+      dialog.analysis {
+        inset: 0;
+        max-width: 100vw;
+        width: 100vw;
+        height: 100dvh;
+        max-height: 100dvh;
+        border-radius: 0;
+      }
+      dialog.analysis .body {
+        flex: 1;
+      }
+      dialog.analysis footer {
+        padding-bottom: max(20px, env(safe-area-inset-bottom));
+      }
+    }
+    @media (max-width: 767px), (pointer: coarse) {
+      .analysis input[type='number'],
+      .analysis select,
+      .analysis label,
+      .analysis summary,
+      .analysis button.link,
+      button.link.return-analysis,
+      .analysis sl-button::part(base) {
+        min-height: 44px;
+        min-width: 44px;
+      }
+      .analysis sl-button::part(base) {
+        align-items: center;
+      }
+      .analysis a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 44px;
+      }
+      .analysis summary {
+        line-height: 44px;
+      }
+    }
+  `,
+];

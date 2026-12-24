@@ -3,6 +3,7 @@
  * per list that paints cached pages first and refreshes behind them, the
  * place a reader left on each page, and the page frame's styles.
  */
+import { disclose } from '../../console-motion';
 import { css, html, nothing, unsafeCSS, type TemplateResult } from 'lit';
 import { CONSOLE_PAGE_SIZE } from '../../console-paging';
 import type { ConsoleReadCache } from '../../console-read-cache';
@@ -428,59 +429,59 @@ export function rowMenu(
         <circle cx="12.5" cy="8" r="1.3" fill="currentColor" />
       </svg>
     </button>
-    ${
-      open
-        ? html`<div
-            class="menu-list"
-            role="menu"
-            aria-label=${label}
-            @keydown=${(event: KeyboardEvent) => {
-              const entries = [
-                ...(
-                  event.currentTarget as HTMLElement
-                ).querySelectorAll<HTMLElement>('[role=menuitem]'),
-              ];
-              const current = (
-                event.target as HTMLElement
-              ).closest<HTMLElement>('[role=menuitem]');
-              const at = current ? entries.indexOf(current) : -1;
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                toggle(null);
-              } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-                const step = event.key === 'ArrowDown' ? 1 : -1;
-                entries[(at + step + entries.length) % entries.length]?.focus();
-              }
-            }}
-          >
-            ${items.map((item) =>
-              item.href
-                ? html`<a
-                    role="menuitem"
-                    class=${item.separated ? 'separated' : ''}
-                    href=${item.href}
-                    >${item.label}</a
-                  >`
-                : html`<button
-                    type="button"
-                    role="menuitem"
-                    class=${[
-                      item.danger ? 'danger' : '',
-                      item.separated ? 'separated' : '',
-                    ].join(' ')}
-                    ?disabled=${item.disabled}
-                    @click=${() => {
-                      toggle(null);
-                      item.run?.();
-                    }}
-                  >
-                    ${item.label}
-                  </button>`
-            )}
-          </div>`
-        : nothing
-    }
+    ${disclose(
+      open,
+      () =>
+        html`<div
+          class="menu-list"
+          role="menu"
+          aria-label=${label}
+          @keydown=${(event: KeyboardEvent) => {
+            const entries = [
+              ...(
+                event.currentTarget as HTMLElement
+              ).querySelectorAll<HTMLElement>('[role=menuitem]'),
+            ];
+            const current = (event.target as HTMLElement).closest<HTMLElement>(
+              '[role=menuitem]'
+            );
+            const at = current ? entries.indexOf(current) : -1;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              toggle(null);
+            } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              const step = event.key === 'ArrowDown' ? 1 : -1;
+              entries[(at + step + entries.length) % entries.length]?.focus();
+            }
+          }}
+        >
+          ${items.map((item) =>
+            item.href
+              ? html`<a
+                  role="menuitem"
+                  class=${item.separated ? 'separated' : ''}
+                  href=${item.href}
+                  >${item.label}</a
+                >`
+              : html`<button
+                  type="button"
+                  role="menuitem"
+                  class=${[
+                    item.danger ? 'danger' : '',
+                    item.separated ? 'separated' : '',
+                  ].join(' ')}
+                  ?disabled=${item.disabled}
+                  @click=${() => {
+                    toggle(null);
+                    item.run?.();
+                  }}
+                >
+                  ${item.label}
+                </button>`
+          )}
+        </div>`
+    )}
   </span>`;
 }
 

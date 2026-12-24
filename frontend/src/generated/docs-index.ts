@@ -1014,6 +1014,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Give access',
       'Classic UI',
       'Enforce the limit for a caller',
+      'See what happens when an agent calls a tool',
       'Preview effective access',
       'Change or retire a tool set',
       'Policy assistant',

@@ -6,6 +6,7 @@
  * value: a missing measurement stays `null`, a series with fewer than two
  * observations is absent and a null prior never means zero.
  */
+import type { FailureGroup } from './utils/inbox-wording';
 import { ApiError, fetchWithAuth } from './api';
 import { REST_API_PREFIX } from './api-path';
 import { currentConsoleSession } from './console-session';
@@ -151,7 +152,28 @@ export interface ActivityItem {
   >;
 }
 
+/** One caller's calls that went as planned, folded into one line. */
+export interface RoutineLine {
+  agent_id: string | null;
+  agent_name: string | null;
+  actor_name?: string | null;
+  at: string;
+  calls: number;
+  allowed: number;
+  other: number;
+}
+
+/** The newest events, exceptions first. Only on the unfiltered first page. */
+export interface ActivityDigest {
+  exceptions: ActivityItem[];
+  /** Kinds of exception beyond the ones listed. */
+  more: number;
+  events: number;
+  routine: RoutineLine[];
+}
+
 export interface ActivityDetails {
+  digest?: ActivityDigest;
   totals_deferred?: boolean;
   counts?: Record<'calls' | 'errors' | 'work', number> &
     Partial<
@@ -214,6 +236,8 @@ export interface GatewayPlane {
   requests: number;
   failed: number;
   rate_limited?: number;
+  /** What most failed requests have in common, largest group first. */
+  failures?: (FailureGroup & { model?: string | null })[];
   requests_series?: (number | null)[];
   endpoints: string[];
   docs: string;

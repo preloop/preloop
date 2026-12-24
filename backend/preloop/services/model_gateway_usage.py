@@ -13,6 +13,7 @@ from preloop.models.crud import (
     crud_managed_agent,
 )
 from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.console_inbox_usage import zero_price_item_id
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
@@ -26,6 +27,7 @@ from preloop.schemas.ai_model import (
     AIModelUsageSession,
 )
 from preloop.schemas.gateway_usage import (
+    AccountUsageByModel,
     AccountGatewayUsageSearchResponse,
     AccountGatewayUsageSummaryResponse,
     AccountRateLimitReportResponse,
@@ -475,7 +477,9 @@ class ModelGatewayUsageService:
 
         return dict(
             requests_by_day=[GatewayUsageByDay(**row) for row in requests_by_day],
-            usage_by_model=[self._model_row_to_schema(row) for row in usage_by_model],
+            usage_by_model=[
+                self._account_model_row_to_schema(row) for row in usage_by_model
+            ],
             usage_by_flow=[self._flow_row_to_schema(row) for row in usage_by_flow],
             usage_by_session=[
                 self._session_row_to_schema(row) for row in usage_by_session
@@ -938,6 +942,18 @@ class ModelGatewayUsageService:
             subscription_request_count=row.get("subscription_request_count"),
             failed_request_count=row.get("failed_request_count") or 0,
             last_request_at=row.get("last_request_at"),
+        )
+
+    @classmethod
+    def _account_model_row_to_schema(cls, row) -> AccountUsageByModel:
+        """Add the item that stores whether a $0 model is free."""
+        usage = cls._model_row_to_schema(row)
+        asked = usage.zero_priced_request_count and usage.model_alias
+        last = row.get("zero_priced_last_at")
+        return AccountUsageByModel(
+            **vars(usage),
+            zero_priced_last_at=last.replace(tzinfo=timezone.utc) if last else None,
+            zero_price_item_id=zero_price_item_id(usage.model_alias) if asked else None,
         )
 
     @staticmethod

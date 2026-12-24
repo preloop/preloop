@@ -27,123 +27,135 @@
    ===================================================================== */
 :root,
 .sl-theme-light {
-    --console-page: var(--sl-color-neutral-50);
-    --console-surface: var(--sl-color-neutral-0);
-    --console-surface-raised: var(--sl-color-neutral-0);
-    --console-hairline: var(--sl-color-neutral-200);
+  --console-page: var(--sl-color-neutral-50);
+  --console-surface: var(--sl-color-neutral-0);
+  --console-surface-raised: var(--sl-color-neutral-0);
+  --console-hairline: var(--sl-color-neutral-200);
 
-    /* Light states elevation with a hairline and the smallest shadow. */
-    --console-card-border: 1px solid var(--sl-color-neutral-200);
-    --console-card-shadow: var(--sl-shadow-x-small);
-    --console-raised-shadow: var(--sl-shadow-small);
+  /* Light states elevation with a hairline and the smallest shadow. */
+  --console-card-border: 1px solid var(--sl-color-neutral-200);
+  --console-card-shadow: var(--sl-shadow-x-small);
+  --console-raised-shadow: var(--sl-shadow-small);
 
-    /* 13px gray on gray is unreadable in dark; light can afford 500. */
-    --console-meta-color: var(--sl-color-neutral-500);
-    --console-help-color: var(--sl-color-neutral-600);
-    --console-action: var(--sl-color-primary-700);
-    --console-action-hover: var(--sl-color-primary-800);
-    --console-chart: var(--sl-color-primary-700);
-    --console-body-color: var(--sl-color-neutral-900);
-    --console-flow-icon-filter: none;
-    /* primary-600 measured 3.9:1 on the page and 4.1:1 on a card, under the
+  /* 13px gray on gray is unreadable in dark; light can afford 500. */
+  --console-meta-color: var(--sl-color-neutral-500);
+  --console-help-color: var(--sl-color-neutral-600);
+  --console-action: var(--sl-color-primary-700);
+  --console-action-hover: var(--sl-color-primary-800);
+  --console-chart: var(--sl-color-primary-700);
+  --console-body-color: var(--sl-color-neutral-900);
+  --console-flow-icon-filter: none;
+  /* primary-600 measured 3.9:1 on the page and 4.1:1 on a card, under the
        4.5 a 13px link needs. primary-700 is the same hue at 5.6:1 or more. */
-    --console-link-color: var(--sl-color-primary-700);
+  --console-link-color: var(--sl-color-primary-700);
 
-    /* Transient pointer feedback. Never a resting fill. */
-    --console-hover-tint: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 4%,
-        transparent
-    );
+  /* Transient pointer feedback. Never a resting fill. */
+  --console-hover-tint: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 4%,
+    transparent
+  );
 
-    /* A resting state, unlike hover, so it is a hue and not a gray: a
+  /* A resting state, unlike hover, so it is a hue and not a gray: a
        selected row must not read as the row the pointer happens to be on. */
-    --console-selected-tint: color-mix(
-        in srgb,
-        var(--sl-color-primary-600) 8%,
-        transparent
-    );
+  --console-selected-tint: color-mix(
+    in srgb,
+    var(--sl-color-primary-600) 8%,
+    transparent
+  );
 
-    /* Default buttons: Shoelace's own face in light. */
-    --console-button-face: var(--sl-color-neutral-0);
-    --console-button-border: var(--sl-color-neutral-300);
-    --console-button-face-hover: var(--sl-color-primary-50);
-    --console-button-border-hover: var(--sl-color-primary-300);
+  /* Default buttons: Shoelace's own face in light. */
+  --console-button-face: var(--sl-color-neutral-0);
+  --console-button-border: var(--sl-color-neutral-300);
+  --console-button-face-hover: var(--sl-color-primary-50);
+  --console-button-border-hover: var(--sl-color-primary-300);
 }
 
 .sl-theme-dark {
-    --console-page: var(--sl-color-neutral-0);
-    --console-surface: var(--sl-color-neutral-50);
-    --console-surface-raised: var(--sl-color-neutral-100);
-    --console-hairline: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 10%,
-        transparent
-    );
+  --console-page: var(--sl-color-neutral-0);
+  --console-surface: var(--sl-color-neutral-50);
+  --console-surface-raised: var(--sl-color-neutral-100);
+  --console-hairline: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 10%,
+    transparent
+  );
 
-    /* Dark cards have no border and no shadow: the lightness step IS the
+  /* Dark cards have no border and no shadow: the lightness step IS the
        elevation. A border around a lighter panel reads as a box. */
-    --console-card-border: 0 solid transparent;
-    --console-card-shadow: none;
-    --console-raised-shadow: var(--sl-shadow-large);
+  --console-card-border: 0 solid transparent;
+  --console-card-shadow: none;
+  --console-raised-shadow: var(--sl-shadow-large);
 
-    /* neutral-600 held on a card but measured 4.3:1 on the raised rung,
+  /* neutral-600 held on a card but measured 4.3:1 on the raised rung,
        so meta text in every dialog and dropdown missed AA. neutral-700
        clears 4.5 on all three rungs and still sits well below body text. */
-    --console-meta-color: var(--sl-color-neutral-700);
-    --console-help-color: var(--sl-color-neutral-700);
-    --console-action: var(--sl-color-primary-600);
-    --console-action-hover: var(--sl-color-primary-700);
-    --console-chart: var(--sl-color-primary-500);
-    --console-body-color: var(--sl-color-neutral-900);
-    --console-flow-icon-filter: invert(0.8) hue-rotate(180deg);
-    /* The scale is inverted here too: primary-400 is a dim blue in dark and
+  --console-meta-color: var(--sl-color-neutral-700);
+  --console-help-color: var(--sl-color-neutral-700);
+  --console-action: var(--sl-color-primary-600);
+  --console-action-hover: var(--sl-color-primary-700);
+  --console-chart: var(--sl-color-primary-500);
+  --console-body-color: var(--sl-color-neutral-900);
+  --console-flow-icon-filter: invert(0.8) hue-rotate(180deg);
+  /* The scale is inverted here too: primary-400 is a dim blue in dark and
        measures 4.0:1 on a card, under the 4.5 a 13px link needs. primary-600
        is the light end of the same hue and measures 7.0:1. */
-    --console-link-color: var(--sl-color-primary-600);
+  --console-link-color: var(--sl-color-primary-600);
 
-    --console-hover-tint: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 6%,
-        transparent
-    );
+  --console-hover-tint: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 6%,
+    transparent
+  );
 
-    --console-selected-tint: color-mix(
-        in srgb,
-        var(--sl-color-primary-600) 14%,
-        transparent
-    );
+  --console-selected-tint: color-mix(
+    in srgb,
+    var(--sl-color-primary-600) 14%,
+    transparent
+  );
 
-    /* A filled default button in dark is one more box: neutral-0 is the
+  /* A filled default button in dark is one more box: neutral-0 is the
        darkest step, so the button ends up darker than the card it sits on.
        In dark a default button is a 14% white hairline and nothing else. */
-    --console-button-face: transparent;
-    --console-button-border: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 14%,
-        transparent
-    );
-    --console-button-face-hover: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 8%,
-        transparent
-    );
-    --console-button-border-hover: color-mix(
-        in srgb,
-        var(--sl-color-neutral-1000) 28%,
-        transparent
-    );
+  --console-button-face: transparent;
+  --console-button-border: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 14%,
+    transparent
+  );
+  --console-button-face-hover: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 8%,
+    transparent
+  );
+  --console-button-border-hover: color-mix(
+    in srgb,
+    var(--sl-color-neutral-1000) 28%,
+    transparent
+  );
 }
 
 :root {
-    /* Cards are 8px in both themes (Shoelace large), so a card corner is
-       distinguishable from a chip corner without a border to help. */
-    --console-card-radius: var(--sl-border-radius-large);
+  /* Every open, close, switch and page change takes this long. Mirrors
+       MOTION in motion-tokens.ts; use console-motion.ts before writing a
+       transition by hand. */
+  --console-motion-duration: 180ms;
+  --console-motion-easing: ease-out;
 
-    /* The console header sits above the scrolling content area, so a column
+  /* Cards are 8px in both themes (Shoelace large), so a card corner is
+       distinguishable from a chip corner without a border to help. */
+  --console-card-radius: var(--sl-border-radius-large);
+
+  /* The console header sits above the scrolling content area, so a column
        that wants to be exactly as tall as what the operator can see has to
        subtract it. Measured on the shell at 1440x900 (58.6px); rounded up so
        a sticky column keeps a hair of clearance rather than a hair of
        overlap. Anything sticky inside `.main-content` uses this. */
-    --console-header-height: 60px;
+  --console-header-height: 60px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --console-motion-duration: 0ms;
+  }
 }

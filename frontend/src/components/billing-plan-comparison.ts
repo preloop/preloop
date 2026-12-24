@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { formatCurrencyCents, formatCurrencyCentsExact } from '../utils/money';
 import { parseUTCDate } from '../utils/date';
@@ -906,7 +907,7 @@ export class BillingPlanComparison extends LitElement {
       >
         ${this.showUsage ? 'Hide recorded usage' : 'Show recorded usage'}
       </button>
-      ${this.showUsage ? this.renderHistory() : nothing}`;
+      ${disclose(this.showUsage, () => this.renderHistory())}`;
   }
 
   private renderHistory() {
@@ -1419,7 +1420,7 @@ export class BillingPlanComparison extends LitElement {
               >
                 ${this.showComparison ? 'Hide detailed comparison' : 'Show detailed comparison'}
               </button>
-              ${this.showComparison ? this.renderLimits() : nothing}
+              ${disclose(this.showComparison, () => this.renderLimits())}
               ${this.renderConsequences()}${this.renderPreview()}
             `
           : html`<p>

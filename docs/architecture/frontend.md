@@ -225,6 +225,24 @@ Shell reads that nothing on screen waits for go through `whenQuiet`, after the
 page's own reads. `console-reload-notice` offers a reload when the server
 serves a newer build than the tab runs. It never reloads by itself.
 
+#### Motion and following
+
+`src/console-motion.ts` holds the one motion for things that open, close or
+switch. Its duration and easing are `MOTION` in `src/motion-tokens.ts`, with the
+same values as CSS variables in `console-surfaces.css`.
+
+- Render content that opens with `disclose(open, () => html...)`. It leaves the
+  page once closed.
+- The shell calls `installConsoleMotion()` once. It covers `<details>`, tabs,
+  Shoelace overlays, and panels named by a toggle's `aria-controls`.
+- Only a person's click or key moves anything. It is instant with reduced
+  motion, in Classic, and when the list or table around a row has more than
+  2,000 elements.
+- Before scrolling to something just opened, wait for `motionSettled(element)`.
+
+`src/controllers/follow-latest.ts` keeps a live log or transcript at its newest
+item. Only the reader pauses it. Scrolling back to the end resumes.
+
 ### Capability-gated account views (`src/capabilities.ts`, `src/components/capability-extension.ts`)
 
 Views served by an extension plugin (account switcher, subaccounts, access

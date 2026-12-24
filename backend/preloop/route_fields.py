@@ -49,6 +49,22 @@ def route_output(data: dict[str, Any], *, policy: bool = False) -> dict[str, Any
     return result
 
 
+def tool_output(tool: dict[str, Any]) -> dict[str, Any]:
+    """Publish both approval route names on a tool row and its nested rules.
+
+    Args:
+        tool: Tool row, with ``access_rules`` and ``caller_rules`` where loaded.
+
+    Returns:
+        A copy with both names at every level.
+    """
+    return route_output(tool) | {
+        key: [route_output(rule) for rule in tool[key]]
+        for key in ("access_rules", "caller_rules")
+        if key in tool
+    }
+
+
 def policy_output(data: dict[str, Any]) -> dict[str, Any]:
     """Publish aliases only in known policy sections of redacted snapshots."""
     result = route_output(data)

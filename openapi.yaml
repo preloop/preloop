@@ -979,6 +979,105 @@ paths:
       security:
       - OAuth2PasswordBearer: []
       x-restricted-ci: deny
+  /api/v1/auth/users/me/servers:
+    get:
+      tags:
+      - Auth
+      summary: Read My Servers
+      description: List the signed-in member's servers, sign-ins and callable tools.
+      operationId: read_my_servers_api_v1_auth_users_me_servers_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Read My Servers Api V1 Auth Users Me Servers Get
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - OAuth2PasswordBearer: []
+      x-restricted-ci: deny
+  /api/v1/auth/users/me/servers/{server_id}/tools:
+    get:
+      tags:
+      - Auth
+      summary: Read My Server Tools
+      description: Show what happens when this member calls each tool, and why.
+      operationId: read_my_server_tools_api_v1_auth_users_me_servers__server_id__tools_get
+      security:
+      - OAuth2PasswordBearer: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      - name: query
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 255
+          default: ''
+          title: Query
+      - name: outcome
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Outcome
+      - name: cursor
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100000
+          minimum: 0
+          default: 0
+          title: Cursor
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 50
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Read My Server Tools Api V1 Auth Users Me Servers  Server
+                  Id  Tools Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/auth/users/me/password:
     put:
       tags:
@@ -14700,6 +14799,183 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/tool-outcomes/review:
+    post:
+      summary: Review Tool Outcomes
+      description: List what a change would do to each tool. Nothing is saved.
+      operationId: review_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_review_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutcomeChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Review Tool Outcomes Api V1 Mcp Servers  Server Id  Tool
+                  Outcomes Review Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/tool-outcomes/apply:
+    post:
+      summary: Apply Tool Outcomes
+      description: Save a reviewed change and return the outcomes read back afterwards.
+      operationId: apply_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_apply_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedOutcomeChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Apply Tool Outcomes Api V1 Mcp Servers  Server Id  Tool
+                  Outcomes Apply Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/tool-outcomes/undo:
+    post:
+      summary: Undo Tool Outcome
+      description: Put one tool's rule back, unless somebody changed it since.
+      operationId: undo_tool_outcome_api_v1_mcp_servers__server_id__tool_outcomes_undo_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UndoChange'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Undo Tool Outcome Api V1 Mcp Servers  Server Id  Tool
+                  Outcomes Undo Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/mcp-servers/{server_id}/tool-outcomes/propose:
+    post:
+      summary: Propose Tool Outcomes
+      description: Send a reviewed change to the people who decide rule proposals.
+      operationId: propose_tool_outcomes_api_v1_mcp_servers__server_id__tool_outcomes_propose_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Server Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReviewedOutcomeChange'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Propose Tool Outcomes Api V1 Mcp Servers  Server Id  Tool
+                  Outcomes Propose Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flow-governor:
     get:
       tags:
@@ -15617,6 +15893,33 @@ paths:
           default: ''
           title: Workflows
         deprecated: true
+      - name: outcomes
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Outcomes
+      - name: outcome
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 64
+          default: ''
+          title: Outcome
+      - name: kind
+        in: query
+        required: false
+        schema:
+          enum:
+          - ''
+          - read
+          - change
+          - unmarked
+          type: string
+          default: ''
+          title: Kind
       responses:
         '200':
           description: Successful Response
@@ -57480,7 +57783,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -57864,6 +58167,82 @@ components:
       - period_end
       title: AccountRuntimeSessionListResponse
       description: Account-scoped runtime session explorer list response.
+    AccountUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          description: Requests that consumed tokens and carried no price at all,
+            so their cost is missing from every total.
+          default: 0
+        zero_priced_request_count:
+          type: integer
+          title: Zero Priced Request Count
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests and client cancellations (HTTP 499).
+          default: 0
+        subscription_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subscription Request Count
+          description: Requests covered by a subscription. Null when this reader did
+            not check price coverage, so the other counts are not a claim.
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          description: Requests the gateway answered with a 4xx or 5xx status.
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+        zero_price_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Zero Price Item Id
+          description: Attention item that stores whether this model is really free.
+            Null when no request was recorded at $0.
+        zero_priced_last_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Zero Priced Last At
+          description: Newest request recorded at $0.
+      type: object
+      required:
+      - token_usage
+      title: AccountUsageByModel
+      description: Account usage of one model, with the item that asks if it is free.
     Action:
       properties:
         apply:
@@ -64325,6 +64704,13 @@ components:
           type: string
           format: date-time
           title: Created At
+        zero_price_models:
+          items:
+            $ref: '#/components/schemas/ZeroPriceModel'
+          type: array
+          title: Zero Price Models
+          description: Models this answer accepted at $0 together. Empty for every
+            other item.
       type: object
       required:
       - id
@@ -73421,7 +73807,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -73629,7 +74015,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -94265,6 +94651,50 @@ components:
       - status
       title: OutcomeBackfill
       description: How much history a definition counted when it was created or changed.
+    OutcomeChange:
+      properties:
+        outcome:
+          type: string
+          enum:
+          - allowed
+          - approval
+          - blocked
+          title: Outcome
+        tools:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 5000
+            minItems: 1
+          - type: 'null'
+          title: Tools
+        kind:
+          anyOf:
+          - type: string
+            enum:
+            - read
+            - change
+            - unmarked
+          - type: 'null'
+          title: Kind
+        approval_workflow_id:
+          anyOf: &id033
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval route ID
+          deprecated: true
+        approval_route_id:
+          anyOf: *id033
+          title: Approval route id
+      additionalProperties: false
+      type: object
+      required:
+      - outcome
+      title: OutcomeChange
+      description: Exactly one of named tools or one group, and what should happen.
     OutcomeDefinitionDraft:
       properties:
         name:
@@ -95299,13 +95729,13 @@ components:
           - type: 'null'
           title: Accepted User Id
         workflow_name:
-          anyOf: &id033
+          anyOf: &id034
           - type: string
           - type: 'null'
           title: Workflow Name
           deprecated: true
         route_name:
-          anyOf: *id033
+          anyOf: *id034
           title: Route name
       type: object
       required:
@@ -96517,7 +96947,7 @@ components:
           type: string
           title: Action
         approval_workflow:
-          anyOf: &id034
+          anyOf: &id035
           - type: string
           - type: 'null'
           title: Approval route
@@ -96531,7 +96961,7 @@ components:
           title: Summary
           description: The rule in plain words
         approval_route:
-          anyOf: *id034
+          anyOf: *id035
           title: Approval route
       type: object
       required:
@@ -97186,6 +97616,37 @@ components:
       - unknowns
       title: PreviewView
       description: Decision explanation. Never contains arguments or credentials.
+    PreviousRule:
+      properties:
+        action:
+          type: string
+          enum:
+          - allow
+          - require_approval
+          - deny
+          title: Action
+        approval_workflow_id:
+          anyOf: &id036
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval route ID
+          deprecated: true
+        description:
+          anyOf:
+          - type: string
+            maxLength: 10000
+          - type: 'null'
+          title: Description
+        approval_route_id:
+          anyOf: *id036
+          title: Approval route id
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      title: PreviousRule
+      description: The plain rule a tool had before a change.
     PriceCatalogInfo:
       properties:
         source_url:
@@ -101080,14 +101541,14 @@ components:
           title: No Tools
           default: false
         workflow_id:
-          anyOf: &id035
+          anyOf: &id037
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
           deprecated: true
         route_id:
-          anyOf: *id035
+          anyOf: *id037
           title: Route id
       additionalProperties: false
       type: object
@@ -101164,13 +101625,13 @@ components:
           - type: 'null'
           title: Tool Set Name
         workflow_id:
-          anyOf: &id036
+          anyOf: &id038
           - type: string
           - type: 'null'
           title: Workflow Id
           deprecated: true
         workflow_name:
-          anyOf: &id037
+          anyOf: &id039
           - type: string
           - type: 'null'
           title: Workflow Name
@@ -101187,10 +101648,10 @@ components:
           type: boolean
           title: No Tools
         route_id:
-          anyOf: *id036
+          anyOf: *id038
           title: Route id
         route_name:
-          anyOf: *id037
+          anyOf: *id039
           title: Route name
       type: object
       required:
@@ -101421,6 +101882,55 @@ components:
       - expected_grant_revision
       title: ReviewedMCPServerUpdate
       description: Match the server revision and review any reset of individual access.
+    ReviewedOutcomeChange:
+      properties:
+        outcome:
+          type: string
+          enum:
+          - allowed
+          - approval
+          - blocked
+          title: Outcome
+        tools:
+          anyOf:
+          - items:
+              type: string
+              format: uuid
+            type: array
+            maxItems: 5000
+            minItems: 1
+          - type: 'null'
+          title: Tools
+        kind:
+          anyOf:
+          - type: string
+            enum:
+            - read
+            - change
+            - unmarked
+          - type: 'null'
+          title: Kind
+        approval_workflow_id:
+          anyOf: &id040
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Approval route ID
+          deprecated: true
+        revision:
+          type: string
+          maxLength: 64
+          title: Revision
+        approval_route_id:
+          anyOf: *id040
+          title: Approval route id
+      additionalProperties: false
+      type: object
+      required:
+      - outcome
+      - revision
+      title: ReviewedOutcomeChange
+      description: A change bound to the review the person confirmed.
     ReviewedRepriceRequest:
       properties:
         reviewed:
@@ -101514,7 +102024,7 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf: &id038
+          anyOf: &id041
           - type: string
             format: uuid
           - type: 'null'
@@ -101534,7 +102044,7 @@ components:
           - type: 'null'
           title: Description
         approval_route_id:
-          anyOf: *id038
+          anyOf: *id041
           title: Approval route id
       additionalProperties: false
       type: object
@@ -102044,7 +102554,7 @@ components:
     RoutingChange:
       properties:
         workflow_id:
-          anyOf: &id039
+          anyOf: &id042
           - type: string
             format: uuid
           - type: 'null'
@@ -102058,7 +102568,7 @@ components:
           - type: 'null'
           title: Revision
         route_id:
-          anyOf: *id039
+          anyOf: *id042
           title: Route id
       type: object
       required:
@@ -102133,7 +102643,7 @@ components:
           - type: 'null'
           title: Position
         workflow_id:
-          anyOf: &id040
+          anyOf: &id043
           - type: string
             format: uuid
           - type: 'null'
@@ -102228,7 +102738,7 @@ components:
           - type: 'null'
           title: Sample Id
         route_id:
-          anyOf: *id040
+          anyOf: *id043
           title: Route id
       additionalProperties: false
       type: object
@@ -102444,7 +102954,7 @@ components:
           title: Otherwise Line
           default: Everything else runs without approval.
         workflow:
-          anyOf: &id041
+          anyOf: &id044
           - type: string
           - type: 'null'
           title: Workflow
@@ -102463,7 +102973,7 @@ components:
           title: Dropped
           description: Rules that failed a check and were not shown, and why
         route:
-          anyOf: *id041
+          anyOf: *id044
           title: Route
           description: Approval route approval rules use
       type: object
@@ -106943,7 +107453,7 @@ components:
           description: For a bulk edit, the reviewed every-call rule per tool, or
             null if none.
         approval_workflow_id:
-          anyOf: &id042
+          anyOf: &id045
           - type: string
             format: uuid
           - type: 'null'
@@ -106951,7 +107461,7 @@ components:
           description: Workflow for approval rules; the default when omitted
           deprecated: true
         approval_route_id:
-          anyOf: *id042
+          anyOf: *id045
           title: Approval route id
           description: Workflow for approval rules; the default when omitted
       type: object
@@ -111833,7 +112343,7 @@ components:
           minItems: 1
           title: Rule Ids
         approval_workflow_id:
-          anyOf: &id043
+          anyOf: &id046
           - type: string
             format: uuid
           - type: 'null'
@@ -111841,7 +112351,7 @@ components:
           description: Workflow for approval rules; the default when omitted
           deprecated: true
         approval_route_id:
-          anyOf: *id043
+          anyOf: *id046
           title: Approval route id
           description: Workflow for approval rules; the default when omitted
       type: object
@@ -112282,7 +112792,7 @@ components:
           type: object
           title: Tool Enabled Overrides
         approval_workflow_id:
-          anyOf: &id044
+          anyOf: &id047
           - type: string
           - type: 'null'
           title: Approval route ID
@@ -112306,7 +112816,7 @@ components:
             a time-boxed approval bypass this setting does not expire; it stays off
             until changed. Absent/None means "enforce".
         approval_route_id:
-          anyOf: *id044
+          anyOf: *id047
           title: Approval route id
           description: Approval route that governs this subject's native tool-call
             approvals (agents permission-check). Falls back to the account default
@@ -113245,7 +113755,7 @@ components:
           - type: 'null'
           title: Recheck Flow Id
         approval_workflow_id:
-          anyOf: &id045
+          anyOf: &id048
           - type: string
             format: uuid
           - type: 'null'
@@ -113300,7 +113810,7 @@ components:
           - type: 'null'
           title: Enabled
         approval_route_id:
-          anyOf: *id045
+          anyOf: *id048
           title: Approval route id
       additionalProperties: false
       type: object
@@ -114115,7 +114625,7 @@ components:
           - type: 'null'
           title: Approval Behavior
         approval_workflow:
-          anyOf: &id046
+          anyOf: &id049
           - type: string
           - type: 'null'
           title: Approval route
@@ -114143,7 +114653,7 @@ components:
           title: Description
           description: Human-readable description of this condition
         approval_route:
-          anyOf: *id046
+          anyOf: *id049
           title: Approval route
       type: object
       required:
@@ -114193,7 +114703,7 @@ components:
           description: Whether the tool is enabled
           default: true
         approval_workflow_id:
-          anyOf: &id047
+          anyOf: &id050
           - type: string
             format: uuid
           - type: 'null'
@@ -114253,7 +114763,7 @@ components:
           description: Optional managed-agent scope. Null = account-wide (default);
             set = the configuration applies only to that agent
         approval_route_id:
-          anyOf: *id047
+          anyOf: *id050
           title: Approval route id
           description: Reference to approval route (approval required if set and condition
             matches)
@@ -114284,7 +114794,7 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf: &id048
+          anyOf: &id051
           - type: string
           - type: 'null'
           title: Approval route ID
@@ -114338,7 +114848,7 @@ components:
           format: date-time
           title: Updated At
         approval_route_id:
-          anyOf: *id048
+          anyOf: *id051
           title: Approval route id
       type: object
       required:
@@ -114386,7 +114896,7 @@ components:
           description: Whether the tool is enabled
           default: true
         approval_workflow_id:
-          anyOf: &id049
+          anyOf: &id052
           - type: string
             format: uuid
           - type: 'null'
@@ -114426,7 +114936,7 @@ components:
           description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
         approval_route_id:
-          anyOf: *id049
+          anyOf: *id052
           title: Approval route id
           description: Reference to approval route (approval required if set and condition
             matches)
@@ -114451,14 +114961,14 @@ components:
           - type: 'null'
           title: Expected Targets
         workflow_id:
-          anyOf: &id050
+          anyOf: &id053
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
           deprecated: true
         route_id:
-          anyOf: *id050
+          anyOf: *id053
           title: Route id
       additionalProperties: false
       type: object
@@ -114621,7 +115131,7 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf: &id051
+          anyOf: &id054
           - type: string
           - type: 'null'
           title: Approval route ID
@@ -114647,7 +115157,7 @@ components:
           type: array
           title: Caller Rules
         approval_route_id:
-          anyOf: *id051
+          anyOf: *id054
           title: Approval route id
       type: object
       required:
@@ -114692,13 +115202,13 @@ components:
           type: string
           title: Rule
         workflow:
-          anyOf: &id052
+          anyOf: &id055
           - type: string
           - type: 'null'
           title: Workflow
           deprecated: true
         route:
-          anyOf: *id052
+          anyOf: *id055
           title: Route
       type: object
       required:
@@ -114782,7 +115292,7 @@ components:
           - type: 'null'
           title: Unsupported Reason
         approval_workflow_id:
-          anyOf: &id053
+          anyOf: &id056
           - type: string
           - type: 'null'
           title: Approval route ID
@@ -114842,7 +115352,7 @@ components:
           type: array
           title: Warnings
         approval_route_id:
-          anyOf: *id053
+          anyOf: *id056
           title: Approval route id
       type: object
       required:
@@ -115968,6 +116478,36 @@ components:
       - url
       title: URLSource
       description: Documented URL source; header-bearing policies require administration.
+    UndoChange:
+      properties:
+        tool_id:
+          type: string
+          format: uuid
+          title: Tool Id
+        rule_id:
+          type: string
+          format: uuid
+          title: Rule Id
+        outcome:
+          type: string
+          enum:
+          - allowed
+          - approval
+          - blocked
+          title: Outcome
+        previous:
+          anyOf:
+          - $ref: '#/components/schemas/PreviousRule'
+          - type: 'null'
+      additionalProperties: false
+      type: object
+      required:
+      - tool_id
+      - rule_id
+      - outcome
+      - previous
+      title: UndoChange
+      description: One saved change and the rule that was there before it.
     UndoReceipt:
       properties:
         audit_id:
@@ -118064,6 +118604,21 @@ components:
       - content_base64
       title: WorkspaceSeedInput
       description: Inline workspace seed carried on the existing trigger contract.
+    ZeroPriceModel:
+      properties:
+        model:
+          type: string
+          title: Model
+        item_id:
+          type: string
+          title: Item Id
+          description: Item that stores an answer for this model only.
+      type: object
+      required:
+      - model
+      - item_id
+      title: ZeroPriceModel
+      description: One model covered by an answer that accepted several at $0.
     preloop__models__schemas__flow__ReviewIntegrity:
       properties:
         result_bindings:

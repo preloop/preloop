@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
 import { REST_API_PREFIX } from '../api-path';
 import { formatUsd } from '../utils/money';
@@ -2488,7 +2489,7 @@ export class ActivityFeed extends LitElement {
             >${formatRelativeTime(event.at)}</span
           >
         </div>
-        ${open ? this.renderRowBody(row, bodyId) : nothing}
+        ${disclose(open, () => this.renderRowBody(row, bodyId))}
       </div>
     `;
   }

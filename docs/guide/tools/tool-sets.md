@@ -123,6 +123,31 @@ A bound key is a tool credential. Use it with MCP or with `POST /api/v1/tools/{t
 
 A bound key or sign-in client sees the same tool set at the account endpoint. Selecting another tool set returns a “Tool set unavailable” error. A refused call appears in the audit timeline with reason `tool_set_denied`. Remove an assignment to release its limit. Other assignments continue to apply.
 
+## See what happens when an agent calls a tool
+
+In the new console, open **Tools**, then a server. Each tool shows what the
+account's rules do before you choose a caller:
+
+| Outcome | Meaning |
+|---------|---------|
+| Allowed | Every call goes through. |
+| Needs approval | Every call waits for a person. The approval route is named. |
+| Blocked | No call goes through. |
+| Depends | A condition, or a rule for some callers, decides. The sentence says which, and **Open rule** shows it. |
+
+Tools are grouped as Reads, Changes and Not marked from the hints the server
+sends. Preloop does not check those hints.
+
+**Allow**, **Ask** and **Block** change one tool after you confirm, with
+**Undo** beside it. On a group they first list every tool that changes. A tool
+whose rules are conditional, or that has more than one rule, is left as it is:
+open its rule instead. Changing needs the same permission as saving a rule.
+With only **View policies** and **View tools** the change becomes a proposal
+for review, for up to 100 tools at a time.
+
+A tool set or an agent's own settings can still narrow a call. **Test a call**
+opens the preview below with the tool filled in. Nothing runs.
+
 ## Preview effective access
 
 In New, open **Agents → Connections** at `/console/agents/connections`.

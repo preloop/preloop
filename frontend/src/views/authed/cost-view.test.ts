@@ -358,7 +358,7 @@ describe('CostView', () => {
     invalidateApiCaches();
   });
 
-  it('puts the pricing panel before the chart on the Inbox link', async () => {
+  it('gives pricing its own page without a spend chart', async () => {
     history.replaceState({}, '', '/console/spend?panel=pricing');
     featuresPayload = { billing: true, model_price_overrides: true };
     setNewConsoleForTest(true);
@@ -367,9 +367,83 @@ describe('CostView', () => {
       await waitUntil(() =>
         element.shadowRoot!.querySelector('#panel-pricing')
       );
+      const root = element.shadowRoot!;
+      expect(location.pathname).to.equal('/console/spend/pricing');
+      expect(root.querySelector('spend-pricing-models') !== null).to.equal(
+        true
+      );
+      expect(root.querySelector('spend-chart') === null).to.equal(true);
       expect(
-        element.shadowRoot!.querySelector('#pricing-target #panel-pricing')
-      ).to.exist;
+        [...root.querySelectorAll('sl-button')].some(
+          (b) => b.textContent!.trim() === 'Apply to past usage'
+        )
+      ).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('shows prices before the totals answer', async () => {
+    history.replaceState({}, '', '/console/spend/pricing');
+    featuresPayload = { billing: true, model_price_overrides: true };
+    let release!: () => void;
+    holdSummary = new Promise<void>((resolve) => (release = resolve));
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      await waitUntil(() =>
+        element.shadowRoot!.querySelector('#panel-pricing')
+      );
+      expect(element['loading']).to.equal(true);
+    } finally {
+      release();
+      holdSummary = null;
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('puts the breakdown before the totals and leaves imports to their page', async () => {
+    history.replaceState({}, '', '/console/spend/breakdowns?tab=models');
+    featuresPayload = { billing: true, provider_billing_reconciliation: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = element.shadowRoot!;
+      await waitUntil(() => root.querySelector('budget-health-card'));
+      const tabs = [...root.querySelectorAll('sl-tab')].map((t) => t.panel);
+      expect(tabs).to.eql([
+        'agents',
+        'models',
+        'tools',
+        'sessions',
+        'users',
+        'work-items',
+        'issues',
+      ]);
+      const order = root
+        .querySelector('sl-tab-group')!
+        .compareDocumentPosition(root.querySelector('spend-chart')!);
+      expect(Boolean(order & Node.DOCUMENT_POSITION_FOLLOWING)).to.equal(true);
+      expect(root.querySelector('#panel-pricing') === null).to.equal(true);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
+  it('gives imports and reconciliation their own page', async () => {
+    history.replaceState({}, '', '/console/spend/imports');
+    featuresPayload = { billing: true, provider_billing_reconciliation: true };
+    setNewConsoleForTest(true);
+    try {
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = element.shadowRoot!;
+      await waitUntil(
+        () =>
+          root.querySelector('copilot-usage-panel') &&
+          root.textContent!.includes('Connect provider')
+      );
+      expect(root.querySelector('sl-tab-group') === null).to.equal(true);
+      expect(root.querySelector('spend-chart') === null).to.equal(true);
     } finally {
       resetConsolePreferencesForTest();
     }
@@ -2447,7 +2521,7 @@ describe('CostView', () => {
         expect(url.pathname).to.equal('/console/models/model-1');
         expect(url.searchParams.get('pricing')).to.equal('edit');
         expect(url.searchParams.get('back')).to.equal(
-          '/console/spend?range=last-7&tab=models#panel-pricing'
+          '/console/spend/pricing?range=last-7&tab=models#panel-pricing'
         );
       } finally {
         resetConsolePreferencesForTest();

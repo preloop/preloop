@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -141,28 +142,29 @@ export class UpdateBanner extends LitElement {
 
   render() {
     const status = this._status;
-    if (!status || !status.update_available || this._dismissed) {
-      return html``;
-    }
-    const url =
-      status.update_url ||
-      status.changelog_url ||
-      'https://docs.preloop.ai/upgrade';
-    return html`
-      <div class="banner" role="status">
-        <span>
-          Preloop ${status.latest_version} is available. You are running
-          ${status.version}.
-        </span>
-        <a href=${url} target="_blank" rel="noopener">View upgrade guide</a>
-        <button
-          class="dismiss"
-          aria-label="Dismiss update notice"
-          @click=${this._dismiss}
-        >
-          ✕
-        </button>
-      </div>
-    `;
+    return disclose(
+      !this._dismissed && status?.update_available ? status : null,
+      (status) => html`
+        <div class="banner" role="status">
+          <span>
+            Preloop ${status.latest_version} is available. You are running
+            ${status.version}.
+          </span>
+          <a
+            href=${status.update_url || status.changelog_url || 'https://docs.preloop.ai/upgrade'}
+            target="_blank"
+            rel="noopener"
+            >View upgrade guide</a
+          >
+          <button
+            class="dismiss"
+            aria-label="Dismiss update notice"
+            @click=${this._dismiss}
+          >
+            ✕
+          </button>
+        </div>
+      `
+    );
   }
 }

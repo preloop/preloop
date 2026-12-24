@@ -196,7 +196,9 @@ describe('Home Activity and Delivery bodies', () => {
     });
   const totalsButton = (root: ShadowRoot) =>
     [...root.querySelectorAll('button')].find(
-      (button) => button.textContent!.trim() === 'Show event totals'
+      (button) =>
+        button.textContent!.trim() ===
+        'Count decisions, sessions and audit events'
     )!;
 
   it('loads event totals only on demand without replacing the visible feed', async () => {
@@ -407,12 +409,82 @@ describe('Home Activity and Delivery bodies', () => {
     expect(root.textContent).to.contain(
       'Decided approvals, sessions and audit events stay in the record.'
     );
-    expect(root.querySelector('a[href="/console/audit"]')).to.exist;
+    expect(
+      [...root.querySelectorAll('.bar .end a')].map((a) =>
+        a.textContent!.trim()
+      )
+    ).to.deep.equal(['Open audit log']);
     expect(root.querySelector('pulse-histogram')).to.exist;
     // The failed run is marked and keeps its estimated cost.
     expect(root.querySelector('.what.failed')!.textContent).to.contain(
       'Nightly check run failed'
     );
+  });
+
+  it('leads with exceptions, folds routine calls and keeps every event', async () => {
+    const data = activity([
+      item({ id: 'x1', subject: 'Bash' }),
+      item({ id: 'x2', subject: 'Read' }),
+    ]);
+    data.details = {
+      ...data.details,
+      digest: {
+        exceptions: [
+          item({
+            id: 'd1',
+            status: 'denied',
+            subject: 'drop_table',
+            agent_name: 'Support agent',
+            count: 2,
+          }),
+        ],
+        more: 0,
+        events: 230,
+        routine: [
+          {
+            agent_id: 'a1',
+            agent_name: 'Support agent',
+            at,
+            calls: 212,
+            allowed: 212,
+            other: 0,
+          },
+          {
+            agent_id: null,
+            agent_name: null,
+            at,
+            calls: 0,
+            allowed: 0,
+            other: 6,
+          },
+        ],
+      },
+    };
+    fetch.callsFake(async () => json(activity([])));
+    const el = await fixture<BriefingActivity>(
+      html`<briefing-activity .data=${data}></briefing-activity>`
+    );
+    const root = el.shadowRoot!;
+    const lines = () =>
+      [...root.querySelectorAll('ul.feed .what')].map((line) =>
+        line.textContent!.replace(/\s+/g, ' ').trim()
+      );
+    expect(lines()).to.deep.equal([
+      'Support agent was blocked from calling drop_table ×2',
+      'Support agent · 212 calls allowed',
+      'Other activity · 6 events',
+    ]);
+    const every = root.querySelector<HTMLButtonElement>('button.every')!;
+    expect(every.getAttribute('aria-expanded')).to.equal('false');
+    every.click();
+    await el.updateComplete;
+    expect(every.getAttribute('aria-expanded')).to.equal('true');
+    expect(lines()).to.have.length(5);
+    // See failures on the closed row lands on the failures, not the digest.
+    await el.showFailures();
+    await waitUntil(() => fetch.called);
+    expect(String(fetch.firstCall.args[0])).to.contain('filter=errors');
+    expect(Boolean(root.querySelector('button.every'))).to.equal(false);
   });
 
   it('filters by kind and agent with one read for chart and list together', async () => {
@@ -589,14 +661,10 @@ describe('Home Activity and Delivery bodies', () => {
     expect(
       root.querySelector('a[href="/console/runs/r1"]')!.textContent
     ).to.equal('example/api#12');
+    // One link per section: the report is one step from Manage delivery.
     expect(
-      [...root.querySelectorAll('a[href="/console/reports/delivery"]')].map(
-        (a) => a.textContent
-      )
-    ).to.deep.equal(['Delivery report']);
-    expect(
-      root.querySelector('a[href="/console/delivery"]')?.textContent
-    ).to.equal('Manage delivery');
+      [...root.querySelectorAll('.bar .end a')].map((a) => a.textContent)
+    ).to.deep.equal(['Manage delivery']);
   });
 
   it('gives readers a definition link and keeps recorded outputs separate', async () => {

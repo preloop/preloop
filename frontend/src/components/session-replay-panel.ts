@@ -514,6 +514,8 @@ export class SessionReplayPanel extends LitElement {
   private replayDetailObserver: IntersectionObserver | null = null;
   private replayScrollSyncTimer: number | null = null;
   private autoScrollingReplay = false;
+  private replayGestureAt = -Infinity;
+  private replayPressed = false;
   private suppressNextReplayAutoScroll = false;
   private userScrollingReplay = false;
   private resumeReplayAfterScroll = false;
@@ -2898,8 +2900,28 @@ export class SessionReplayPanel extends LitElement {
     });
   }
 
+  /** Wheel, touch, keys or a press: the scroll that follows is a person's. */
+  private readonly markReplayGesture = (event: Event): void => {
+    this.replayGestureAt = performance.now();
+    if (event.type !== 'mousedown') return;
+    this.replayPressed = true;
+    window.addEventListener(
+      'mouseup',
+      () => {
+        this.replayPressed = false;
+        this.replayGestureAt = performance.now();
+      },
+      { once: true, capture: true }
+    );
+  };
+
   private syncReplayTimeFromScroll(): void {
     if (!this.replayViewActive || this.autoScrollingReplay) return;
+    // Late layout and earlier pages also scroll the box. Only a person's
+    // scroll may stop the playback; a fling keeps itself alive.
+    const now = performance.now();
+    if (!this.replayPressed && now - this.replayGestureAt > 1000) return;
+    this.replayGestureAt = now;
     this.userScrollingReplay = true;
     if (this.replayActive) {
       this.resumeReplayAfterScroll = true;
@@ -4377,6 +4399,10 @@ export class SessionReplayPanel extends LitElement {
         <div
           class="replay-scrollport"
           @scroll=${() => this.syncReplayTimeFromScroll()}
+          @wheel=${this.markReplayGesture}
+          @touchmove=${this.markReplayGesture}
+          @mousedown=${this.markReplayGesture}
+          @keydown=${this.markReplayGesture}
         >
           <div class="replay-transcript">
             ${this.renderTranscriptHeader()}${this.renderReplaySession()}

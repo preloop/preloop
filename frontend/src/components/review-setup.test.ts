@@ -567,6 +567,8 @@ describe('Hosted review setup', () => {
   });
 
   it('keeps the title outside the shared entry motion', async () => {
+    // Somebody opened this page; a first load would not move.
+    document.dispatchEvent(new Event('pointerdown'));
     const animate = sinon.spy(HTMLElement.prototype, 'animate');
     const root = await setup();
     const body = root.querySelector('.inside');

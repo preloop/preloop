@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { callLabel } from '../../utils/tool-label';
 import { pinControl } from '../../components/pin-view';
 import {
@@ -1031,32 +1032,32 @@ export class AuditView extends AuthedElement {
               ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
               ${empty ? nothing : html`${list.count()} ${this.renderWider()}`}
             </div>
-            ${
-              this.moreFilters || this.range === 'custom'
-                ? html`<div class="record-fields">
-                      ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
-                      <label
-                        >Decision<select
-                          .value=${this.extra.decision || ''}
-                          @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
-                        >
-                          <option value="">Any decision</option>
-                          ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
-                        </select></label
+            ${disclose(
+              this.moreFilters || this.range === 'custom',
+              () =>
+                html`<div class="record-fields">
+                    ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
+                    <label
+                      >Decision<select
+                        .value=${this.extra.decision || ''}
+                        @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
                       >
-                      <label
-                        >Sort by<select
-                          .value=${this.extra.order || ''}
-                          @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
-                        >
-                          <option value="">Newest first</option>
-                          <option value="oldest">Oldest first</option>
-                        </select></label
+                        <option value="">Any decision</option>
+                        ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
+                      </select></label
+                    >
+                    <label
+                      >Sort by<select
+                        .value=${this.extra.order || ''}
+                        @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
                       >
-                    </div>
-                    ${this._renderFilterBar()}${this._renderLinkedScope()}`
-                : nothing
-            }
+                        <option value="">Newest first</option>
+                        <option value="oldest">Oldest first</option>
+                      </select></label
+                    >
+                  </div>
+                  ${this._renderFilterBar()}${this._renderLinkedScope()}`
+            )}
             ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
             ${this.selected || empty ? nothing : this.renderLive()}
             ${list.render(
@@ -3326,29 +3327,24 @@ export class AuditView extends AuthedElement {
           </div>
         </div>
 
-        ${
-          expanded
-            ? html`
-                ${
-                  hasSubs && isToolCall
-                    ? this._renderStorySummary(group)
-                    : nothing
-                }
-                ${this._renderEventDetails(event.details, this.ruleAction(event))}
-                ${
-                  hasSubs
-                    ? html`
-                        <div class="sub-events">
-                          ${group.sub_events.map((sub) =>
-                            this._renderSubEvent(sub)
-                          )}
-                        </div>
-                      `
-                    : nothing
-                }
-              `
-            : nothing
-        }
+        ${disclose(
+          expanded,
+          () => html`
+            ${hasSubs && isToolCall ? this._renderStorySummary(group) : nothing}
+            ${this._renderEventDetails(event.details, this.ruleAction(event))}
+            ${
+              hasSubs
+                ? html`
+                    <div class="sub-events">
+                      ${group.sub_events.map((sub) =>
+                        this._renderSubEvent(sub)
+                      )}
+                    </div>
+                  `
+                : nothing
+            }
+          `
+        )}
       </div>
     `;
   }

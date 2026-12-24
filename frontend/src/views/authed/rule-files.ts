@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import '../../components/policy-simulator';
 import '../../components/sensitive-data-panel';
 import { html, nothing } from 'lit';
@@ -942,41 +943,41 @@ ${this.export.text}</pre>
               </section>`
             : nothing
       }
-      ${
-        this.openDraft
-          ? html`<section class="surface fields">
-              <label
-                >Draft<textarea
-                  rows="12"
-                  class="code"
-                  spellcheck="false"
-                  ?readonly=${this.busy}
-                  .value=${this.draft}
-                  @input=${(e: Event) => this.setDraft((e.target as HTMLTextAreaElement).value)}
-                ></textarea>
-              </label>
-              <div class="actions">
-                ${actions(
-                  'Revert',
-                  () => {
-                    drafts.delete(this.host.session.cache);
-                    this.openDraft = false;
-                    this.error = '';
-                    this.host.requestUpdate();
-                  },
-                  this.busy
-                )}
-                ${actions('Validate', () => this.compare(undefined, undefined, true), !this.canCheckFile)}
-                ${actions('Compare', () => this.compare(), !this.canCheckFile)}
-                ${actions('Test a call', () => {
-                  this.showSimulator = !this.showSimulator;
+      ${disclose(
+        this.openDraft,
+        () =>
+          html`<section class="surface fields">
+            <label
+              >Draft<textarea
+                rows="12"
+                class="code"
+                spellcheck="false"
+                ?readonly=${this.busy}
+                .value=${this.draft}
+                @input=${(e: Event) => this.setDraft((e.target as HTMLTextAreaElement).value)}
+              ></textarea>
+            </label>
+            <div class="actions">
+              ${actions(
+                'Revert',
+                () => {
+                  drafts.delete(this.host.session.cache);
+                  this.openDraft = false;
+                  this.error = '';
                   this.host.requestUpdate();
-                })}
-              </div>
-              ${this.showSimulator ? html`<policy-simulator .draftYaml=${this.draft}></policy-simulator>` : nothing}
-            </section>`
-          : nothing
-      }
+                },
+                this.busy
+              )}
+              ${actions('Validate', () => this.compare(undefined, undefined, true), !this.canCheckFile)}
+              ${actions('Compare', () => this.compare(), !this.canCheckFile)}
+              ${actions('Test a call', () => {
+                this.showSimulator = !this.showSimulator;
+                this.host.requestUpdate();
+              })}
+            </div>
+            ${disclose(this.showSimulator, () => html`<policy-simulator .draftYaml=${this.draft}></policy-simulator>`)}
+          </section>`
+      )}
       <details class="file-format surface">
         <summary>Policy file format and example</summary>
         <p>

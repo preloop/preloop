@@ -1,3 +1,5 @@
+import { consoleDialogMotion } from '../console-transition';
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
@@ -19,7 +21,6 @@ import {
   sessionEntryMode,
   type SessionMode,
 } from '../utils/session-window';
-import type { Membership } from '../hierarchy-api';
 import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
 import { askPreloopAgent, FIND_EVENT } from './agent-ask';
@@ -895,36 +896,6 @@ export const FIND_DEBOUNCE_MS = 150;
 // ---------------------------------------------------------------------------
 // Account and scope
 
-/** `Root › Child › Grandchild` for a membership, over the memberships known. */
-export function membershipPath(
-  membership: Membership,
-  memberships: readonly Membership[]
-): string {
-  const byId = new Map(memberships.map((m) => [m.account_id, m]));
-  const names = [membership.account_name];
-  const seen = new Set([membership.account_id]);
-  let parent = membership.parent_account_id;
-  while (parent && byId.has(parent) && !seen.has(parent)) {
-    seen.add(parent);
-    const next = byId.get(parent)!;
-    names.unshift(next.account_name);
-    parent = next.parent_account_id;
-  }
-  return names.join(' › ');
-}
-
-/** The line under a membership's name: Account, or whose sub-account. */
-export function membershipKind(
-  membership: Membership,
-  memberships: readonly Membership[]
-): string {
-  const parent = memberships.find(
-    (m) => m.account_id === membership.parent_account_id
-  );
-  if (parent) return `Sub-account of ${membershipPath(parent, memberships)}`;
-  return membership.parent_account_id ? 'Sub-account' : 'Account';
-}
-
 /** View options that mean the same in every account. */
 const PORTABLE_PARAMS = new Set(['tab', 'range', 'period', 'view']);
 
@@ -1124,6 +1095,7 @@ export class ConsoleFindDialog extends LitElement {
 
   static styles = [
     launcherStyles,
+    consoleDialogMotion,
     css`
       :host {
         display: block;
@@ -2148,55 +2120,55 @@ export class ConsoleAddMenu extends LitElement {
       >
         <sl-icon name="plus-lg" aria-hidden="true"></sl-icon> Add
       </button>
-      ${
-        this._open
-          ? html`<div
-              class="menu"
-              role="menu"
-              aria-label="Add"
-              @keydown=${this._onMenuKeydown}
-            >
-              <div class="menu-head" role="presentation">
-                <b aria-live="polite"
-                  >Add ${this._filter ? ' · ' + this._filter : ''}</b
-                >
-                <button
-                  class="icon-button"
-                  type="button"
-                  aria-label="Close"
-                  tabindex="-1"
-                  @click=${() => this.close()}
-                >
-                  <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
-                </button>
-              </div>
-              ${!matches.length ? html`<p role="status">No matches. Use Backspace to clear.</p>` : nothing}
-              ${matches.map(
-                (action) =>
-                  html`<button
-                    class="item"
-                    type="button"
-                    role="menuitem"
-                    data-id=${action.id}
-                    data-label=${action.label}
-                    data-href=${action.href}
-                    @pointerenter=${() => warmDestination(action.href)}
-                    @focus=${() => warmDestination(action.href)}
-                    @click=${() => this._choose(action)}
-                  >
-                    <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
-                    <span class="grow"
-                      ><span class="label">${action.label}</span
-                      ><span class="meta">${action.consequence}</span></span
-                    >
-                  </button>`
-              )}
-              <button class="foot" type="button" @click=${() => this.close()}>
-                Close
+      ${disclose(
+        this._open,
+        () =>
+          html`<div
+            class="menu"
+            role="menu"
+            aria-label="Add"
+            @keydown=${this._onMenuKeydown}
+          >
+            <div class="menu-head" role="presentation">
+              <b aria-live="polite"
+                >Add ${this._filter ? ' · ' + this._filter : ''}</b
+              >
+              <button
+                class="icon-button"
+                type="button"
+                aria-label="Close"
+                tabindex="-1"
+                @click=${() => this.close()}
+              >
+                <sl-icon name="x-lg" aria-hidden="true"></sl-icon>
               </button>
-            </div>`
-          : nothing
-      }`;
+            </div>
+            ${!matches.length ? html`<p role="status">No matches. Use Backspace to clear.</p>` : nothing}
+            ${matches.map(
+              (action) =>
+                html`<button
+                  class="item"
+                  type="button"
+                  role="menuitem"
+                  data-id=${action.id}
+                  data-label=${action.label}
+                  data-href=${action.href}
+                  @pointerenter=${() => warmDestination(action.href)}
+                  @focus=${() => warmDestination(action.href)}
+                  @click=${() => this._choose(action)}
+                >
+                  <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
+                  <span class="grow"
+                    ><span class="label">${action.label}</span
+                    ><span class="meta">${action.consequence}</span></span
+                  >
+                </button>`
+            )}
+            <button class="foot" type="button" @click=${() => this.close()}>
+              Close
+            </button>
+          </div>`
+      )}`;
   }
 }
 

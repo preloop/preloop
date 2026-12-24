@@ -1,3 +1,4 @@
+import { consoleDialogMotion } from '../console-transition';
 import {
   LitElement,
   css,
@@ -766,6 +767,7 @@ export class SessionViews extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     sessionControls,
+    consoleDialogMotion,
     css`
       dialog {
         padding: 0;

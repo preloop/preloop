@@ -1,5 +1,6 @@
 """The routed Inbox authorizes and routes before it sorts, counts and pages."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -931,3 +932,157 @@ def test_builtin_approval_labels(
     for item in (client.get(queue).json()[0], client.get(f"{queue}/{row.id}").json()):
         assert item["tool_name"] == "search"
         assert item["tool_source"] == "builtin"
+
+
+def test_a_held_call_names_its_agent_or_flow(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Ids alone name the asker: by agent, by session, then by flow."""
+    route = workflow(db_session, test_user, users=[test_user.id])
+    other = models.Account(organization_name=f"Other {uuid4().hex}")
+    db_session.add(other)
+    db_session.flush()
+
+    def agent(name: str, account_id: Any) -> models.ManagedAgent:
+        row = models.ManagedAgent(
+            account_id=account_id,
+            display_name=name,
+            agent_kind="codex",
+            session_source_type="client",
+            session_source_id=uuid4().hex,
+            lifecycle_updated_at=utcnow(),
+            last_seen_at=utcnow(),
+            lifecycle_state="active",
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row
+
+    named = agent("Release helper", test_user.account_id)
+    foreign = agent("Another account", other.id)
+    session = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="client",
+        session_source_id=uuid4().hex,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(named.id),
+        started_at=utcnow(),
+    )
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Nightly triage",
+        prompt_template="Triage",
+        agent_type="codex",
+        agent_config={},
+    )
+    db_session.add_all([session, flow])
+    db_session.flush()
+    run = models.FlowExecution(flow_id=flow.id, status="RUNNING")
+    db_session.add(run)
+    db_session.flush()
+
+    def ask(**values: Any) -> str:
+        execution = values.pop("execution_id", None)
+        row = request(db_session, test_user, route, managed_agent_name=None, **values)
+        if execution is not None:
+            row.execution_id = str(execution)
+            db_session.flush()
+        return str(row.id)
+
+    expected = {
+        ask(managed_agent_id=named.id): "Release helper",
+        ask(runtime_session_id=session.id): "Release helper",
+        ask(execution_id=run.id): "Nightly triage",
+        ask(managed_agent_id=foreign.id): "An agent",
+        ask(): "An agent",
+    }
+    found = {
+        i["evidence"]["request_id"]: i
+        for i in page(
+            db_session, test_user, access=replace(EVERYTHING, view_agents=True)
+        )
+        if i["evidence"].get("request_id") in expected
+    }
+    assert {key: i["evidence"]["agent"] for key, i in found.items()} == expected
+    assert {i["title"] for i in found.values()} == {
+        f"{name} asks to run stripe_create_refund" for name in expected.values()
+    }
+
+
+@pytest.mark.parametrize("hidden", ["authorizer", "permission", "owner"])
+def test_a_held_call_never_names_a_hidden_agent_or_flow(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    hidden: str,
+) -> None:
+    """An approver who may not open the agent or flow reads "An agent"."""
+    from preloop.plugins import account_hooks
+    from preloop.services import member_scope
+
+    route = workflow(db_session, test_user, users=[test_user.id])
+    owner = person(db_session, test_user, "Someone else")
+    secret = models.ManagedAgent(
+        account_id=test_user.account_id,
+        owner_user_id=owner.id,
+        display_name="Secret agent",
+        agent_kind="codex",
+        session_source_type="client",
+        session_source_id=uuid4().hex,
+        lifecycle_updated_at=utcnow(),
+        last_seen_at=utcnow(),
+        lifecycle_state="active",
+    )
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        created_by_user_id=owner.id,
+        name="Secret flow",
+        prompt_template="Triage",
+        agent_type="codex",
+        agent_config={},
+    )
+    db_session.add_all([secret, flow])
+    db_session.flush()
+    session = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="client",
+        session_source_id=uuid4().hex,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(secret.id),
+        started_at=utcnow(),
+    )
+    run = models.FlowExecution(flow_id=flow.id, status="RUNNING")
+    db_session.add_all([session, run])
+    db_session.flush()
+    for values in (
+        {"managed_agent_id": secret.id},
+        {"runtime_session_id": session.id},
+        {"execution_id": str(run.id)},
+    ):
+        row = request(db_session, test_user, route, managed_agent_name=None)
+        for key, value in values.items():
+            setattr(row, key, value)
+    db_session.flush()
+
+    # The names are there for someone who may open them.
+    access = replace(EVERYTHING, view_agents=True)
+    seen = str(page(db_session, test_user, access=access, kind="approvals"))
+    assert "Secret agent" in seen and "Secret flow" in seen
+    if hidden == "authorizer":
+
+        def deny(ctx: Any, action: str, resource: Any) -> account_hooks.Decision:
+            if action == account_hooks.ACTION_RESOURCE_VIEW:
+                return account_hooks.Decision("deny")
+            return account_hooks.ALLOW
+
+        monkeypatch.setattr(account_hooks, "_authorizer", deny)
+    elif hidden == "permission":
+        access = replace(access, view_agents=False, view_flows=False)
+    else:
+        monkeypatch.setattr(
+            member_scope, "own_work_user_id", lambda *_, **__: test_user.id
+        )
+    items = page(db_session, test_user, access=access, kind="approvals")
+    assert len(items) == 3
+    assert {item["evidence"]["agent"] for item in items} == {"An agent"}
+    assert "Secret" not in str(items)

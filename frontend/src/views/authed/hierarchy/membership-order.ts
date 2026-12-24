@@ -1,5 +1,34 @@
 import type { Membership } from '../../../hierarchy-api';
 
+/** `Root › Child › Grandchild` for a membership, over the memberships known. */
+export function membershipPath(
+  membership: Membership,
+  memberships: readonly Membership[]
+): string {
+  const byId = new Map(memberships.map((m) => [m.account_id, m]));
+  const names = [membership.account_name];
+  const seen = new Set([membership.account_id]);
+  let parent = membership.parent_account_id;
+  while (parent && byId.has(parent) && !seen.has(parent)) {
+    seen.add(parent);
+    const next = byId.get(parent)!;
+    names.unshift(next.account_name);
+    parent = next.parent_account_id;
+  }
+  return names.join(' › ');
+}
+
+/** An account whose parent this person cannot see. */
+export function isOrphanMembership(
+  membership: Membership,
+  memberships: readonly Membership[]
+): boolean {
+  return (
+    !!membership.parent_account_id &&
+    !memberships.some((m) => m.account_id === membership.parent_account_id)
+  );
+}
+
 export interface MembershipGroup {
   root: Membership;
   /** Every descendant the person belongs to, depth first. */
@@ -65,4 +94,58 @@ export function groupMemberships(
       groupRank(a) - groupRank(b) ||
       a.root.account_name.localeCompare(b.root.account_name)
   );
+}
+
+export interface MembershipRow {
+  membership: Membership;
+  /** 0 for a top-level account, 1 for its child, and so on. */
+  depth: number;
+  /**
+   * One entry per level of indentation: does a connector line continue below
+   * this row at that level? The last entry tells a middle child from the last.
+   */
+  rails: boolean[];
+  /** False for a parent listed only because a child matches the search. */
+  matches: boolean;
+}
+
+/**
+ * The memberships as the rows of a tree: every parent directly above its
+ * children, siblings by name, trees in the order of {@link groupMemberships}.
+ * With a filter, matching accounts keep their parents so the place of a
+ * match stays readable.
+ */
+export function membershipTree(
+  memberships: readonly Membership[],
+  localOrder: readonly string[] = [],
+  matches: (membership: Membership) => boolean = () => true
+): MembershipRow[] {
+  const rows: MembershipRow[] = [];
+  for (const { root, children } of groupMemberships(memberships, localOrder)) {
+    // A group holds each account once, so walking it cannot loop.
+    const visit = (
+      membership: Membership,
+      rails: boolean[]
+    ): MembershipRow[] => {
+      const below = children
+        .filter((m) => m.parent_account_id === membership.account_id)
+        .sort((a, b) => a.account_name.localeCompare(b.account_name))
+        .map((child) => ({ child, rows: visit(child, []) }))
+        .filter((branch) => branch.rows.length > 0);
+      const self = matches(membership);
+      if (!self && below.length === 0) return [];
+      return [
+        { membership, depth: rails.length, rails, matches: self },
+        ...below.flatMap((branch, index) =>
+          branch.rows.map((row) => ({
+            ...row,
+            depth: row.depth + 1,
+            rails: [index < below.length - 1, ...row.rails],
+          }))
+        ),
+      ];
+    };
+    rows.push(...visit(root, []));
+  }
+  return rows;
 }

@@ -42,6 +42,11 @@ async function mount(
 const text = (element: InboxNotice) =>
   element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
 
+const button = (element: InboxNotice, label: string) =>
+  [...element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')].find(
+    (item) => item.textContent!.trim() === label
+  );
+
 describe('inbox-notice', () => {
   it('links an overdue hold to the exact settings, flow and run', async () => {
     const notice = await mount(
@@ -60,7 +65,7 @@ describe('inbox-notice', () => {
       '/console/flows/flow',
       '/console/runs/run',
     ]);
-    expect(text(notice)).to.contain('Snooze 7 days');
+    expect(text(notice)).to.contain('Remind me in 7 days');
   });
   afterEach(() => {
     sinon.restore();
@@ -85,11 +90,14 @@ describe('inbox-notice', () => {
     expect(notice.shadowRoot!.querySelector('code')!.textContent).to.equal(
       "preloop agents onboard 'Example agent'"
     );
-    expect(
-      notice
-        .shadowRoot!.querySelector('sl-copy-button')!
-        .getAttribute('copy-label')
-    ).to.equal('Copy command');
+    const copy = button(notice, 'Copy command')!;
+    const write = sinon.stub(navigator.clipboard, 'writeText').resolves();
+    copy.click();
+    await waitUntil(() => copy.textContent!.includes('Copied'));
+    expect(write.firstCall.args[0]).to.equal(
+      "preloop agents onboard 'Example agent'"
+    );
+    expect(!!button(notice, 'Remove agent')).to.equal(true);
   });
 
   it('puts the compact agent links on the title line with one short sentence', async () => {
@@ -119,20 +127,19 @@ describe('inbox-notice', () => {
     const root = notice.shadowRoot!;
     const head = root.querySelector('.head')!;
     expect(head.querySelector('slot[name="title"]')).to.exist;
-    const links = [...head.querySelectorAll('nav a')].map((a) => a.textContent);
-    expect(links).to.deep.equal([
-      'Open agent',
-      'Open session',
-      'Open in Inbox',
-    ]);
+    // One link to the evidence: the session whose requests failed.
+    const links = [...head.querySelectorAll('.actions a')].map(
+      (a) => a.textContent
+    );
+    expect(links).to.deep.equal(['Open session']);
     const short = root.querySelectorAll('p.short');
     expect(short).to.have.length(1);
     expect(short[0].textContent!.replace(/\s+/g, ' ')).to.contain(
       '3 of 12 requests failed in the session started'
     );
-    expect(short[0].textContent).to.contain('Live check failed');
+    expect(short[0].textContent).to.contain('live check failed');
     // No dismissal or removal from Home: those stay in Inbox.
-    expect(root.querySelector('sl-dropdown, sl-button')).to.equal(null);
+    expect(!!root.querySelector('sl-dropdown, sl-button')).to.equal(false);
   });
 
   it('hides Open session from a person who may not read sessions', async () => {
@@ -151,12 +158,12 @@ describe('inbox-notice', () => {
         .permissions=${['view_agents']}
       ></inbox-notice>`
     );
-    const links = [...notice.shadowRoot!.querySelectorAll('nav a')].map(
-      (a) => a.textContent
+    const links = [...notice.shadowRoot!.querySelectorAll('.actions a')].map(
+      (a) => a.textContent!.trim()
     );
-    expect(links).to.deep.equal(['Open agent', 'Open in Inbox']);
+    expect(links).to.deep.equal(['Open agent']);
     expect(notice.shadowRoot!.textContent).to.contain(
-      'Not started on its machine yet.'
+      'This custom agent has not connected yet.'
     );
   });
 
@@ -170,7 +177,7 @@ describe('inbox-notice', () => {
       can_manage: true,
     });
     const reader = await mount(item, ['view_agents', 'manage_own_agents']);
-    expect(text(reader)).not.to.contain('Snooze');
+    expect(text(reader)).not.to.contain('Remind me');
     expect(text(reader)).not.to.contain('Remove agent');
     expect(text(reader)).not.to.contain('Open session');
     expect(text(reader)).to.contain('Open agent');
@@ -179,10 +186,9 @@ describe('inbox-notice', () => {
       'manage_agents',
       'view_runtime_sessions',
     ]);
-    expect(manager.shadowRoot!.querySelector('sl-copy-button')).not.to.exist;
-    expect(text(manager)).to.contain('Open session');
+    expect(!!button(manager, 'Copy command')).to.equal(false);
     expect(text(manager)).to.contain('Remove agent');
-    expect(text(manager)).to.contain('Expected');
+    expect(text(manager)).to.contain('This is expected, do not tell me again');
   });
 
   it('opens the assigned step without trusting a supplied URL', async () => {
@@ -340,9 +346,8 @@ describe('inbox-notice', () => {
       const link = element.shadowRoot!.querySelector(
         'a[href="/console/spend/budgets?policy=limit-1"]'
       );
-      expect(link?.textContent?.trim()).to.equal(
-        can_edit ? 'Edit budget' : 'Open budget'
-      );
+      expect(link?.textContent?.trim()).to.equal('Open budget');
+      expect(!!button(element, 'Change budget')).to.equal(can_edit);
     }
   });
 
@@ -361,7 +366,7 @@ describe('inbox-notice', () => {
     expect(refused.shadowRoot!.textContent).to.include('$12');
     const test = await mount(row('limits', { test: true }));
     expect(test.shadowRoot!.textContent).to.include(
-      'Test only. No spend changed.'
+      'This is a test. No spend changed.'
     );
   });
 
@@ -419,7 +424,7 @@ describe('inbox-notice', () => {
       })
     );
     expect(text(element)).to.contain('3 requests to example-model failed');
-    expect(text(element)).to.contain('502 · upstream_error');
+    expect(text(element)).to.contain('502, the provider could not be reached');
     expect(
       element.shadowRoot!.querySelector('a')!.getAttribute('href')
     ).to.equal('/console/models/model-1');
@@ -442,11 +447,17 @@ describe('inbox-notice', () => {
         { fingerprint: null }
       )
     );
-    expect(text(element)).to.contain('7 requests have no price');
-    expect(text(element)).to.contain('A measured zero is not listed here');
-    expect(element.shadowRoot!.querySelector('sl-button')).not.to.exist;
-    expect(element.shadowRoot!.querySelector('a')!.textContent).to.equal(
-      'Set price'
+    // One sentence and the action: the row already names model and count.
+    expect(
+      [...element.shadowRoot!.querySelectorAll('p')].map((p) =>
+        p.textContent!.trim()
+      )
+    ).to.deep.equal(['Spend for example reads low until it has a price.']);
+    expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
+    expect(!!element.shadowRoot!.querySelector('sl-dropdown')).to.equal(false);
+    button(element, 'Set price')!.click();
+    await waitUntil(
+      () => !!element.shadowRoot!.querySelector('inbox-price-form')
     );
   });
 
@@ -515,9 +526,16 @@ describe('inbox-notice', () => {
     );
     const heard = sinon.spy();
     element.addEventListener('inbox-notice-dismiss', heard);
-    Array.from(element.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'))
-      .find((b) => b.textContent!.includes('Expected'))!
-      .click();
+    const menu = element.shadowRoot!.querySelector('sl-menu')!;
+    const items = [...menu.querySelectorAll('sl-menu-item')];
+    expect(items.map((item) => item.textContent!.trim())).to.deep.equal([
+      'This is expected, do not tell me again',
+      'Remind me in 7 days',
+      'I fixed it, tell me if it returns',
+    ]);
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', { detail: { item: items[0] } })
+    );
     expect(heard.firstCall.args[0].detail.reason).to.equal('expected');
   });
 

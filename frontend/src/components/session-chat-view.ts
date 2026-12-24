@@ -489,6 +489,7 @@ export class SessionChatView extends LitElement {
    * read as "a gesture just happened" for the first second of the page.
    */
   private lastGestureAt = Number.NEGATIVE_INFINITY;
+  private lastTop = 0;
   private pointerDown = false;
   /** Re-sticking is paused until this timestamp (an expand/collapse click). */
   private stickPausedUntil = 0;
@@ -554,6 +555,8 @@ export class SessionChatView extends LitElement {
       position: absolute;
       transform: translateX(-50%);
       z-index: 1;
+      --console-button-face: var(--sl-panel-background-color);
+      --console-button-face-hover: var(--sl-color-neutral-100);
     }
 
     .jump-latest::part(base) {
@@ -1109,6 +1112,8 @@ export class SessionChatView extends LitElement {
     const thread = event.currentTarget as HTMLElement;
     const distance =
       thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+    const movedUp = thread.scrollTop < this.lastTop;
+    this.lastTop = thread.scrollTop;
     if (distance <= FOLLOW_THRESHOLD_PX) {
       // Scrolling back to the bottom always resumes following, however the
       // view got there.
@@ -1116,9 +1121,10 @@ export class SessionChatView extends LitElement {
       return;
     }
     if (!this.atBottom) return;
-    if (this.followLive && !this.gestureInFlight()) {
+    if (this.followLive && !(movedUp && this.gestureInFlight())) {
       // Layout moved the viewport, not the reader: a growing composer, an
       // inserted banner, a resize, our own write racing a height change.
+      // A large reply landing during a scroll down looks the same.
       // Following is not something the page gets to switch off. Only a live
       // thread is put back; a static one is the reader's to move.
       this.stickToBottom();
@@ -1132,6 +1138,7 @@ export class SessionChatView extends LitElement {
     const thread = this.boundThread;
     if (!thread) return;
     thread.scrollTop = thread.scrollHeight;
+    this.lastTop = thread.scrollTop;
   }
 
   private stickIfFollowing(): void {
@@ -1147,6 +1154,7 @@ export class SessionChatView extends LitElement {
       (this.renderRoot.querySelector('.thread') as HTMLElement | null);
     if (!thread) return;
     thread.scrollTop = thread.scrollHeight;
+    this.lastTop = thread.scrollTop;
     this.atBottom = true;
   }
 

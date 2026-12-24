@@ -11,6 +11,7 @@
  * the box asks which one gets it, every row links to the session it went to,
  * and the list narrows to one session on request.
  */
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 
@@ -516,26 +517,26 @@ export class AgentNotesTab extends LitElement {
         </button>
         ${this.renderSession(note)}
       </div>
-      ${
-        open
-          ? html`<div class="full" data-testid="agent-note-full">
-              <div class="text">${note.text}</div>
-              <div class="times">
-                ${this.renderTimes(note)}
-                ${
-                  note.state === 'pending'
-                    ? html`<sl-button
-                        size="small"
-                        variant="text"
-                        @click=${() => void this.withdraw(note)}
-                        >Withdraw</sl-button
-                      >`
-                    : nothing
-                }
-              </div>
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        open,
+        () =>
+          html`<div class="full" data-testid="agent-note-full">
+            <div class="text">${note.text}</div>
+            <div class="times">
+              ${this.renderTimes(note)}
+              ${
+                note.state === 'pending'
+                  ? html`<sl-button
+                      size="small"
+                      variant="text"
+                      @click=${() => void this.withdraw(note)}
+                      >Withdraw</sl-button
+                    >`
+                  : nothing
+              }
+            </div>
+          </div>`
+      )}
     </li>`;
   }
 

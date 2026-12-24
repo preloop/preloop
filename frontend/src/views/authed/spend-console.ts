@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import '../../components/pull-request-spend';
 import { pinControl } from '../../components/pin-view';
 /**
@@ -30,7 +31,6 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
-import '../../components/price-gap-fix';
 import { replaceListFilters } from '../../utils/list-filter-url';
 import {
   ceilToMinute,
@@ -775,6 +775,9 @@ export class SpendConsole extends LitElement {
   /** Whether the person may change budgets and reprice past usage. */
   @property({ type: Boolean }) canManageBudgets = false;
 
+  /** Only "Apply to past usage", for a page that shows no spend itself. */
+  @property({ type: Boolean }) repriceOnly = false;
+
   @state() private series: Region<SpendSeries> = { status: 'loading' };
   @state() private attention: Region<SpendAttention> = { status: 'loading' };
   @state() private groups: Region<SpendGroups> = { status: 'loading' };
@@ -914,6 +917,7 @@ export class SpendConsole extends LitElement {
     this.reads.abort();
     this.reads = new AbortController();
     this.denied = false;
+    if (this.repriceOnly) return;
     this.loadSeries();
     this.loadAttention();
     this.loadGroups();
@@ -1124,10 +1128,6 @@ export class SpendConsole extends LitElement {
     );
   }
 
-  private backHref(): string {
-    return location.pathname + location.search + location.hash;
-  }
-
   openReprice(since?: string, through?: string): void {
     if (this.reads.signal.aborted || !currentConsoleSession()) return;
     const series = this.series.value;
@@ -1246,6 +1246,7 @@ export class SpendConsole extends LitElement {
       }
       replaceListFilters({ reprice: null, reprice_model: null });
       this.loadAll();
+      this.dispatchEvent(new CustomEvent('past-usage-applied'));
     } catch (error) {
       if (generation !== this.reviewGeneration) return;
       this.repricePreview = null;
@@ -1265,11 +1266,21 @@ export class SpendConsole extends LitElement {
   // ---- render ----
 
   private renderStrip() {
-    const value = this.attention.value;
-    if (!value?.message) return nothing;
+    const budgets = this.attention.value?.budgets ?? [];
+    const first = budgets[0];
+    if (!first) return nothing;
+    const reached = first.level === 'limit' && first.limit_usd != null;
+    const more = budgets.length - 1;
     return html`<div class="strip" role="status">
       <sl-icon name="bell" aria-hidden="true"></sl-icon>
-      <p>${value.message}</p>
+      <p>
+        ${
+          reached
+            ? `Budget limit reached at ${formatUsd(first.limit_usd!)}.`
+            : `Budget warning at ${formatUsd(first.threshold_usd ?? 0)}.`
+        }
+        ${more ? `${more} more ${more === 1 ? 'budget' : 'budgets'} crossed.` : nothing}
+      </p>
       <sl-button
         variant="text"
         size="small"
@@ -1277,6 +1288,17 @@ export class SpendConsole extends LitElement {
         >Review</sl-button
       >
     </div>`;
+  }
+
+  /** Prices are settled on the Pricing tab; here they only qualify the total. */
+  private renderMissingPrices() {
+    const count = this.attention.value?.price_gaps.length ?? 0;
+    if (!count) return nothing;
+    return html`<p class="meta missing-prices">
+      ${count} ${count === 1 ? 'model has' : 'models have'} no price, so this
+      total reads low.
+      <a href="/console/spend/pricing?show=missing">Set missing prices</a>
+    </p>`;
   }
 
   private periodOptions(window?: SpendSeries['window']) {
@@ -1476,7 +1498,7 @@ export class SpendConsole extends LitElement {
         return html`<span
           class="axis"
           style="position:absolute;left:0;top:calc(${(y(amount) / height) * 100}% - 0.5em);font-size:12px;color:var(--console-meta-color)"
-          >${formatUsd(amount).replace('.00', '')}</span
+          >${formatUsd(amount).replace(/\.00$/, '')}</span
         >`;
       })}
       ${[...ticks].map(
@@ -1793,13 +1815,13 @@ export class SpendConsole extends LitElement {
           ${usageChip(group.state, stateVariant(group.state))}
         </td>
       </tr>
-      ${
-        open
-          ? html`<tr class="work">
-              <td colspan="5">${this.renderWork(group)}</td>
-            </tr>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<tr class="work">
+            <td colspan="5">${this.renderWork(group)}</td>
+          </tr>`
+      )}`;
   }
 
   private renderWork(group: SpendGroup) {
@@ -1872,7 +1894,6 @@ export class SpendConsole extends LitElement {
 
   private renderReview() {
     const value = this.attention.value;
-    const back = this.backHref();
     return html`<sl-dialog
       label="Review"
       ?open=${this.reviewOpen}
@@ -1901,41 +1922,7 @@ export class SpendConsole extends LitElement {
               </ul>`
           : nothing
       }
-      ${
-        value?.price_gaps.length
-          ? html`<h3>Models with no price</h3>
-              <ul class="review-list">
-                ${value.price_gaps.map(
-                  (gap) =>
-                    html`<li>
-                      <span
-                        >${gap.model_alias} · ${gap.requests.toLocaleString()}
-                        requests with no rate</span
-                      >
-                      <price-gap-fix
-                        .alias=${gap.model_alias}
-                        .back=${back}
-                      ></price-gap-fix>
-                    </li>`
-                )}
-              </ul>
-              ${
-                this.canManageBudgets
-                  ? html`<p>
-                      <sl-button
-                        size="small"
-                        @click=${() => {
-                          this.reviewOpen = false;
-                          this.openReprice();
-                        }}
-                        >Apply to past usage</sl-button
-                      >
-                    </p>`
-                  : nothing
-              }`
-          : nothing
-      }
-      ${!value?.message ? html`<p>Nothing needs attention.</p>` : nothing}
+      ${!value?.budgets.length ? html`<p>Nothing needs attention.</p>` : nothing}
       <sl-button slot="footer" @click=${() => (this.reviewOpen = false)}
         >Close</sl-button
       >
@@ -1981,9 +1968,13 @@ export class SpendConsole extends LitElement {
       </p>
       <p class="meta">
         ${model ? html`Rate under review · ${model} · ${new URLSearchParams(location.search).get('reprice')} UTC<br />` : nothing}
-        Spend selection · ${this.selection.dimension}
-        ${this.selection.dates ? datesLabel(this.selection.dates) : (this.selection.month ?? this.selection.range ?? 'budget period')}
-        ${this.selection.search}
+        ${
+          this.repriceOnly
+            ? nothing
+            : html`Spend selection · ${this.selection.dimension}
+              ${this.selection.dates ? datesLabel(this.selection.dates) : (this.selection.month ?? this.selection.range ?? 'budget period')}
+              ${this.selection.search}`
+        }
       </p>
       <div class="fields">
         <label
@@ -2080,12 +2071,16 @@ export class SpendConsole extends LitElement {
   }
 
   render() {
+    if (this.repriceOnly)
+      return !this.denied && this.repriceMounted
+        ? this.renderReprice()
+        : nothing;
     if (this.denied)
       return html`<div class="error" role="alert">
         <span>An admin can grant the required access.</span>
         <sl-button size="small" href="/console">Go back</sl-button>
       </div>`;
-    return html`${this.renderStrip()}${this.selection.notice ? html`<p role="status" data-testid="link-notice">${this.selection.notice}</p>` : nothing}${this.renderChart()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
+    return html`${this.renderStrip()}${this.selection.notice ? html`<p role="status" data-testid="link-notice">${this.selection.notice}</p>` : nothing}${this.renderChart()}${this.renderMissingPrices()}${this.renderTools()}${this.renderGroups()}${this.reviewMounted ? this.renderReview() : nothing}${this.repriceMounted ? this.renderReprice() : nothing}`;
   }
 }
 

@@ -13,6 +13,7 @@ from sqlalchemy import (
     column,
     func,
     literal_column,
+    not_,
     or_,
     select,
     true,
@@ -27,6 +28,7 @@ from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.api_usage import (
     crud_api_usage,
     exclude_customer_overhead_condition,
+    failed_request_condition,
     gateway_action_condition,
 )
 from preloop.models.crud.console_briefing import Read, Result
@@ -65,6 +67,27 @@ def priced() -> Any:
     )
 
 
+def needs_price() -> Any:
+    """No usable price, and entering one could change what Spend adds up.
+
+    A request that failed before it used a token, or that a subscription
+    covers, costs nothing whatever the model's price is.
+    """
+    return and_(
+        not_(priced()),
+        or_(
+            USAGE.estimated_cost.is_not(None),
+            and_(
+                USAGE.cost_source.is_distinct_from("subscription"),
+                or_(
+                    func.coalesce(USAGE.status_code, 0) < 400,
+                    func.coalesce(USAGE.total_tokens, 0) > 0,
+                ),
+            ),
+        ),
+    )
+
+
 def tokens() -> Any:
     """Preserve unknown counts and the gateway's input plus output floor."""
     parts = case(
@@ -95,7 +118,7 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     totals = (
         select(
             func.count().label("requests"),
-            func.count().filter(USAGE.status_code >= 400).label("failed"),
+            func.count().filter(failed_request_condition()).label("failed"),
             func.count().filter(USAGE.status_code == 429).label("rate_limited"),
             func.sum(tokens()).label("tokens"),
             func.sum(USAGE.prompt_tokens).label("input"),
@@ -104,7 +127,7 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
             func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
             func.sum(USAGE.reasoning_tokens).label("reasoning"),
             func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
-            func.count().filter(~priced()).label("unpriced"),
+            func.count().filter(needs_price()).label("unpriced"),
             func.count().filter(tokens().is_(None)).label("missing_tokens"),
             func.count()
             .filter(priced() & (USAGE.estimated_cost == 0))
@@ -513,6 +536,83 @@ def _rates(read: Read) -> list[dict[str, Any]]:
     return limits
 
 
+#: Different errors named on Home; the traffic page lists every request.
+FAILURE_GROUPS = 3
+
+
+def _failures(read: Read) -> list[dict[str, Any]]:
+    """Say what most failed requests have in common, largest group first.
+
+    ``count`` covers the whole window. Callers, model and cause are read from
+    the newest receipts of each group, as in the Inbox.
+
+    Args:
+        read: The scoped reader. Callers are named only when visible to them.
+
+    Returns:
+        At most ``FAILURE_GROUPS`` groups by HTTP status and error class.
+    """
+    from preloop.models.crud import console_inbox_usage as inbox
+
+    scope = and_(model_scope(read, read.window), failed_request_condition())
+    rows = read.db.execute(
+        select(
+            USAGE.status_code,
+            USAGE.error_class,
+            func.count().label("requests"),
+            func.min(USAGE.timestamp).label("first"),
+            func.max(USAGE.timestamp).label("last"),
+        )
+        .where(scope)
+        .group_by(USAGE.status_code, USAGE.error_class)
+        .order_by(func.count().desc(), USAGE.status_code)
+        .limit(FAILURE_GROUPS)
+    ).all()
+    samples = [
+        read.db.execute(
+            select(USAGE.id, USAGE.model_alias, USAGE.provider_name)
+            .where(
+                scope,
+                USAGE.status_code == row.status_code,
+                USAGE.error_class.is_not_distinct_from(row.error_class),
+            )
+            .order_by(USAGE.timestamp.desc(), USAGE.id.desc())
+            .limit(inbox.GROUP_SAMPLE)
+        ).all()
+        for row in rows
+    ]
+    receipts = inbox.receipts_of(
+        read.db, {item.id for sample in samples for item in sample}
+    )
+    named = inbox.callers_of(read.db, read.user, read.inbox, receipts.values())
+
+    def only(values: set[str | None]) -> str | None:
+        return values.pop() if len(values) == 1 else None
+
+    groups = []
+    for row, sample in zip(rows, samples, strict=True):
+        group = inbox.describe_group(
+            row.status_code,
+            row.error_class,
+            [receipts[item.id] for item in sample if item.id in receipts],
+            named,
+        )
+        last = pulse.aware(row.last)
+        groups.append(
+            {
+                **group,
+                "count": int(row.requests),
+                "first_at": pulse.aware(row.first),
+                "at": last,
+                # The Inbox drops these, so Home offers no repair for them.
+                "over": inbox.has_ended(group["cause"], last, read.now),
+                "model": only({item.model_alias for item in sample}),
+                "provider": only({item.provider_name for item in sample}),
+            }
+        )
+    return groups
+
+
 def gateway(read: Read) -> Result:
     """Each plane needs its own permission, including an idle plane."""
     result = Result("requests")
@@ -523,6 +623,8 @@ def gateway(read: Read) -> Result:
             k: facts[k]
             for k in ("requests", "failed", "rate_limited", "requests_series")
         }
+        if facts["failed"]:
+            planes["model"]["failures"] = _failures(read)
         planes["model"].update(
             endpoints=["/openai/v1", "/anthropic/v1", "/google/v1"],
             docs="/guide/ai-proxy",

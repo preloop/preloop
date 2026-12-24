@@ -55,10 +55,10 @@ describe('Home Inventory body', () => {
     const root = el.shadowRoot!;
     for (const [tab, label] of [
       ['agents', 'Managed agents'],
-      ['flows', 'Non-retired account flows'],
+      ['flows', 'Flows'],
       ['models', 'Models and aliases'],
       ['tools', 'Enabled tools'],
-      ['devices', 'Discovery devices'],
+      ['devices', 'Devices'],
     ]) {
       expect(root.querySelector(`[data-tab="${tab}"]`)?.textContent).to.contain(
         label
