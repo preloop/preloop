@@ -9,6 +9,7 @@ from preloop.models import models
 from preloop.models.crud import crud_managed_agent
 from preloop.models.crud.access_request import digest
 from preloop.services import console_rules as rules
+from preloop.services.external_approval import uses_external_link
 from preloop.services.policy.schema import (
     PolicyDocument,
     ToolDefinition,
@@ -23,8 +24,31 @@ from preloop.services.subject_governance import (
 )
 
 Json = dict[str, Any]
+Approval = tuple[str, str | None]  # Route and approval behavior
+ToolOutcome = tuple[str, str, Approval | None]
 RANK = {"allowed": 0, "approval_required": 1, "blocked": 2}
 DECISION = {"allow": "Allow", "deny": "Deny", "require_approval": "Ask"}
+
+
+def _risk(before: int | None, after: int | None, approval_changed: bool) -> str:
+    """Compare access first, then distinguish changes within Ask."""
+    if before is None or after is None:
+        return "unknown"
+    if after < before:
+        return "loosens"
+    if after > before:
+        return "tightens"
+    if after == RANK["approval_required"] and approval_changed:
+        return "reroutes"
+    return "same"
+
+
+def _overall_risk(risks: set[str]) -> str:
+    """Keep warnings and access changes visible in mixed proposals."""
+    for risk in ("loosens", "unknown", "tightens", "reroutes"):
+        if risk in risks:
+            return risk
+    return "same"
 
 
 def cadence(behavior: str | None) -> str:
@@ -97,17 +121,28 @@ def scoped_effect(
         change.action == "require_approval" and not change.remove and change.is_enabled
     )
     who = ""
+    caller_approves = False
+    routes: set[str] = set()
     if asking:
         if change.member_decides:
             who = caller
+            caller_approves = True
+            routes.add(personal_id)
         else:
             who = recipient(routing.require(change.workflow_id), caller, False)
+            routes.add(str(change.workflow_id))
+            if change.member_only and change.workflow_id:
+                flow = routing.flows[change.workflow_id]
+                caller_approves = (
+                    flow.approver_user_ids == [change.member_id]
+                    and not flow.approver_team_ids
+                    and flow.approval_type != "ai_driven"
+                    and flow.approval_mode != "ai_driven"
+                    and not uses_external_link(flow)
+                )
     groups: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     evidence = []
-    ranks = set()
-    routes: set[str] = set()
-    if asking:
-        routes.add(personal_id if change.member_decides else str(change.workflow_id))
+    risks = set()
     preview = change.model_copy(update={"samples": [{}]})
     for target in sorted(chosen, key=lambda t: t["id"]):
         name = target["name"]
@@ -156,26 +191,23 @@ def scoped_effect(
             }
         )
         behaviors["draft"] = change.approval_behavior
-        old = outcome(
-            before, caller, personal_id, cadence(behaviors.get(before.get("rule_id")))
-        )
-        new = outcome(
-            after, caller, personal_id, cadence(behaviors.get(after.get("rule_id")))
-        )
+        old_behavior = behaviors.get(before.get("rule_id"))
+        new_behavior = behaviors.get(after.get("rule_id"))
+        old = outcome(before, caller, personal_id, cadence(old_behavior))
+        new = outcome(after, caller, personal_id, cadence(new_behavior))
         if after["outcome"] == "allowed" and after.get("rule_id") == "draft":
             new = "Explicitly allowed"
         groups[target["source_name"], old, new].append(target["upstream"] or name)
-        a, b = RANK.get(before["outcome"]), RANK.get(after["outcome"])
-        ranks.add(
-            "unknown"
-            if a is None or b is None
-            else "loosens"
-            if b < a
-            else "tightens"
-            if b > a
-            else "unknown"
-            if b == 1 and old != new
-            else "same"
+        old_id = (before.get("workflow") or {}).get("id")
+        new_id = (after.get("workflow") or {}).get("id")
+        if after.get("rule_id") != "draft" or after["outcome"] != "approval_required":
+            caller_approves = False
+        risks.add(
+            _risk(
+                RANK.get(before["outcome"]),
+                RANK.get(after["outcome"]),
+                (old_id, old_behavior) != (new_id, new_behavior),
+            )
         )
         evidence.append(
             (
@@ -185,10 +217,7 @@ def scoped_effect(
                 inputs,
                 old,
                 new,
-                [
-                    (r.get("rule_id"), (r.get("workflow") or {}).get("id"))
-                    for r in (before, after)
-                ],
+                [(before.get("rule_id"), old_id), (after.get("rule_id"), new_id)],
             )
         )
     revisions = {
@@ -207,6 +236,7 @@ def scoped_effect(
     )
     effect = dict(
         caller=caller,
+        caller_approves=caller_approves,
         decision="Remove"
         if change.remove
         else "Disable"
@@ -215,9 +245,7 @@ def scoped_effect(
         recipient=who,
         cadence=frequency if asking else "",
         condition=change.condition_expression or "true",
-        risk=next(
-            key for key in ("loosens", "unknown", "tightens", "same") if key in ranks
-        ),
+        risk=_overall_risk(risks),
         groups=[
             dict(server=server, before=old, after=new, tools=tools)
             for (server, old, new), tools in groups.items()
@@ -292,42 +320,42 @@ def tool_revision(
     )
 
 
+def _ask(route: str | None, behavior: str | None = None) -> ToolOutcome:
+    """Describe inherited and explicit approvals with the same cadence."""
+    if not route:
+        return "Unknown", "Impact unknown", None
+    return "Ask", f"Ask {route} {cadence(behavior)}", (route, behavior)
+
+
 def tool_outcome(
-    tool: ToolDefinition | None, defaults: DefaultsDefinition | None
-) -> tuple[str, str, str]:
+    tool: ToolDefinition | None,
+    defaults: DefaultsDefinition | None,
+    default_route: str | None = None,
+) -> ToolOutcome:
     """Describe unconditional account rules without guessing missing defaults."""
     if tool is None:
-        return "Unknown", "Impact unknown", ""
+        return "Unknown", "Impact unknown", None
     if not tool.enabled:
-        return "Deny", "Blocked", ""
+        return "Deny", "Blocked", None
     for rule in tool.conditions or []:
         if not rule.enabled:
             continue
         if rule.expression.strip() != "true":
-            return "Conditional", "Depends on arguments", ""
+            return "Conditional", "Depends on arguments", None
         if rule.action == "deny":
-            return "Deny", "Blocked", ""
+            return "Deny", "Blocked", None
         if rule.action == "allow":
-            return "Allow", "Explicitly allowed", ""
-        route = (
-            rule.approval_workflow or tool.approval_workflow or "default approval route"
-        )
-        return "Ask", f"Ask {route} {cadence(rule.approval_behavior)}", route
+            return "Allow", "Explicitly allowed", None
+        route = rule.approval_workflow or tool.approval_workflow or default_route
+        return _ask(route, rule.approval_behavior)
     if tool.approval_workflow:
-        return (
-            "Ask",
-            f"Ask {tool.approval_workflow} using route defaults",
-            tool.approval_workflow,
-        )
+        return _ask(tool.approval_workflow)
     if tool.source not in ("builtin", "agent") and defaults:
         if defaults.unknown_tools == "deny":
-            return "Deny", "Blocked by default", ""
+            return "Deny", "Blocked by default", None
         if defaults.unknown_tools == "require_approval":
-            default_route = defaults.default_approval_workflow
-            if not default_route:
-                return "Unknown", "Impact unknown", ""
-            return "Ask", f"Ask {default_route} using route defaults", default_route
-    return "Allow", "Allowed by default", ""
+            return _ask(defaults.default_approval_workflow)
+    return "Allow", "Allowed by default", None
 
 
 def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
@@ -336,22 +364,20 @@ def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
     groups: dict[tuple[str, str, str], list[str]] = defaultdict(list)
     actions, routes, risks = set(), set(), set()
     ranks = {"Allow": 0, "Ask": 1, "Deny": 2}
+    default_route = next(
+        (w.name for w in live.approval_workflows or [] if w.is_default), None
+    )
     for tool in patch.tools or []:
-        before, old, _ = tool_outcome(
-            prior.get((tool.source, tool.name)), live.defaults
+        before, old, old_approval = tool_outcome(
+            prior.get((tool.source, tool.name)), live.defaults, default_route
         )
-        decision, new, route = tool_outcome(tool, live.defaults)
+        decision, new, approval = tool_outcome(tool, live.defaults, default_route)
         actions.add(decision)
-        if route:
-            routes.add(route)
-        if before not in ranks or decision not in ranks:
-            risks.add("unknown")
-        elif ranks[before] > ranks[decision]:
-            risks.add("loosens")
-        elif ranks[before] < ranks[decision]:
-            risks.add("tightens")
-        elif old != new and decision == "Ask":
-            risks.add("unknown")
+        if approval:
+            routes.add(approval[0])
+        risks.add(
+            _risk(ranks.get(before), ranks.get(decision), old_approval != approval)
+        )
         server = {"agent": "Native tools", "builtin": "Preloop"}.get(
             tool.source, tool.source
         )
@@ -361,9 +387,7 @@ def tool_effect(live: PolicyDocument, patch: PolicyDocument) -> Json:
         decision=next(iter(actions)) if len(actions) == 1 else "Mixed",
         recipient=", ".join(sorted(routes)),
         cadence="",
-        risk=next(
-            (k for k in ("loosens", "unknown", "tightens") if k in risks), "same"
-        ),
+        risk=_overall_risk(risks),
         groups=[
             dict(server=s, before=b, after=a, tools=ts)
             for (s, b, a), ts in groups.items()
