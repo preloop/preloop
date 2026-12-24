@@ -1,5 +1,6 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
+import type SlSwitch from '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import {
@@ -580,6 +581,45 @@ describe('Inbox, the routed queue', () => {
         (root(view).activeElement as HTMLElement).blur();
         await key(view, 'k');
         expect(at(view)).to.equal('approval:req-1');
+      });
+
+      it('has a switch that turns the letters off and is remembered', async () => {
+        const view = await open();
+        const toggle = () =>
+          root(view).querySelector<SlSwitch>('.group sl-switch')!;
+        expect(toggle().checked).to.equal(true);
+        expect(root(view).querySelector('.group')!.textContent).to.include(
+          'A approve'
+        );
+        toggle().click();
+        await view.updateComplete;
+        expect(root(view).querySelector('.group')!.textContent).not.to.include(
+          'A approve'
+        );
+        for (const name of ['j', 'a', 'd', 'x']) await key(view, name);
+        expect(at(view)).to.equal(undefined);
+        expect(said(view)).not.to.include('press A again');
+        expect(
+          document.querySelector('confirm-dialog sl-dialog[open]')
+        ).to.equal(null);
+        // The arrows are no letters: they still move from a focused row.
+        const row = root(view).querySelector<HTMLElement>(
+          '[data-id="approval:req-1"] .row'
+        )!;
+        row.focus();
+        await key(view, 'ArrowDown', row);
+        expect(at(view)).to.equal('approval:req-2');
+
+        view.remove();
+        const again = await open();
+        const saved = root(again).querySelector<SlSwitch>('.group sl-switch')!;
+        expect(saved.checked).to.equal(false);
+        await key(again, 'j');
+        expect(at(again)).to.equal(undefined);
+        saved.click();
+        await again.updateComplete;
+        await key(again, 'j');
+        expect(at(again)).to.equal('approval:req-1');
       });
 
       it('never approves with one key, also when the call is already open', async () => {

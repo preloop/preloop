@@ -92,8 +92,10 @@ import {
   extensionSelection,
   bulkKind,
   bulkName,
+  letterKeysOn,
   markNewSinceLastVisit,
   runBulk,
+  saveLetterKeys,
   type BulkChoice,
 } from '../../console-inbox-bulk';
 import {
@@ -107,6 +109,8 @@ import { pageTitle } from '../../utils/page-title';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import type SlSwitch from '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
@@ -595,6 +599,18 @@ export class InboxView extends LitElement {
       .group .keys {
         margin-inline: auto var(--sl-spacing-small);
         font-weight: 400;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0 var(--sl-spacing-small);
+      }
+      .group .keys sl-switch::part(base) {
+        min-height: var(--hit);
+        align-items: center;
+      }
+      .group .keys sl-switch::part(label) {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
       }
       .link-button {
         border: 0;
@@ -609,6 +625,12 @@ export class InboxView extends LitElement {
         justify-content: flex-end;
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .group .keys > span {
+          display: none;
+        }
+      }
+      /* A phone has no keys to turn off. A zoomed desktop still does. */
+      @media (max-width: 767px) and (pointer: coarse) {
         .group .keys {
           display: none;
         }
@@ -2173,6 +2195,8 @@ export class InboxView extends LitElement {
 
   /** The row a person was on last, for a key pressed when nothing has focus. */
   private keyRow?: string;
+  /** The letters can be turned off next to where they are listed. */
+  @state() private letterKeys = letterKeysOn();
 
   /**
    * J, K, A, D and X work as soon as the list is open. Not while typing, in a
@@ -2190,7 +2214,11 @@ export class InboxView extends LitElement {
       return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
     const arrow = key === 'ArrowDown' || key === 'ArrowUp';
-    if (!arrow && !['j', 'k', 'a', 'd', 'x'].includes(key)) return;
+    if (
+      !arrow &&
+      (!this.letterKeys || !['j', 'k', 'a', 'd', 'x'].includes(key))
+    )
+      return;
     const path = event
       .composedPath()
       .filter((node): node is HTMLElement => node instanceof HTMLElement);
@@ -2705,13 +2733,15 @@ export class InboxView extends LitElement {
                   @click=${() => this.clearSelection()}
                   >Clear</sl-button
                 >`
-            : html`<span class="hint">Press X on a row to select it.</span>
-                <sl-button
-                  size="small"
-                  variant="text"
-                  @click=${() => (this.picking = false)}
-                  >Done</sl-button
-                >`
+            : !this.letterKeys
+              ? nothing
+              : html`<span class="hint">Press X on a row to select it.</span>
+                  <sl-button
+                    size="small"
+                    variant="text"
+                    @click=${() => (this.picking = false)}
+                    >Done</sl-button
+                  >`
         }
       </div>
       ${
@@ -2901,11 +2931,30 @@ export class InboxView extends LitElement {
     const title = groupTitle(rows[index]);
     const before = index ? groupTitle(rows[index - 1]) : null;
     if (title === before) return nothing;
-    const keys = title === DECISION_GROUP && start + index === 0;
+    const first = start + index === 0;
+    const letters =
+      title === DECISION_GROUP
+        ? 'J and K move · A approve · D deny · X select'
+        : 'J and K move · X select';
     return html`<div class="group">
       <h2>${title}</h2>
-      ${keys ? html`<span class="keys" aria-hidden="true">J and K move · A approve · D deny · X select</span>` : nothing}
-      ${start + index === 0 ? this.renderSelectSeveral() : nothing}
+      ${
+        first
+          ? html`<div class="keys">
+              ${this.letterKeys ? html`<span aria-hidden="true">${letters}</span>` : nothing}
+              <sl-switch
+                size="small"
+                ?checked=${this.letterKeys}
+                @sl-change=${(event: Event) => {
+                  this.letterKeys = (event.currentTarget as SlSwitch).checked;
+                  saveLetterKeys(this.letterKeys);
+                }}
+                >Letter keys</sl-switch
+              >
+            </div>`
+          : nothing
+      }
+      ${first ? this.renderSelectSeveral() : nothing}
     </div>`;
   }
 

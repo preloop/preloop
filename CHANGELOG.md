@@ -51,7 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   asks.
 - New console, **Inbox**: `J`, `K`, `A`, `D` and `X` work as soon as the list is
   open, and the selection moves on after a decision. They stay quiet while you
-  type or while a dialog or menu is open.
+  type or while a dialog or menu is open. **Letter keys** next to the list turns
+  them off in this browser.
 - New console, approval page: an approved call says that it ran, and when, as
   soon as the audit log has it. Agent and rule have the same names as in the
   Inbox.
