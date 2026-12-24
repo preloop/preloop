@@ -45,7 +45,7 @@ from preloop.models.crud.upstream_mcp_oauth import (
     OAuthSnapshot,
     digest,
 )
-from preloop.route_fields import RouteFields, route_output
+from preloop.route_fields import RouteFields, tool_output
 from preloop.services.upstream_mcp_oauth import (
     CLIENT_REJECTION_ERRORS,
     OAuthClientRejectedError,
@@ -1085,8 +1085,8 @@ def read_inventory(
             result = read(False, {})
         if filters.count:
             result["can_manage"] = tool_sets.can_manage(db, current_user)
-        if "items" in result:
-            result["items"] = [route_output(row) for row in result["items"]]
+        else:
+            result["items"] = [tool_output(item) for item in result["items"]]
         return result
     except ValueError as exc:
         raise HTTPException(422, "Invalid inventory filter, cursor or sort") from exc
@@ -1107,9 +1107,7 @@ def read_tool_detail(
     result["caller_rules"] = []
     if not result["shared"] and not result["shadowed"]:
         result["caller_rules"] = _caller_rules(db, current_user).get(result["name"], [])
-    for key in ("access_rules", "caller_rules"):
-        result[key] = [route_output(rule) for rule in result[key]]
-    return route_output(result)
+    return tool_output(result)
 
 
 @router.get("/mcp-servers/{server_id}/cases")
