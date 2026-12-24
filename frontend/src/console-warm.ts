@@ -80,7 +80,8 @@ export class LinkWarmer {
 
   /** The pointer or the keyboard focus reached this link. */
   readonly rest = (href: string): void => {
-    window.clearTimeout(this.timer);
+    // Also drops the link still queued: the pointer is no longer there.
+    this.leave();
     const session = currentConsoleSession();
     const load = readerFor(href);
     if (!load || !session?.enabled) return;

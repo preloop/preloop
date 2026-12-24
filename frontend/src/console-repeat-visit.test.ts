@@ -11,7 +11,7 @@ import { LitElement } from 'lit';
 import sinon from 'sinon';
 import './setup-tests';
 import { invalidateApiCaches } from './api';
-import { ConsoleReadCache } from './console-read-cache';
+import { type ConsoleQuery, ConsoleReadCache } from './console-read-cache';
 import { type ConsoleSession, setConsoleSession } from './console-session';
 import { LinkWarmer, WARM_DWELL_MS } from './console-warm';
 import { unifiedWebSocketManager } from './services/unified-websocket-manager';
@@ -657,6 +657,49 @@ describe('opening a main page again', () => {
   let current: ConsoleSession;
   let silent: boolean;
   let requests: string[];
+  let reads: sinon.SinonSpy;
+  /**
+   * What was read into the cache. Requests are no measure of that: a page an
+   * earlier test removed can still send its last one.
+   */
+  const resources = (): string[] =>
+    reads.args.map(([query]: [ConsoleQuery]) => query.resource);
+  /** Rest on a link until its own read starts, and tell when it has ended. */
+  const restOn = async (
+    own: ConsoleReadCache,
+    path: string
+  ): Promise<{ settled: Promise<unknown> }> => {
+    const calls = () => reads.getCalls().filter((c) => c.thisValue === own);
+    new LinkWarmer().rest(path);
+    await waitUntil(() => calls().length, 'nothing was read ahead');
+    const settled = calls().map((call) => call.returnValue.refresh);
+    return { settled: Promise.all(settled) };
+  };
+  /** The server is silent, so whatever appears can only come from the cache. */
+  const paints = async (
+    page: Page,
+    el: HTMLElement,
+    held: () => string
+  ): Promise<void> => {
+    await waitUntil(() => !missing(page, el).length).catch(() => {
+      expect.fail(
+        `${page.name} did not paint ${missing(page, el)} from the cache. ` +
+          `Requests: ${requests.join(', ') || 'none'}. Cache: ${held()}`
+      );
+    });
+  };
+  /** What the cache answers a page's reads with, for a failure message. */
+  const watchCache = (): (() => string) => {
+    const peek = sinon.spy(cache, 'peek');
+    return () =>
+      peek
+        .getCalls()
+        .map(
+          ({ args: [query], returnValue }) =>
+            query.resource + (returnValue ? ' held' : ' empty')
+        )
+        .join(', ');
+  };
   const start = location.href;
 
   beforeEach(() => {
@@ -674,6 +717,7 @@ describe('opening a main page again', () => {
     current = { enabled: true, permissions: null, cache };
     setConsoleSession(current);
     sinon.stub(unifiedWebSocketManager, 'connect').resolves();
+    reads = sinon.spy(ConsoleReadCache.prototype, 'read');
     silent = false;
     requests = [];
     sinon.stub(window, 'fetch').callsFake((input) => {
@@ -710,27 +754,26 @@ describe('opening a main page again', () => {
 
       silent = true;
       history.replaceState(null, '', page.path);
+      const held = watchCache();
       const again = page.mount(current);
       host.append(again);
-      await settle(again);
-      expect(missing(page, again), 'still waiting for the server').to.eql([]);
+      await paints(page, again, held);
     });
 
     if (!page.warm) continue;
     it(`${page.name} shows what resting on its link read`, async () => {
-      const warmer = new LinkWarmer();
-      warmer.rest(page.path);
-      await waitUntil(() => requests.length > 0, 'nothing was read ahead');
-      await waitUntil(() => !warmer.busy, 'the read never settled');
+      await (
+        await restOn(cache, page.path)
+      ).settled;
 
       silent = true;
       history.replaceState(null, '', page.path);
+      const held = watchCache();
       const el = page.mount(current);
       host.append(el);
-      await settle(el);
       // A warm read brings the list, never the parts beside it.
       const list = { ...page, shows: page.shows.slice(0, 1) };
-      expect(missing(list, el), 'the page asked for something else').to.eql([]);
+      await paints(list, el, held);
     });
 
     it(`${page.name} loses nothing when it opens during that read`, async () => {
@@ -753,8 +796,7 @@ describe('opening a main page again', () => {
         });
         history.replaceState(null, '', page.path);
         if (early) {
-          new LinkWarmer().rest(page.path);
-          await waitUntil(() => requests.length > 0);
+          await restOn(own, page.path);
         }
         const el = page.mount(session);
         host.append(el);
@@ -781,7 +823,7 @@ describe('opening a main page again', () => {
       warmer.leave();
     }
     await new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS * 2));
-    expect(requests).to.eql([]);
+    expect(resources()).to.eql([]);
   });
 
   it('reads one page at a time and only the latest link after it', async () => {
@@ -796,16 +838,17 @@ describe('opening a main page again', () => {
     const dwell = (): Promise<void> =>
       new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS + 20));
     warmer.rest('/console/agents');
-    await waitUntil(() => requests.length === 1);
+    await waitUntil(() => reads.callCount === 1);
     warmer.rest('/console/tools');
     await dwell();
     warmer.rest('/console/people');
     await dwell();
-    expect(requests).to.have.length(1);
+    expect(resources()).to.have.length(1);
     release();
     await waitUntil(() => !warmer.busy);
-    expect(requests).to.have.length(2);
-    expect(requests[1]).to.contain('/people?');
+    expect(resources()).to.have.length(2);
+    expect(requests.some((url) => url.includes('/people?'))).to.be.true;
+    expect(requests.some((url) => url.includes('/inventory?'))).to.be.false;
   });
 
   it('drops a waiting link when the scope changes', async () => {
@@ -815,7 +858,7 @@ describe('opening a main page again', () => {
     setConsoleSession({ ...current, cache: other });
     await new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS * 3));
     await waitUntil(() => !warmer.busy);
-    expect(requests).to.eql([]);
+    expect(resources()).to.eql([]);
   });
 
   it('never reads a page the person may not open', async () => {
@@ -833,7 +876,26 @@ describe('opening a main page again', () => {
       await new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS + 10));
       await waitUntil(() => !warmer.busy);
     }
-    expect(requests).to.eql([]);
+    expect(resources()).to.eql([]);
+  });
+
+  it('shows a page its own refusal when it opens during a refused read ahead', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      requests.push(String(input));
+      // Only the list is refused, so nothing else can end the scope.
+      if (!String(input).includes('part=page')) return new Promise(() => {});
+      await gate;
+      return new Response('{}', { status: 403 });
+    });
+    const { settled } = await restOn(cache, '/console/people');
+    settled.catch(() => {});
+    history.replaceState(null, '', '/console/people');
+    const page = pages.find(({ name }) => name === 'People')!;
+    host.append(page.mount(current));
+    release();
+    await waitUntil(() => cache.disposed, 'the refusal never ended the scope');
   });
 
   it('keeps the scope when a read ahead is refused', async () => {
@@ -843,14 +905,36 @@ describe('opening a main page again', () => {
     });
     const warmer = new LinkWarmer();
     warmer.rest('/console/people');
-    await waitUntil(() => requests.length > 0 && !warmer.busy);
+    await waitUntil(() => reads.called && !warmer.busy);
     expect(cache.disposed).to.be.false;
+  });
+
+  it('drops the queued link when the pointer rests somewhere else', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    (window.fetch as sinon.SinonStub).callsFake(async (input) => {
+      await gate;
+      return answer(String(input));
+    });
+    const dwell = (): Promise<void> =>
+      new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS + 20));
+    const warmer = new LinkWarmer();
+    warmer.rest('/console/agents');
+    await waitUntil(() => reads.called);
+    warmer.rest('/console/models');
+    await dwell();
+    // The first read ends while the third link is still waiting out its dwell.
+    warmer.rest('/console/people');
+    release();
+    await waitUntil(() => reads.callCount > 1 && !warmer.busy);
+    expect(resources()).to.have.length(2);
+    expect(resources()).not.to.include('models');
   });
 
   it('starts no read for a link that carries a selection', async () => {
     const warmer = new LinkWarmer();
     warmer.rest('/console/people?state=pending');
     await new Promise((resolve) => setTimeout(resolve, WARM_DWELL_MS * 2));
-    expect(requests).to.eql([]);
+    expect(resources()).to.eql([]);
   });
 });

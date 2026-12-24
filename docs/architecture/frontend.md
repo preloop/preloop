@@ -201,6 +201,26 @@ the new state, patch the row (`ConsolePager.patch`) instead of reading it.
 `src/test-helpers/live-reads.ts` checks these bounds for each such page; add
 new pages there.
 
+A main page paints its last answer from `ConsoleReadCache` at once and
+refreshes behind it. Its first page can also be read ahead of the visit
+(`src/console-warm.ts`):
+
+- Resting on a menu link for 80 ms starts the read. Each reader checks the
+  page's permission and uses the page's own cache key, so the visit paints
+  from the cache or joins the read.
+- One read runs at a time. Only the latest link waits, and leaving it, resting
+  on another link or changing the scope drops it.
+- A refused read ahead does not end the scope. A page that joined it asks
+  again and handles its own 403.
+- Page modules load while the browser is idle. Data is never read on idle.
+
+Models and Flows show names first: `CursorSource.preview` asks their list with
+`include_usage=false`, which the page replaces in place. It is never cached.
+The Models endpoint refuses `include_usage=false` with a 422 when the sort,
+filter, grouping or count needs usage.
+
+`src/console-repeat-visit.test.ts` checks each main page; add new pages there.
+
 Shell reads that nothing on screen waits for go through `whenQuiet`, after the
 page's own reads. `console-reload-notice` offers a reload when the server
 serves a newer build than the tab runs. It never reloads by itself.

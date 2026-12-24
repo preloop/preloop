@@ -33,6 +33,8 @@ interface Entry {
   observers: number;
   /** Something changed after the read in flight had started. */
   outdated?: boolean;
+  /** The read under way was started ahead of a visit. */
+  ahead?: boolean;
 }
 
 export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
@@ -54,21 +56,28 @@ export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
  */
 export class SectionRefused extends Error {}
 
+/** The refusal of a read that no page had asked for yet. */
+class AheadRefused extends SectionRefused {}
+const aheadLoads = new WeakSet<object>();
+
 /**
  * Load ahead of a visit. Nobody asked for this read, so a refusal of it must
- * not end the scope: the page itself asks again and handles its own refusal.
+ * not end the scope. A page that joined it asks again with its own loader, so
+ * it always meets its own refusal (see `ConsoleReadCache.read`).
  */
 export function aheadOfVisit<T>(
   load: (signal: AbortSignal) => Promise<T>
 ): (signal: AbortSignal) => Promise<T> {
-  return async (signal) => {
+  const ahead = async (signal: AbortSignal): Promise<T> => {
     try {
       return await load(signal);
     } catch (error) {
-      if (readStatus(error) === 403) throw new SectionRefused();
+      if (readStatus(error) === 403) throw new AheadRefused();
       throw error;
     }
   };
+  aheadLoads.add(ahead);
+  return ahead;
 }
 
 export function readStatus(error: unknown): number | undefined {
@@ -250,7 +259,13 @@ export class ConsoleReadCache {
     };
     if (entry.pending) {
       this.observe(entry, observer);
-      return { hit, refresh: entry.pending as Promise<T> };
+      const pending = entry.pending as Promise<T>;
+      if (!entry.ahead) return { hit, refresh: pending };
+      const refresh = pending.catch((error) => {
+        if (!(error instanceof AheadRefused)) throw error;
+        return this.read(query, load, observer).refresh;
+      });
+      return { hit, refresh };
     }
     if (!this.entries.has(key) && this.entries.size >= this.capacity) {
       const oldest = this.entries.keys().next().value!;
@@ -261,6 +276,7 @@ export class ConsoleReadCache {
     const controller = new AbortController();
     entry.controller = controller;
     entry.outdated = false;
+    entry.ahead = aheadLoads.has(load);
     entry.observers = 0;
     this.observe(entry, observer);
     const refresh = (async (): Promise<T> => {

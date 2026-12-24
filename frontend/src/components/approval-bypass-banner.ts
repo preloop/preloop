@@ -164,8 +164,7 @@ export class ApprovalBypassBanner extends LitElement {
         : getApprovalBypassStatus());
       if (generation === this.generation) this.status = status;
     } catch {
-      // An active bypass stays on screen when one background check fails.
-      if (generation === this.generation && !poll) this.status = null;
+      // A failed check says nothing new: an active bypass stays on screen.
     }
   }
 
@@ -173,6 +172,7 @@ export class ApprovalBypassBanner extends LitElement {
     this.revoking = true;
     try {
       await revokeAllApprovalBypasses();
+      this.status = null;
       await this.refresh();
       this.dispatchEvent(
         new CustomEvent('bypasses-revoked', {
