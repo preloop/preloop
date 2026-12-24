@@ -1486,7 +1486,29 @@ export class ServerInventory extends LitElement {
         </span>
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
-        ${global && global.rules_available !== false ? html`<a class="uncovered" href="/console/tools?scope=all&mcp_rule=no_rules">No rule · ${global.no_rule}</a>` : nothing}
+        ${
+          // A server that was never scanned leaves its tools unknown, and
+          // unknown is not zero.
+          global && global.rules_available !== false
+            ? html`${
+                global.no_rule || !global.unknown
+                  ? html`<a
+                      class="uncovered"
+                      href="/console/tools?scope=all&mcp_rule=no_rules"
+                      >No rule · ${global.no_rule}</a
+                    >`
+                  : nothing
+              }${
+                global.unknown
+                  ? html`<a
+                      class="uncovered"
+                      href="/console/tools?scope=all&mcp_rule=unknown"
+                      >Rules unknown · ${global.unknown}</a
+                    >`
+                  : nothing
+              }`
+            : nothing
+        }
         <span class="count" role="status" data-kind=${label}
           >${count ? count.matched + ' of ' + count.total + ' ' + label + (this.list ? ' · ' + count.tools + ' tools' : '') : html`<sl-skeleton data-skeleton-count effect="none"></sl-skeleton>`}</span
         >

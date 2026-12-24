@@ -336,6 +336,30 @@ describe('Console server inventory', () => {
     await setViewport({ width: 1280, height: 800 });
   });
 
+  it('says unknown, not 0, for tools of a server that was never scanned', async () => {
+    const counts = summary as { no_rule: number; unknown?: number };
+    const links = () =>
+      [...host().querySelectorAll('.uncovered')].map((link) => [
+        link.textContent!.trim(),
+        new URL(link.getAttribute('href')!, location.origin).searchParams.get(
+          'mcp_rule'
+        ),
+      ]);
+    try {
+      Object.assign(counts, { no_rule: 0, unknown: 40 });
+      await start();
+      await waitUntil(() => links().length);
+      expect(links()).to.deep.equal([['Rules unknown · 40', 'unknown']]);
+      Object.assign(counts, { no_rule: 3, unknown: 40 });
+      await start();
+      await waitUntil(() => links().length === 2);
+      expect(links()[0]).to.deep.equal(['No rule · 3', 'no_rules']);
+    } finally {
+      counts.no_rule = 101;
+      delete counts.unknown;
+    }
+  });
+
   it('keeps seven servers closed, counts independently and reads schemas only on expansion', async () => {
     await start();
     await waitUntil(() => !!host().querySelector('.uncovered'));
