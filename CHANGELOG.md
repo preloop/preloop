@@ -246,6 +246,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the agent wrote it, and the count is right. Two identical lines are both kept.
   Stopping a run no longer stores its log a second time.
 
+- New console: a session's subagents are listed under it, at any depth, in
+  **Sessions**, on an agent's page and in **Working now** on Home. Each is named
+  by its task, the parent shows how many run and finished, and a subagent links
+  back to its parent. Counts say when subagents are inside.
+
 - New console: a session's header and **In this case** keep up with the turns,
   the cost and the time while the page is open.
 

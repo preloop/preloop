@@ -204,8 +204,16 @@ describe('session reader data', () => {
       ).to.equal('2');
     }
     expect(new URLSearchParams(calls[0].search).get('offset')).to.equal('50');
-    expect(calls[4].body).to.deep.equal({ limit: 50, cursor: 'next' });
-    expect(calls[5].body).to.deep.equal({ limit: 50, offset: 50 });
+    expect(calls[4].body).to.deep.equal({
+      limit: 50,
+      cursor: 'next',
+      nest: true,
+    });
+    expect(calls[5].body).to.deep.equal({
+      limit: 50,
+      offset: 50,
+      nest: true,
+    });
   });
 
   it('defaults to private and rolls back a colliding label', async () => {

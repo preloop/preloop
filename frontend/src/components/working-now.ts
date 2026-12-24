@@ -11,11 +11,10 @@ import {
 } from '../session-reader-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { agentKindLabel } from '../utils/agent-kinds';
+import { onLiveReturn } from '../utils/live-return';
 import { sessionCaseHref } from '../utils/session-window';
 
 const SHOWN = 3;
-/** Coming back to the page after this long reads the line again. */
-const STALE_MS = 60_000;
 
 const LIVE = { resource: 'console.home.live' } as const;
 
@@ -23,7 +22,11 @@ const LIVE = { resource: 'console.home.live' } as const;
 async function readLive(signal: AbortSignal): Promise<SessionPage> {
   try {
     return await querySessions(
-      { limit: SHOWN, filters: { version: 2, state: 'live', sort: 'live' } },
+      {
+        limit: SHOWN,
+        nest: true,
+        filters: { version: 2, state: 'live', sort: 'live' },
+      },
       signal
     );
   } catch (error) {
@@ -57,7 +60,7 @@ export class WorkingNow extends LitElement {
   @state() private page?: SessionPage;
   @state() private failed = false;
   @state() private refused = false;
-  private readAt = 0;
+  private stopReturn?: () => void;
   private request?: AbortController;
 
   static styles = [
@@ -99,20 +102,15 @@ export class WorkingNow extends LitElement {
 
   connectedCallback(): void {
     super.connectedCallback();
-    document.addEventListener('visibilitychange', this.returned);
+    this.stopReturn = onLiveReturn(() => void this.read());
     void this.read();
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    document.removeEventListener('visibilitychange', this.returned);
+    this.stopReturn?.();
     this.request?.abort();
   }
-
-  private returned = (): void => {
-    if (!document.hidden && Date.now() - this.readAt > STALE_MS)
-      void this.read();
-  };
 
   private get allowed(): boolean {
     const session = currentConsoleSession();
@@ -127,7 +125,6 @@ export class WorkingNow extends LitElement {
     if (!this.allowed) return;
     this.request?.abort();
     const request = (this.request = new AbortController());
-    this.readAt = Date.now();
     const { cache } = currentConsoleSession()!;
     try {
       // The last answer keeps the line filled while it is read again.
@@ -161,7 +158,10 @@ export class WorkingNow extends LitElement {
       </p>`;
     const rest = page.total - Math.min(page.items.length, SHOWN);
     return html`<p>
-      <strong>${page.total.toLocaleString()} working now</strong>
+      <strong
+        >${page.total.toLocaleString()} working
+        now${page.nested ? ` · ${page.nested.toLocaleString()} ${page.nested === 1 ? 'subagent' : 'subagents'} inside` : ''}</strong
+      >
       <span class="rows"
         >${page.items
           .slice(0, SHOWN)

@@ -358,6 +358,9 @@ class SessionSavedSearchRunRequest(BaseModel):
     )
     offset: int = Field(0, ge=0, description="Sessions to skip.")
     cursor: str | None = Field(None, max_length=2048)
+    nest: bool = Field(
+        False, description="Leave out subagents whose parent matches. Views only."
+    )
 
 
 class SessionSavedSearchRunResponse(BaseModel):

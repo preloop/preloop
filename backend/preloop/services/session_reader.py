@@ -29,11 +29,14 @@ from preloop.plugins.account_hooks import (
 from preloop.schemas.session_reader import (
     SessionControl,
     SessionPage,
+    SessionParent,
     SessionQuery,
     SessionRow,
+    SubagentCounts,
     TabLabel,
 )
 from preloop.services import session_search_audit
+from preloop.services.analytics_history import history_cutoff
 from preloop.services.agent_control_dispatch import (
     SUPPORTED_CONTROL_AGENT_KINDS,
     SessionControlMode,
@@ -185,7 +188,12 @@ def _project(
     label = re.sub(
         r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", "", row.tab or ""
     ).strip()[:256]
-    title = row.title or facts.get("prompt") or row.name or "Untitled session"
+    title = row.title or facts.get("prompt")
+    parent = facts.get("parent")
+    if row.parent and (not title or title == row.name):
+        # Its agent's name says nothing: the parent and its siblings share it.
+        title = f"{row.role} subagent" if row.role else "Subagent"
+    title = title or row.name or "Untitled session"
     started = _utc(row.started)
     until = _utc(row.ended or row.activity) if row.state != "live" else now
     return SessionRow(
@@ -217,6 +225,13 @@ def _project(
         ),
         can_continue=row.admitted,
         control=_control(row, facts, scope),
+        is_subagent=row.parent is not None,
+        parent=SessionParent(
+            id=parent.id, title=parent.title or parent.name or "Untitled session"
+        )
+        if parent
+        else None,
+        subagents=SubagentCounts(**below) if (below := facts.get("below")) else None,
         match_id=getattr(row, "match_id", None),
         excerpt=getattr(row, "excerpt", None),
     )
@@ -253,6 +268,10 @@ def _read_page(
     excluded = {"cursor", "limit", "count_only"}
     if request.find_scope is None:
         excluded.add("find_scope")  # Keep existing session cursors valid.
+    if not request.nest:
+        excluded.add("nest")
+    if request.parent_id is None:
+        excluded.add("parent_id")
     criteria = request.model_dump_json(exclude=excluded)
     digest = hashlib.sha256(criteria.encode()).hexdigest()
     audience = f"session-page/{scope.account}/{scope.user}/{digest}"
@@ -272,7 +291,7 @@ def _read_page(
             raise HTTPException(422, "Invalid or expired session cursor") from exc
     names_only = request.find_scope is not None or not scope.search_content
     denied = bool(request.query.strip()) and request.find_scope is None and names_only
-    rows, total = session_collection.collection(
+    rows, total, nested = session_collection.collection(
         db, scope, request, snapshot, now, position, subject
     )
     cursor = None
@@ -293,6 +312,8 @@ def _read_page(
         db,
         scope,
         rows,
+        captured_since=history_cutoff(db, account=user.account),
+        snapshot=snapshot,
         include_opening=include_opening
         and request.include_snippet_text
         and not names_only,
@@ -301,6 +322,7 @@ def _read_page(
         cost_withheld=not scope.costs,
         items=[_project(row, facts[row.target], scope, now) for row in rows],
         total=total,
+        nested=nested,
         next_cursor=cursor,
         snapshot=snapshot,
         coverage="names_only"

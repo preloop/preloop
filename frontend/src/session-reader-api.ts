@@ -40,8 +40,19 @@ export interface SessionControl {
   idle_deadline: string | null;
 }
 
+/** Every session below one session, at any depth, that this reader may see. */
+export interface SubagentCounts {
+  total: number;
+  running: number;
+  finished: number;
+}
+
 export interface SessionRow {
   id: string;
+  is_subagent?: boolean;
+  /** The session that started this one, when this reader may see it. */
+  parent?: { id: string; title: string } | null;
+  subagents?: SubagentCounts | null;
   runtime_session_id: string | null;
   conversation_id: string | null;
   execution_id: string | null;
@@ -79,12 +90,18 @@ export interface SessionQuery {
   count_only?: boolean;
   find_scope?: string;
   include_snippet_text?: boolean;
+  /** Leave out a subagent whose parent is in the same list. */
+  nest?: boolean;
+  /** Only the sessions this session started itself. */
+  parent_id?: string;
 }
 
 export interface SessionPage {
   cost_withheld?: boolean;
   items: SessionRow[];
   total: number;
+  /** Matching subagents that `nest` left out of `total`. */
+  nested?: number;
   next_cursor: string | null;
   snapshot: string;
   coverage: 'indexed' | 'names_only' | null;
@@ -366,6 +383,7 @@ export const sessionViews = {
       cursor,
       ...(offset ? { offset } : {}),
       limit: 50,
+      nest: true,
     });
   },
 };

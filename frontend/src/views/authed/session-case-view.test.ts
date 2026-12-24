@@ -403,6 +403,25 @@ describe('session-case-view', () => {
     await waitUntil(() => Boolean(shadow(el, '.control-error')));
   });
 
+  it('leads from a subagent to its parent and lists its own subagents', async () => {
+    summary = () =>
+      json(
+        row({
+          is_subagent: true,
+          parent: { id: 'parent-id', title: 'Plan the release' },
+          subagents: { total: 2, running: 1, finished: 1 },
+        })
+      );
+    const el = await mount();
+    const links = (
+      frame(el) as unknown as { links: { label: string; href: string }[] }
+    ).links;
+    expect(links[0]!.label).to.equal('Subagent of Plan the release');
+    expect(links[0]!.href).to.contain('/console/sessions/parent-id');
+    const fold = shadow(el, '[data-testid="case-subagents"]')!;
+    expect(fold.shadowRoot!.textContent).to.contain('2 subagents');
+  });
+
   describe('while turns arrive', () => {
     let current: ReturnType<typeof evidence>;
     const live = (el: Element) => shadow(el, 'session-live-transcript')!;

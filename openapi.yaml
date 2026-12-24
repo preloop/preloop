@@ -61606,6 +61606,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -109708,6 +109720,11 @@ components:
         total:
           type: integer
           title: Total
+        nested:
+          type: integer
+          title: Nested
+          description: Matching subagents left out of ``total`` by ``nest``.
+          default: 0
         next_cursor:
           anyOf:
           - type: string
@@ -109733,6 +109750,20 @@ components:
       - snapshot
       title: SessionPage
       description: A stable page and independent size of the visible filtered collection.
+    SessionParent:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+      type: object
+      required:
+      - id
+      - title
+      title: SessionParent
+      description: The session that started this one, when the reader may see it.
     SessionProgressReplayResponse:
       properties:
         runtime_session_id:
@@ -109788,6 +109819,19 @@ components:
           type: boolean
           title: Include Snippet Text
           default: true
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out a subagent whose parent also matches. The parent
+            counts it, and ``parent_id`` reads it.
+          default: false
+        parent_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Id
+          description: Only the sessions this session started itself.
         find_scope:
           anyOf:
           - type: string
@@ -109953,6 +109997,18 @@ components:
           title: Can Continue
         control:
           $ref: '#/components/schemas/SessionControl'
+        is_subagent:
+          type: boolean
+          title: Is Subagent
+          default: false
+        parent:
+          anyOf:
+          - $ref: '#/components/schemas/SessionParent'
+          - type: 'null'
+        subagents:
+          anyOf:
+          - $ref: '#/components/schemas/SubagentCounts'
+          - type: 'null'
         match_id:
           anyOf:
           - type: string
@@ -110266,6 +110322,11 @@ components:
             maxLength: 2048
           - type: 'null'
           title: Cursor
+        nest:
+          type: boolean
+          title: Nest
+          description: Leave out subagents whose parent matches. Views only.
+          default: false
       additionalProperties: false
       type: object
       title: SessionSavedSearchRunRequest
@@ -113292,6 +113353,25 @@ components:
       - done
       title: StoredRowRedactionStore
       description: Counts for one store. Never content.
+    SubagentCounts:
+      properties:
+        total:
+          type: integer
+          title: Total
+        running:
+          type: integer
+          title: Running
+        finished:
+          type: integer
+          title: Finished
+      type: object
+      required:
+      - total
+      - running
+      - finished
+      title: SubagentCounts
+      description: Every session below this one, at any depth, that the reader may
+        see.
     Subject:
       properties:
         kind:

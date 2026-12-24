@@ -1918,7 +1918,6 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         from preloop.services.session_search_index import redact_text
 
         event = models.RuntimeSessionActivity
-        doc = models.SessionSearchDocument
         ids = [row.id for row in selected]
         turns = {row.id: Turn(id=row.id, timestamp=row.timestamp) for row in selected}
         # A lateral keyset probe supplies the exclusive upper boundary, even
@@ -2010,17 +2009,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .subquery()
         )
         r = ranked.c
-        withheld = (
-            select(doc.id)
-            .where(
-                doc.account_id == event.account_id,
-                doc.runtime_session_id == event.runtime_session_id,
-                doc.source_id == cast(event.id, Text),
-                doc.redaction_state.in_(("withheld", "metadata_only")),
-            )
-            .correlate(event)
-            .exists()
-        )
+        withheld = self._withheld()
         facts = (
             select(
                 ranked,
@@ -2105,10 +2094,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     turn.answer = preview
         if unread:
             captured = self._captured_prompts(
-                db, bounds, within, order, unread, withheld, captured_since
+                db, bounds, within, order, unread, captured_since
             )
-            for turn_id, text in captured.items():
-                prompt = redact_text(text)[0]
+            for turn_id, prompt in captured.items():
                 turns[turn_id].prompt = (
                     prompt if len(prompt) <= 512 else prompt[:511] + "…"
                 )
@@ -2127,7 +2115,6 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         within: Any,
         order: tuple[Any, ...],
         turn_ids: set[UUID],
-        withheld: Any,
         since: datetime | None,
     ) -> dict[UUID, str]:
         """The text a person typed, from the first requests of each turn.
@@ -2137,6 +2124,8 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         request is what the call adds: a prompt, or a tool's output. One
         statement reads all turns, and a few calls of each.
         """
+        from preloop.services.session_search_index import redact_text
+
         event = models.RuntimeSessionActivity
         meta = event.metadata_
         calls = (
@@ -2160,7 +2149,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(
                 within,
                 event.activity_type == "model_gateway_call",
-                ~withheld,
+                ~self._withheld(),
                 event.timestamp >= since if since is not None else true(),
             )
             .correlate(bounds)
@@ -2221,8 +2210,53 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         found: dict[UUID, str] = {}
         for turn_id, typed in rows:
             if not typed.startswith(SIDE_REQUESTS):
-                found.setdefault(turn_id, typed)
+                found.setdefault(turn_id, redact_text(typed)[0])
         return found
+
+    def opening_prompts(
+        self,
+        db: Session,
+        *,
+        account_id: UUID,
+        session_ids: list[UUID],
+        captured_since: datetime | None,
+    ) -> dict[UUID, str]:
+        """What each session was asked first, from its captured requests."""
+        event = models.RuntimeSessionActivity
+        session = models.RuntimeSession
+        bounds = (
+            select(session.id)
+            .where(session.account_id == account_id, session.id.in_(session_ids))
+            .subquery()
+        )
+        return self._captured_prompts(
+            db,
+            bounds,
+            and_(
+                event.account_id == account_id,
+                event.runtime_session_id == bounds.c.id,
+            ),
+            (event.timestamp, event.id),
+            set(session_ids),
+            captured_since,
+        )
+
+    @staticmethod
+    def _withheld() -> Any:
+        """The text of this event may not be shown to a reader."""
+        event = models.RuntimeSessionActivity
+        doc = models.SessionSearchDocument
+        return (
+            select(doc.id)
+            .where(
+                doc.account_id == event.account_id,
+                doc.runtime_session_id == event.runtime_session_id,
+                doc.source_id == cast(event.id, Text),
+                doc.redaction_state.in_(("withheld", "metadata_only")),
+            )
+            .correlate(event)
+            .exists()
+        )
 
     def list_timeline_turn_page(
         self,

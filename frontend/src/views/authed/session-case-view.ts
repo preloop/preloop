@@ -40,6 +40,7 @@ import {
   caseOptimizationStyles,
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
+import '../../components/session-subagents';
 import {
   confirmEndSession,
   confirmStopRunner,
@@ -303,6 +304,13 @@ export function sessionFacts(
 
 export function sessionLinks(row: SessionRow): CaseLink[] {
   const links: CaseLink[] = [];
+  if (row.parent)
+    links.push({
+      kind: 'session',
+      id: row.parent.id,
+      label: 'Subagent of ' + row.parent.title,
+      href: sessionCaseHref(row.parent.id, { mode: 'live' }),
+    });
   if (row.agent_id)
     links.push({
       kind: 'agent',
@@ -1537,13 +1545,24 @@ export class SessionCaseView extends LitElement {
       }`;
   }
 
+  /** The sessions this one started, folded above every mode. */
+  private renderSubagents(row: SessionRow | null): unknown {
+    return row?.runtime_session_id && row.subagents
+      ? html`<session-subagents
+          data-testid="case-subagents"
+          .parentId=${row.runtime_session_id}
+          .counts=${row.subagents}
+        ></session-subagents>`
+      : nothing;
+  }
+
   private renderReader(): unknown {
     const row = this.row;
     const reason = this.reason;
     const live = this.query.mode === 'live';
     if (row && this.hosted && live)
       return html`<div class="reader" slot="reader">
-        ${this.renderHosted(row)}
+        ${this.renderSubagents(row)} ${this.renderHosted(row)}
       </div>`;
     const showNotice =
       row?.control.delivery === 'send' &&
@@ -1552,6 +1571,7 @@ export class SessionCaseView extends LitElement {
       row?.control.controller !== 'you' &&
       !this.sentHere;
     return html`<div class="reader" slot="reader">
+      ${this.renderSubagents(row)}
       ${
         this.inspecting && live
           ? html`<button
