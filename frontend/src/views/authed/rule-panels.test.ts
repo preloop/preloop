@@ -600,10 +600,10 @@ describe('Rules panels in the personal console', () => {
         ).to.be.lessThan(50);
         expect(panel.scrollWidth).to.be.at.most(panel.clientWidth + 1);
         expect(
-          Array.from(root.querySelectorAll('nav a'), (a) =>
+          Array.from(root.querySelectorAll('.page-crumb a'), (a) =>
             a.textContent?.trim()
           )
-        ).to.deep.equal(['Rules', 'Sensitive data', 'Policy file']);
+        ).to.deep.equal(['Rules']);
         expect(
           root.querySelectorAll('header [variant=primary]').length
         ).to.equal(1);
@@ -956,7 +956,7 @@ describe('Rules panels in the personal console', () => {
     const page = await fixture(html`<policies-view></policies-view>`);
     const root = page.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[data-testid=rule-search]'));
-    expect(root.querySelectorAll('nav a')).to.have.length(3);
+    expect(root.querySelectorAll('.page-crumb a')).to.have.length(1);
     expect(
       root.querySelector('sl-tab-group, view-header, #policy-defaults')
     ).to.equal(null);
@@ -1018,10 +1018,10 @@ describe('Rules panels in the personal console', () => {
     );
     const root = panel.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[data-testid=unknown-tools]'));
-    expect(root.querySelectorAll('nav a')).to.have.length(3);
-    expect(
-      root.querySelector('nav [aria-current=page]')?.textContent?.trim()
-    ).to.equal('Rules');
+    expect(root.querySelectorAll('.page-crumb a')).to.have.length(1);
+    expect(root.querySelector('.page-crumb a')?.textContent?.trim()).to.equal(
+      'Rules'
+    );
     const select = root.querySelector<HTMLSelectElement>(
       '[data-testid=unknown-tools]'
     )!;
@@ -1043,7 +1043,7 @@ describe('Rules panels in the personal console', () => {
     const panel = await mount(path + '?defaults=1');
     const root = panel.shadowRoot!;
     await waitUntil(() => !!root.querySelector('[data-testid=approve-once]'));
-    expect(root.querySelectorAll('nav a')).to.have.length(3);
+    expect(root.querySelectorAll('.page-crumb a')).to.have.length(1);
     expect(root.querySelector('rule-picker')).to.equal(null);
     expect(root.querySelector('sl-button[variant=primary]')).to.equal(null);
     expect(root.querySelector('sl-menu-item[value*="access-rules"]')).to.equal(

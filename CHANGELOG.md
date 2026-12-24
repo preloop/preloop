@@ -77,6 +77,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **Play** only when there is something to play.
 - `GET /console/rules/index` takes `grouped` and `copies_of`, and a rule change
   takes `copies` and `keep_enabled`. Without them nothing changes.
+- New console: every page opens with the same frame. The title, the sentence
+  under it, the tabs and the first control stand in one place on every list, and
+  in one place on every detail page. Detail pages start with a breadcrumb.
+- New console: a button at the top left hides and shows the navigation from
+  768 px up, so a page can use the full width. The choice is kept in this
+  browser. While it is hidden, the button carries the Inbox count.
+- New console: a person's page and **Delivery** no longer jump while they load.
+- New console: people who may not read the audit log no longer see **Audit log**
+  in the menu. The entry is named **Records** or **Artifacts**, the page they can
+  open.
+- New console: buttons, filters and search boxes have one height and one text
+  size. Buttons to related pages moved into **More**.
+- New console on a phone: search and one **Filters** button, with the sort order
+  inside, replace the stacked filters. Rows start on the first screen.
+- New console, **Spend**: **Breakdowns**, **Budgets**, **Pricing**, **Gateway
+  traffic** and **Imports** are tabs of one row. A breakdown is chosen in one
+  list instead of a second row of tabs.
+- New console, **Models**: one filter for models without a price. An incomplete
+  cost says why on the amount itself.
 
 - New console, first run: each step of the plan opens the matching form with what
   is known filled in, leads on to the next step, and is ticked when you return.
@@ -165,6 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two flows have the same name the agent changes neither.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
+- New console: reloading an agent on its **Cost** tab stays on **Cost**.
 - Creating an account no longer records a failed sign-in when the email address
   still has to be verified. Each mistake shows under its own field.
 - Connecting a listed server that needs no sign-in no longer waits about six

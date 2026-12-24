@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { pinControl, readPinOptions } from '../../components/pin-view';
 import '../../components/console-route-skeleton';
@@ -579,7 +580,7 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
   }
   private controls(): unknown {
     const f = this.filters;
-    return html`<div slot="filters" class="controls actions">
+    return html`<div slot="filters" class="controls actions page-bar">
       <input
         type="search"
         placeholder="Find a proposal"
@@ -796,7 +797,6 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
         }
         .controls input {
           max-width: none;
-          flex-basis: 100%;
         }
 
         flow-decision-list {
@@ -804,5 +804,6 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

@@ -202,6 +202,10 @@ export const decisionStyles = css`
     min-width: var(--target);
     color: inherit;
   }
+  button[slot='actions'] {
+    font-size: var(--console-text-meta);
+    font-weight: 500;
+  }
   input,
   textarea,
   select,

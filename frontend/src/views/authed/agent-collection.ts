@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { LitElement, css, html, nothing } from 'lit';
 import { DEVICE_COVERAGE_RESOURCES } from '../../discovery-progress-api';
 import { property, state } from 'lit/decorators.js';
@@ -151,6 +152,9 @@ export abstract class AgentCollection<
       .page {
         gap: var(--sl-spacing-small);
       }
+      .page.inventory.inventory {
+        --page-top-gap: 4px;
+      }
       .bar {
         row-gap: var(--sl-spacing-small);
       }
@@ -207,7 +211,10 @@ export abstract class AgentCollection<
         .inventory .phone {
           display: block;
         }
-        .inventory .quick:not([data-open]) {
+        .inventory .quick:not([data-open]),
+        .inventory
+          .bar:has(.quick:not([data-open]))
+          > :is(pin-view, column-picker) {
           display: none;
         }
         .inventory .bar > sl-input {
@@ -310,6 +317,7 @@ export abstract class AgentCollection<
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   protected can(name: string): boolean {

@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { HomeVisibility } from '../../controllers/home-visibility';
 import { readPins, type PinnedView } from '../../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -175,57 +176,22 @@ export class BriefingView extends LitElement {
       .page {
         padding: 0 0 var(--sl-spacing-3x-large);
       }
-      .head {
-        --home-control-height: 2rem;
-      }
-      .head,
-      .head-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: var(--sl-spacing-x-small);
-        min-width: 0;
-      }
-      /* The controls fill the row after the title, flush right. A link or
-         the map launcher that arrives late then takes space this block
-         already has, so the range and the block itself never move. */
-      .head-actions {
-        flex: 1 1 0;
-      }
-      .head-actions .start,
-      select.range {
+      .head-actions .start {
         display: inline-flex;
         align-items: center;
-        box-sizing: border-box;
-        min-height: var(--home-control-height);
-        padding: 0 var(--sl-spacing-small);
-        font: inherit;
-        font-size: var(--console-text-body);
-        font-family: var(--sl-input-font-family);
-        font-weight: var(--sl-font-weight-semibold);
-        color: var(--sl-color-neutral-700);
+        color: inherit;
         background: var(--console-button-face);
         border: 1px solid var(--console-button-border);
-        border-radius: var(--sl-input-border-radius-small);
         cursor: pointer;
-      }
-      .head-actions .start {
-        line-height: calc(
-          var(--home-control-height) - 2 * var(--sl-input-border-width)
-        );
+        text-decoration: none;
       }
       select.range {
         /* As wide as the chosen period, not as "This month". */
         field-sizing: content;
-        padding-inline: var(--sl-spacing-x-small);
       }
       .head-actions .start:hover,
       select.range:hover {
-        color: var(--sl-color-primary-700);
-        background: var(--console-button-face-hover);
         border-color: var(--console-button-border-hover);
-        text-decoration: none;
       }
       @media (max-width: 640px) {
         /* A hidden launcher takes no flex gap. An open map stays mounted. */
@@ -233,17 +199,7 @@ export class BriefingView extends LitElement {
           display: contents;
         }
       }
-      h1 {
-        margin: 0;
-        margin-inline-end: auto;
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-      }
       .state {
-        margin-top: 4px;
-        min-height: 1.3em;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
         display: flex;
         align-items: baseline;
         gap: var(--sl-spacing-small);
@@ -270,23 +226,6 @@ export class BriefingView extends LitElement {
         position: absolute;
         inset: -4px 0 auto;
         height: 44px;
-      }
-      nav.tabs {
-        display: flex;
-        gap: var(--sl-spacing-large);
-        margin: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
-        border-bottom: 1px solid var(--console-hairline);
-      }
-      nav.tabs a {
-        padding: var(--sl-spacing-x-small) 0;
-        color: var(--console-meta-color);
-        text-decoration: none;
-        border-bottom: 2px solid transparent;
-        margin-bottom: -1px;
-      }
-      nav.tabs a[aria-current='page'] {
-        color: var(--sl-color-neutral-1000);
-        border-bottom-color: var(--sl-color-primary-600);
       }
       .stack {
         margin-top: var(--sl-spacing-large);
@@ -425,6 +364,7 @@ export class BriefingView extends LitElement {
         grid-template-columns: minmax(0, 1fr) 18rem;
       }
     `,
+    pageFrameStyles,
   ];
 
   private homeVisibility = new HomeVisibility(this, () => this.startHome());
@@ -882,87 +822,96 @@ export class BriefingView extends LitElement {
       !this.hasSteps &&
       !this.member;
     return html`<div class="page">
-      <div class="head">
-        <h1 tabindex="-1">Home</h1>
-        <div class="head-actions">
-          ${
-            fleetMap
-              ? html`<fleet-map-launcher
-                  activity
-                  time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365', today: 'today', 'this-month': 'this-month' }[this.range]}
-                  user-id=${fleetMap.userId}
-                  ?instance-admin=${fleetMap.instanceAdmin}
-                ></fleet-map-launcher>`
-              : nothing
-          }
-          ${
-            this.member && session?.enabled && !setupStep
-              ? html`<button
-                  class="start"
-                  data-connect
-                  @click=${this.openSetup}
-                >
-                  Connect an agent
-                </button>`
-              : nothing
-          }
-          ${
-            editor && !this.member
-              ? html`<a class="start" href="/console/start"
-                  >Start something new</a
-                >`
-              : nothing
-          }
-          <select
-            class="range"
-            aria-label="Range"
-            .value=${this.range}
-            @change=${this.changeRange}
-          >
-            ${BRIEFING_RANGES.map(
-              (r) =>
-                html`<option value=${r} ?selected=${r === this.range}>
-                  ${rangeOption(r)}
-                </option>`
-            )}
-          </select>
-        </div>
-      </div>
-      <div class="state">
-        <span class="summary" title=${this.account}
-          >${this.sentence()}${
-            this.planLoading && !this.plan
-              ? html` ·
-                  <span
-                    class="slot"
-                    role="status"
-                    aria-busy="true"
-                    aria-label="Checking your plan"
-                  ></span>`
-              : nothing
-          }
-        </span>
+      <div class="page-top">
+        <header class="head page-head">
+          <h1 tabindex="-1">Home</h1>
+          <div class="head-actions page-actions">
+            ${
+              fleetMap
+                ? html`<fleet-map-launcher
+                    activity
+                    time-range=${{ '24h': 'last-24h', '7d': 'last-7', '30d': 'last-30', '1y': 'last-365', today: 'today', 'this-month': 'this-month' }[this.range]}
+                    user-id=${fleetMap.userId}
+                    ?instance-admin=${fleetMap.instanceAdmin}
+                  ></fleet-map-launcher>`
+                : nothing
+            }
+            ${
+              this.member && session?.enabled && !setupStep
+                ? html`<button
+                    class="start"
+                    data-connect
+                    @click=${this.openSetup}
+                  >
+                    Connect an agent
+                  </button>`
+                : nothing
+            }
+            ${
+              editor && !this.member
+                ? html`<a class="start" href="/console/start"
+                    >Start something new</a
+                  >`
+                : nothing
+            }
+            <select
+              class="range"
+              aria-label="Range"
+              .value=${this.range}
+              @change=${this.changeRange}
+            >
+              ${BRIEFING_RANGES.map(
+                (r) =>
+                  html`<option value=${r} ?selected=${r === this.range}>
+                    ${rangeOption(r)}
+                  </option>`
+              )}
+            </select>
+          </div>
+          <div class="state page-state">
+            <span class="summary" title=${this.account}
+              >${this.sentence()}${
+                this.planLoading && !this.plan
+                  ? html` ·
+                      <span
+                        class="slot"
+                        role="status"
+                        aria-busy="true"
+                        aria-label="Checking your plan"
+                      ></span>`
+                  : nothing
+              }
+            </span>
+            ${
+              this.deferredInbox
+                ? html`<button
+                    type="button"
+                    class="show-inbox"
+                    @click=${() => this.strip?.reveal()}
+                  >
+                    ${this.deferredLabel}
+                  </button>`
+                : nothing
+            }
+          </div>
+        </header>
         ${
-          this.deferredInbox
-            ? html`<button
-                type="button"
-                class="show-inbox"
-                @click=${() => this.strip?.reveal()}
-              >
-                ${this.deferredLabel}
-              </button>`
-            : nothing
+          mapTab
+            ? html`<nav class="tabs page-tabs" aria-label="Home">
+                <a href="/console?tab=briefing" aria-current="page">Briefing</a>
+                <a href="/console/map">Map</a>
+              </nav>`
+            : getNavigation()
+              ? nothing
+              : // Hold the line until the menu says whether Map is there.
+                html`<div
+                  class="page-tabs"
+                  style="visibility: hidden"
+                  aria-hidden="true"
+                ></div>`
         }
       </div>
       <working-now></working-now>
-      ${
-        mapTab
-          ? html`<nav class="tabs" aria-label="Home">
-              <a href="/console?tab=briefing" aria-current="page">Briefing</a>
-              <a href="/console/map">Map</a>
-            </nav>`
-          : nothing
-      }
       ${this.connecting && session?.enabled && !session.cache.disposed ? html`<connect-agent .session=${session} @setup-close=${this.closeSetup}></connect-agent>` : nothing}
       <div class="stack">
         ${

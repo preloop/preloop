@@ -270,12 +270,6 @@ export class RuleDirectory extends LitElement {
         border-block-start: 1px solid var(--console-hairline);
         padding-block: var(--sl-spacing-medium);
       }
-      .advanced {
-        margin: 0;
-      }
-      .actions sl-button {
-        max-width: 100%;
-      }
       policy-generate-dialog {
         display: contents;
       }
@@ -1317,7 +1311,7 @@ export class RuleDirectory extends LitElement {
     `;
   }
   private ruleActions(): unknown {
-    return html`<div class="actions">
+    return html`<div class="page-actions">
       ${this.more()}
       ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" aria-haspopup="dialog" ?loading=${this.busy} @click=${this.describeChange}>Describe a change</sl-button>` : nothing}
       ${this.proposing ? html`<sl-button size="small" variant="primary" @click=${this.proposeRule}>Propose rule</sl-button>` : nothing}
@@ -1370,21 +1364,6 @@ export class RuleDirectory extends LitElement {
     >`;
   }
   /** The editors that hold bulk actions and usage, named where they are used. */
-  private advancedLink(): unknown {
-    if (!this.native && (this.workflows || !this.can('view_policies')))
-      return nothing;
-    return html`<p class="advanced">
-      ${
-        this.native
-          ? html`<a href=${this.advancedNativeUrl()}
-              >Usage and tool settings</a
-            >`
-          : html`<a href="/console/rules?editor=advanced"
-              >Model rules and server coverage</a
-            >`
-      }
-    </p>`;
-  }
   private advancedNativeUrl(): string {
     const url = new URL(location.href);
     url.searchParams.set('editor', 'advanced');
@@ -1570,7 +1549,7 @@ export class RuleDirectory extends LitElement {
     const active = Object.entries(f).filter(
       ([key, value]) => value && key !== 'q' && key !== 'sort'
     ).length;
-    return html`<div class="bar" ?data-expanded=${this.phoneFilters}>
+    return html`<div class="bar page-bar" ?data-expanded=${this.phoneFilters}>
         ${text('q', 'Search ' + this.heading.toLowerCase())}
         <sl-button
           size="small"
@@ -1731,16 +1710,19 @@ export class RuleDirectory extends LitElement {
         : nothing;
     if (!this.allowed && this.kind === 'rules' && this.can('view_policies'))
       return html`<main class="page">
-        <header>
-          <div>
-            <h1 tabindex="-1">Rules</h1>
-            <div class="state" role="status">
-              ${this.proposing ? 'You can propose model rules. Tool rules require access to tools.' : 'You need permission to view tools to see the rule list.'}
+        <div class="page-top">
+          <header class="page-head">
+            <div>
+              <h1 tabindex="-1">Rules</h1>
+              <div class="page-state" role="status">
+                ${this.proposing ? 'You can propose model rules. Tool rules require access to tools.' : 'You need permission to view tools to see the rule list.'}
+              </div>
             </div>
-          </div>
-          ${this.ruleActions()}
-        </header>
-        ${this.policyDialog()} ${this.navigation()} ${reviews}
+            ${this.ruleActions()}
+          </header>
+          ${this.navigation()}
+        </div>
+        ${this.policyDialog()} ${reviews}
       </main>`;
     if (!this.allowed)
       return html`<p role="alert">
@@ -1749,16 +1731,19 @@ export class RuleDirectory extends LitElement {
       </p>`;
     const overrides = this.defaults?.override_agent_ids;
     return html`<main class="page">
-      <header>
-        <div>
-          <h1 tabindex="-1">${this.heading}</h1>
-          <div class="state">
-            ${this.native ? 'See which native calls ask for approval.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
+      <div class="page-top">
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">${this.heading}</h1>
+            <div class="page-state">
+              ${this.native ? 'See which native calls ask for approval.' : this.workflows ? 'Choose where held calls go and how long they wait.' : 'See which calls will be held and who will be asked.'}
+            </div>
           </div>
-        </div>
-        ${this.ruleActions()}
-      </header>
-      ${this.policyDialog()} ${this.navigation()} ${this.advancedLink()}
+          ${this.ruleActions()}
+        </header>
+        ${this.navigation()}
+      </div>
+      ${this.policyDialog()}
       ${this.kind === 'rules' && this.can('manage_agents') ? html`<discovery-rule-form summary .session=${this.session}></discovery-rule-form>` : nothing}
       ${reviews}
       ${

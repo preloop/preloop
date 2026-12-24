@@ -639,7 +639,7 @@ export class ExportEvidence extends LitElement {
       }
       @media (min-width: 1200px) {
         dialog {
-          left: 232px;
+          left: var(--console-main-offset, 232px);
         }
       }
       @media (max-width: 767px) {

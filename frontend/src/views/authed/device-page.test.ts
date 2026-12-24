@@ -223,7 +223,9 @@ describe('Device page (new console)', () => {
       root.querySelectorAll('header sl-button[variant=primary]')
     ).to.have.length(1);
     expect(
-      [...root.querySelectorAll('nav.tabs a')].map((a) => a.textContent!.trim())
+      [...root.querySelectorAll('nav.page-tabs a')].map((a) =>
+        a.textContent!.trim()
+      )
     ).to.deep.equal(['Agents', 'Extensions', 'Evidence', 'Findings']);
     expect(text(root)).to.contain('Governed agents');
     expect(text(root)).to.contain('Open agent');
@@ -242,7 +244,7 @@ describe('Device page (new console)', () => {
     host.onBeforeEnter({ params: { fingerprint: FP }, search: '' });
     await waitUntil(() => !page().querySelector('device-evidence'));
     expect(
-      page().querySelector('nav.tabs a[aria-current=page]')!.textContent
+      page().querySelector('nav.page-tabs a[aria-current=page]')!.textContent
     ).to.contain('Agents');
     history.replaceState(null, '', '/console/devices/' + FP);
     host.onBeforeEnter({
@@ -251,7 +253,7 @@ describe('Device page (new console)', () => {
     });
     await waitUntil(() => page().querySelector('device-evidence'));
     expect(
-      page().querySelector('nav.tabs a[aria-current=page]')!.textContent
+      page().querySelector('nav.page-tabs a[aria-current=page]')!.textContent
     ).to.contain('Evidence');
   });
 
@@ -332,7 +334,7 @@ describe('Device page (new console)', () => {
     await waitUntil(() => page().querySelector('device-evidence'));
     await waitUntil(() => deep() === page().querySelector('h1'), 'forward');
     const agents = page().querySelector<HTMLAnchorElement>(
-      'nav.tabs a:not([aria-current=page])'
+      'nav.page-tabs a:not([aria-current=page])'
     )!;
     agents.focus();
     agents.click();
@@ -482,7 +484,7 @@ describe('Device page (new console)', () => {
     await waitUntil(() => page().querySelector('[data-finding]'));
     const root = page();
     expect(findings.firstCall.args[0]).to.equal(FP);
-    const tab = [...root.querySelectorAll('nav.tabs a')].find(
+    const tab = [...root.querySelectorAll('nav.page-tabs a')].find(
       (a) => a.getAttribute('aria-current') === 'page'
     )!;
     expect(tab.textContent!.replace(/\s+/g, ' ').trim()).to.equal(

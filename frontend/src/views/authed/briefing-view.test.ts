@@ -1040,7 +1040,7 @@ describe('Home in the new frame', () => {
       }
       await setViewport({ width: 1440, height: 900 });
       view.style.width = '320px';
-      const head = root.querySelector('.head')!;
+      const head = root.querySelector('.head-actions')!;
       expect(head.scrollWidth).to.be.at.most(320);
       expect(head.clientHeight).to.be.at.most(2 * 32 + 8);
     } finally {
@@ -1072,7 +1072,6 @@ describe('Home in the new frame', () => {
         const h1 = root.querySelector('h1')!.getBoundingClientRect();
         return [box.left - h1.left, box.top - h1.top];
       };
-      const block = at('.head-actions');
       const range = at('select.range');
       finish(json(outcomes()));
       await waitUntil(() => root.querySelector('a.start'));
@@ -1086,9 +1085,8 @@ describe('Home in the new frame', () => {
       await root.querySelector<
         HTMLElement & { updateComplete: Promise<unknown> }
       >('fleet-map-launcher')!.updateComplete;
-      // Start something new and the map launcher fill space the block
-      // already had: neither the block nor the range moves.
-      expect(at('.head-actions')).to.deep.equal(block);
+      // Start something new and the map launcher fill free space on the
+      // left: the range does not move.
       expect(at('select.range')).to.deep.equal(range);
       const start = root.querySelector('a.start')!.getBoundingClientRect();
       const launcher = root

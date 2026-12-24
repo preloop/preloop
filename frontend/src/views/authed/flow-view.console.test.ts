@@ -836,7 +836,7 @@ describe('FlowView in the new console', () => {
     expect(text(q(el, '.flow-facts'))).to.include('5m 33s');
     expect(text(q(el, '.flow-facts'))).to.include('Last success');
     expect(
-      q(el, '.cases-head a[href*="flow_id=flow-1"]')?.getAttribute('href')
+      q(el, 'aside a[data-neighbour=runs]')?.getAttribute('href')
     ).to.include('range=all');
     expect(
       fetch.getCalls().some((c) => String(c.args[0]).includes('/ci-health'))
@@ -1873,6 +1873,7 @@ describe('FlowView in the new console', () => {
       'runner',
       'rules',
       'proposals',
+      'runs',
     ]);
     expect(text(links[0]!)).to.equal('Synthetic reviewer');
   });

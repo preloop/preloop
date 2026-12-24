@@ -10,6 +10,8 @@
  * the data arrives, and never covers content with a spinner. Page bodies own
  * their data: this element renders what it is given.
  */
+import { pageCrumb } from './page-crumb';
+import { pageFrameStyles } from '../styles/page-frame';
 import {
   css,
   html,
@@ -145,33 +147,8 @@ export class WorkCase extends LitElement {
       :host {
         display: block;
       }
-      .crumb {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
-        margin-bottom: 12px;
-      }
-      .crumb sl-icon {
-        font-size: 0.75rem;
-      }
-      header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        margin-bottom: 20px;
-      }
-      h1 {
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-        line-height: 1.25;
-        margin: 0 0 6px;
-        overflow-wrap: anywhere;
-      }
-      h1:focus {
-        outline: none;
+      .page-top {
+        margin-bottom: var(--sl-spacing-medium);
       }
       /*
        * A session's title can be its whole first message. Two lines keep
@@ -248,9 +225,6 @@ export class WorkCase extends LitElement {
       }
       :host([compact]) .grid {
         grid-template-columns: minmax(0, 1fr);
-      }
-      :host([compact]) header {
-        margin-bottom: 12px;
       }
       :host([compact]) h1 {
         font-size: var(--console-text-card);
@@ -440,12 +414,6 @@ export class WorkCase extends LitElement {
           margin: var(--sl-spacing-x-small) 0 0;
           font-size: var(--console-text-body);
         }
-        header {
-          flex-direction: column;
-        }
-        .actions {
-          width: 100%;
-        }
         /* One column, so the bar's place is the end of the whole case. It is
            in the flow there: at the end of the page it covers nothing. */
         .pins {
@@ -509,6 +477,7 @@ export class WorkCase extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   connectedCallback(): void {
@@ -719,7 +688,7 @@ export class WorkCase extends LitElement {
   private renderTabs(): TemplateResult | typeof nothing {
     if (!this.tabs.length) return nothing;
     return html`<nav
-      class="tabs"
+      class="page-tabs"
       role="tablist"
       aria-label="Case views"
       @keydown=${this.onTabKey}
@@ -742,23 +711,20 @@ export class WorkCase extends LitElement {
   render(): TemplateResult {
     const crumb =
       this.crumb && !this.compact
-        ? html`<nav class="crumb" aria-label="Breadcrumb">
-            <a href=${this.crumbHref}>${this.crumb}</a>
-            <sl-icon name="chevron-right"></sl-icon>
-            <span aria-current="page">Case</span>
-          </nav>`
+        ? pageCrumb([{ label: this.crumb, href: this.crumbHref }], 'Case')
         : nothing;
     if (this.noAccess)
-      return html`${crumb}
-        <header>
+      return html`<div class="page-top">
+        ${crumb}
+        <header class="page-head">
           <div>
             <h1 tabindex="-1">${this.noAccess}</h1>
-            <div class="facts" data-testid="no-access-help">
+            <div class="facts page-state" data-testid="no-access-help">
               ${this.noAccessHelp}
             </div>
             ${
               this.noAccessLink
-                ? html`<p>
+                ? html`<p class="page-below">
                     <a
                       class="no-access-link"
                       data-testid="no-access-link"
@@ -769,74 +735,80 @@ export class WorkCase extends LitElement {
                 : nothing
             }
           </div>
-        </header>`;
+        </header>
+      </div>`;
     const below =
       this.actionsAt === 'decision' ||
       (this.actionsAt === 'narrow-decision' && this.narrow);
     // On a phone the decision stays in reach: it follows the call in reading
     // order and is drawn at the bottom of the screen while the case scrolls.
     const pinned = this.actionsAt === 'narrow-decision' && this.narrow;
-    const actions = html`<div class=${pinned ? 'actions pinned' : 'actions'}>
+    const actions = html`<div
+      class=${pinned ? 'actions pinned page-bar' : below ? 'actions page-bar' : 'actions page-actions'}
+    >
       <slot name="actions"></slot>
     </div>`;
     const timeline = !this.tabs.length || this.tab === this.tabs[0]?.id;
     return html`
-      ${crumb}
-      <header>
-        <div>
-          <h1
-            tabindex="-1"
-            id="case-title"
-            class=${this.titleOpen ? 'open' : ''}
-            title=${this.heading && this.titleClamped && !this.titleOpen ? this.heading : nothing}
-          >
+      <div class="page-top">
+        ${crumb}
+        <header class="page-head">
+          <div>
+            <h1
+              tabindex="-1"
+              id="case-title"
+              class=${this.titleOpen ? 'open' : ''}
+              title=${this.heading && this.titleClamped && !this.titleOpen ? this.heading : nothing}
+            >
+              ${
+                this.heading
+                  ? html`<span class="title-text" data-testid="case-title-text"
+                      >${this.heading}</span
+                    >`
+                  : html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'}
+                    ${this.stroke()}`
+              }
+            </h1>
             ${
-              this.heading
-                ? html`<span class="title-text" data-testid="case-title-text"
-                    >${this.heading}</span
-                  >`
-                : html`${this.kind === 'run' ? 'Run' : this.kind === 'approval' ? 'Approval' : 'Session'}
-                  ${this.stroke()}`
+              this.heading && (this.titleClamped || this.titleOpen)
+                ? html`<button
+                    type="button"
+                    class="title-toggle page-below"
+                    aria-controls="case-title"
+                    aria-expanded=${this.titleOpen ? 'true' : 'false'}
+                    data-testid="case-title-toggle"
+                    @click=${this.toggleTitle}
+                  >
+                    ${this.titleOpen ? 'Show less' : 'Show full title'}
+                  </button>`
+                : nothing
             }
-          </h1>
-          ${
-            this.heading && (this.titleClamped || this.titleOpen)
-              ? html`<button
-                  type="button"
-                  class="title-toggle"
-                  aria-controls="case-title"
-                  aria-expanded=${this.titleOpen ? 'true' : 'false'}
-                  data-testid="case-title-toggle"
-                  @click=${this.toggleTitle}
-                >
-                  ${this.titleOpen ? 'Show less' : 'Show full title'}
-                </button>`
-              : nothing
-          }
-          <div
-            class="facts"
-            ?data-skeleton-facts=${this.loading}
-            data-testid="case-facts"
-          >
-            ${
-              this.chip
-                ? html`<sl-badge
-                    class="chip"
-                    pill
-                    variant=${CHIP_VARIANT[this.chipTone]}
-                    data-testid="case-chip"
-                    >${this.chip}</sl-badge
-                  >`
-                : this.loading
-                  ? this.stroke()
-                  : nothing
-            }
-            ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
+            <div
+              class="facts page-state"
+              ?data-skeleton-facts=${this.loading}
+              data-testid="case-facts"
+            >
+              ${
+                this.chip
+                  ? html`<sl-badge
+                      class="chip"
+                      pill
+                      variant=${CHIP_VARIANT[this.chipTone]}
+                      data-testid="case-chip"
+                      >${this.chip}</sl-badge
+                    >`
+                  : this.loading
+                    ? this.stroke()
+                    : nothing
+              }
+              ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
+            </div>
+            ${this.cause ? html`<p class="cause page-below" data-testid="case-cause">${this.cause}</p>` : nothing}
           </div>
-          ${this.cause ? html`<p class="cause" data-testid="case-cause">${this.cause}</p>` : nothing}
-        </div>
-        ${below ? nothing : actions}
-      </header>
+          ${below ? nothing : actions}
+        </header>
+        ${this.renderTabs()}
+      </div>
       ${
         this.error
           ? html`<div class="notice error" role="alert">
@@ -848,7 +820,6 @@ export class WorkCase extends LitElement {
       ${this.empty ? html`<p class="notice" role="status">${this.empty}</p>` : nothing}
       <div class=${pinned ? 'grid pins' : 'grid'}>
         <div class="stack">
-          ${this.renderTabs()}
           <div class="stack" data-tab-panel>
             ${
               this.kind === 'approval'

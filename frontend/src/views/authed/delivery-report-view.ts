@@ -1502,6 +1502,7 @@ export class DeliveryReportView extends LitElement {
       return html`<view-header
           headerText="Delivery report"
           width="wide"
+          .crumbs=${[{ label: 'Delivery', href: consoleHref('/console/delivery-reports') }]}
         ></view-header>
         <div class="column-layout wide">
           <permission-denied
@@ -1534,7 +1535,11 @@ export class DeliveryReportView extends LitElement {
     const title = `Delivery report · ${periodLabel(detail.window)}${projects ? ` · ${projects}` : ''}`;
     const failed = collectionFailed(detail);
     return html`
-      <view-header headerText=${title} width="wide">
+      <view-header
+        headerText=${title}
+        width="wide"
+        .crumbs=${[{ label: 'Delivery', href: consoleHref('/console/delivery-reports') }]}
+      >
         <a
           slot="top"
           class="back"

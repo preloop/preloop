@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../../styles/page-frame';
 import { pinControl, readPinOptions } from '../../../components/pin-view';
 import '../../../components/issue-key';
 import type { IssueKey } from '../../../components/issue-key';
@@ -131,6 +132,7 @@ export class ApiKeyInventoryList extends ConsoleWindowedList<ApiKey> {
         }
       }
     `,
+    pageFrameStyles,
   ];
 }
 
@@ -1208,7 +1210,7 @@ export class ApiKeysView extends LitElement {
         >
       </view-header>
       <div class="main-column">
-        <div class="settings-controls">
+        <div class="settings-controls page-bar">
           <input
             type="search"
             aria-label="Search API keys"

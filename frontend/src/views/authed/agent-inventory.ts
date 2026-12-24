@@ -709,7 +709,7 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         </div>
       </view-header>
       ${this.review()}
-      <div class="bar">
+      <div class="bar page-bar">
         ${this.search(agentsRoute.filters[0])}
         ${this.filterButton([f.kind, f.owner, f.seen, f.source, f.coverage, f.state].filter(Boolean).length)}
         <div class="quick" ?data-open=${this.filtersOpen}>

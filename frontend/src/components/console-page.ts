@@ -215,9 +215,11 @@ export function consolePage(
       if (allowed('spend'))
         page.tabs = [
           link('Spend', 'spend'),
+          link('Breakdowns', 'spend/breakdowns'),
           link('Budgets', 'spend/budgets'),
           link('Pricing', 'spend/pricing'),
           link('Gateway traffic', 'spend/gateway'),
+          link('Imports', 'spend/imports'),
         ];
       page.current =
         legacy === 'cost/gateway'
@@ -226,20 +228,16 @@ export function consolePage(
             ? 'Budgets'
             : panel === 'pricing'
               ? 'Pricing'
-              : 'Spend';
-      if (['Budgets', 'Pricing'].includes(page.current))
-        page.title = page.current;
-      if (page.current === 'Spend' && allowed('spend')) {
-        page.sections = [
-          link('Overview', 'spend'),
-          link('Breakdowns', 'spend/breakdowns'),
-          link('Imports and reconciliation', 'spend/imports'),
-        ];
-        page.section =
-          page.sections.find((item) => item.href.endsWith('/' + panel))
-            ?.label ?? 'Overview';
-        if (page.section !== 'Overview') page.title = page.section;
-      }
+              : panel === 'breakdowns'
+                ? 'Breakdowns'
+                : panel === 'imports'
+                  ? 'Imports'
+                  : 'Spend';
+      if (page.current !== 'Spend' && page.current !== 'Gateway traffic')
+        page.title =
+          page.current === 'Imports'
+            ? 'Imports and reconciliation'
+            : page.current;
       break;
     case 'reports':
       page.tabs = links;

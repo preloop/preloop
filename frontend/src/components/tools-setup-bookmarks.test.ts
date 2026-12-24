@@ -717,7 +717,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     );
     expect(
       inner('connection-setup-page')!.querySelector(
-        'a[href="/console/tools?editor=advanced"]'
+        '.page-actions [href="/console/tools?editor=advanced"]'
       )
     ).to.exist;
     expect(openSets()).not.to.exist;
@@ -983,8 +983,6 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
     expect(
       Array.from(header.querySelectorAll('sl-menu-item'), (item) => item.value)
     ).to.deep.equal(['setup', 'advanced', 'import', 'export']);
-    expect(inventory.querySelector('a[href="/console/tools?setup=mcp"]')).to
-      .exist;
     expect(reads).not.to.include('/tool-sets/mine');
 
     button.focus();
@@ -1110,10 +1108,11 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
   it('follows What you can call to the server-computed intersection and keeps the full catalogue separate', async () => {
     mine = { can_manage: false, assignments: [direct, inherited] };
     await start('');
-    const link = inner('server-inventory')!.querySelector<HTMLAnchorElement>(
-      'a[href="/console/tools?editor=advanced"]'
+    const item = inner('server-inventory')!.querySelector(
+      '.page-actions sl-menu-item[value="advanced"]'
     )!;
-    history.replaceState(null, '', link.href);
+    expect(item.textContent).to.contain('What you can call');
+    history.replaceState(null, '', '/console/tools?editor=advanced');
     view.onAfterEnter();
     const tools = (): string[] =>
       (

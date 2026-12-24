@@ -1,3 +1,7 @@
+import { sortChoices } from '../../components/page-filters';
+import '../../components/explained-value';
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { pinControl } from '../../components/pin-view';
 import '../../components/add-ai-model-modal';
 import type { FormRequest } from '../../services/console-form';
@@ -1291,9 +1295,9 @@ export class ModelDirectory extends LitElement {
         ...this.columns.map((key) =>
           (key !== 'provider' && pending) || (key === 'cost' && this.costWaits)
             ? waiting
-            : this.wrappingFact(
-                key === 'cost' && facts.cost === 'Unknown' ? '–' : facts[key]
-              )
+            : key === 'cost'
+              ? this.costFact(row)
+              : this.wrappingFact(facts[key])
         ),
       ],
       detailFacts: false,
@@ -1347,26 +1351,29 @@ export class ModelDirectory extends LitElement {
     return html`
       ${this.providers ? this.picker('credential', 'All sign-ins', ['Stored', 'Missing', 'Repair', 'Ambient', 'Managed']) : this.picker('provider', 'All providers', count?.providers || [])}
       ${this.picker('range', 'Usage period', controls, names)}
-      <button
-        aria-pressed=${String(!!this.filters.unpriced)}
-        @click=${() => this.change('unpriced', this.filters.unpriced ? '' : 'true')}
-      >
-        ${count ? 'Unpriced · ' + count.unpriced : html`<span>Unpriced</span>`}
-      </button>
+      ${
+        // Models count this in the figures below, where the count filters.
+        this.providers
+          ? html`<button
+              aria-pressed=${String(!!this.filters.unpriced)}
+              @click=${() => this.change('unpriced', this.filters.unpriced ? '' : 'true')}
+            >
+              Without a price${count ? ' · ' + count.unpriced : ''}
+            </button>`
+          : nothing
+      }
     `;
   }
-  private options(count?: ModelCount): unknown {
+  private options(): unknown {
     return html`<details
+      class="wide"
       @keydown=${(e: KeyboardEvent) => {
         if (e.key === 'Escape')
           (e.currentTarget as HTMLDetailsElement).open = false;
       }}
     >
-      <summary>
-        More${this.narrow.matches ? ' · ' + names[controls.indexOf(this.range)] : ''}
-      </summary>
+      <summary>More</summary>
       <div class="tools">
-        ${this.narrow.matches ? this.additionalFilters(count) : nothing}
         ${
           !this.providers
             ? html`
@@ -1452,40 +1459,29 @@ export class ModelDirectory extends LitElement {
       )}
     </div>`;
   }
-  /** Why some amounts are missing, once, rather than on every row. */
-  private costNote(): unknown {
-    if (
-      this.providers ||
-      !['allowed', 'pending'].includes(this.costAccess) ||
-      !this.columns.includes('cost') ||
-      !(this.pager?.rows.length || this.costWaits)
-    )
-      return nothing;
-    // The line keeps its place while the amounts are read, so the rows below
-    // it do not move when they arrive.
-    if (this.costAccess === 'pending') return html`<p class="cost-note"></p>`;
-    const labels = new Set(
-      this.pager?.rows.map((row) =>
-        this.costLabel(row).replace(/^\$.*\+$/, '+')
-      )
-    );
-    const lines = [
-      labels.has('+')
-        ? '+ means some requests had no price, so the cost is at least this much.'
-        : '',
-      labels.has('Unknown')
-        ? '– means no cost is known: no request had a price, or the usage is not yours to see.'
-        : '',
-      this.pager?.rows.some(
-        (row) => withoutPrice(row) && this.costLabel(row) === formatUsd(0)
-      )
-        ? '$0.00 without a price means its requests were recorded at $0.'
-        : '',
-    ].filter(Boolean);
-    return html`<p class="cost-note">${lines.join(' ')}</p>`;
+  /** The cost of a row. An amount that is not the whole cost says why. */
+  private costFact(row: ModelRow): unknown {
+    const label = this.costLabel(row);
+    if (label === 'Unknown')
+      return html`<explained-value
+        value="–"
+        reason="No cost is known. No request had a price, or the usage is not yours to see."
+      ></explained-value>`;
+    if (label.endsWith('+'))
+      return html`<explained-value
+        value=${label}
+        reason="Some requests had no price, so the cost is at least this much."
+      ></explained-value>`;
+    if (withoutPrice(row) && label === formatUsd(0))
+      return html`<explained-value
+        value=${label}
+        reason="No price is set. The requests were recorded at $0."
+      ></explained-value>`;
+    return this.wrappingFact(label);
   }
   private toolbar(count?: ModelCount): unknown {
-    return html`<div class="bar filters">
+    const set = ['health', 'provider', 'credential', 'gateway', 'default_only'];
+    return html`<div class="bar filters page-bar">
         <input
           type="search"
           maxlength="256"
@@ -1494,15 +1490,22 @@ export class ModelDirectory extends LitElement {
           .value=${this.filters.q || ''}
           @input=${(e: Event) => this.change('q', (e.target as HTMLInputElement).value)}
         />
-        ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Pending', 'Unknown'])}
-        ${this.narrow.matches ? nothing : this.additionalFilters(count)}
-        ${this.embedded ? nothing : pinControl(this.providers ? 'providers' : 'models', { ...this.filters, q: undefined, range: this.range, sort: this.sort })}
-        ${this.options(count)}
+        <page-filters
+          .active=${set.filter((key) => this.filters[key]).length}
+          .sorts=${sortChoices(this.listColumns())}
+          .sort=${this.sort}
+          @sort-change=${(e: CustomEvent<string>) => this.change('sort', e.detail)}
+        >
+          ${this.picker('health', 'All states', ['Healthy', 'Failing', 'Pending', 'Unknown'])}
+          ${this.additionalFilters(count)}
+          ${this.embedded ? nothing : pinControl(this.providers ? 'providers' : 'models', { ...this.filters, q: undefined, range: this.range, sort: this.sort })}
+          ${this.options()}
+        </page-filters>
         <span class="count" role="status" ?data-skeleton-count=${!count}
           >${count ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + ' ' + (this.providers ? 'providers' : 'models') : ''}</span
         >
       </div>
-      <div class="bar secondary">
+      <div class="bar secondary page-bar">
         ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
         ${
           !count
@@ -1529,7 +1532,6 @@ export class ModelDirectory extends LitElement {
             : nothing
         }
       </div>
-      ${this.costNote()}
       ${
         this.choosing && !this.providers
           ? html`<div class="bar">
@@ -1557,6 +1559,31 @@ export class ModelDirectory extends LitElement {
           : nothing
       }`;
   }
+  private listColumns(): {
+    label: string;
+    sort: string | undefined;
+    numeric: boolean;
+  }[] {
+    const labels = this.providers
+      ? ['Provider', 'Health', 'Models', 'Sign-in', 'Price source']
+      : [
+          'Model',
+          'Health',
+          'Price',
+          ...this.columns.map((v) => v[0].toUpperCase() + v.slice(1)),
+        ];
+    const sorts = this.providers
+      ? ['name', 'health', 'models', 'credentials', 'price']
+      : ['name', 'health', 'price', ...this.columns];
+    return labels.map((label, i) => ({
+      label,
+      sort:
+        sorts[i] === 'cost' && this.costAccess !== 'allowed'
+          ? undefined
+          : sorts[i],
+      numeric: ['Cost', 'Tokens', 'Models'].includes(label),
+    }));
+  }
   render(): unknown {
     if (!this.can('view_ai_models') || !this.pager)
       return html`<p>
@@ -1568,17 +1595,6 @@ export class ModelDirectory extends LitElement {
     const hideOrder = this.byCost && !showCost;
     const label = this.providers ? 'Providers' : 'Models';
     const back = !this.embedded && returnToCase();
-    const cols = this.providers
-      ? ['Provider', 'Health', 'Models', 'Sign-in', 'Price source']
-      : [
-          'Model',
-          'Health',
-          'Price',
-          ...this.columns.map((v) => v[0].toUpperCase() + v.slice(1)),
-        ];
-    const sorts = this.providers
-      ? ['name', 'health', 'models', 'credentials', 'price']
-      : ['name', 'health', 'price', ...this.columns];
     const empty = pager.ready && !pager.rows.length && count?.total === 0;
     const partial =
       !this.providers &&
@@ -1600,26 +1616,25 @@ export class ModelDirectory extends LitElement {
       this.embedded
         ? nothing
         : html`<view-header
-              .headerText=${label}
-              .description=${this.providers ? 'Check connections without revealing stored credentials.' : 'Check which models have a price and a working connection.'}
-            >
-              ${back ? html`<a slot="top" href=${back}>Back to case</a>` : nothing}
-              ${
-                this.can('create_ai_models')
-                  ? html`<sl-button
-                      size="small"
-                      variant="primary"
-                      slot="main-column"
-                      @click=${(e: Event) => {
-                        this.origin = e.currentTarget as HTMLElement;
-                        void this.openAdd();
-                      }}
-                      >Add a model</sl-button
-                    >`
-                  : nothing
-              }
-            </view-header>
-            <nav class="model-tabs" aria-label="Page tabs">
+            .headerText=${label}
+            .crumbs=${back ? [{ label: 'Case', href: back }] : []}
+            .description=${this.providers ? 'Which connections work, without showing stored keys.' : 'Which models have a price and a working connection.'}
+          >
+            ${
+              this.can('create_ai_models')
+                ? html`<sl-button
+                    size="small"
+                    variant="primary"
+                    slot="main-column"
+                    @click=${(e: Event) => {
+                      this.origin = e.currentTarget as HTMLElement;
+                      void this.openAdd();
+                    }}
+                    >Add a model</sl-button
+                  >`
+                : nothing
+            }
+            <nav slot="tabs" class="page-tabs" aria-label="Page tabs">
               <a
                 aria-current=${this.providers ? nothing : 'page'}
                 href=${'/console/models?range=' + this.range}
@@ -1630,7 +1645,8 @@ export class ModelDirectory extends LitElement {
                 href=${'/console/models/providers?range=' + this.range}
                 >Providers</a
               >
-            </nav>`
+            </nav></view-header
+          >`
     }
     ${!this.embedded && !empty ? this.toolbar(count) : nothing}
     ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
@@ -1661,7 +1677,7 @@ export class ModelDirectory extends LitElement {
               html`<console-windowed-list
                 records
                 ?compact=${this.dense}
-                .columns=${!this.providers && this.cards && !this.embedded ? [] : cols.map((label, i) => ({ label, sort: sorts[i] === 'cost' && !showCost ? undefined : sorts[i], numeric: ['Cost', 'Tokens', 'Models'].includes(label) }))}
+                .columns=${!this.providers && this.cards && !this.embedded ? [] : this.listColumns()}
                 .label=${label}
                 .rows=${hideOrder ? [] : pager.rows}
                 .present=${(r: ModelRow) => this.row(r, pager.rows)}
@@ -1746,22 +1762,20 @@ export class ModelDirectory extends LitElement {
       :host([nested]) console-windowed-list {
         --console-list-height: 40dvh;
       }
-      .filters > select {
+      .filters select {
         width: 8rem;
-      }
-      .filters > button {
-        width: 9rem;
       }
       .filters > .count {
         min-width: 9rem;
         text-align: right;
-        min-height: 1rem;
+        min-height: 20px;
       }
       .bar.secondary {
         min-height: 1rem;
         margin-block: var(--sl-spacing-small);
       }
       .figures {
+        min-height: var(--page-control);
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -1781,12 +1795,6 @@ export class ModelDirectory extends LitElement {
       }
       .secondary .select {
         margin-inline-start: auto;
-      }
-      .cost-note {
-        min-height: 1lh;
-        margin: 0 0 var(--sl-spacing-small);
-        color: var(--console-meta-color);
-        font-size: var(--console-text-meta);
       }
       .tools input[type='checkbox'] {
         width: auto;
@@ -1821,44 +1829,33 @@ export class ModelDirectory extends LitElement {
         .bar {
           margin-block: var(--sl-spacing-small);
         }
-        .filters {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-        }
-        .filters > details[open] {
-          grid-column: 1/-1;
-        }
-        .bar.filters > select,
-        .filters > button {
-          width: 100%;
-          max-width: none;
+        .filters > input {
+          flex: 1 1 8rem;
         }
         .filters > .count {
+          order: 2;
           min-width: 0;
-          text-align: right;
           margin-inline-start: 0;
         }
-        .filters > details[open] .tools {
-          padding-block: var(--sl-spacing-small);
+        console-windowed-list {
+          --console-narrow-sort: none;
         }
-        .filters > details[open] + .count {
-          grid-column: 2;
+        /* Three lines, as when the counts are read. */
+        .figures {
+          min-height: 86px;
         }
         .bar.secondary {
-          min-height: 2.1rem;
+          min-height: 40px;
           align-items: flex-start;
         }
         .bar .count {
           margin-left: 0;
-        }
-        .bar select {
-          flex: auto;
-          max-width: 49%;
         }
         console-windowed-list {
           --console-list-height: 55dvh;
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

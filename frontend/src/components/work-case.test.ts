@@ -73,7 +73,7 @@ describe('work-case', () => {
     expect(el.shadowRoot!.querySelector('.facts .stroke')).to.exist;
     expect(el.shadowRoot!.querySelector('sl-spinner')).not.to.exist;
     expect(
-      el.shadowRoot!.querySelector('.crumb a')!.getAttribute('href')
+      el.shadowRoot!.querySelector('.page-crumb a')!.getAttribute('href')
     ).to.equal('/console/approvals');
   });
 
@@ -194,7 +194,7 @@ describe('work-case', () => {
     );
     const summary = el.shadowRoot!.querySelector('details.side > summary')!;
     expect(summary.getBoundingClientRect().height).to.be.at.least(44);
-    const tab = el.shadowRoot!.querySelector('nav.tabs button')!;
+    const tab = el.shadowRoot!.querySelector('nav.page-tabs button')!;
     expect(tab.getBoundingClientRect().height).to.be.at.least(44);
     // A button drawn inside a step and the error banner's Retry.
     el.steps = [

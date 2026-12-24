@@ -454,7 +454,7 @@ export class PersonAccess extends LitElement {
     `;
   }
   private details(person: Person): unknown {
-    return html`${person.can_manage ? html`<what-this-allows .subject=${{ kind: 'member', id: person.id }} .subjectName=${person.name}></what-this-allows>` : nothing}
+    return html`${person.can_manage ? html`<what-this-allows reserve .subject=${{ kind: 'member', id: person.id }} .subjectName=${person.name}></what-this-allows>` : nothing}
       <div class="facts">
         <div>
           <h3>Roles and teams</h3>
@@ -488,8 +488,16 @@ export class PersonAccess extends LitElement {
       !p.self &&
       p.active &&
       hasPermission(this.session?.permissions, 'manage_users');
+    // Known before the person is, so the actions line does not arrive late.
+    const related = [
+      { label: 'Teams', href: '/console/people/teams' },
+      { label: 'Roles', href: '/console/people/roles' },
+      { label: 'Agent connections', href: '/console/agents/connections' },
+      { label: 'All rules', href: '/console/rules' },
+    ];
     const shape: ConsoleRouteShape = {
       heading: p?.name || 'Person',
+      crumbs: [{ label: 'People', href: '/console/people' }],
       state: p
         ? [
             p.active ? 'Active' : 'Inactive',
@@ -534,8 +542,11 @@ export class PersonAccess extends LitElement {
                   },
                 ]
               : []),
+            ...related,
           ]
-        : [],
+        : this.error || this.denied
+          ? []
+          : related,
       chain: [
         'Roles and teams',
         'Tool limits',
@@ -553,14 +564,7 @@ export class PersonAccess extends LitElement {
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${
           p
-            ? html`<div class="links">
-                  <a href="/console/people">Members</a
-                  ><a href="/console/people/teams">Teams</a
-                  ><a href="/console/people/roles">Roles</a
-                  ><a href="/console/agents/connections">Connections</a
-                  ><a href="/console/rules">Rules</a>
-                </div>
-                ${this.identity(p)}
+            ? html`${this.identity(p)}
                 ${this.tab === 'Access' ? keyed(p, this.details(p)) : html`<slot></slot>`}
                 <h2>Recent cases</h2>
                 ${p.can_view_activity === false ? html`<p>You cannot view this member’s activity.</p>` : nothing}

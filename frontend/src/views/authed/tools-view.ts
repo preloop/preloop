@@ -5658,6 +5658,7 @@ export class ToolsView extends LitElement {
         description=${this.detailId || isNewConsole() ? '' : 'Tools your agents can call and the rules that govern them.'}
         width="extra-wide"
         .tabCounts=${this._tabCounts()}
+        .crumbs=${this.detailId ? [{ label: 'Tools', href: serverLocation() }] : bulk ? [{ label: 'Tools', href: '/console/tools' }] : []}
       >
         ${
           connections

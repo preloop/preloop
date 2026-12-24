@@ -347,7 +347,11 @@ export class ComplianceDeviceView extends LitElement {
 
   private renderHeader(device: DiscoveryDevice | null): TemplateResult {
     const name = device ? deviceName(device) : 'Device';
-    return html`<view-header headerText=${name} width="wide">
+    return html`<view-header
+      headerText=${name}
+      width="wide"
+      .crumbs=${[{ label: 'Compliance', href: complianceHref() }]}
+    >
       <a slot="top" class="back" href=${complianceHref()}>← Compliance</a>
       ${
         device

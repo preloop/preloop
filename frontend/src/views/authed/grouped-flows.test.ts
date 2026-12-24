@@ -485,6 +485,9 @@ describe('Grouped Flows and retirement on the new console', () => {
           .querySelector('flow-windowed-list')
           ?.shadowRoot?.querySelector('tr[data-id]')
       );
+      // The phone keeps these behind Filters; open it to compare places.
+      if (width === 390) view['filterPanel'] = true;
+      await view.updateComplete;
       await nextFrame();
       const filter = root.querySelector(
         'list-toolbar sl-button[aria-expanded], .preset-filter'

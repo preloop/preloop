@@ -520,7 +520,10 @@ export class ConsoleHeader extends LitElement {
     :host([new-frame]) .header-container {
       height: 56px;
       box-sizing: border-box;
-      padding: 0 24px;
+      /* The shell makes room for its button while the navigation is hidden. */
+      padding: 0 24px 0 var(--console-bar-start, 24px);
+      transition: padding-left var(--console-nav-motion, 0ms)
+        var(--console-motion-easing, ease-out);
       gap: 12px;
       justify-content: flex-start;
     }

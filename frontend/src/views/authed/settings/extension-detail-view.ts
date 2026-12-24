@@ -525,7 +525,11 @@ export class ExtensionDetailView extends LitElement {
   private renderHeader(): TemplateResult {
     const key = this.key;
     const row = this.data?.row;
-    return html`<view-header headerText=${this.name()} width="wide">
+    return html`<view-header
+      headerText=${this.name()}
+      width="wide"
+      .crumbs=${[{ label: 'Compliance', href: complianceHref() }]}
+    >
       <a slot="top" class="back" href=${complianceHref()}>← Compliance</a>
       ${
         key

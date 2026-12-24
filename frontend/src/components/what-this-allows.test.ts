@@ -1,4 +1,5 @@
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import {
   WhatThisAllows,
@@ -232,6 +233,45 @@ describe('what-this-allows', () => {
     expect(chips).to.deep.equal(['Held', 'Allowed', 'Refused', 'Allowed']);
     expect(states.at(-1)).to.include({ loading: false, fresh: true });
   });
+
+  // Measured in the console with five rows of usual length.
+  for (const [width, room] of [
+    [390, 560],
+    [1024, 337],
+    [1440, 287],
+  ] as const)
+    it(`keeps the room of a full answer at ${width} px`, async () => {
+      await setViewport({ width, height: 900 });
+      localStorage.setItem('accessToken', 'test');
+      let answer!: (response: Response) => void;
+      sinon
+        .stub(window, 'fetch')
+        .returns(new Promise<Response>((resolve) => (answer = resolve)));
+      const el = await fixture<WhatThisAllows>(
+        html`<what-this-allows
+          reserve
+          .subject=${{ kind: 'member', id: 'm' }}
+          subjectName="Jane"
+        ></what-this-allows>`
+      );
+      const root = el.shadowRoot!;
+      const head = () => root.querySelector('header')!.offsetHeight;
+      const refresh = root.querySelector<HTMLElement>('header sl-button')!;
+      expect(getComputedStyle(refresh).visibility).to.equal('hidden');
+      expect(
+        root.querySelector<HTMLElement>('.pending')!.offsetHeight
+      ).to.equal(room);
+      const before = head();
+      const samples = [1, 2, 3, 4, 5].map((n) =>
+        sample(`refund_${n}`, 'Payments', held.preview)
+      );
+      answer(new Response(JSON.stringify({ samples })));
+      await waitUntil(() => root.querySelectorAll('li').length === 5);
+      await el.updateComplete;
+      expect(getComputedStyle(refresh).visibility).to.equal('visible');
+      expect(head()).to.equal(before);
+      expect(root.querySelector('.pending')).to.equal(null);
+    });
 
   it('removes the previous allowance and asks for a fresh preview on error', async () => {
     localStorage.setItem('accessToken', 'test');

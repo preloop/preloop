@@ -212,7 +212,7 @@ describe('extension definition history with the real router', () => {
     clickLink(NEW + 'delta');
     await landed('delta', 'link to delta');
     const crumb =
-      definition()!.shadowRoot!.querySelector<HTMLElement>('.crumbs a')!;
+      definition()!.shadowRoot!.querySelector<HTMLElement>('.page-crumb a')!;
     crumb.focus();
     // A re-render with the same address must not pull focus back.
     await definition()!.updateComplete;

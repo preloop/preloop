@@ -240,7 +240,17 @@ export class TrackerIssueView extends LitElement {
 
     if (this._error || !this._issue) {
       return html`
-        <view-header headerText="Issue" width="narrow">
+        <view-header
+          headerText="Issue"
+          width="narrow"
+          .crumbs=${[
+            { label: 'Trackers', href: consoleHref('/console/trackers') },
+            {
+              label: 'Tracker',
+              href: consoleHref(`/console/trackers/${this._trackerId}`),
+            },
+          ]}
+        >
           <div slot="top">
             <sl-button
               variant="text"
@@ -266,7 +276,17 @@ export class TrackerIssueView extends LitElement {
     const body = renderMarkdown(issue.description);
 
     return html`
-      <view-header headerText=${issue.title} width="narrow">
+      <view-header
+        headerText=${issue.title}
+        width="narrow"
+        .crumbs=${[
+          { label: 'Trackers', href: consoleHref('/console/trackers') },
+          {
+            label: trackerName,
+            href: consoleHref(`/console/trackers/${this._trackerId}`),
+          },
+        ]}
+      >
         <div slot="top" class="breadcrumb">
           <a href=${consoleHref('/console/trackers')}>Trackers</a>
           <span>/</span>

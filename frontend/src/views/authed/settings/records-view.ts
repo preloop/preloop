@@ -1,3 +1,5 @@
+import '../../../components/page-filters';
+import { pageFrameStyles } from '../../../styles/page-frame';
 import { pinControl, readPinOptions } from '../../../components/pin-view';
 import {
   consoleSessionReady,
@@ -336,6 +338,7 @@ export class RecordsView extends LitElement {
         }
       `,
     ],
+    pageFrameStyles,
   ];
 
   private session?: ConsoleSession;
@@ -668,7 +671,7 @@ export class RecordsView extends LitElement {
           )}
         <div class="record-grid">
           <div>
-            <div class="record-tools">
+            <div class="record-tools page-bar">
               <input
                 type="search"
                 aria-label="Search records"
@@ -676,15 +679,17 @@ export class RecordsView extends LitElement {
                 .value=${this.query}
                 @input=${(e: Event) => (this.query = (e.target as HTMLInputElement).value)}
               />
-              <select
-                aria-label="Record state"
-                .value=${this.stateFilter}
-                @change=${(e: Event) => (this.stateFilter = (e.target as HTMLSelectElement).value)}
-              >
-                <option value="">Any state</option>
-                ${['Active', 'Protected', 'Verified', 'Unsigned', 'Unchecked'].map((s) => html`<option>${s}</option>`)}
-              </select>
-              ${pinControl('records', { state: this.stateFilter })}
+              <page-filters>
+                <select
+                  aria-label="Record state"
+                  .value=${this.stateFilter}
+                  @change=${(e: Event) => (this.stateFilter = (e.target as HTMLSelectElement).value)}
+                >
+                  <option value="">Any state</option>
+                  ${['Active', 'Protected', 'Verified', 'Unsigned', 'Unchecked'].map((s) => html`<option>${s}</option>`)}
+                </select>
+                ${pinControl('records', { state: this.stateFilter })}
+              </page-filters>
               <span class="record-count" role="status" data-skeleton-count
                 >${!loading && rows.length ? visible.length + ' of ' + rows.length + ' results' : loading ? html`<span class="pending-count"></span>` : ''}</span
               >
