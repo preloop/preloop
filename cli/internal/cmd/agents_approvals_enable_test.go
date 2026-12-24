@@ -374,3 +374,27 @@ func TestAddingApprovalHooksAppliesThePromptChoice(t *testing.T) {
 		}
 	}
 }
+
+// The prompt hook alone is not the approval gate, which is added again.
+func TestApprovalsEnableAddsTheGateNextToThePromptHook(t *testing.T) {
+	f, agent, _ := onboardedClaude(t, testSelection("spend"))
+	settings, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeNestedCommandHook(settings, "PreToolUse", false); err != nil {
+		t.Fatal(err)
+	}
+	if !claudePromptHookInstalled() {
+		t.Fatal("the setup must keep the prompt hook")
+	}
+	if err := approvalsEnable(t, io.Discard, false); err != nil {
+		t.Fatal(err)
+	}
+	if agentApprovalHookLocation(agent, permissionSourceClaudeCode) == "" || !claudePromptHookInstalled() {
+		t.Fatal("the approval gate is still missing")
+	}
+	if got := updateAgentOffer(agent, f.rig.server.URL, true); len(got.missing) != 0 {
+		t.Fatalf("still offered %v", got.missing)
+	}
+}

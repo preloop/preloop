@@ -72,10 +72,10 @@ func runAgentsApprovalsEnable(cmd *cobra.Command, args []string) error {
 		}
 	}
 	out := cmd.OutOrStdout()
-	if isClaudeCodeAgent(agent) && nativeApprovalGatesInstalled(agent) {
-		return setClaudePromptHook(out, agent, !noPrompts)
-	}
 	if agentApprovalHookLocation(agent, permissionSourceForAgent(agent)) != "" {
+		if isClaudeCodeAgent(agent) {
+			return setClaudePromptHook(out, agent, !noPrompts)
+		}
 		fmt.Fprintf(out, "The approval hooks of %s are already installed.\n", agent.Name) //nolint:errcheck
 		return nil
 	}
