@@ -25,6 +25,8 @@ from preloop.models.crud.briefing_traffic import (
     ERRORS,
     model_scope,
     priced,
+    UNDECIDED_CALL,
+    decided_status,
     tool_buckets,
     tool_status,
 )
@@ -349,7 +351,9 @@ def _events(
                 and_(log.action == "permission_check", log.status == "denied"),
                 NOT_PERMITTED,
             ),
-            else_=log.status if personal else tool_status(read, w),
+            else_=decided_status(
+                read, w, log.status if personal else tool_status(read, w)
+            ),
         )
     )
     event = select(
@@ -691,14 +695,15 @@ def _call_chart(read: Read) -> Result | None:
 MAX_EXCEPTIONS = 4
 MAX_ROUTINE = 5
 WAITING_STATES = (pulse.HELD_STATUS, "pending", "held")
-#: A held call is recorded with one of these when its caller stops waiting.
-#: What became of it is on the request.
-UNDECIDED_CALL = ("declined", "denied", "expired", "cancelled", pulse.HELD_STATUS)
 
 
 def _state(row: Any, approval: tuple[str, str, str] | None) -> str | None:
     """Return the state of an event now: a request that waits is not denied."""
-    if approval and row.kind == "tool" and row.status in UNDECIDED_CALL:
+    if (
+        approval
+        and row.kind == "tool"
+        and row.status in (*UNDECIDED_CALL, pulse.HELD_STATUS)
+    ):
         return approval[2]
     return row.status
 

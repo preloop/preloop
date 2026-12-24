@@ -280,6 +280,80 @@ def _held_outcomes(read: Read, window: pulse.Window) -> tuple[Any, Any]:
     return held, resolved
 
 
+#: A held call is recorded with one of these when its caller stops waiting.
+#: What became of it is on the request.
+UNDECIDED_CALL = ("declined", "denied", "expired", "cancelled")
+
+
+def _decided_since(read: Read, window: pulse.Window) -> Any:
+    """Read what became of the request behind each refused or abandoned call.
+
+    A call names its request by id, or by a correlation that only one request
+    has. Every other refusal keeps its recorded status.
+
+    Args:
+        read: The scoped reader.
+        window: Reporting window of the calls.
+
+    Returns:
+        ``call_id`` and the request's ``status``, at most one row per call.
+    """
+    request = models.ApprovalRequest
+    calls = (
+        select(
+            AUDIT.id,
+            func.nullif(AUDIT.details["correlation_id"].astext, "").label("cid"),
+            func.nullif(AUDIT.details["approval_id"].astext, "").label("aid"),
+        )
+        .where(
+            AUDIT.account_id == read.account,
+            AUDIT.timestamp >= window.since,
+            AUDIT.timestamp < window.until,
+            AUDIT.action == literal_column("'tool_call'"),
+            AUDIT.status.in_(UNDECIDED_CALL),
+        )
+        .cte()
+    )
+    mine = (
+        request.account_id == read.account,
+        request.requested_at < window.until,
+    )
+    status = request.status.cast(String)
+    single = (
+        select(request.correlation_id.label("cid"), func.min(status).label("status"))
+        .where(
+            *mine,
+            request.correlation_id.in_(select(calls.c.cid).where(calls.c.cid > "")),
+        )
+        .group_by(request.correlation_id)
+        .having(func.count() == 1)
+        .subquery()
+    )
+    return union_all(
+        select(calls.c.id.label("call_id"), status.label("status")).join(
+            request, and_(request.id.cast(String) == calls.c.aid, *mine)
+        ),
+        select(calls.c.id, single.c.status).where(
+            calls.c.aid.is_(None), calls.c.cid == single.c.cid
+        ),
+    ).subquery()
+
+
+def decided_status(read: Read, window: pulse.Window, recorded: Any) -> Any:
+    """Give a refused call the state of its request, else what was recorded."""
+    since = _decided_since(read, window)
+    states = select(
+        func.jsonb_object_agg(since.c.call_id, since.c.status)
+    ).scalar_subquery()
+    return case(
+        (
+            and_(AUDIT.action == "tool_call", AUDIT.status.in_(UNDECIDED_CALL)),
+            func.coalesce(states.op("->>")(AUDIT.id.cast(String)), AUDIT.status),
+        ),
+        else_=recorded,
+    )
+
+
 def tool_status(read: Read, window: pulse.Window) -> Any:
     """Resolve held calls for event lists without multiplying rows."""
     _, resolved = _held_outcomes(read, window)
@@ -309,7 +383,18 @@ def tool_buckets(
         AUDIT.timestamp < w.until,
     )
     ordinary = select(AUDIT.timestamp, AUDIT.resource_id, AUDIT.status).where(
-        *within, AUDIT.status != pulse.HELD_STATUS
+        *within, AUDIT.status.not_in((pulse.HELD_STATUS, *UNDECIDED_CALL))
+    )
+    # Only a refused call needs its details: its request may be decided since.
+    since = _decided_since(read, w)
+    refused = (
+        select(
+            AUDIT.timestamp,
+            AUDIT.resource_id,
+            func.coalesce(since.c.status, AUDIT.status),
+        )
+        .outerjoin(since, since.c.call_id == AUDIT.id)
+        .where(*within, AUDIT.status.in_(UNDECIDED_CALL))
     )
     held, resolved = _held_outcomes(read, w)
     outcomes = select(
@@ -317,7 +402,7 @@ def tool_buckets(
         held.c.resource_id,
         func.coalesce(resolved.c.status, pulse.HELD_STATUS),
     ).outerjoin(resolved, held.c.id == resolved.c.call_id)
-    calls = union_all(ordinary, outcomes).subquery()
+    calls = union_all(ordinary, refused, outcomes).subquery()
     bucket = func.date_trunc(w.granularity, calls.c.timestamp)
     counts = select(
         bucket.label("at"),

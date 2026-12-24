@@ -1,6 +1,7 @@
 """Mixed activity, scoped case evidence and separate delivery attribution."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -226,6 +227,25 @@ def test_digest_says_what_became_of_each_held_call(
         for row in data["items"]
         if row["kind"] == "tool"
     } == {(uid, state) for state, uid in requests.items()}
+
+    # Only the denied call is an error: in the first paint, in the full count,
+    # and in the list the number opens. Its caller tried twice.
+    def errors(read: dict[str, Any]) -> tuple[int, int]:
+        details = read["details"]
+        return (
+            details["counts"]["errors"],
+            sum(n or 0 for n in details["histogram"]["errors"]),
+        )
+
+    lean = client.get(ROOT + "activity", headers={"X-Preloop-Lean-Activity": "1"})
+    assert lean.json()["details"]["totals_deferred"]
+    listed = client.get(ROOT + "activity?filter=errors").json()
+    assert errors(data) == errors(lean.json()) == errors(listed) == (2, 2)
+    assert [
+        (row["approval_id"], row["status"], row["count"])
+        for row in listed["items"]
+        if row["kind"] == "tool"
+    ] == [(requests["declined"], "declined", 2)]
 
 
 def test_digest_never_names_a_hidden_agent(
