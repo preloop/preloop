@@ -176,6 +176,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bar says when live updates have been away for more than a few seconds.
 - Home offers a request that arrives while others already wait. Before, only the
   count changed.
+- New console, a live session: the message box no longer covers the newest turn.
+  The conversation ends above it at every window size, also while the box grows or
+  a phone keyboard is open. **Approve** on a held request stays in view above it.
+  The end of the **Requests** view stays above it too.
+- New console: after a gap in live updates, grouped Runners and Flows, the Home
+  requests card, an approval and older pages of a case are read again, also when a
+  load was under way.
 - Budgets: when the account settings refuse a change, the entries stay in the
   form with the reason. Before, the whole page was replaced and they were lost.
 - Models > Providers: the **Filters** button on a phone counts **Without a price**.

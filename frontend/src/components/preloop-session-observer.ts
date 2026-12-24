@@ -757,6 +757,11 @@ export class PreloopSessionObserver extends LitElement {
         : this.renderRoot?.querySelector<HTMLElement>('.content'),
   });
 
+  /** The part that takes `--session-room`, for the page that measures it. */
+  get box(): HTMLElement | null {
+    return this.renderRoot?.querySelector<HTMLElement>('.full-layout') ?? null;
+  }
+
   @state()
   private summarizeVisibleContent = false;
 
@@ -4606,8 +4611,9 @@ export class PreloopSessionObserver extends LitElement {
           this.layout === 'full'
             ? // A window-high master/detail panel: the list and the session
               // scroll inside it, so a long transcript no longer makes the
-              // page 15+ viewports long (#1585).
-              `height: max(${FULL_LAYOUT_MIN_HEIGHT_PX}px, calc(100dvh - ${FULL_LAYOUT_CHROME_PX}px));`
+              // page 15+ viewports long (#1585). A page with a message box
+              // under the panel sets the room that is left above it.
+              `height: var(--session-room, max(${FULL_LAYOUT_MIN_HEIGHT_PX}px, calc(100dvh - ${FULL_LAYOUT_CHROME_PX}px)));`
             : 'min-height: 520px;'
         }"
       >

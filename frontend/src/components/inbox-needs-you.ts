@@ -321,6 +321,8 @@ export class InboxNeedsYou extends LitElement {
   private decided = new Set<string>();
   /** A decision made here is on its way; the row stays until it lands. */
   private deciding = false;
+  /** Live updates were away while a decision was being sent. */
+  private missed = false;
   /** The next read may fill the space a decision made here gave back. */
   private fill = false;
   private focusSettled?: string;
@@ -362,7 +364,7 @@ export class InboxNeedsYou extends LitElement {
     this.focusLatest = false;
     this.pending = undefined;
     this.decided.clear();
-    this.deciding = this.fill = false;
+    this.deciding = this.missed = this.fill = false;
     this.focusSettled = undefined;
     this.policyHeight = undefined;
     this.policyId = undefined;
@@ -901,11 +903,7 @@ export class InboxNeedsYou extends LitElement {
     window.addEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     // The count alone cannot say that one request replaced another.
-    this.unwatch = onLiveReturn(() => {
-      if (this.deciding || !this.cache || this.cache.disposed) return;
-      this.cache.expire('console.home.inbox');
-      void this.load(true);
-    });
+    this.unwatch = onLiveReturn(this.catchUp);
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
     this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
     this.observer = new ResizeObserver(() => {
@@ -1048,7 +1046,15 @@ export class InboxNeedsYou extends LitElement {
 
   private onRefused(): void {
     this.deciding = false;
+    if (this.missed) this.catchUp();
   }
+
+  private readonly catchUp = (): void => {
+    this.missed = this.deciding;
+    if (this.missed || !this.cache || this.cache.disposed) return;
+    this.cache.expire('console.home.inbox');
+    void this.load(true);
+  };
 
   /**
    * One line takes the place of a card this person decided, and what waits
@@ -1075,6 +1081,7 @@ export class InboxNeedsYou extends LitElement {
     // The kept height was for the card. It must not stay behind empty.
     this.place = undefined;
     this.overflowing = false;
+    if (this.missed) this.catchUp();
   }
 
   // Use only sizes for the first paint. The ordered page supplies actual rows.

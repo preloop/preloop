@@ -691,7 +691,12 @@ describe('Managed setup across console entry points', () => {
     const root = await custom(await dialog());
     await waitUntil(() => root.querySelector('[data-create-set]'));
     edit(root, '[name=display_name]', 'Reader');
-    const create = root.querySelector<HTMLElement>('[data-create-set]')!;
+    const create =
+      root.querySelector<HTMLElementTagNameMap['sl-button']>(
+        '[data-create-set]'
+      )!;
+    // The choices load first, and the wizard ignores a click until they have.
+    await waitUntil(() => !create.disabled && !create.loading);
     const servers = api.stub.withArgs('/api/v1/mcp-servers');
     servers.onFirstCall().resolves(Response.json({}, { status: 403 }));
     servers.onSecondCall().resolves(Response.json([]));
@@ -781,6 +786,15 @@ describe('Managed setup across console entry points', () => {
     let checks: sinon.SinonStub;
     let clock: sinon.SinonFakeTimers;
 
+    // A native body is read outside the fake clock and can finish after the
+    // checks below. These bodies are ready at once, so a tick covers the read.
+    function reply(body: unknown, status = 200): Response {
+      const response = new Response(null, { status });
+      response.json = async () => structuredClone(body);
+      response.clone = () => reply(body, status);
+      return response;
+    }
+
     beforeEach(async () => {
       permissions.push('view_agents');
       const post = sinon.match({ method: 'POST' });
@@ -841,13 +855,13 @@ describe('Managed setup across console entry points', () => {
 
     it('waits for the issued credential’s successful MCP call', async () => {
       // Search and refused calls leave both success flags false.
-      checks.onFirstCall().resolves(Response.json(pending));
+      checks.onFirstCall().resolves(reply(pending));
       checks
         .onSecondCall()
-        .resolves(Response.json({ ...pending, model_succeeded: true }));
+        .resolves(reply({ ...pending, model_succeeded: true }));
       checks
         .onThirdCall()
-        .resolves(Response.json({ ...success, model_succeeded: true }));
+        .resolves(reply({ ...success, model_succeeded: true }));
       for (const count of [1, 2]) {
         await poll(count);
         expect(root.querySelector('.check-status')?.textContent).to.include(
@@ -867,7 +881,7 @@ describe('Managed setup across console entry points', () => {
 
     it('retries a transient network failure without issuing another key', async () => {
       checks.onFirstCall().rejects(new TypeError('Failed to fetch'));
-      checks.onSecondCall().resolves(Response.json(success));
+      checks.onSecondCall().resolves(reply(success));
       await poll(1);
       expect(root.querySelector('.check-status')?.textContent).to.include(
         'Could not check the connection'
@@ -881,7 +895,7 @@ describe('Managed setup across console entry points', () => {
     });
 
     it('keeps the key and manual completion when the server lacks the check', async () => {
-      checks.resolves(new Response(null, { status: 404 }));
+      checks.resolves(reply(null, 404));
       await poll(1);
       expect(root.textContent).to.include('First use could not be verified');
       expect(root.querySelector('[data-key]')).to.exist;
@@ -898,8 +912,8 @@ describe('Managed setup across console entry points', () => {
       it('retires setup and stops polling on ' + reason, async () => {
         checks.resolves(
           reason === 'permission denial'
-            ? Response.json({}, { status: 403 })
-            : Response.json({ ...success, credential_id: 'other' })
+            ? reply({}, 403)
+            : reply({ ...success, credential_id: 'other' })
         );
         await poll(1);
         expect(root.textContent).to.include('Setup unavailable');
@@ -1036,11 +1050,9 @@ describe('Managed setup across console entry points', () => {
             if (reason === 'self only') permissions.splice(1, 1);
             if (reason === 'denied') permissions.splice(0, 1);
             const root = await custom(await dialog('docs'));
-            await waitUntil(() =>
-              root.querySelector('[role=alert], [name=usage]')
-            );
+            // The form shows a disabled action until the choices have loaded.
+            await waitUntil(() => root.querySelector('[role=alert]'));
             expect(root.querySelector(registration)).to.be.null;
-            expect(root.querySelector('[role=alert]')).to.exist;
             expect(root.querySelector('[data-empty-set]')).to.be.null;
           });
         }
@@ -1095,10 +1107,7 @@ describe('Managed setup across console entry points', () => {
               Response.json([{ ...docs, id: 'replacement' }])
             );
           const root = await custom(await dialog('docs'));
-          await waitUntil(() =>
-            root.querySelector('[role=alert], [name=usage]')
-          );
-          expect(root.querySelector('[role=alert]')).to.exist;
+          await waitUntil(() => root.querySelector('[role=alert]'));
           expect(root.querySelector(registration)).to.be.null;
         });
 
@@ -1180,7 +1189,9 @@ describe('Managed setup across console entry points', () => {
           edit(root, '[name=display_name]', 'Reader');
           edit(root, '[name=usage]', 'both');
           await (root.host as LitElement).updateComplete;
-          root.querySelector<HTMLElement>(registration)!.click();
+          const next = root.querySelector<HTMLButtonElement>(registration)!;
+          await waitUntil(() => !next.disabled);
+          next.click();
           await waitUntil(() => root.querySelector('.wizard-summary'));
           Object.assign(root.host, {
             customSets: [{ ...docs, slug: 'changed' }],
