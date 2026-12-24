@@ -119,6 +119,17 @@ export const ideSetupStyles = css`
     color: #fff;
   }
 
+  .setup-steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* Keeps the command clear of its copy button. */
+  .code-container pre {
+    padding-right: 2.75rem;
+  }
+
   .copy-btn {
     position: absolute;
     top: 0.5rem;
