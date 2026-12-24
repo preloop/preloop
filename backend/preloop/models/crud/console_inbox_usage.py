@@ -181,6 +181,8 @@ def zero_price_entries(
                 priority=PRIORITY["limits"],
                 deadline=None,
                 requested=_aware(first),
+                latest=_aware(last),
+                count=int(count),
                 revision=f"{count}:{_iso(last)}",
                 eligible=True,
                 title=f"{name} is recorded at $0",

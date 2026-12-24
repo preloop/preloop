@@ -95,6 +95,8 @@ export interface InboxRow {
   priority: number;
   deadline: string | null;
   requested_at: string | null;
+  /** When it last happened; the one age a grouped notice shows. */
+  latest_at?: string | null;
   decided_at: string | null;
   revision: string;
   eligible: boolean;

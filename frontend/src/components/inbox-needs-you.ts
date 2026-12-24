@@ -1457,12 +1457,14 @@ export class InboxNeedsYou extends LitElement {
 
   /** Time left before a deadline, or how long the item has waited. */
   private when(row: InboxRow): unknown {
+    // The text of a grouped notice says when it last happened. So does this.
+    const at = row.latest_at ?? row.requested_at;
     const requests = row.evidence.requests;
     if (row.evidence.price_gap && typeof requests === 'number') {
       const fact = `${requests.toLocaleString()} unpriced ${requests === 1 ? 'request' : 'requests'}`;
       return html`<time
-        datetime=${row.requested_at ?? ''}
-        title=${row.requested_at ? formatLocalDateTime(row.requested_at) : ''}
+        datetime=${at ?? ''}
+        title=${at ? formatLocalDateTime(at) : ''}
         >${fact}</time
       >`;
     }
@@ -1482,11 +1484,9 @@ export class InboxNeedsYou extends LitElement {
       >`;
     }
     if (left) return html`<time datetime=${row.deadline ?? ''}>${left}</time>`;
-    if (!row.requested_at) return nothing;
-    return html`<time
-      datetime=${row.requested_at}
-      title=${formatLocalDateTime(row.requested_at)}
-      >${formatRelativeTime(row.requested_at)}</time
+    if (!at) return nothing;
+    return html`<time datetime=${at} title=${formatLocalDateTime(at)}
+      >${formatRelativeTime(at)}</time
     >`;
   }
 

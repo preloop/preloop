@@ -89,6 +89,10 @@ DECISION_KINDS = ("approvals", "questions", "access")
 # only guards a runaway account.
 GROUP_LIMIT = 5000
 FAILURE_WINDOW = timedelta(days=7)
+#: Notices about things that keep happening. A request waits, so the oldest
+#: comes first; a failure that stopped a week ago must not lead one that grows.
+GROWING_KINDS = ("limits", "failures")
+COUNT_CAP = 10**6
 DECIDED_STATES = ("approved", "declined", "expired", "cancelled")
 URGENCY_PRIORITY = {"now": 0, "today": 0, "whenever": 1}
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -114,16 +118,26 @@ class InboxEntry:
     state: str = WAITING
     # A snooze hides later fingerprints of the same item until it ends.
     snooze_any: bool = False
+    # When it last happened and how often, for a notice that groups events.
+    # ``requested`` is when it began.
+    latest: datetime | None = None
+    count: int = 0
 
     def key(self, state: str) -> tuple[Any, ...]:
         """Return the stable order key for the tab this row belongs to."""
         if state == DECIDED:
             stamp = self.decided_at or self.requested
             return (-_epoch(stamp), self.id)
+        since = _epoch(self.requested)
+        if self.kind in GROWING_KINDS:
+            # Newest hour first and the most frequent first within it, so the
+            # order does not change with every new event.
+            hours = _epoch(self.latest or self.requested) // 3_600_000_000
+            since = -(hours * COUNT_CAP + min(self.count, COUNT_CAP - 1))
         return (
             self.priority,
             _epoch(self.deadline or FAR_FUTURE),
-            _epoch(self.requested),
+            since,
             self.id,
         )
 
@@ -135,6 +149,7 @@ class InboxEntry:
             "priority": self.priority,
             "deadline": _iso(self.deadline),
             "requested_at": _iso(self.requested),
+            "latest_at": _iso(self.latest or self.requested),
             "decided_at": _iso(self.decided_at),
             "revision": self.revision,
             "eligible": self.eligible,
@@ -1055,6 +1070,8 @@ def _failure_entries(
                 priority=PRIORITY["failures"],
                 deadline=None,
                 requested=_aware(oldest) or now,
+                latest=_aware(newest),
+                count=int(count),
                 revision=f"{count}:{_epoch(newest)}",
                 eligible=True,
                 title=f"{name} failed {count} time{'s' if count != 1 else ''}",
@@ -1400,6 +1417,8 @@ def price_gap_entries(
             priority=PRIORITY["limits"],
             deadline=None,
             requested=gap.first_at,
+            latest=gap.last_at,
+            count=gap.requests,
             revision=str(gap.requests),
             eligible=True,
             title=f"{gap.alias} needs a price",
