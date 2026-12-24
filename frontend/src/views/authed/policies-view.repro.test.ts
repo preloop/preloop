@@ -47,7 +47,10 @@ function stubFetch(opts: StubOpts) {
       if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
         return json(opts.tools ?? []);
       }
-      if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
+      if (
+        url.endsWith('/api/v1/approval-routes?include_generated=false') &&
+        method === 'GET'
+      ) {
         return json(opts.workflows ?? []);
       }
       if (url.includes('/api/v1/features')) {

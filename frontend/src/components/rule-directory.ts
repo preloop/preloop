@@ -19,6 +19,7 @@ import { LitElement, html, css, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
 import {
+  APPROVAL_ROUTES_PATH,
   createToolConfiguration,
   updateToolConfiguration,
   fetchWithAuth,
@@ -1380,7 +1381,7 @@ export class RuleDirectory extends LitElement {
         ),
         this.can('view_approvals') &&
         hasPermission(profile.permissions, 'view_approvals')
-          ? request<ApprovalWorkflow[]>('/approval-routes', options).catch(
+          ? request<ApprovalWorkflow[]>(APPROVAL_ROUTES_PATH, options).catch(
               () => []
             )
           : [],

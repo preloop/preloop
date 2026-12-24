@@ -332,7 +332,7 @@ describe('AgentDetailView', () => {
         );
       }
 
-      if (url === '/api/v1/approval-routes') {
+      if (url === '/api/v1/approval-routes?include_generated=false') {
         return new Response(
           JSON.stringify([
             {
@@ -1918,7 +1918,7 @@ describe('AgentDetailView', () => {
           [
             '/api/v1/tools',
             '/api/v1/mcp-servers',
-            '/api/v1/approval-routes',
+            '/api/v1/approval-routes?include_generated=false',
             '/api/v1/users',
           ].includes(call.args[0].toString())
         )

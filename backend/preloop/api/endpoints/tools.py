@@ -1899,22 +1899,25 @@ def list_approval_workflows(
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
     include_generated: bool = Query(
-        False,
-        description="Also list the routes Preloop made for one owner question each.",
+        True,
+        description=(
+            "Pass false to leave out the routes Preloop made for one owner "
+            "question each, which nothing uses since."
+        ),
     ),
 ) -> List[ApprovalWorkflowResponse]:
     """List all approval routes for the current user's account.
 
-    The endpoint returns every approval route without pagination. Routes that
-    Preloop made to ask an owner one question are left out unless asked for. The
-    ``X-Total-Count`` header carries how many.
+    The endpoint returns every approval route without pagination, and marks the
+    ones Preloop made to ask an owner one question as ``generated``. The
+    ``X-Total-Count`` header carries how many it returns.
 
     Args:
         response: Receives the ``X-Total-Count`` header.
         account: Current user's account (from dependency)
         current_user: Authenticated user.
         db: Database session
-        include_generated: Also list routes made for one owner question each.
+        include_generated: False leaves out the generated routes.
 
     Returns:
         List of approval routes
@@ -1929,7 +1932,15 @@ def list_approval_workflows(
 
     logger.info(f"Returning {len(policies)} approval workflows for user {account.id}")
 
-    return [ApprovalWorkflowResponse.model_validate(p) for p in policies]
+    made = (
+        console_rules.store.generated_routes(db, account.id)
+        if include_generated
+        else set()
+    )
+    result = [ApprovalWorkflowResponse.model_validate(p) for p in policies]
+    for route in result:
+        route.generated = route.id in made
+    return result
 
 
 WEBHOOK_SECRET_KEY = "webhook_secret"
@@ -2197,7 +2208,9 @@ def get_approval_workflow(
             detail="Approval route not found or access denied",
         )
 
-    return ApprovalWorkflowResponse.model_validate(workflow)
+    route = ApprovalWorkflowResponse.model_validate(workflow)
+    route.generated = route.id in console_rules.store.generated_routes(db, account.id)
+    return route
 
 
 @router.put(

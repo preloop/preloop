@@ -435,7 +435,9 @@ def generated_routes(db: Session, account_id: UUID) -> set[UUID]:
     w = models.ApprovalWorkflow
     return set(
         db.scalars(
-            select(w.id).where(w.account_id == account_id, generated_consent_route())
+            select(w.id).where(
+                w.account_id == account_id, generated_consent_route(account_id)
+            )
         )
     )
 

@@ -7,6 +7,7 @@ import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import {
+  APPROVAL_ROUTES_PATH,
   ApiError,
   createInvitation,
   getFeatures,
@@ -420,9 +421,10 @@ export class InvitePerson extends LitElement {
       !delegated &&
       access.workflows &&
       (!checking || this.roleChoice === 'approver')
-        ? await readInviteOption<Workflow[]>('/approval-routes', signal).catch(
-            () => []
-          )
+        ? await readInviteOption<Workflow[]>(
+            APPROVAL_ROUTES_PATH,
+            signal
+          ).catch(() => [])
         : [];
     if (!current()) return;
     if (!Array.isArray(workflows))

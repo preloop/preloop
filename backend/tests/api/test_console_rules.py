@@ -1331,16 +1331,24 @@ def test_routes_without_a_rule_are_counted_apart(
     assert len(index()["items"]) == 5
 
 
-def test_consent_routes_stay_out_of_the_list_and_the_pickers(
+def test_consent_routes_are_marked_and_can_be_left_out(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
-    """A route made for one question is counted, and listed only when asked."""
+    """One in use stays an ordinary route; the API still returns every route."""
     own = workflow(db_session, test_user, users=[test_user.id])
-    made, used, renamed = [
-        workflow(db_session, test_user, users=[test_user.id]) for _ in range(3)
+    made, used, on_agent, escalated, renamed = [
+        workflow(db_session, test_user, users=[test_user.id]) for _ in range(5)
     ]
-    for route in (made, used):
+    for route in (made, used, on_agent, escalated):
         route.name = f"Owner consent {uuid4()}"
+    own.escalation_workflow_id = escalated.id
+    account = db_session.get(models.Account, test_user.account_id)
+    account.meta_data = {
+        **(account.meta_data or {}),
+        "subject_governance": {
+            "managed_agents": {str(uuid4()): {"approval_workflow_id": str(on_agent.id)}}
+        },
+    }
     renamed.name = "Owner consent for the release"
     db_session.add(
         models.ToolConfiguration(
@@ -1357,21 +1365,27 @@ def test_consent_routes_stay_out_of_the_list_and_the_pickers(
         return {row["id"] for row in editor.get(path + query).json()["items"]}
 
     listed = ids()
-    assert {str(own.id), str(used.id), str(renamed.id)} <= listed
+    in_use = {str(route.id) for route in (own, used, on_agent, escalated, renamed)}
+    assert in_use <= listed
     assert str(made.id) not in listed
     count = editor.get(path + "&count=true").json()
     assert count == {"total": len(listed), "matched": len(listed), "generated": 1}
     assert ids("&generated=true") == {str(made.id)}
     assert ids(f"&scope={made.id}") == {str(made.id)}
 
-    def routes(query: str = "") -> set[str]:
+    def routes(query: str = "") -> dict[str, bool]:
         response = editor.get("/api/v1/approval-routes" + query)
         rows = response.json()
         assert response.headers["X-Total-Count"] == str(len(rows))
-        return {row["id"] for row in rows}
+        return {row["id"]: row["generated"] for row in rows}
 
-    assert routes() == listed
-    assert routes("?include_generated=true") == listed | {str(made.id)}
+    everything = {**dict.fromkeys(listed, False), str(made.id): True}
+    assert routes() == everything
+    assert routes("?include_generated=true") == everything
+    assert routes("?include_generated=false") == dict.fromkeys(listed, False)
+    for route, generated in ((made, True), (on_agent, False)):
+        answer = editor.get(f"/api/v1/approval-routes/{route.id}").json()
+        assert (answer["name"], answer["generated"]) == (route.name, generated)
 
 
 def test_effective_workflow_index(
