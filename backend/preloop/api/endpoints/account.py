@@ -236,6 +236,7 @@ from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_def
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
+    claude_code_prompts_value,
     get_account_governance_defaults,
     get_subject_governance,
     normalize_subject_governance_store,
@@ -2902,6 +2903,35 @@ def get_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _governance_payload(
+    account: Account,
+    subject_type: str,
+    subject_id: str,
+    payload: SubjectGovernanceConfig,
+) -> dict[str, Any]:
+    """Return the config to store for a governance update.
+
+    These updates replace the whole config. A client that predates
+    ``claude_code_prompts`` cannot send it and must not reset it.
+
+    Args:
+        account: Account that owns the subject.
+        subject_type: Governance bucket of the subject.
+        subject_id: Subject within the bucket.
+        payload: Update as received.
+
+    Returns:
+        The full config, with a stored choice the client did not mention.
+    """
+    config = payload.model_dump()
+    if "claude_code_prompts" not in payload.model_fields_set:
+        stored = get_subject_governance(
+            account.meta_data or {}, subject_type=subject_type, subject_id=subject_id
+        )
+        config["claude_code_prompts"] = stored.get("claude_code_prompts")
+    return config
+
+
 @router.put(
     "/account/governance/flows/{flow_id}",
     response_model=FlowGovernanceResponse,
@@ -2923,7 +2953,7 @@ def update_account_flow_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_FLOWS,
         subject_id=flow_id,
-        config=payload.model_dump(),
+        config=_governance_payload(account, SUBJECT_TYPE_FLOWS, flow_id, payload),
     )
     db.add(account)
     db.commit()
@@ -3064,7 +3094,9 @@ async def update_account_managed_agent_governance(
         account.meta_data or {},
         subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
         subject_id=agent_id,
-        config=payload.model_dump(),
+        config=_governance_payload(
+            account, SUBJECT_TYPE_MANAGED_AGENTS, agent_id, payload
+        ),
     )
     db.add(account)
     db.commit()
@@ -6665,7 +6697,11 @@ def get_native_approval_readiness(
         or defaults.get("native_tool_approvals")
         or "enforce"
     ) != "off"
-    result.claude_code_prompts = config.get("native_tool_approvals") != "off"
+    for source, values in (("agent", config), ("account", defaults)):
+        if choice := claude_code_prompts_value(values.get("claude_code_prompts")):
+            result.claude_code_prompts = choice
+            result.claude_code_prompts_source = source
+            break
     from preloop.services.human_items import human_items_settings
 
     result.human_items = human_items_settings(account.meta_data)

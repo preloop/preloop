@@ -33,6 +33,7 @@ from preloop.models.crud.approval_workflow import (
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_TERMINAL,
     NATIVE_TOOL_APPROVALS_ENFORCE,
     NATIVE_TOOL_APPROVALS_OFF,
 )
@@ -49,6 +50,7 @@ from preloop.services.external_approval import agent_visible_comment
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
+    claude_code_prompts_value,
     get_subject_governance,
 )
 
@@ -195,8 +197,6 @@ async def native_tool_approvals_disabled(
     account_id: str,
     managed_agent_id: Optional[uuid.UUID],
     flow_id: Optional[uuid.UUID] = None,
-    *,
-    own_setting_only: bool = False,
 ) -> bool:
     """Return True when native tool approvals are switched off for this caller.
 
@@ -213,40 +213,68 @@ async def native_tool_approvals_disabled(
     An explicit per-subject "enforce" therefore shields the caller from an
     account default of "off": overrides are bidirectional, not just
     "off wins".
+    """
+    for value in await _governance_values(
+        db, account_id, managed_agent_id, flow_id, "native_tool_approvals"
+    ):
+        setting = str(value or "").strip().lower()
+        if setting in (NATIVE_TOOL_APPROVALS_ENFORCE, NATIVE_TOOL_APPROVALS_OFF):
+            return setting == NATIVE_TOOL_APPROVALS_OFF
+    return False
+
+
+async def claude_code_prompts_stay_local(
+    db: Any,
+    account_id: str,
+    managed_agent_id: Optional[uuid.UUID],
+    flow_id: Optional[uuid.UUID] = None,
+) -> bool:
+    """Return True when Claude Code's own prompts are left in the terminal.
+
+    ``claude_code_prompts`` resolves like ``native_tool_approvals``: the most
+    specific subject first, then the account default. Unset means ask, because
+    the hook that sends these prompts exists only where somebody installed it.
 
     Args:
         db: Async database session.
         account_id: Account of the caller.
         managed_agent_id: Agent that asks, when known.
         flow_id: Flow the agent runs in, when it does.
-        own_setting_only: Ignore the account default. New accounts start with
-            "off", so there it does not say that somebody chose it.
 
     Returns:
-        True when the setting that applies is "off".
+        True when the setting that applies is "terminal".
     """
-    chain = _subject_chain(managed_agent_id, flow_id)
+    for value in await _governance_values(
+        db, account_id, managed_agent_id, flow_id, "claude_code_prompts"
+    ):
+        if setting := claude_code_prompts_value(value):
+            return setting == CLAUDE_CODE_PROMPTS_TERMINAL
+    return False
+
+
+async def _governance_values(
+    db: Any,
+    account_id: str,
+    managed_agent_id: Optional[uuid.UUID],
+    flow_id: Optional[uuid.UUID],
+    field: str,
+) -> list[Any]:
+    """Read one governance field for the caller, the account default last."""
     result = await db.execute(
         select(
             *[
-                _subject_governance_field(
-                    subject_type, subject_id, "native_tool_approvals"
+                _subject_governance_field(subject_type, subject_id, field)
+                for subject_type, subject_id in _subject_chain(
+                    managed_agent_id, flow_id
                 )
-                for subject_type, subject_id in chain
             ],
-            _account_defaults_governance_field("native_tool_approvals"),
+            _account_defaults_governance_field(field),
         )
         .select_from(models.Account)
         .where(models.Account.id == account_id)
         .limit(1)
     )
-    row = result.first()
-    values = list(row) if row else [None] * (len(chain) + 1)
-    for value in values[: len(chain)] if own_setting_only else values:
-        setting = str(value or "").strip().lower()
-        if setting in (NATIVE_TOOL_APPROVALS_ENFORCE, NATIVE_TOOL_APPROVALS_OFF):
-            return setting == NATIVE_TOOL_APPROVALS_OFF
-    return False
+    return list(result.first() or ())
 
 
 async def _fetch_agent_tool_approvals_workflow(
@@ -325,10 +353,10 @@ NO_WORKFLOW_RELEASE_REASON = (
 )
 
 
-#: Shown when approvals are switched off on the agent itself and Claude Code asks.
-APPROVALS_OFF_RELEASE_REASON = (
-    "Native tool approvals are switched off for this agent in Preloop, so "
-    "Claude Code's own permission prompt decides this call."
+#: Shown when the operator leaves Claude Code's own prompts in the terminal.
+CLAUDE_CODE_PROMPTS_RELEASE_REASON = (
+    "Claude Code's own prompts are left in the terminal by a setting in "
+    "Preloop, so Claude Code's permission prompt decides this call."
 )
 
 
@@ -924,20 +952,23 @@ async def request_agent_permission(
         ):
             return ("allow", "", None, False)
 
-        approvals_off = (managed_agent_id is not None or flow_id is not None) and (
-            await native_tool_approvals_disabled(
-                db,
-                account_id,
-                managed_agent_id,
-                flow_id=flow_id,
-                # Claude Code stops for this prompt in any case, and a person
-                # installed the hook that forwards it. The account default is
-                # about calls that would otherwise run.
-                own_setting_only=claude_code_prompt,
+        if (
+            claude_code_prompt
+            and matched_require is None
+            and await claude_code_prompts_stay_local(
+                db, account_id, managed_agent_id, flow_id=flow_id
+            )
+        ):
+            return ("release", CLAUDE_CODE_PROMPTS_RELEASE_REASON, None, False)
+        # Switched-off approvals are about calls that would otherwise run.
+        # Claude Code stops for its own prompt in any case.
+        approvals_off = (
+            not claude_code_prompt
+            and (managed_agent_id is not None or flow_id is not None)
+            and await native_tool_approvals_disabled(
+                db, account_id, managed_agent_id, flow_id=flow_id
             )
         )
-        if approvals_off and claude_code_prompt and matched_require is None:
-            return ("release", APPROVALS_OFF_RELEASE_REASON, None, False)
         if approvals_off:
             logger.info(
                 "Native tool approvals are disabled for managed agent %s / flow %s "

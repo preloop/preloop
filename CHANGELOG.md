@@ -13,10 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
   `preloop agents approvals enable "Claude Code"` and restart sessions. It adds
-  the hook only, and works with native approvals off unless they are switched
-  off on the agent itself. The approval route's timeout decides
-  how long it waits, and an unanswered prompt goes back to the terminal.
-  `preloop agents status` shows whether it works. While the hook is installed
+  the hook only, and works with native approvals off. To leave the prompts in
+  the terminal, use **Claude Code's own prompts** next to **Native tool
+  approvals** on the agent, or the account default. The approval route's
+  timeout decides how long it waits, and an unanswered prompt goes back to the
+  terminal. `preloop agents status` shows whether it works. While the hook is installed
   Claude Code ignores
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
   leaves the hook out.

@@ -476,8 +476,10 @@ func claudePromptHookMissing(agent AgentConfig) bool {
 // and how long Preloop asks.
 type claudePromptRoute struct {
 	Enforced *bool `json:"enforced"`
-	// Prompts is absent on a server that follows Enforced for these prompts.
-	Prompts        *bool  `json:"claude_code_prompts"`
+	// Prompts is "ask" or "terminal", and empty on a server that follows
+	// Enforced for these prompts.
+	Prompts        string `json:"claude_code_prompts"`
+	PromptsSource  string `json:"claude_code_prompts_source"`
 	RouteName      string `json:"route_name"`
 	RouteID        string `json:"route_id"`
 	WorkflowName   string `json:"workflow_name"`
@@ -503,11 +505,19 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		say("The native approvals setting and the approval route could not be checked. Sign in with `preloop auth login` and run `preloop agents status \"Claude Code\"`.")
 		return
 	}
-	if route.Prompts != nil && !*route.Prompts {
-		say("Not asked in Preloop: native approvals are switched off on this agent itself. The prompt stays in the terminal unless one of your rules requires approval. To be asked, choose \"Inherit account default\" at %s", settings)
+	decides := map[string]string{
+		"agent":   "the setting on this agent decides",
+		"account": "the account default decides",
+	}[route.PromptsSource]
+	if decides == "" {
+		decides = "nothing is set, and asking is the default"
+	}
+	change := "\"Claude Code's own prompts\" at " + settings
+	if route.Prompts == "terminal" {
+		say("Not asked in Preloop: %s. The prompt stays in the terminal unless one of your rules requires approval. To be asked, change %s", decides, change)
 		return
 	}
-	if route.Prompts == nil && !*route.Enforced {
+	if route.Prompts == "" && !*route.Enforced {
 		say("Not asked in Preloop: this server follows the native approvals setting, which is off. The prompt stays in the terminal unless one of your rules requires approval. Update the server, or turn native approvals on at %s", settings)
 		return
 	}
@@ -526,6 +536,9 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		window = fmt.Sprintf("%d h", timeout/3600)
 	}
 	say("Asked in Preloop. Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	if route.Prompts != "" {
+		say("Why: %s. Change %s", decides, change)
+	}
 	if !*route.Enforced {
 		say("Native approvals are off. That still approves other calls automatically and does not affect these prompts.")
 	}

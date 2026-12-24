@@ -75,19 +75,6 @@ async def test_resolution_chain_on_real_database(db_session, test_user):
     # Absent per-agent setting inherits the account default.
     assert await native_tool_approvals_disabled(db, account_id, agent_inherit) is True
 
-    # Only the agent's own "off" is known to be somebody's choice.
-    for agent, expected in (
-        (agent_off, True),
-        (agent_enforce, False),
-        (agent_inherit, False),
-    ):
-        assert (
-            await native_tool_approvals_disabled(
-                db, account_id, agent, own_setting_only=True
-            )
-            is expected
-        )
-
 
 @pytest.mark.asyncio
 async def test_enforce_default_when_nothing_set(db_session, test_user):
@@ -141,12 +128,14 @@ def test_sanitize_account_defaults_rejects_unknown_values():
     sanitized = sanitize_account_governance_defaults(
         {
             "native_tool_approvals": "BANANAS",
+            "claude_code_prompts": "BANANAS",
             "approval_workflow_id": "  wf-1  ",
             "tool_rules": {"Bash": []},  # not an account-default field
         }
     )
     assert sanitized == {
         "native_tool_approvals": None,
+        "claude_code_prompts": None,
         "approval_workflow_id": "wf-1",
     }
     assert (

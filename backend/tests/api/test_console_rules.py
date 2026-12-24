@@ -883,6 +883,7 @@ def test_overrides_and_unsupported_devices(
     """Account defaults preserve an explicit exception without promising a hook."""
     from preloop.models.crud import crud_account
     from preloop.services.subject_governance import (
+        set_account_governance_defaults,
         set_subject_governance,
         SUBJECT_TYPE_MANAGED_AGENTS,
     )
@@ -898,6 +899,10 @@ def test_overrides_and_unsupported_devices(
         subject_id=str(agent.id),
         config={"native_tool_approvals": "off"},
     )
+    account.meta_data = set_account_governance_defaults(
+        account.meta_data,
+        defaults={"claude_code_prompts": "terminal", "justification_mode": "required"},
+    )
     db_session.commit()
     data: dict[str, Any] = {"mode": "enforce", "workflow_id": str(flow.id)}
     preview = editor.post(ROOT + "/native", json=data).json()
@@ -911,6 +916,9 @@ def test_overrides_and_unsupported_devices(
         ROOT + "/native", json={"mode": "off", "revision": off["revision"]}
     ).json()["defaults"]
     assert disabled["defaults"]["native_tool_approvals"] == "off"
+    # The other account defaults are not part of this change.
+    assert disabled["defaults"]["claude_code_prompts"] == "terminal"
+    assert disabled["defaults"]["justification_mode"] == "required"
     assert disabled["defaults"]["approval_workflow_id"] == str(flow.id)
     assert disabled["override_agent_ids"] == [str(agent.id)]
     exceptions = editor.get(ROOT + "/directory?kind=overrides").json()

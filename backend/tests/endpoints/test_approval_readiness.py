@@ -120,8 +120,41 @@ def test_agent_mode_overrides_account_default(
     )
     assert response.status_code == 200, response.text
     assert response.json()["enforced"] is expected
-    # The account default does not switch Claude Code's own prompts off.
-    assert response.json()["claude_code_prompts"] is (override != "off")
+    # Claude Code's own prompts do not depend on this setting.
+    assert response.json()["claude_code_prompts"] == "ask"
+    assert response.json()["claude_code_prompts_source"] == "default"
+
+
+@pytest.mark.parametrize(
+    "own,default,expected",
+    [
+        (None, "terminal", ("terminal", "account")),
+        ("ask", "terminal", ("ask", "agent")),
+        ("terminal", "ask", ("terminal", "agent")),
+    ],
+)
+def test_claude_code_prompts_say_what_decides(
+    readiness_client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    own: str | None,
+    default: str,
+    expected: tuple[str, str],
+) -> None:
+    """The agent's own choice wins over the account default."""
+    agent = make_agent(db_session, test_user.account_id)
+    row = crud_account.get(db_session, id=test_user.account_id)
+    row.meta_data = {
+        "subject_governance": {
+            "account_defaults": {"claude_code_prompts": default},
+            "managed_agents": {str(agent.id): {"claude_code_prompts": own}},
+        }
+    }
+    db_session.flush()
+    body = readiness_client.get(
+        "/api/v1/account/approval-readiness", params={"agent_id": str(agent.id)}
+    ).json()
+    assert (body["claude_code_prompts"], body["claude_code_prompts_source"]) == expected
 
 
 def test_foreign_pending_request_returns_404(

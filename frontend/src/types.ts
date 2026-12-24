@@ -1327,7 +1327,14 @@ export interface SubjectGovernanceConfig {
    * (ask) calls instead of asking a human; absent/null means "enforce".
    */
   native_tool_approvals?: 'enforce' | 'off' | null;
+  /**
+   * Where prompts Claude Code raises itself are answered. Independent of
+   * native_tool_approvals; null inherits the account default.
+   */
+  claude_code_prompts?: ClaudeCodePrompts | null;
 }
+
+export type ClaudeCodePrompts = 'ask' | 'terminal';
 
 export interface SubjectGovernanceResponse {
   subject_type: string;
@@ -1356,6 +1363,8 @@ export interface AccountGovernanceDefaults {
   prefix_builtin_tools?: boolean;
   justification_mode?: 'off' | 'optional' | 'required';
   native_tool_approvals?: 'enforce' | 'off' | null;
+  /** Null means "ask". */
+  claude_code_prompts?: ClaudeCodePrompts | null;
   approval_workflow_id?: string | null;
 }
 
