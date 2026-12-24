@@ -30,6 +30,12 @@ if TYPE_CHECKING:
     from .approval_event import ApprovalEvent
 
 
+#: Said wherever an approved call waits for its polling agent.
+CALL_NOT_RUN_YET = (
+    "Approved. The call has not run yet: it runs when the agent asks again."
+)
+
+
 class ApprovalRequestStatus(str):
     """Status of an approval request."""
 
@@ -526,6 +532,23 @@ class ApprovalRequest(Base):
         )
 
     @property
+    def awaiting_poll(self) -> bool:
+        """Whether this call runs only when its agent asks again, and has not.
+
+        The agent already has the answer "pending". It has not given up, so
+        this is not ``did_not_run``. Its next request for the status starts
+        an approved call.
+        """
+        return (
+            self.status in ("pending", "approved")
+            and self.item_kind is None
+            and self.tool_name != "ask_user"
+            and self.tool_result is None
+            and (self.rule_context or {}).get("mcp_execution") == "poll"
+            and not (self.rule_context or {}).get("caller_stopped_at")
+        )
+
+    @property
     def execution_notice(self) -> Optional[str]:
         """Describe what a human decision can do for this MCP caller."""
         context = self.rule_context or {}
@@ -540,11 +563,22 @@ class ApprovalRequest(Base):
                     "Approving or denying only records your decision; if the "
                     "agent tries the call again, it asks for a new approval."
                 )
-        if context.get("mcp_execution") == "poll":
+        if self.awaiting_poll:
             if self.status == "pending":
-                return "The agent must poll for the decision to run this call."
-            if self.status == "approved" and self.tool_result is None:
-                return "Approved. The call has not run. Waiting for the agent to poll."
+                return (
+                    "The agent is not waiting on the line. If you approve, the "
+                    "call runs when the agent asks again."
+                )
+            return CALL_NOT_RUN_YET
+        if context.get("mcp_execution") == "poll" and self.tool_result is None:
+            # What is left is a question: its answer is delivered, not run.
+            if self.status == "pending":
+                return "The agent gets the answer when the agent asks again."
+            if self.status == "approved":
+                return (
+                    "The agent has not collected the answer yet. It gets it "
+                    "when the agent asks again."
+                )
         return None
 
     def __repr__(self) -> str:

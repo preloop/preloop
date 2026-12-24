@@ -56,6 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, approval page: an approved call says that it ran, and when, as
   soon as the audit log has it. Agent and rule have the same names as in the
   Inbox.
+- Late approvals: when the agent already has the answer `pending_approval`, the
+  approval page, Inbox, Home, Slack and the first-hour plan say that the call
+  runs when the agent asks again. Until then an approved call reads **Approved,
+  not run yet**, and the console changes by itself when it has run.
 - New console, **Rules**: the same rule on many tools is one row that opens to
   its tools. Edit, turn on or off, or delete it for one tool or for all.
 - New console, **Tools**: a server whose tools were never scanned says **Rules

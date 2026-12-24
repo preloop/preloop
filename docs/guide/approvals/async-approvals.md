@@ -125,6 +125,10 @@ The poll response includes `decline_count`, and the console shows the voter
 who can still act. A route configured to approve at timeout always lets
 a decline stop the request.
 
+An approval does not run the call. It runs when the agent polls again. Until
+then the new console shows **Approved, not run yet**, and API responses for the
+request carry `awaiting_poll: true`.
+
 ### 4. Agent Receives Result
 
 On the next poll after approval, the tool executes and the response includes its result:
