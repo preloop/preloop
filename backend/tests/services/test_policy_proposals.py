@@ -306,12 +306,40 @@ def test_decision_direction(prior: str, after: str, loosens: bool) -> None:
     assert summary == dict(added=0, changed=1, removed=0, loosens=loosens)
 
 
+@pytest.fixture
+def policy_reviewer(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> models.User:
+    """Require role checks for an independent reviewer even in core-only runs."""
+    from preloop.config import settings
+    from tests.api.test_console_rules import _grant
+
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
+    monkeypatch.setenv("DISABLE_RBAC", "false")
+    monkeypatch.setattr(settings, "disable_rbac", False)
+    reviewer = crud_user.create(
+        db_session,
+        obj_in=dict(
+            account_id=test_user.account_id,
+            username="reviewer",
+            email="reviewer@example.com",
+            is_active=True,
+        ),
+    )
+    _grant(db_session, reviewer, "manage_policies")
+    vars(reviewer)["_auth_session_digest"] = "review"
+    return reviewer
+
+
 @pytest.mark.asyncio
 async def test_server_and_set(
     app: FastAPI,
     caller: UserContext,
     db_session: Session,
     test_user: models.User,
+    policy_reviewer: models.User,
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -372,12 +400,12 @@ async def test_server_and_set(
         "propose_policy_change", {"operations": [operation, set_rule]}, None
     )
     assert first["summary"]["added"] == 3
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     with monkeypatch.context() as editor:
         editor.setattr(tool_sets, "can_manage", lambda *_: False)
         denied = client.post(f"{ROOT}/{first['id']}/apply")
         assert denied.status_code == 403
+        assert denied.json()["detail"] == "Permission to manage tool sets required"
     events = crud_audit_log.get_by_account(
         db_session, account_id=test_user.account_id, resource_id=first["id"]
     )
@@ -1207,25 +1235,11 @@ def test_scoped_rule_proposal(
     }
 
 
-def _reviewer(db_session: Session, test_user: models.User) -> models.User:
-    """Sign in a second account member for an independent decision."""
-    reviewer = crud_user.create(
-        db_session,
-        obj_in=dict(
-            account_id=test_user.account_id,
-            username="reviewer",
-            email="reviewer@example.com",
-            is_active=True,
-        ),
-    )
-    vars(reviewer)["_auth_session_digest"] = "review"
-    return reviewer
-
-
 def test_bulk_console_review(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
 ) -> None:
@@ -1245,8 +1259,14 @@ def test_bulk_console_review(
     [review] = client.get(ROOT).json()
     assert len(review["diff"]["changes"]) == 2
     assert review["own_proposal"]
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    [role] = crud_user_role.get_user_roles(db_session, user_id=policy_reviewer.id)
+    crud_user_role.remove_role(db_session, user_id=policy_reviewer.id, role_id=role.id)
+    for action in ("apply", "decline"):
+        denied = client.post(f"{url}/{action}")
+        assert denied.status_code == 403
+        assert "manage_policies" in denied.json()["detail"]
+    crud_user_role.assign_role(db_session, user_id=policy_reviewer.id, role_id=role.id)
     response = client.post(f"{url}/apply")
     assert response.status_code == 200, response.text
     policy = export_current_policy(db_session, account_id=test_user.account_id)
@@ -1257,6 +1277,7 @@ def test_bulk_import_rollback(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
@@ -1269,8 +1290,7 @@ def test_bulk_import_rollback(
     second = {**ADD, "server": "agent", "tool": "Bash"}
     result = client.post(ROOT, json={"operations": [ADD, second]})
     assert result.status_code == 201
-    reviewer = _reviewer(db_session, test_user)
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     write = PolicyApplier._apply_tool_conditions
     staged: list[UUID] = []
 

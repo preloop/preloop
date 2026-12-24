@@ -6,10 +6,17 @@ import ast
 import importlib.util
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from sqlalchemy import delete, select
 
 from preloop.models import models
+from preloop.models.crud.permission import (
+    LEGACY_ROUTE_PERMISSION,
+    ROUTE_PERMISSION,
+    canonical_permission,
+)
+from preloop.utils import permissions
 
 
 def _load_system_roles_module():
@@ -39,6 +46,10 @@ def _repo_roots() -> list[Path]:
     ee_plugins = here.parents[3] / "plugins"
     if ee_plugins.is_dir():
         roots.append(ee_plugins)
+    # Path.rglob does not follow a locally linked plugin tree.
+    linked = here.parents[1] / "preloop" / "plugins" / "proprietary"
+    if linked.is_symlink() and linked.resolve() not in roots:
+        roots.append(linked.resolve())
     return roots
 
 
@@ -185,12 +196,12 @@ def test_ci_administration_defaults_are_owner_and_admin_only() -> None:
         assert granted == (ci_permissions if role_name in {"owner", "admin"} else set())
 
 
-def test_enforced_permission_names_are_seeded() -> None:
-    permission_names = _permission_names()
+def _enforced_permissions(roots: list[Path]) -> set[str]:
+    """Collect the permissions passed to RBAC after decorator normalization."""
     ignored_parts = {"tests", "docs", "guide", "node_modules", "__pycache__"}
 
     enforced_permissions: set[str] = set()
-    for root in _repo_roots():
+    for root in roots:
         for path in root.rglob("*.py"):
             relative_parts = set(path.relative_to(root).parts)
             if relative_parts & ignored_parts:
@@ -221,9 +232,37 @@ def test_enforced_permission_names_are_seeded() -> None:
                     if isinstance(permission_arg, ast.Constant) and isinstance(
                         permission_arg.value, str
                     ):
-                        enforced_permissions.add(permission_arg.value)
+                        enforced_permissions.add(
+                            canonical_permission(permission_arg.value)
+                        )
+
+    return enforced_permissions
+
+
+def test_enforced_permission_names_are_seeded() -> None:
+    """Every enforced permission must have a corresponding seed."""
+    permission_names = _permission_names()
+    enforced_permissions = _enforced_permissions(_repo_roots())
 
     assert enforced_permissions <= permission_names
+
+
+def test_plugin_permission_aliases(tmp_path: Path) -> None:
+    """A legacy plugin uses the route grant and unknown names stay visible."""
+    with patch.object(permissions, "_plugin_require_permission") as plugin:
+        permissions.require_permission(LEGACY_ROUTE_PERMISSION)(lambda: None)
+        plugin.assert_called_once_with(ROUTE_PERMISSION)
+
+    (tmp_path / "plugin.py").write_text(
+        f'@require_permission("{LEGACY_ROUTE_PERMISSION}")\n'
+        "def configure() -> None: ...\n"
+        '@require_permission("unknown_permission")\n'
+        "def other() -> None: ...\n"
+    )
+    assert _enforced_permissions([tmp_path]) == {ROUTE_PERMISSION, "unknown_permission"}
+    assert _permission_names() & {LEGACY_ROUTE_PERMISSION, ROUTE_PERMISSION} == {
+        ROUTE_PERMISSION
+    }
 
 
 def test_fleet_permissions_are_admin_only() -> None:
