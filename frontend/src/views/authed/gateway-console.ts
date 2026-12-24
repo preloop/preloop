@@ -45,6 +45,7 @@ const RANGES = [
   { value: '7d', label: '7 days', hours: 24 * 7 },
   { value: '30d', label: '30 days', hours: 24 * 30 },
   { value: '90d', label: '90 days', hours: 24 * 90 },
+  { value: '1y', label: '1 year', hours: 24 * 365 },
 ] as const;
 type TrafficRange = (typeof RANGES)[number]['value'];
 
