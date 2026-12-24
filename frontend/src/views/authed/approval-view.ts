@@ -2066,7 +2066,7 @@ export class ApprovalView extends AuthedElement {
                         ? 'Original content is unavailable after the decision.'
                         : request.rule_context?.has_held_content
                           ? 'Original content is available to approvers in the signed-in console.'
-                          : 'The policy kept the original content redacted.'
+                          : 'The rule kept the original content redacted.'
                     }
                   </p>`
         }
@@ -2271,7 +2271,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         this.history.length
           ? html`
               <div class="content-section">
-                <h2>Workflow history</h2>
+                <h2>Route history</h2>
                 <ul class="timeline">
                   ${this.history.map(
                     (event) => html`

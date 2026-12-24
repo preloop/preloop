@@ -588,7 +588,7 @@ export class OAuthConsentView extends LitElement {
           style="text-align: left; font-size: var(--sl-font-size-small); margin: 1rem 0;"
         >
           This will allow ${this.clientName} to perform operations on your
-          behalf, governed by your workspace policies.
+          behalf, governed by your workspace rules.
         </p>
 
         ${

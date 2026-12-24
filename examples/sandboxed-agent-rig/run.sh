@@ -1192,17 +1192,17 @@ def call(method, path):
     with urllib.request.urlopen(request, timeout=20) as response:
         return json.load(response)
 
-found = call("GET", "/approval-workflows")
+found = call("GET", "/approval-routes")
 for workflow in found:
-    call("DELETE", "/approval-workflows/" + workflow["id"])
-print("deleted approval workflows: %s" % sorted(w["name"] for w in found))
-print("approval workflows: %s" % [w["name"] for w in call("GET", "/approval-workflows")])
+    call("DELETE", "/approval-routes/" + workflow["id"])
+print("deleted approval routes: %s" % sorted(w["name"] for w in found))
+print("approval routes: %s" % [w["name"] for w in call("GET", "/approval-routes")])
 PY
 }
 
 variant_ro_native_applied() {
   local svc=agent-ro-settings
-  begin ro-native-applied "native approvals applied by hand from a read-only settings file, account without an approval workflow"
+  begin ro-native-applied "native approvals applied by hand from a read-only settings file, account without an approval route"
   seed_settings ro-settings ""
   compose exec -T "$svc" bash -c 'umask 077; cat > ~/.claude/.credentials.json' <<JSON
 {"claudeAiOauth":{"accessToken":"sk-ant-oat01-rig-synthetic-container-login-0001","refreshToken":"sk-ant-ort01-rig-synthetic-refresh-0001","expiresAt":$(( ($(date +%s) + 86400 * 30) * 1000 )),"scopes":["user:inference"],"subscriptionType":"team"}}
@@ -1238,19 +1238,19 @@ PY
   expect_here 'Starter approval allowed the shell call'
 
   enforce_native_approvals
-  note "No approval workflow: the shell call Claude would ask about is decided by Claude's own prompt, without a wait."
+  note "No approval route: the shell call Claude would ask about is decided by Claude's own prompt, without a wait."
   delete_workflows
-  run "$svc" "start=\$(date +%s); timeout 200 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/approval-probe\"}}' claude -p go --output-format stream-json --verbose < /dev/null 2>&1 | grep -oE 'No approval workflow is configured[^.]*' | sort -u; ls ~/approval-probe 2>&1; echo \"elapsed=\$((\$(date +%s) - start))s\""
+  run "$svc" "start=\$(date +%s); timeout 200 env ANTHROPIC_CUSTOM_HEADERS='x-rig-tool: {\"name\":\"Bash\",\"input\":{\"command\":\"touch /home/agent/approval-probe\"}}' claude -p go --output-format stream-json --verbose < /dev/null 2>&1 | grep -oE 'No approval route is configured[^.]*' | sort -u; ls ~/approval-probe 2>&1; echo \"elapsed=\$((\$(date +%s) - start))s\""
   expect "cannot access '/home/agent/approval-probe'"
-  expect "No approval workflow is configured in Preloop"
+  expect "No approval route is configured in Preloop"
   refute "Not logged in"
   if ! grep -qE '^elapsed=([0-9]|[1-5][0-9])s$' "$TRANSCRIPT"; then
     echo "RIG FAILURE ($CURRENT): the tool call waited for an approval nobody receives" >&2
     FAILURES=$((FAILURES + 1))
   fi
   delete_workflows
-  expect "approval workflows: []"
-  refute "deleted approval workflows: ['Agent Tool Approvals']"
+  expect "approval routes: []"
+  refute "deleted approval routes: ['Agent Tool Approvals']"
 
   run "$svc" "preloop agents offboard 'Claude Code' --yes --server-only --remove-model yes --remove-mcp-servers no"
   host "cp <original settings> state/ro-settings/claude/settings.json"

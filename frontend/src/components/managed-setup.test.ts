@@ -1417,7 +1417,8 @@ describe('Managed setup across console entry points', () => {
           edit(root, '[name=display_name]', 'Reader');
           edit(root, '[label=Owner]', 'owner');
           edit(root, '[name=usage]', usage);
-          await (root.host as LitElement).updateComplete;
+          const wizard = root.host as LitElement;
+          await wizard.updateComplete;
           if (usage === 'mcp') {
             await waitUntil(() => root.querySelector('[data-empty-set]'));
             const ack =
@@ -1427,8 +1428,15 @@ describe('Managed setup across console entry points', () => {
             ack.dispatchEvent(new Event('sl-change'));
             await (root.host as LitElement).updateComplete;
           } else {
-            root.querySelector<HTMLElement>(registration)!.click();
-            await waitUntil(() => root.querySelector('.wizard-summary'));
+            const next =
+              root.querySelector<HTMLElementTagNameMap['sl-button']>(
+                registration
+              )!;
+            await waitUntil(() => !next.disabled, 'Continue enabled');
+            await next.updateComplete;
+            next.click();
+            await wizard.updateComplete;
+            expect(root.querySelector('.wizard-summary')).to.exist;
           }
           const review =
             root.querySelector('section.notice')?.textContent ?? '';

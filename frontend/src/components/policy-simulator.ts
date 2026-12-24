@@ -203,7 +203,7 @@ export class PolicySimulator extends LitElement {
     } catch (err) {
       if (snapshot !== this._policySnapshot) return;
       this._error =
-        err instanceof Error ? err.message : 'Failed to simulate policy';
+        err instanceof Error ? err.message : 'Failed to simulate rules';
     } finally {
       this._busy = false;
     }
@@ -255,10 +255,10 @@ export class PolicySimulator extends LitElement {
         </div>
       </section>`;
     return html`<section
-      aria-label=${this.draftYaml !== undefined ? 'Simulate draft policy' : 'Test this rule'}
+      aria-label=${this.draftYaml !== undefined ? 'Simulate draft rules' : 'Test this rule'}
     >
       <h4>
-        ${this.draftYaml !== undefined ? 'Simulate draft policy' : 'Test this rule'}
+        ${this.draftYaml !== undefined ? 'Simulate draft rules' : 'Test this rule'}
       </h4>
       ${
         this.draftYaml !== undefined

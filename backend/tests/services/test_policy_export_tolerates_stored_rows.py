@@ -115,7 +115,7 @@ def test_export_renders_a_workflow_the_schema_rejects(
     content = export_policy_to_yaml(policy, account_name="Acme")
 
     data = yaml.safe_load(content)
-    assert data["approval_workflows"][0]["name"] == "Default approval"
+    assert data["approval_routes"][0]["name"] == "Default approval"
 
 
 def test_export_renders_an_mcp_server_the_schema_rejects(

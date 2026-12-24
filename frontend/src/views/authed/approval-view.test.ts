@@ -1955,7 +1955,7 @@ describe('ApprovalView', () => {
       );
     });
 
-    it("names the flow's approval policy", async () => {
+    it("names the flow's auto-approval rule", async () => {
       fetchStub = createFetchStub({
         request: pendingRequest({
           status: 'approved',
@@ -1972,7 +1972,7 @@ describe('ApprovalView', () => {
 
       expect(
         element.shadowRoot!.querySelector('.resolved-info h3')!.textContent
-      ).to.contain("Approved by the flow's approval policy");
+      ).to.contain("Approved by the flow's auto-approval rule");
     });
   });
 
@@ -2257,7 +2257,7 @@ describe('ApprovalView', () => {
 
     const timeline = element.shadowRoot?.querySelector('.timeline');
     expect(timeline).to.exist;
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       "Approval requested for tool 'shell_command'"
     );
@@ -2408,7 +2408,7 @@ describe('ApprovalView', () => {
       element.shadowRoot!.querySelector('a[href="/console/approval/req-1"]')
     ).to.exist;
     expect(element.shadowRoot?.textContent).to.contain('Timed out');
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       'Expired: no response within the approval window'
     );
@@ -2685,12 +2685,12 @@ describe('ApprovalView', () => {
     );
     await element.updateComplete;
 
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     await (element as any).handleApprove();
     await element.updateComplete;
 
     expect((element as any).history.length).to.equal(2);
-    expect(element.shadowRoot?.textContent).to.contain('Workflow history');
+    expect(element.shadowRoot?.textContent).to.contain('Route history');
     expect(element.shadowRoot?.textContent).to.contain(
       "Approval requested for tool 'shell_command'"
     );

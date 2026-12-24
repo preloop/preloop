@@ -1983,7 +1983,12 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
             }
             for error in exc.errors()
         ]
-        return JSONResponse(status_code=422, content={"detail": detail})
+        content: dict[str, Any] = {"detail": detail}
+        if any(error["type"] == "approval_route_conflict" for error in detail):
+            content["error_code"] = "approval_route_conflict"
+        elif section in {"approval-workflows", "approval-routes"}:
+            content["error_code"] = "approval_route_invalid"
+        return JSONResponse(status_code=422, content=content)
 
     from preloop.models.crud.permission import LastOwnerError
 
@@ -2123,6 +2128,15 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
                 )
             seen.add(id(cause))
             cause = cause.__cause__ or cause.__context__
+        from preloop.api.route_errors import route_error_code
+
+        code = route_error_code(request.url.path, exc)
+        if code:
+            return JSONResponse(
+                status_code=exc.status_code,
+                content={"detail": exc.detail, "error_code": code},
+                headers=exc.headers,
+            )
         return await http_exception_handler(request, exc)
 
     @app.exception_handler(SQLAlchemyError)
@@ -2318,6 +2332,35 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
             routes=app.routes,
         )
 
+        from preloop.route_fields import ROUTE_FIELDS
+
+        # Describe the same alias choices that the request models validate.
+        route_titles = {
+            "approval_workflow": "Approval route",
+            "approval_workflow_id": "Approval route ID",
+            "approval_policy_id": "Approval route ID",
+        }
+        for schema in openapi_schema["components"]["schemas"].values():
+            properties = schema.get("properties", {})
+            for key, field in list(properties.items()):
+                if key in route_titles:
+                    field["title"] = route_titles[key]
+                if key == "approval_policy_id":
+                    field["deprecated"] = True
+                if key not in ROUTE_FIELDS or key == "workflows":
+                    continue
+                new = ROUTE_FIELDS[key]
+                properties[new] = {**field, "title": new.replace("_", " ").capitalize()}
+                field["deprecated"] = True
+                required = schema.get("required", [])
+                if key in required:
+                    required.remove(key)
+                    if not required:
+                        del schema["required"]
+                    schema.setdefault("allOf", []).append(
+                        {"anyOf": [{"required": [new]}, {"required": [key]}]}
+                    )
+
         # Add security schemes and requirements
         openapi_schema["components"]["securitySchemes"] = {
             "bearerAuth": {
@@ -2394,6 +2437,21 @@ def create_app(*, contributions: "Adapters | None" = None) -> FastAPI:
                     "OPTIONS",
                 }:
                     continue
+                for parameter in operation.get("parameters", []):
+                    if parameter["in"] == "query" and parameter["name"] in ROUTE_FIELDS:
+                        parameter["deprecated"] = True
+                if path.startswith("/api/v1/approval-routes"):
+                    operation["tags"] = ["Approval routes"]
+                if path.startswith(
+                    ("/api/v1/approval-workflows", "/api/v1/approval-routes")
+                ):
+                    operation["summary"] = operation["summary"].replace(
+                        "Approval Workflow", "Approval Route"
+                    )
+                    response = operation["responses"].get("200", {})
+                    content = response.get("content", {}).get("application/json", {})
+                    if "title" in content.get("schema", {}):
+                        content["schema"]["title"] = operation["summary"] + " Response"
                 action = CI_ROUTE_POLICIES.get((method.upper(), path))
                 operation["x-restricted-ci"] = action.value if action else "deny"
                 if (

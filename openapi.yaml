@@ -7636,7 +7636,7 @@ paths:
 
         Accepted only when the item allows terminal answers (an ``ask_user``
 
-        item, one-approval workflow, account switch on), the token matches and
+        item, one-approval route, account switch on), the token matches and
 
         the item is still pending. Decided under the row lock with
 
@@ -12184,7 +12184,7 @@ paths:
       - Account
       summary: Get Native Approval Readiness
       description: Preview native approval routing without creating or changing a
-        workflow.
+        route.
       operationId: get_native_approval_readiness_api_v1_account_approval_readiness_get
       security:
       - bearerAuth: []
@@ -12207,6 +12207,16 @@ paths:
             format: uuid
           - type: 'null'
           title: Workflow Id
+        deprecated: true
+      - name: route_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Route Id
       responses:
         '200':
           description: Successful Response
@@ -15276,7 +15286,7 @@ paths:
       summary: Apply Mcp Server Starter Rules
       description: "Create the starter rules a user ticked after adding a catalog\
         \ server.\n\nArgs:\n    server_id: The account's MCP server id.\n    request:\
-        \ Rule ids and an optional approval workflow.\n    current_user: The signed-in\
+        \ Rule ids and an optional approval route.\n    current_user: The signed-in\
         \ user.\n    db: Database session.\n\nReturns:\n    One result per rule: created,\
         \ already there, or tool missing.\n\nRaises:\n    HTTPException: 404 for an\
         \ unknown server, 400 for a server without\n        starter rules."
@@ -15378,7 +15388,7 @@ paths:
       summary: Save the suggested rules the user kept
       description: "Save the ticked suggestions as access rules, after checking them\
         \ again.\n\nArgs:\n    server_id: The account's MCP server id.\n    request:\
-        \ The rules and an optional approval workflow.\n    current_user: The signed-in\
+        \ The rules and an optional approval route.\n    current_user: The signed-in\
         \ user.\n    db: Database session.\n\nReturns:\n    One result per rule: created\
         \ or already there.\n\nRaises:\n    HTTPException: 404 for an unknown server,\
         \ 400 for a rule that names\n        something the server does not have or\
@@ -15430,6 +15440,23 @@ paths:
       security:
       - bearerAuth: []
       parameters:
+      - name: route
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Route
+      - name: routes
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Routes
       - name: tools
         in: query
         required: false
@@ -15511,6 +15538,7 @@ paths:
             format: uuid
           - type: 'null'
           title: Workflow
+        deprecated: true
       - name: status
         in: query
         required: false
@@ -15588,6 +15616,7 @@ paths:
           maxLength: 4096
           default: ''
           title: Workflows
+        deprecated: true
       responses:
         '200':
           description: Successful Response
@@ -17618,10 +17647,54 @@ paths:
       description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
         \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
         \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
-        \ the approval workflow form.\n    current_user: The signed-in user.\n   \
-        \ db: Database session for the permission check.\n\nReturns:\n    Whether\
-        \ Slack accepted the message, in words for the form."
+        \ the approval route form.\n    current_user: The signed-in user.\n    db:\
+        \ Database session for the permission check.\n\nReturns:\n    Whether Slack\
+        \ accepted the message, in words for the form."
       operationId: send_slack_test_message_api_v1_approval_workflows_slack_test_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/SlackTestRequest'
+              - $ref: '#/components/schemas/SavedSlackTestRequest'
+              title: Payload
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SlackTestResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      deprecated: true
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/approval-routes/slack-test:
+    post:
+      tags:
+      - Approval routes
+      summary: Send Slack Test Message
+      description: "Post one test message to a Slack incoming webhook.\n\nOnly Slack's\
+        \ own webhook host is accepted, so this cannot be pointed at\nanother address.\
+        \ Redirects are not followed.\n\nArgs:\n    request: The webhook URL from\
+        \ the approval route form.\n    current_user: The signed-in user.\n    db:\
+        \ Database session for the permission check.\n\nReturns:\n    Whether Slack\
+        \ accepted the message, in words for the form."
+      operationId: send_slack_test_message_api_v1_approval_routes_slack_test_post
       requestBody:
         content:
           application/json:
@@ -17657,13 +17730,13 @@ paths:
     get:
       tags:
       - Tools
-      summary: List Approval Workflows
-      description: "List all approval workflows for the current user's account.\n\n\
-        The route has no paging, so every workflow is returned and the\n``X-Total-Count``\
+      summary: List Approval Routes
+      description: "List all approval routes for the current user's account.\n\nThe\
+        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
         \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
         \ header.\n    account: Current user's account (from dependency)\n    current_user:\
         \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
-        \ workflows"
+        \ routes"
       operationId: list_approval_workflows_api_v1_approval_workflows_get
       responses:
         '200':
@@ -17674,8 +17747,78 @@ paths:
                 items:
                   $ref: '#/components/schemas/ApprovalWorkflowResponse'
                 type: array
-                title: Response List Approval Workflows Api V1 Approval Workflows
-                  Get
+                title: List Approval Routes Response
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      deprecated: true
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+    post:
+      tags:
+      - Tools
+      summary: Create Approval Route
+      description: "Create a reusable approval route.\n\nArgs:\n    workflow_data:\
+        \ Approval route data\n    account: Current user's account (from dependency)\n\
+        \    db: Database session\n\nReturns:\n    Created approval route\n\nRaises:\n\
+        \    HTTPException: If a route with the same name already exists or creation\
+        \ fails"
+      operationId: create_approval_workflow_api_v1_approval_workflows_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalWorkflowCreate'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalWorkflowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      deprecated: true
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/approval-routes:
+    get:
+      tags:
+      - Approval routes
+      summary: List Approval Routes
+      description: "List all approval routes for the current user's account.\n\nThe\
+        \ endpoint returns every approval route without pagination. The\n``X-Total-Count``\
+        \ header carries how many.\n\nArgs:\n    response: Receives the ``X-Total-Count``\
+        \ header.\n    account: Current user's account (from dependency)\n    current_user:\
+        \ Authenticated user.\n    db: Database session\n\nReturns:\n    List of approval\
+        \ routes"
+      operationId: list_approval_routes_api_v1_approval_routes_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/ApprovalWorkflowResponse'
+                type: array
+                title: List Approval Routes Response
         '401':
           description: Invalid or expired credential
         '403':
@@ -17687,14 +17830,14 @@ paths:
       x-restricted-ci: deny
     post:
       tags:
-      - Tools
-      summary: Create Approval Workflow
-      description: "Create a reusable approval workflow.\n\nArgs:\n    workflow_data:\
-        \ Approval workflow data\n    account: Current user's account (from dependency)\n\
-        \    db: Database session\n\nReturns:\n    Created approval workflow\n\nRaises:\n\
-        \    HTTPException: If workflow with same name already exists or creation\
+      - Approval routes
+      summary: Create Approval Route
+      description: "Create a reusable approval route.\n\nArgs:\n    workflow_data:\
+        \ Approval route data\n    account: Current user's account (from dependency)\n\
+        \    db: Database session\n\nReturns:\n    Created approval route\n\nRaises:\n\
+        \    HTTPException: If a route with the same name already exists or creation\
         \ fails"
-      operationId: create_approval_workflow_api_v1_approval_workflows_post
+      operationId: create_approval_route_api_v1_approval_routes_post
       requestBody:
         content:
           application/json:
@@ -17727,12 +17870,13 @@ paths:
     get:
       tags:
       - Tools
-      summary: Get Approval Workflow
-      description: "Get an approval workflow by ID.\n\nArgs:\n    workflow_id: Approval\
-        \ workflow ID\n    account: Current user's account (from dependency)\n   \
-        \ db: Database session\n\nReturns:\n    Approval workflow details\n\nRaises:\n\
-        \    HTTPException: If workflow not found or access denied"
+      summary: Get Approval Route
+      description: "Get an approval route by ID.\n\nArgs:\n    workflow_id: Approval\
+        \ route ID\n    account: Current user's account (from dependency)\n    db:\
+        \ Database session\n\nReturns:\n    Approval route details\n\nRaises:\n  \
+        \  HTTPException: If the route is not found or access denied"
       operationId: get_approval_workflow_api_v1_approval_workflows__workflow_id__get
+      deprecated: true
       security:
       - bearerAuth: []
       parameters:
@@ -17766,13 +17910,14 @@ paths:
     put:
       tags:
       - Tools
-      summary: Update Approval Workflow
-      description: "Update an approval workflow.\n\nArgs:\n    workflow_id: Approval\
-        \ workflow ID\n    workflow_update: Updated workflow data\n    account: Current\
+      summary: Update Approval Route
+      description: "Update an approval route.\n\nArgs:\n    workflow_id: Approval\
+        \ route ID\n    workflow_update: Updated route data\n    account: Current\
         \ user's account (from dependency)\n    db: Database session\n\nReturns:\n\
-        \    Updated approval workflow\n\nRaises:\n    HTTPException: If workflow\
+        \    Updated approval route\n\nRaises:\n    HTTPException: If the route is\
         \ not found or update fails"
       operationId: update_approval_workflow_api_v1_approval_workflows__workflow_id__put
+      deprecated: true
       security:
       - bearerAuth: []
       parameters:
@@ -17812,14 +17957,15 @@ paths:
     delete:
       tags:
       - Tools
-      summary: Delete Approval Workflow
-      description: "Delete an approval workflow.\n\nNote: This will set approval_workflow_id\
-        \ to NULL for any tool configurations\nusing this workflow (due to ondelete=\"\
-        SET NULL\").\n\nArgs:\n    workflow_id: Approval workflow ID\n    account:\
-        \ Current user's account (from dependency)\n    db: Database session\n\nReturns:\n\
-        \    Success message\n\nRaises:\n    HTTPException: If workflow not found\
+      summary: Delete Approval Route
+      description: "Delete an approval route.\n\nNote: This will set approval_route_id\
+        \ to NULL for any tool configurations\nusing this route (due to ondelete=\"\
+        SET NULL\").\n\nArgs:\n    workflow_id: Approval route ID\n    account: Current\
+        \ user's account (from dependency)\n    db: Database session\n\nReturns:\n\
+        \    Success message\n\nRaises:\n    HTTPException: If the route is not found\
         \ or deletion fails"
       operationId: delete_approval_workflow_api_v1_approval_workflows__workflow_id__delete
+      deprecated: true
       security:
       - bearerAuth: []
       parameters:
@@ -17839,8 +17985,137 @@ paths:
                 type: object
                 additionalProperties:
                   type: string
-                title: Response Delete Approval Workflow Api V1 Approval Workflows  Workflow
-                  Id  Delete
+                title: Delete Approval Route Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/approval-routes/{workflow_id}:
+    get:
+      tags:
+      - Approval routes
+      summary: Get Approval Route
+      description: "Get an approval route by ID.\n\nArgs:\n    workflow_id: Approval\
+        \ route ID\n    account: Current user's account (from dependency)\n    db:\
+        \ Database session\n\nReturns:\n    Approval route details\n\nRaises:\n  \
+        \  HTTPException: If the route is not found or access denied"
+      operationId: get_approval_route_api_v1_approval_routes__route_id__get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Workflow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalWorkflowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    put:
+      tags:
+      - Approval routes
+      summary: Update Approval Route
+      description: "Update an approval route.\n\nArgs:\n    workflow_id: Approval\
+        \ route ID\n    workflow_update: Updated route data\n    account: Current\
+        \ user's account (from dependency)\n    db: Database session\n\nReturns:\n\
+        \    Updated approval route\n\nRaises:\n    HTTPException: If the route is\
+        \ not found or update fails"
+      operationId: update_approval_route_api_v1_approval_routes__route_id__put
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Workflow Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalWorkflowUpdate'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalWorkflowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+    delete:
+      tags:
+      - Approval routes
+      summary: Delete Approval Route
+      description: "Delete an approval route.\n\nNote: This will set approval_route_id\
+        \ to NULL for any tool configurations\nusing this route (due to ondelete=\"\
+        SET NULL\").\n\nArgs:\n    workflow_id: Approval route ID\n    account: Current\
+        \ user's account (from dependency)\n    db: Database session\n\nReturns:\n\
+        \    Success message\n\nRaises:\n    HTTPException: If the route is not found\
+        \ or deletion fails"
+      operationId: delete_approval_route_api_v1_approval_routes__route_id__delete
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Workflow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Delete Approval Route Response
         '422':
           description: Validation Error
           content:
@@ -17858,14 +18133,57 @@ paths:
     post:
       tags:
       - Tools
-      summary: Rotate Approval Workflow Webhook Secret
-      description: "Replace the workflow's webhook signing secret and return it once.\n\
+      summary: Rotate Approval Route Webhook Secret
+      description: "Replace the route's webhook signing secret and return it once.\n\
         \nDeliveries are signed with the new secret from the next one on. Use this\n\
-        to obtain a secret for a workflow created by policy apply, or one whose\n\
-        secret was not kept.\n\nSync handler on purpose: FastAPI runs it in the threadpool,\
+        to obtain a secret for a route created by policy apply, or one whose\nsecret\
+        \ was not kept.\n\nSync handler on purpose: FastAPI runs it in the threadpool,\
         \ so the sync\nsession never blocks the event loop.\n\nRaises:\n    HTTPException:\
-        \ 404 if the workflow is not found, 400 if it has no\n        webhook configured."
+        \ 404 if the route is not found, 400 if it has no\n        webhook configured."
       operationId: rotate_approval_workflow_webhook_secret_api_v1_approval_workflows__workflow_id__webhook_secret_rotate_post
+      deprecated: true
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: workflow_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Workflow Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalWorkflowResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/approval-routes/{workflow_id}/webhook-secret/rotate:
+    post:
+      tags:
+      - Approval routes
+      summary: Rotate Approval Route Webhook Secret
+      description: "Replace the route's webhook signing secret and return it once.\n\
+        \nDeliveries are signed with the new secret from the next one on. Use this\n\
+        to obtain a secret for a route created by policy apply, or one whose\nsecret\
+        \ was not kept.\n\nSync handler on purpose: FastAPI runs it in the threadpool,\
+        \ so the sync\nsession never blocks the event loop.\n\nRaises:\n    HTTPException:\
+        \ 404 if the route is not found, 400 if it has no\n        webhook configured."
+      operationId: rotate_approval_route_webhook_secret_api_v1_approval_routes__route_id__webhook_secret_rotate_post
       security:
       - bearerAuth: []
       parameters:
@@ -18348,9 +18666,19 @@ paths:
         in: query
         required: false
         schema:
-          type: string
-          default: ''
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Workflow
+        deprecated: true
+      - name: route
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Route
       - name: sort
         in: query
         required: false
@@ -29031,7 +29359,7 @@ paths:
       tags:
       - Security Maintenance
       summary: Approve Item
-      description: Record a human approval through the platform approval workflow.
+      description: Record a human approval through the platform approval route.
       operationId: approve_item_api_v1_security_maintenance_items__item_id__approve_post
       security:
       - bearerAuth: []
@@ -45703,7 +46031,7 @@ paths:
       tags:
       - Policies
       summary: Export current configuration as policy
-      description: Export your current MCP servers, approval workflows, and tool configurations
+      description: Export your current MCP servers, approval routes, and tool configurations
         as a YAML or JSON policy file.
       operationId: export_policy_api_v1_policies_export_get
       security:
@@ -56647,11 +56975,16 @@ components:
           - type: 'null'
           title: Approval Behavior
         approval_workflow_id:
-          anyOf:
+          anyOf: &id001
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
-          description: Approval workflow ID (for 'require_approval' action)
+          title: Approval route ID
+          description: Approval route ID (for 'require_approval' action)
+          deprecated: true
+        approval_route_id:
+          anyOf: *id001
+          title: Approval route id
+          description: Approval route ID (for 'require_approval' action)
       type: object
       required:
       - action
@@ -56795,10 +57128,14 @@ components:
           - type: 'null'
           title: Approval Behavior
         approval_workflow_id:
-          anyOf:
+          anyOf: &id002
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
+        approval_route_id:
+          anyOf: *id002
+          title: Approval route id
       type: object
       required:
       - id
@@ -56853,10 +57190,14 @@ components:
           - type: 'null'
           title: Approval Behavior
         approval_workflow_id:
-          anyOf:
+          anyOf: &id003
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
+        approval_route_id:
+          anyOf: *id003
+          title: Approval route id
       type: object
       title: AccessRuleUpdate
       description: Schema for updating an access rule.
@@ -57212,13 +57553,20 @@ components:
             flow executions without an explicit per-subject setting inherit this;
             absent/None means "enforce".
         approval_workflow_id:
-          anyOf:
+          anyOf: &id004
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
-          description: Account default approval workflow for native tool-call approvals.
+          title: Approval route ID
+          description: Account default approval route for native tool-call approvals.
             Agents and flows without their own pin inherit this; absent falls back
-            to the account's default workflow.
+            to the account's default route.
+          deprecated: true
+        approval_route_id:
+          anyOf: *id004
+          title: Approval route id
+          description: Account default approval route for native tool-call approvals.
+            Agents and flows without their own pin inherit this; absent falls back
+            to the account's default route.
       type: object
       title: AccountGovernanceDefaults
       description: 'Account-wide governance defaults inherited by managed agents and
@@ -58097,11 +58445,12 @@ components:
           maxItems: 50
           title: Writes
         workflow_id:
-          anyOf:
+          anyOf: &id005
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         revision:
           type: string
           pattern: ^[a-f0-9]{64}$
@@ -58112,6 +58461,9 @@ components:
           type: array
           maxItems: 100
           title: Services
+        route_id:
+          anyOf: *id005
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -58285,15 +58637,19 @@ components:
           maxItems: 50
           title: Writes
         workflow_id:
-          anyOf:
+          anyOf: &id006
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         call:
           anyOf:
           - $ref: '#/components/schemas/DraftCall'
           - type: 'null'
+        route_id:
+          anyOf: *id006
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -58431,9 +58787,10 @@ components:
           type: array
           title: Service Server Ids
         workflow:
-          anyOf:
+          anyOf: &id007
           - $ref: '#/components/schemas/AgentAccessDestination'
           - type: 'null'
+          deprecated: true
         samples:
           items:
             $ref: '#/components/schemas/AgentAccessComparison'
@@ -58442,6 +58799,9 @@ components:
         endpoint:
           type: string
           title: Endpoint
+        route:
+          anyOf: *id007
+          title: Route
       type: object
       required:
       - revision
@@ -58450,12 +58810,17 @@ components:
       - selection_name
       - providers
       - service_server_ids
-      - workflow
       - samples
       - endpoint
       title: AgentAccessReview
       description: Confirmation is always bound to the reviewed providers, routes
         and owner.
+      allOf:
+      - anyOf:
+        - required:
+          - route
+        - required:
+          - workflow
     AgentActivityResponse:
       properties:
         totals:
@@ -59564,7 +59929,7 @@ components:
           - type: 'null'
           title: Flow Execution Id
           description: Persistent flow execution the session runs for, from PRELOOP_FLOW_EXECUTION_ID.
-            Lets that flow's approval policy apply to this session only.
+            Lets that flow's auto-approval rule apply to this session only.
         repository:
           anyOf:
           - $ref: '#/components/schemas/AgentPermissionRepository'
@@ -59647,7 +60012,7 @@ components:
           type: boolean
           title: Native Hook Released
           description: 'Defer to host permissions: an operator released this local
-            hook, or no approval workflow exists for an escalated call.'
+            hook, or no approval route exists for an escalated call.'
           default: false
         decision:
           type: string
@@ -59657,6 +60022,11 @@ components:
           type: string
           title: Reason
           default: ''
+        reason_code:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Reason Code
         request_id:
           anyOf:
           - type: string
@@ -62248,15 +62618,17 @@ components:
           title: Enforced
           default: true
         workflow_name:
-          anyOf:
+          anyOf: &id008
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
         workflow_id:
-          anyOf:
+          anyOf: &id009
           - type: string
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         recipients:
           items:
             type: string
@@ -62277,6 +62649,11 @@ components:
             type: string
           type: array
           title: Issues
+        issue_codes:
+          items:
+            type: string
+          type: array
+          title: Issue Codes
         timeout_seconds:
           anyOf:
           - type: integer
@@ -62295,6 +62672,12 @@ components:
           $ref: '#/components/schemas/HumanItemsSettings'
           description: The account's human items switches, read by the CLI at onboarding
             to decide whether to install the ask_user bridge.
+        route_name:
+          anyOf: *id008
+          title: Route name
+        route_id:
+          anyOf: *id009
+          title: Route id
       type: object
       title: ApprovalReadiness
       description: Configured human route, independent of enforcement or notification
@@ -62374,10 +62757,11 @@ components:
           - type: 'null'
           title: Tool Source
         approval_workflow_id:
-          anyOf:
+          anyOf: &id010
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         execution_notice:
           anyOf:
           - type: string
@@ -62679,9 +63063,10 @@ components:
           readOnly: true
         approval_policy_id:
           type: string
-          title: Approval Policy Id
+          title: Approval route ID
           description: Alias for backward compatibility with older mobile app versions.
           readOnly: true
+          deprecated: true
         is_question:
           type: boolean
           title: Is Question
@@ -62745,13 +63130,15 @@ components:
           title: Has Answer Form
           description: True when this request must be decided through a form.
           readOnly: true
+        approval_route_id:
+          anyOf: *id010
+          title: Approval route id
       type: object
       required:
       - tool_name
       - id
       - account_id
       - tool_configuration_id
-      - approval_workflow_id
       - status
       - requested_at
       - resolved_at
@@ -62774,6 +63161,12 @@ components:
       - has_answer_form
       title: ApprovalRequestResponse
       description: Schema for approval request response.
+      allOf:
+      - anyOf:
+        - required:
+          - approval_route_id
+        - required:
+          - approval_workflow_id
     ApprovalRequestStats:
       properties:
         total:
@@ -62843,10 +63236,11 @@ components:
     ApprovalRouting:
       properties:
         workflow:
-          anyOf:
+          anyOf: &id011
           - type: string
           - type: 'null'
           title: Workflow
+          deprecated: true
         approvers:
           items:
             type: string
@@ -62876,6 +63270,9 @@ components:
             $ref: '#/components/schemas/CaseVote'
           type: array
           title: Votes
+        route:
+          anyOf: *id011
+          title: Route
       type: object
       title: ApprovalRouting
       description: Who may decide, how many must agree and what happens on timeout.
@@ -62987,7 +63384,7 @@ components:
           - type: string
           - type: 'null'
           title: Description
-          description: Optional description of what this workflow does
+          description: Optional description of what this route does
         approval_type:
           type: string
           title: Approval Type
@@ -63057,22 +63454,24 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Default
-          description: Whether this is the default workflow for the account
+          description: Whether this is the default route for the account
           default: false
         workflow_type:
-          anyOf:
+          anyOf: &id012
           - type: string
           - type: 'null'
           title: Workflow Type
-          description: 'Type of approval workflow: ''simple'', ''multi_stage'', ''consensus'''
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
           default: simple
+          deprecated: true
         workflow_config:
-          anyOf:
+          anyOf: &id013
           - additionalProperties: true
             type: object
           - type: 'null'
           title: Workflow Config
-          description: Workflow configuration
+          description: Route configuration
+          deprecated: true
         approver_user_ids:
           anyOf:
           - items:
@@ -63167,17 +63566,31 @@ components:
             ''approve'', ''deny'''
           default: escalate
         escalation_workflow_id:
-          anyOf:
+          anyOf: &id014
           - type: string
             format: uuid
           - type: 'null'
           title: Escalation Workflow Id
-          description: workflow to escalate to when fallback_behavior='escalate'
+          description: Route to escalate to when fallback_behavior='escalate'
+          deprecated: true
+        route_type:
+          anyOf: *id012
+          title: Route type
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
+          default: simple
+        route_config:
+          anyOf: *id013
+          title: Route config
+          description: Route configuration
+        escalation_route_id:
+          anyOf: *id014
+          title: Escalation route id
+          description: Route to escalate to when fallback_behavior='escalate'
       type: object
       required:
       - name
       title: ApprovalWorkflowCreate
-      description: Schema for creating approval workflow.
+      description: Schema for creating approval route.
     ApprovalWorkflowResponse:
       properties:
         name:
@@ -63188,7 +63601,7 @@ components:
           - type: string
           - type: 'null'
           title: Description
-          description: Optional description of what this workflow does
+          description: Optional description of what this route does
         approval_type:
           type: string
           title: Approval Type
@@ -63252,19 +63665,21 @@ components:
           type: boolean
           title: Is Default
         workflow_type:
-          anyOf:
+          anyOf: &id015
           - type: string
           - type: 'null'
           title: Workflow Type
-          description: 'Type of approval workflow: ''simple'', ''multi_stage'', ''consensus'''
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
           default: simple
+          deprecated: true
         workflow_config:
-          anyOf:
+          anyOf: &id016
           - additionalProperties: true
             type: object
           - type: 'null'
           title: Workflow Config
-          description: Workflow configuration
+          description: Route configuration
+          deprecated: true
         approver_user_ids:
           anyOf:
           - items:
@@ -63338,10 +63753,11 @@ components:
           type: string
           title: Ai Fallback Behavior
         escalation_workflow_id:
-          anyOf:
+          anyOf: &id017
           - type: string
           - type: 'null'
           title: Escalation Workflow Id
+          deprecated: true
         id:
           anyOf:
           - type: string
@@ -63373,6 +63789,18 @@ components:
           type: string
           format: date-time
           title: Updated At
+        route_type:
+          anyOf: *id015
+          title: Route type
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
+          default: simple
+        route_config:
+          anyOf: *id016
+          title: Route config
+          description: Route configuration
+        escalation_route_id:
+          anyOf: *id017
+          title: Escalation route id
       type: object
       required:
       - name
@@ -63386,7 +63814,7 @@ components:
       - created_at
       - updated_at
       title: ApprovalWorkflowResponse
-      description: Schema for approval workflow response.
+      description: Schema for approval route response.
     ApprovalWorkflowUpdate:
       properties:
         name:
@@ -63394,13 +63822,13 @@ components:
           - type: string
           - type: 'null'
           title: Name
-          description: Human-readable name for the workflow
+          description: Human-readable name for the route
         description:
           anyOf:
           - type: string
           - type: 'null'
           title: Description
-          description: Optional description of what this workflow does
+          description: Optional description of what this route does
         approval_type:
           anyOf:
           - type: string
@@ -63474,22 +63902,24 @@ components:
           - type: boolean
           - type: 'null'
           title: Is Default
-          description: Whether this is the default workflow for the account
+          description: Whether this is the default route for the account
           default: false
         workflow_type:
-          anyOf:
+          anyOf: &id018
           - type: string
           - type: 'null'
           title: Workflow Type
-          description: 'Type of approval workflow: ''simple'', ''multi_stage'', ''consensus'''
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
           default: simple
+          deprecated: true
         workflow_config:
-          anyOf:
+          anyOf: &id019
           - additionalProperties: true
             type: object
           - type: 'null'
           title: Workflow Config
-          description: Workflow configuration
+          description: Route configuration
+          deprecated: true
         approver_user_ids:
           anyOf:
           - items:
@@ -63584,15 +64014,29 @@ components:
             ''approve'', ''deny'''
           default: escalate
         escalation_workflow_id:
-          anyOf:
+          anyOf: &id020
           - type: string
             format: uuid
           - type: 'null'
           title: Escalation Workflow Id
-          description: workflow to escalate to when fallback_behavior='escalate'
+          description: Route to escalate to when fallback_behavior='escalate'
+          deprecated: true
+        route_type:
+          anyOf: *id018
+          title: Route type
+          description: 'Type of approval route: ''simple'', ''multi_stage'', ''consensus'''
+          default: simple
+        route_config:
+          anyOf: *id019
+          title: Route config
+          description: Route configuration
+        escalation_route_id:
+          anyOf: *id020
+          title: Escalation route id
+          description: Route to escalate to when fallback_behavior='escalate'
       type: object
       title: ApprovalWorkflowUpdate
-      description: Schema for updating approval workflow.
+      description: Schema for updating approval route.
     ApproverView:
       type: string
       enum:
@@ -64362,7 +64806,7 @@ components:
           format: uuid
           title: Id
           description: The caller's user id. Clients compare it against an approval
-            workflow's approver_user_ids to tell whether a pending approval is waiting
+            route's approver_user_ids to tell whether a pending approval is waiting
             for this person.
         person_id:
           anyOf:
@@ -64438,9 +64882,9 @@ components:
           type: array
           title: Team Ids
           description: Ids of the teams the caller belongs to inside account_id. Clients
-            intersect these with an approval workflow's approver_team_ids to tell
-            whether a pending approval is waiting for this person. Empty when the
-            user is in no team.
+            intersect these with an approval route's approver_team_ids to tell whether
+            a pending approval is waiting for this person. Empty when the user is
+            in no team.
         runner_policy:
           $ref: '#/components/schemas/RunnerPolicy'
           description: Whether this user should install a personal runner, and whether
@@ -65801,7 +66245,7 @@ components:
           title: Check Server References
           description: If true, validate that MCP server references resolve to a server
             defined in the file or configured in your account. If false, MCP server
-            references are not checked. Approval workflow references are always resolved
+            references are not checked. Approval route references are always resolved
             against the file and your account.
           default: true
       type: object
@@ -71093,11 +71537,12 @@ components:
           - type: 'null'
           title: Position
         workflow_id:
-          anyOf:
+          anyOf: &id021
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         agent_id:
           anyOf:
           - type: string
@@ -71191,6 +71636,9 @@ components:
           maxLength: 64
           minLength: 64
           title: Revision
+        route_id:
+          anyOf: *id021
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -76192,11 +76640,15 @@ components:
           title: Include Backlog
           default: false
         workflow_id:
-          anyOf:
+          anyOf: &id022
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
+        route_id:
+          anyOf: *id022
+          title: Route id
       additionalProperties: false
       type: object
       title: DiscoveryRuleDraft
@@ -77395,8 +77847,8 @@ components:
           - type: string
           - type: 'null'
           title: Waiting For
-          description: 'Who the run is waiting on: the approval workflow''s name,
-            which is the routing decision an operator actually made.'
+          description: 'Who the run is waiting on: the approval route''s name, which
+            is the routing decision an operator actually made.'
         tool_name:
           anyOf:
           - type: string
@@ -81123,7 +81575,7 @@ components:
           title: Approval Window Seconds
           description: 'How long a human has to answer an approval or question raised
             by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval workflow''s timeout, then the deployment default (300s).
+            to use the approval route''s timeout, then the deployment default (300s).
             While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
             it holds no container and no runner, and the decision resumes it, so a
             window measured in days costs calendar time only.'
@@ -82859,7 +83311,7 @@ components:
           title: Approval Window Seconds
           description: 'How long a human has to answer an approval or question raised
             by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval workflow''s timeout, then the deployment default (300s).
+            to use the approval route''s timeout, then the deployment default (300s).
             While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
             it holds no container and no runner, and the decision resumes it, so a
             window measured in days costs calendar time only.'
@@ -83013,8 +83465,7 @@ components:
           - type: string
           - type: 'null'
           title: Webhook Secret Hint
-          description: The last four characters, matching approval workflow secret
-            hints.
+          description: The last four characters, matching approval route secret hints.
           readOnly: true
         effective_publication_policy:
           $ref: '#/components/schemas/EffectivePublicationPolicy'
@@ -83497,7 +83948,7 @@ components:
           title: Approval Window Seconds
           description: 'How long a human has to answer an approval or question raised
             by an execution of this flow, in seconds (60s to 30 days). Leave unset
-            to use the approval workflow''s timeout, then the deployment default (300s).
+            to use the approval route''s timeout, then the deployment default (300s).
             While the request is outstanding the execution is parked (WAITING_FOR_HUMAN):
             it holds no container and no runner, and the decision resumes it, so a
             window measured in days costs calendar time only.'
@@ -86573,10 +87024,11 @@ components:
           - type: 'null'
           title: Input Schema
         approval_workflow:
-          anyOf:
+          anyOf: &id023
           - type: string
           - type: 'null'
-          title: Approval Workflow
+          title: Approval route
+          deprecated: true
         timeout_seconds:
           anyOf:
           - type: integer
@@ -86637,6 +87089,9 @@ components:
           title: Dialog Shown
           description: The bridge is showing the question in a terminal dialog
           default: false
+        approval_route:
+          anyOf: *id023
+          title: Approval route
       additionalProperties: false
       type: object
       required:
@@ -87394,11 +87849,15 @@ components:
           title: No Tools
           default: false
         workflow_id:
-          anyOf:
+          anyOf: &id024
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
+        route_id:
+          anyOf: *id024
+          title: Route id
       type: object
       required:
       - email
@@ -87473,15 +87932,17 @@ components:
           - type: 'null'
           title: Tool Set Name
         workflow_id:
-          anyOf:
+          anyOf: &id025
           - type: string
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         workflow_name:
-          anyOf:
+          anyOf: &id026
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
         team_names:
           items:
             type: string
@@ -87492,6 +87953,12 @@ components:
           - type: string
           - type: 'null'
           title: Scope Digest
+        route_id:
+          anyOf: *id025
+          title: Route id
+        route_name:
+          anyOf: *id026
+          title: Route name
       type: object
       required:
       - id
@@ -87592,10 +88059,11 @@ components:
           - type: 'null'
           title: Tool Set Name
         workflow_name:
-          anyOf:
+          anyOf: &id027
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
         existing_account:
           type: boolean
           title: Existing Account
@@ -87619,6 +88087,9 @@ components:
             type: array
           - type: 'null'
           title: Team Names
+        route_name:
+          anyOf: *id027
+          title: Route name
       type: object
       required:
       - organization_name
@@ -87706,15 +88177,17 @@ components:
           - type: 'null'
           title: Tool Set Name
         workflow_id:
-          anyOf:
+          anyOf: &id028
           - type: string
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         workflow_name:
-          anyOf:
+          anyOf: &id029
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
         team_names:
           items:
             type: string
@@ -87725,6 +88198,12 @@ components:
           - type: string
           - type: 'null'
           title: Scope Digest
+        route_id:
+          anyOf: *id028
+          title: Route id
+        route_name:
+          anyOf: *id029
+          title: Route name
       type: object
       required:
       - id
@@ -92052,11 +92531,15 @@ components:
           - $ref: '#/components/schemas/ModelIORule'
           - type: 'null'
         workflow_id:
-          anyOf:
+          anyOf: &id030
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
+        route_id:
+          anyOf: *id030
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -92139,11 +92622,12 @@ components:
           description: Pending content visibility override. Defaults to the classifier
             setting or original_until_decided.
         approval_workflow:
-          anyOf:
+          anyOf: &id031
           - type: string
           - type: 'null'
-          title: Approval Workflow
-          description: Approval workflow name for require_approval
+          title: Approval route
+          description: Approval route name for require_approval
+          deprecated: true
         detectors:
           anyOf:
           - $ref: '#/components/schemas/ModelIODetectors'
@@ -92174,6 +92658,10 @@ components:
             request sent to the provider. Default keeps the original upstream and
             redacts at rest. Not available for model.response.
           default: false
+        approval_route:
+          anyOf: *id031
+          title: Approval route
+          description: Approval route name for require_approval
       type: object
       required:
       - id
@@ -92317,16 +92805,20 @@ components:
           - preset
           title: Mode
         workflow_id:
-          anyOf:
+          anyOf: &id032
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         revision:
           anyOf:
           - type: string
           - type: 'null'
           title: Revision
+        route_id:
+          anyOf: *id032
+          title: Route id
       type: object
       required:
       - mode
@@ -92357,12 +92849,21 @@ components:
         approval_workflow_id:
           type: string
           format: uuid
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
+        approval_route_id:
+          type: string
+          format: uuid
+          title: Approval route id
       type: object
-      required:
-      - approval_workflow_id
       title: NativeShellPresetInstall
       description: Workflow that should handle the preset's approvals.
+      allOf:
+      - anyOf:
+        - required:
+          - approval_route_id
+        - required:
+          - approval_workflow_id
     NativeShellPresetResult:
       properties:
         created:
@@ -94881,10 +95382,14 @@ components:
           - type: 'null'
           title: Accepted User Id
         workflow_name:
-          anyOf:
+          anyOf: &id033
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
+        route_name:
+          anyOf: *id033
+          title: Route name
       type: object
       required:
       - key
@@ -95832,12 +96337,12 @@ components:
         policies_created:
           type: integer
           title: Policies Created
-          description: Number of approval workflows created
+          description: Number of approval routes created
           default: 0
         policies_updated:
           type: integer
           title: Policies Updated
-          description: Number of approval workflows updated
+          description: Number of approval routes updated
           default: 0
         tools_created:
           type: integer
@@ -96095,10 +96600,11 @@ components:
           type: string
           title: Action
         approval_workflow:
-          anyOf:
+          anyOf: &id034
           - type: string
           - type: 'null'
-          title: Approval Workflow
+          title: Approval route
+          deprecated: true
         new:
           type: boolean
           title: New
@@ -96107,6 +96613,9 @@ components:
           type: string
           title: Summary
           description: The rule in plain words
+        approval_route:
+          anyOf: *id034
+          title: Approval route
       type: object
       required:
       - expression
@@ -96205,6 +96714,10 @@ components:
       description: Whole-document replacement with separate If-Match concurrency control.
     PolicyValidationError:
       properties:
+        error_code:
+          type: string
+          title: Error Code
+          default: policy_invalid
         path:
           type: string
           title: Path
@@ -100650,11 +101163,15 @@ components:
           title: No Tools
           default: false
         workflow_id:
-          anyOf:
+          anyOf: &id035
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
+        route_id:
+          anyOf: *id035
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -100730,15 +101247,17 @@ components:
           - type: 'null'
           title: Tool Set Name
         workflow_id:
-          anyOf:
+          anyOf: &id036
           - type: string
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         workflow_name:
-          anyOf:
+          anyOf: &id037
           - type: string
           - type: 'null'
           title: Workflow Name
+          deprecated: true
         team_names:
           items:
             type: string
@@ -100750,6 +101269,12 @@ components:
         no_tools:
           type: boolean
           title: No Tools
+        route_id:
+          anyOf: *id036
+          title: Route id
+        route_name:
+          anyOf: *id037
+          title: Route name
       type: object
       required:
       - id
@@ -101072,11 +101597,12 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf:
+          anyOf: &id038
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         approval_behavior:
           anyOf:
           - type: string
@@ -101090,6 +101616,9 @@ components:
           - type: string
           - type: 'null'
           title: Description
+        approval_route_id:
+          anyOf: *id038
+          title: Approval route id
       additionalProperties: false
       type: object
       required:
@@ -101598,11 +102127,12 @@ components:
     RoutingChange:
       properties:
         workflow_id:
-          anyOf:
+          anyOf: &id039
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         settings:
           $ref: '#/components/schemas/ApprovalWorkflowUpdate'
         revision:
@@ -101610,6 +102140,9 @@ components:
           - type: string
           - type: 'null'
           title: Revision
+        route_id:
+          anyOf: *id039
+          title: Route id
       type: object
       required:
       - settings
@@ -101683,11 +102216,12 @@ components:
           - type: 'null'
           title: Position
         workflow_id:
-          anyOf:
+          anyOf: &id040
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
         agent_id:
           anyOf:
           - type: string
@@ -101776,6 +102310,9 @@ components:
           - type: string
           - type: 'null'
           title: Sample Id
+        route_id:
+          anyOf: *id040
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -101990,11 +102527,12 @@ components:
           title: Otherwise Line
           default: Everything else runs without approval.
         workflow:
-          anyOf:
+          anyOf: &id041
           - type: string
           - type: 'null'
           title: Workflow
-          description: Approval workflow approval rules use
+          description: Approval route approval rules use
+          deprecated: true
         message:
           anyOf:
           - type: string
@@ -102007,6 +102545,10 @@ components:
           type: array
           title: Dropped
           description: Rules that failed a check and were not shown, and why
+        route:
+          anyOf: *id041
+          title: Route
+          description: Approval route approval rules use
       type: object
       required:
       - server_id
@@ -106484,11 +107026,16 @@ components:
           description: For a bulk edit, the reviewed every-call rule per tool, or
             null if none.
         approval_workflow_id:
-          anyOf:
+          anyOf: &id042
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          description: Workflow for approval rules; the default when omitted
+          deprecated: true
+        approval_route_id:
+          anyOf: *id042
+          title: Approval route id
           description: Workflow for approval rules; the default when omitted
       type: object
       required:
@@ -106592,11 +107139,20 @@ components:
           type: string
           format: uuid
           title: Workflow Id
+          deprecated: true
+        route_id:
+          type: string
+          format: uuid
+          title: Route id
       type: object
-      required:
-      - workflow_id
       title: SavedSlackTestRequest
       description: Test the existing destination without disclosing its credential.
+      allOf:
+      - anyOf:
+        - required:
+          - route_id
+        - required:
+          - workflow_id
     ScanFinding:
       properties:
         advisory_id:
@@ -106854,7 +107410,7 @@ components:
       required:
       - scoped_rule
       title: ScopedEdit
-      description: Request a caller restriction for review by a policy manager.
+      description: Request a caller restriction for review by a rule manager.
     SearchResponse:
       properties:
         results:
@@ -111360,11 +111916,16 @@ components:
           minItems: 1
           title: Rule Ids
         approval_workflow_id:
-          anyOf:
+          anyOf: &id043
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          description: Workflow for approval rules; the default when omitted
+          deprecated: true
+        approval_route_id:
+          anyOf: *id043
+          title: Approval route id
           description: Workflow for approval rules; the default when omitted
       type: object
       required:
@@ -111804,13 +112365,14 @@ components:
           type: object
           title: Tool Enabled Overrides
         approval_workflow_id:
-          anyOf:
+          anyOf: &id044
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
-          description: Approval workflow that governs this subject's native tool-call
+          title: Approval route ID
+          description: Approval route that governs this subject's native tool-call
             approvals (agents permission-check). Falls back to the account default
-            workflow when unset.
+            route when unset.
+          deprecated: true
         native_tool_approvals:
           anyOf:
           - type: string
@@ -111826,6 +112388,12 @@ components:
             and audited with no approver, so the audit trail stays complete. Unlike
             a time-boxed approval bypass this setting does not expire; it stays off
             until changed. Absent/None means "enforce".
+        approval_route_id:
+          anyOf: *id044
+          title: Approval route id
+          description: Approval route that governs this subject's native tool-call
+            approvals (agents permission-check). Falls back to the account default
+            route when unset.
       type: object
       title: SubjectGovernanceConfig
     SubjectGovernanceResponse:
@@ -112649,7 +113217,8 @@ components:
         approval_workflow_id:
           type: string
           format: uuid
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         approval_owner_user_id:
           anyOf:
           - type: string
@@ -112693,6 +113262,10 @@ components:
           type: boolean
           title: Enabled
           default: true
+        approval_route_id:
+          type: string
+          format: uuid
+          title: Approval route id
       additionalProperties: false
       type: object
       required:
@@ -112704,10 +113277,15 @@ components:
       - sbom_input_ref
       - audit_flow_id
       - implementation_flow_id
-      - approval_workflow_id
       title: SupportedReleaseCreate
       description: Opt-in inventory row. Creating a row is the only way to enroll
         a release.
+      allOf:
+      - anyOf:
+        - required:
+          - approval_route_id
+        - required:
+          - approval_workflow_id
     SupportedReleaseUpdate:
       properties:
         display_name:
@@ -112750,11 +113328,12 @@ components:
           - type: 'null'
           title: Recheck Flow Id
         approval_workflow_id:
-          anyOf:
+          anyOf: &id045
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         approval_owner_user_id:
           anyOf:
           - type: string
@@ -112803,6 +113382,9 @@ components:
           - type: boolean
           - type: 'null'
           title: Enabled
+        approval_route_id:
+          anyOf: *id045
+          title: Approval route id
       additionalProperties: false
       type: object
       title: SupportedReleaseUpdate
@@ -113616,10 +114198,11 @@ components:
           - type: 'null'
           title: Approval Behavior
         approval_workflow:
-          anyOf:
+          anyOf: &id046
           - type: string
           - type: 'null'
-          title: Approval Workflow
+          title: Approval route
+          deprecated: true
         enabled:
           type: boolean
           title: Enabled
@@ -113642,6 +114225,9 @@ components:
           - type: 'null'
           title: Description
           description: Human-readable description of this condition
+        approval_route:
+          anyOf: *id046
+          title: Approval route
       type: object
       required:
       - expression
@@ -113690,13 +114276,14 @@ components:
           description: Whether the tool is enabled
           default: true
         approval_workflow_id:
-          anyOf:
+          anyOf: &id047
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
-          description: Reference to approval workflow (approval required if set and
-            condition matches)
+          title: Approval route ID
+          description: Reference to approval route (approval required if set and condition
+            matches)
+          deprecated: true
         tool_description:
           anyOf:
           - type: string
@@ -113729,8 +114316,12 @@ components:
           description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
         account_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Account Id
+          description: 'Ignored by the API: the configuration always belongs to the
+            caller''s account'
         upstream_name:
           anyOf:
           - type: string
@@ -113744,10 +114335,14 @@ components:
           title: Managed Agent Id
           description: Optional managed-agent scope. Null = account-wide (default);
             set = the configuration applies only to that agent
+        approval_route_id:
+          anyOf: *id047
+          title: Approval route id
+          description: Reference to approval route (approval required if set and condition
+            matches)
       type: object
       required:
       - tool_name
-      - account_id
       title: ToolConfigurationCreate
       description: Schema for creating tool configuration.
     ToolConfigurationResponse:
@@ -113772,10 +114367,11 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf:
+          anyOf: &id048
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         tool_description:
           anyOf:
           - type: string
@@ -113824,6 +114420,9 @@ components:
           type: string
           format: date-time
           title: Updated At
+        approval_route_id:
+          anyOf: *id048
+          title: Approval route id
       type: object
       required:
       - tool_name
@@ -113870,13 +114469,14 @@ components:
           description: Whether the tool is enabled
           default: true
         approval_workflow_id:
-          anyOf:
+          anyOf: &id049
           - type: string
             format: uuid
           - type: 'null'
-          title: Approval Workflow Id
-          description: Reference to approval workflow (approval required if set and
-            condition matches)
+          title: Approval route ID
+          description: Reference to approval route (approval required if set and condition
+            matches)
+          deprecated: true
         tool_description:
           anyOf:
           - type: string
@@ -113908,6 +114508,11 @@ components:
           title: Justification Mode
           description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
+        approval_route_id:
+          anyOf: *id049
+          title: Approval route id
+          description: Reference to approval route (approval required if set and condition
+            matches)
       type: object
       title: ToolConfigurationUpdate
       description: Schema for updating tool configuration.
@@ -113929,11 +114534,15 @@ components:
           - type: 'null'
           title: Expected Targets
         workflow_id:
-          anyOf:
+          anyOf: &id050
           - type: string
             format: uuid
           - type: 'null'
           title: Workflow Id
+          deprecated: true
+        route_id:
+          anyOf: *id050
+          title: Route id
       additionalProperties: false
       type: object
       required:
@@ -114095,10 +114704,11 @@ components:
           type: boolean
           title: Is Enabled
         approval_workflow_id:
-          anyOf:
+          anyOf: &id051
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         config_id:
           anyOf:
           - type: string
@@ -114119,6 +114729,9 @@ components:
             type: object
           type: array
           title: Caller Rules
+        approval_route_id:
+          anyOf: *id051
+          title: Approval route id
       type: object
       required:
       - name
@@ -114126,7 +114739,6 @@ components:
       - source_id
       - source_name
       - is_enabled
-      - approval_workflow_id
       - config_id
       - has_approval_condition
       - access_rules
@@ -114140,6 +114752,12 @@ components:
         rule editor''s tool picker need the tool''s identity and its configuration
 
         only, and the full catalogue is several times larger.'
+      allOf:
+      - anyOf:
+        - required:
+          - approval_route_id
+        - required:
+          - approval_workflow_id
     ToolSample:
       properties:
         action:
@@ -114157,10 +114775,14 @@ components:
           type: string
           title: Rule
         workflow:
-          anyOf:
+          anyOf: &id052
           - type: string
           - type: 'null'
           title: Workflow
+          deprecated: true
+        route:
+          anyOf: *id052
+          title: Route
       type: object
       required:
       - action
@@ -114243,10 +114865,11 @@ components:
           - type: 'null'
           title: Unsupported Reason
         approval_workflow_id:
-          anyOf:
+          anyOf: &id053
           - type: string
           - type: 'null'
-          title: Approval Workflow Id
+          title: Approval route ID
+          deprecated: true
         config_id:
           anyOf:
           - type: string
@@ -114301,6 +114924,9 @@ components:
             type: string
           type: array
           title: Warnings
+        approval_route_id:
+          anyOf: *id053
+          title: Approval route id
       type: object
       required:
       - name
@@ -114313,7 +114939,6 @@ components:
       - required_tracker_types
       - is_supported
       - unsupported_reason
-      - approval_workflow_id
       - config_id
       - has_approval_condition
       - access_rules
@@ -114327,6 +114952,12 @@ components:
         Schema token estimates still describe the full tool definition served to
 
         agents. Access rules remain available for list filtering and policy editing.'
+      allOf:
+      - anyOf:
+        - required:
+          - approval_route_id
+        - required:
+          - approval_workflow_id
     ToolUsageStatsResponse:
       properties:
         period_start:

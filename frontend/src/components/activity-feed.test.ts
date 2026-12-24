@@ -434,7 +434,7 @@ describe('activity-feed', () => {
       expect(event?.text).to.equal('Tool rule created');
     });
 
-    it('names the policy and spells out the action of a policy change', () => {
+    it('names the policy file and describes a rollback', () => {
       const event = feedEventFromAuditGroup(
         auditGroup(
           'configuration_change',
@@ -450,7 +450,7 @@ describe('activity-feed', () => {
           'success'
         )
       );
-      expect(event?.text).to.equal('Policy rolled back · v3');
+      expect(event?.text).to.equal('Policy file rolled back · v3');
       expect(event?.entity).to.equal('v3');
     });
 

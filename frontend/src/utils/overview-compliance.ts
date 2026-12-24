@@ -154,8 +154,8 @@ export function buildComplianceChecks(
       id: 'policy-blocks',
       section: 'blocks',
       scope: 'period',
-      label: 'policy blocks',
-      one: 'policy block',
+      label: 'rule blocks',
+      one: 'rule block',
       value: inputs.policyBlocks,
       href: `/console/audit?event_type=policy_deny${day}`,
     }
@@ -171,5 +171,5 @@ export const CHECK_NAMES: Record<string, string> = {
   'over-hard-budget': 'agent budgets',
   'over-soft-budget': 'agent budgets',
   redactions: 'redactions',
-  'policy-blocks': 'policy blocks',
+  'policy-blocks': 'rule blocks',
 };

@@ -123,7 +123,7 @@ curl -X POST "$PRELOOP_URL/api/v1/auth/runtime-sessions/token" \
 
 ### Approval-gated calls time out
 
-The MCP call blocks until the workflow decides, up to the workflow's `timeout_seconds` (default 300 seconds). Either raise the timeout, set `async_approval: true` on the policy so the agent polls `get_approval_status` instead of holding the connection, or make sure approvers actually get notified (SMTP configured, mobile app installed).
+The MCP call blocks until the route decides, up to the route's `timeout_seconds` (default 300 seconds). Either raise the timeout, set `async_approval: true` on the policy so the agent polls `get_approval_status` instead of holding the connection, or make sure approvers actually get notified (SMTP configured, mobile app installed).
 
 ## Self-hosted operations
 

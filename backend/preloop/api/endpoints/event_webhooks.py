@@ -192,12 +192,12 @@ def _reject_blocked_target(url: str) -> None:
 
 
 def _reject_shim_edit(endpoint: models.WebhookEndpoint, verb: str) -> None:
-    """Shim rows mirror an approval workflow; they are edited over there."""
+    """Shim rows mirror an approval route; they are edited over there."""
     if endpoint.source != SOURCE_ACCOUNT:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=(
-                "This endpoint is managed by an approval workflow. "
+                "This endpoint is managed by an approval route. "
                 f"{verb} the workflow's webhook_url instead."
             ),
         )

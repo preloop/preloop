@@ -88,7 +88,7 @@ def seed_policy(c):
     ]:
         wf[name] = ok(
             c.post(
-                "/api/v1/approval-workflows",
+                "/api/v1/approval-routes",
                 json={
                     "name": name,
                     "description": desc,
@@ -130,7 +130,7 @@ def seed_policy(c):
         if cond:
             body["condition_expression"] = cond
         if flow:
-            body["approval_workflow_id"] = wf[flow]
+            body["approval_route_id"] = wf[flow]
         ok(
             c.post(
                 "/api/v1/tool-configurations/%s/access-rules" % cfg["id"], json=body

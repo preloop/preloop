@@ -282,6 +282,7 @@ describe('ServerRuleSuggestions', () => {
     );
     expect(revision.draft[0].expression).to.equal('args.amount > 5000');
     expect(text(root)).to.contain('Revised by Example Model');
+    expect(text(root)).to.contain('using Default Approval Route.');
     expect(text(root)).to.contain('a 20.00 refund');
     expect(text(root)).not.to.contain('over 5000');
   });

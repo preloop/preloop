@@ -738,7 +738,7 @@ class DynamicMCPServer:
                     config.approval_workflow_id if config else None
                 )
                 if not final_workflow_id:
-                    raise Exception("No approval workflow configured for this tool")
+                    raise Exception("No approval route configured for this tool")
 
                 # Get approval workflow using CRUD
                 policy = await get_approval_workflow_async(
@@ -748,7 +748,7 @@ class DynamicMCPServer:
                 )
 
                 if not policy:
-                    raise Exception("Approval workflow not found")
+                    raise Exception("Approval route not found")
 
                 # Debug: Log policy escalation configuration
                 logger.info(

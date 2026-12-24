@@ -133,7 +133,7 @@ is given.
 live events as the websocket delivered them (they carry "type"), replayed
 timeline items as GET /runtime-sessions/{id}/activity returns them (they
 carry "activity_type") and pending approvals as GET /approval-requests
-returns them (they carry "approval_workflow_id"). Notices go to stderr.
+returns them (they carry "approval_route_id"). Notices go to stderr.
 
 Permissions: attaching needs session read, notes and commands need the
 agent control permission and decisions need the approval decision permission. A refusal

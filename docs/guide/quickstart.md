@@ -17,11 +17,11 @@ Welcome! This guide walks you through setting up Preloop end-to-end, from signup
 !!! success "What You'll Accomplish"
     - Create your account
     - Connect an MCP server and scan its tools
-    - Create approval workflows and layered access rules
+    - Create approval routes and layered access rules
     - Connect Claude Code and the mobile app
     - Test three payment scenarios: auto-allow, deny, and async approval
 
-    **Ready to build agentic workflows?** Continue to [Part 2: Agentic Flows](quickstart-flows.md)
+    **Ready to build Flows?** Continue to [Part 2: Agentic Flows](quickstart-flows.md)
 
 ---
 
@@ -69,32 +69,37 @@ Preloop connects only to MCP servers that use the Streamable HTTP transport.
 
 ---
 
-## Step 3: Create Approval Workflows & Access Rules
+<a id="step-3-create-approval-workflows-access-rules"></a>
+<a id="step-3-create-approval-workflows--access-rules"></a>
 
-Preloop lets you layer multiple rules on each tool. In this demo we create two approval workflows and four rules that together implement a tiered payment policy.
+## Step 3: Create Approval Routes & Access Rules
 
-### Create Approval Workflows
+Preloop lets you layer multiple rules on each tool. In this demo we create two approval routes and four rules that together implement a tiered payment policy.
 
-1. On **Tools**, open the **Workflows** menu and click **New workflow**
-2. Create a **Support** workflow of type **Standard Human Approval** with one approver, and click **Create Policy**
-3. Create a **CFO** workflow the same way, with your finance approver
+<a id="create-approval-workflows"></a>
+
+### Create Approval Routes
+
+1. Open **Inbox → Approval routes** and choose **Create route**. In Classic, open **Audit → Approvals → Approval routes** and choose **New route**.
+2. Name the route **Support** and select **People in Inbox** (Classic: **Standard Human Approval**). Choose one approver. Select **Review routing**, then **Save route**. In Classic, select **Create route**.
+3. Repeat for **CFO** with your finance approver.
 
 !!! cloud "Preloop Cloud and Preloop Enterprise"
-    Workflows with several approvers, team approvers, a quorum above one or
+    Routes with several approvers, team approvers, a quorum above one or
     escalation need Preloop Cloud or Preloop Enterprise. See [Team Approvals](approvals/teams.md).
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
     <source src="../../assets/animations/quickstart/approval_workflows.mp4" type="video/mp4">
   </video>
-  <figcaption>Creating the Support and CFO approval workflows</figcaption>
+  <figcaption>Creating the Support and CFO approval routes</figcaption>
 </figure>
 
 ### Configure Layered Access Rules
 
-Open the **`pay`** tool and add four rules with **Add rule** (evaluated top to bottom):
+Open the **`pay`** tool and add four rules with **Add rule**. Preloop evaluates them from top to bottom. For each request that needs approval, choose its route under **Who decides?**
 
-| Priority | Condition | Action | Workflow |
+| Priority | Condition | Action | Route |
 |----------|-----------|--------|----------|
 | 1 | `amount <= 100` | **Allow** | n/a |
 | 2 | `amount <= 200` | **Require approval** | Support |
@@ -212,7 +217,7 @@ $ claude -p 'Pay $150 to Marvin for office supplies' --allowedTools mcp__preloop
 Waiting for approval...
 ```
 
-The payment is between $100 and $200, triggering the **Support** approval workflow. Approve it from your phone or from **Audit > Approvals** in the console:
+The payment is between $100 and $200, triggering the **Support** approval route. Approve it from your phone or from **Audit > Approvals** in the console:
 
 <figure>
   <video autoplay muted loop playsinline style="width: 100%; border-radius: 8px;">
@@ -259,7 +264,7 @@ You've just:
 
 - Created your Preloop account and API key
 - Connected an MCP server and scanned its tools
-- Built layered access rules with two approval workflows
+- Built layered access rules with two approval routes
 - Tested auto-allow, deny, and async approval scenarios
 - Reviewed the full audit trail
 
@@ -273,7 +278,7 @@ You've just:
 
     ---
 
-    Create event-driven workflows that use your protected tools with AI agents.
+    Create event-driven Flows that use your protected tools with AI agents.
 
     [**Continue to Part 2**](quickstart-flows.md)
 
@@ -297,7 +302,7 @@ You've just:
 
     ---
 
-    Configure quorum, escalation, and team-based approval workflows (Preloop Cloud and Preloop Enterprise).
+    Configure quorum, escalation, and team-based approval routes (Preloop Cloud and Preloop Enterprise).
 
     [**Team Approvals**](approvals/teams.md)
 

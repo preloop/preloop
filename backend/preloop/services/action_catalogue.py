@@ -91,6 +91,14 @@ class ActionAccess:
     permissions: frozenset[str]
     features: frozenset[str]
 
+    def __post_init__(self) -> None:
+        """Recognize legacy grants in cached membership snapshots."""
+        from preloop.models.crud.permission import canonical_permission
+
+        object.__setattr__(
+            self, "permissions", frozenset(map(canonical_permission, self.permissions))
+        )
+
 
 # Aliases retain the originating page's additional permission.
 ALIAS_PERMISSIONS = {"agent.create": "manage_agents", "rule.derive": "view_approvals"}

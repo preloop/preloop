@@ -37,7 +37,7 @@ tools:
   - name: "bash"
     source: mcp
     justification: required        # Agent MUST explain the call
-    approval_workflow: "ops-review"
+    approval_route: "ops-review"
 
   - name: "create_issue"
     source: mcp
@@ -53,10 +53,10 @@ tools:
 
 ### Account default in the console
 
-- **New** · Open **Rules** → **Write a rule**, choose the tool and select **Continue**. In **Decision**, choose **Hold for approval**. Look for **Ask agents why** below the workflow controls. You can also find it when creating or editing a workflow under **Rules** → **Approval workflows**.
-- **Classic** · Open **Tools** → **MCP tools**, expand the server and tool, then choose **Add a rule**. In **Decision**, choose **Ask**. You can also open a workflow under **Tools** → **Approval workflows**.
+- **New** · Open **Rules** → **Write a rule**, choose the tool and select **Continue**. In **Decision**, choose **Hold for approval**. Look for **Ask agents why** below the route controls. You can also find it when creating or editing a route under **Inbox** → **Approval routes**.
+- **Classic** · Open **Tools** → **MCP tools**, expand the server and tool, then choose **Add a rule**. In **Decision**, choose **Ask**. You can also open a route under **Audit** → **Approvals** → **Approval routes**.
 
-Changing **Ask agents why** saves immediately across the account. Cancelling the rule or workflow draft leaves that change in place. Viewing the default requires permission to view policies. Changing it requires permission to manage policies, even if you can already manage workflows.
+Changing **Ask agents why** saves immediately across the account. Cancelling the rule or route draft leaves that change in place. Viewing the default requires permission to view rules. Changing it requires permission to manage rules, even if you can already manage routes.
 
 ### Override one tool
 

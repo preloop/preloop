@@ -416,6 +416,25 @@ async def test_existing_tool_configuration_is_returned(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sent", [{}, {"account_id": str(uuid4())}])
+async def test_first_tool_configuration_uses_the_callers_account(
+    db_session: Session, test_user: models.User, sent: dict[str, str]
+) -> None:
+    """The rule editor names no account, and a foreign one is never used."""
+    created = await tools.create_tool_configuration(
+        config_data=tools.ToolConfigurationCreate.model_validate(
+            {"tool_name": "example", "tool_source": "builtin", **sent}
+        ),
+        account=test_user.account,
+        current_user=test_user,
+        db=db_session,
+    )
+    stored = db_session.get(models.ToolConfiguration, UUID(str(created.id)))
+    assert stored is not None
+    assert stored.account_id == test_user.account_id
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reactivate", [False, True])
 async def test_update_access_rule_rejects_an_active_duplicate(
     db_session: Session, test_user: models.User, reactivate: bool

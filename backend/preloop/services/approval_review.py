@@ -19,16 +19,21 @@ class Review:
     reason: str
 
 
-def policy_review(request: models.ApprovalRequest) -> Review | None:
+def policy_review(
+    request: models.ApprovalRequest, *, caller: str | None = None
+) -> Review | None:
     """Describe the same policy decision as the console approval page."""
     context = getattr(request, "rule_context", None)
-    source = context.get("source") if isinstance(context, dict) else None
+    if not isinstance(context, dict):
+        return None
+    source = context.get("source")
     if source not in ("model_io_rule", "sensitive_data_rule"):
         return None
     args = request.tool_args or {}
     target = context.get("target") or args.get("target")
     requester = (
-        request.managed_agent_name
+        caller
+        or request.managed_agent_name
         or (
             str(request.managed_agent_id)[:8]
             if getattr(request, "managed_agent_id", None)

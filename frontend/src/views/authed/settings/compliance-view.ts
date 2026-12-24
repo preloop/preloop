@@ -2724,7 +2724,7 @@ class ComplianceChecks extends ReportsPage<ControlRow, CheckInfo> {
       );
     const content = !allowed
       ? html`<p>
-          An admin can grant access to agents and policies.
+          An admin can grant access to agents and rules.
           <a href="/console">Go back</a>
         </p>`
       : pending || !data

@@ -51,7 +51,7 @@ model stub sends a single Bash tool call to write `fixture` into the case marker
 then receives the app's tool result and sends a terminal text turn. The real CLI
 calls the local permission endpoint, whose terminal decision, HTTP 503 or closed
 connection is selected by the case. These are **service simulations**, not real
-approval workflow automation. No human approvals are created or resolved.
+approval route automation. No human approvals are created or resolved.
 
 A case passes only if the actual app exits successfully, the fixture sent the
 Bash call and received its correlated tool result, the expected marker state

@@ -663,3 +663,19 @@ def test_personal_signin_and_rule_suggestions(openapi: dict[str, Any]) -> None:
     manager = catalogue_for(openapi, access("view_approvals", "manage_tools"))
     assert manager.find("rule.derive") is manager.find("rule.create")
     assert not manager.find("rule.propose")
+
+
+def test_route_actions_keep_workflow_search_phrases() -> None:
+    """Both vocabularies find the same actions."""
+    actions = {action.id: action for action in definitions().actions}
+    create = actions["workflow.create"]
+    edit = actions["workflow.edit"]
+    assert create.title == "Create approval route"
+    assert edit.title == "Edit approval route"
+    assert {
+        "create workflow",
+        "add an approval workflow",
+        "create route",
+        "add an approval route",
+    } <= set(create.phrases)
+    assert {"edit workflow", "edit route"} <= set(edit.phrases)

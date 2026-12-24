@@ -6,13 +6,13 @@ Reference-only approvals have different replay and original-argument rules.
 See [Sensitive-data handling](../sensitive-data.md#reference-only-records-and-verification)
 before enabling asynchronous replay for sensitive tool calls.
 
-After reading this page you can switch an approval workflow to non-blocking mode, so agents get a `request_id` back immediately and poll for the decision instead of holding an MCP connection open.
+After reading this page you can switch an approval route to non-blocking mode, so agents get a `request_id` back immediately and poll for the decision instead of holding an MCP connection open.
 
 ---
 
 ## Overview
 
-A blocking MCP call waits up to the workflow’s `blocking_wait_seconds` (default
+A blocking MCP call waits up to the route’s `blocking_wait_seconds` (default
 100 seconds). While waiting, Preloop sends progress notifications to clients
 that supply a progress token. Clients decide whether progress extends their
 timeout. Set the blocking limit below your client’s timeout to allow time for
@@ -37,14 +37,14 @@ Agent ──▶ get_approval_status(request_id) ──▶ {status: "approved", t
 
 ### Via Policy YAML
 
-Enable async approval on an approval workflow:
+Enable async approval on an approval route:
 
 ```yaml
 version: "1.0"
 metadata:
   name: async-deploy-review
 
-approval_workflows:
+approval_routes:
   - name: "deploy-review"
     timeout_seconds: 600
     approvals_required: 1
@@ -53,7 +53,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: mcp
-    approval_workflow: "deploy-review"
+    approval_route: "deploy-review"
     conditions:
       - expression: "args.command.contains('deploy')"
         action: require_approval
@@ -61,9 +61,9 @@ tools:
 
 ### Via Web UI
 
-1. On **Tools**, open **Workflows** and edit a workflow or choose **New workflow**
+1. Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**) and edit a route or choose **Create route** (Classic: **New route**)
 2. Turn on **Enable Async Approvals**
-3. Click **Create Policy** or **Save Changes**
+3. Choose **Review routing**, then **Save route**. In Classic, choose **Create route** or **Save Changes**.
 
 ---
 
@@ -71,7 +71,7 @@ tools:
 
 ### 1. Tool Call Returns Immediately
 
-Wait for the original response on synchronous workflows. Restricted runtimes
+Wait for the original response on synchronous routes. Restricted runtimes
 also wait inline for registry approvals and when the polling builtin is hidden.
 Only start polling when the original call returns `pending_approval`, as in
 this example.
@@ -118,11 +118,11 @@ timeline like this one.
 ### 3. Human Decides
 
 The human approves or declines via mobile app, email, Slack, or web UI.
-New workflows enable **One decline closes the request**. Existing workflows
+New routes enable **One decline closes the request**. Existing routes
 keep their voting rule until edited. With this setting off, one of two named
 approvers can decline while a request needing one approval stays pending.
 The poll response includes `decline_count`, and the console shows the voter
-who can still act. A workflow configured to approve at timeout always lets
+who can still act. A route configured to approve at timeout always lets
 a decline stop the request.
 
 ### 4. Agent Receives Result
@@ -207,7 +207,7 @@ Called by the agent to poll approval status.
 
 ## Best Practices
 
-- **Set reasonable timeouts.** 10 minutes (`timeout_seconds: 600`) works for most workflows.
+- **Set reasonable timeouts.** 10 minutes (`timeout_seconds: 600`) works for most routes.
 - **Use with agentic flows.** Async approval is ideal for automated flow executions where the agent runs unattended.
 - **Combine with justification.** Require agents to explain *why* they need the tool: reviewers see the justification in the approval notification. See [Per-Tool Justification](justification.md).
 - **Monitor via WebSocket.** Subscribe to the `approvals` topic for real-time approval status updates in the UI.
@@ -255,7 +255,7 @@ effect. The row's action and status are that decision: `policy_allow` /
 `allow` when the command runs, `policy_deny` / `deny` when a rule blocks it,
 and `policy_require_approval` / `require_approval` when an approval is created
 or the run is parked. A pre-tool check that evaluates a tool configuration
-with an approval workflow and no access rules, then allows the command
+with an approval route and no access rules, then allows the command
 without creating an approval, records allow. `details` keeps
 `evaluated_decision` (`require_approval`) and `not_applied_reason`
 (`legacy_tool_approval_not_applied_to_native_checks`). A permission request

@@ -195,7 +195,7 @@ describe('New Tools · server preset', () => {
         summaryReads++;
         return Response.json([...tools, { ...tools[0], source_id: 'other' }]);
       }
-      if (path === '/approval-workflows') {
+      if (path === '/approval-routes') {
         await delay;
         return Response.json(workflows);
       }

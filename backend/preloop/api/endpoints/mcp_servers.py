@@ -45,6 +45,7 @@ from preloop.models.crud.upstream_mcp_oauth import (
     OAuthSnapshot,
     digest,
 )
+from preloop.route_fields import RouteFields
 from preloop.services.upstream_mcp_oauth import (
     CLIENT_REJECTION_ERRORS,
     OAuthClientRejectedError,
@@ -394,7 +395,7 @@ class CatalogServerRead(BaseModel):
     )
 
 
-class StarterRulesRequest(BaseModel):
+class StarterRulesRequest(RouteFields):
     """Starter rules the user ticked."""
 
     rule_ids: List[str] = Field(..., min_length=1)
@@ -571,7 +572,7 @@ def apply_mcp_server_starter_rules(
 
     Args:
         server_id: The account's MCP server id.
-        request: Rule ids and an optional approval workflow.
+        request: Rule ids and an optional approval route.
         current_user: The signed-in user.
         db: Database session.
 
@@ -641,7 +642,7 @@ class RuleSuggestionsRequest(BaseModel):
     )
 
 
-class SaveSuggestedRulesRequest(BaseModel):
+class SaveSuggestedRulesRequest(RouteFields):
     """The suggested rules the user kept ticked."""
 
     rules: List[DraftRule] = Field(..., min_length=1, max_length=5000)
@@ -838,7 +839,7 @@ def save_mcp_server_suggested_rules(
 
     Args:
         server_id: The account's MCP server id.
-        request: The rules and an optional approval workflow.
+        request: The rules and an optional approval route.
         current_user: The signed-in user.
         db: Database session.
 
@@ -892,7 +893,7 @@ def save_mcp_server_suggested_rules(
     return SaveSuggestedRulesResponse(results=results)
 
 
-class InventoryFilter(BaseModel):
+class InventoryFilter(RouteFields):
     """The same predicate for a directory page and its independent count."""
 
     tools: bool = False
@@ -967,11 +968,23 @@ def _caller_rules(db: Session, user: models.User) -> dict[str, list[dict[str, An
 @require_permission("view_tools")
 def read_inventory(
     filters: InventoryFilter = Depends(),
+    route: UUID | None = None,
+    routes: str | None = None,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> dict[str, Any]:
     """Return bounded summaries, keeping unknown coverage out of No rule."""
     try:
+        if route is not None:
+            if filters.workflow is not None and filters.workflow != route:
+                raise HTTPException(422, "Conflicting approval route filters")
+            filters.workflow = route
+        if routes is not None:
+            if filters.workflows and filters.workflows != routes:
+                raise HTTPException(422, "Conflicting approval route filters")
+            if len(routes) > 4096:
+                raise HTTPException(422, "Invalid approval route filters")
+            filters.workflows = routes
         params = filters.crud_filters()
     except ValueError as exc:
         raise HTTPException(422, "Invalid inventory filter") from exc

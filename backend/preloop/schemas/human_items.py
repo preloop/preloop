@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from preloop.api.endpoints.agent_permission import AgentPermissionRepository
+from preloop.route_fields import RouteFields
 
 ItemKind = Literal["decide", "act", "provide"]
 Urgency = Literal["now", "today", "whenever"]
@@ -44,7 +45,7 @@ class HumanItemContinuation(BaseModel):
     )
 
 
-class HumanItemArguments(BaseModel):
+class HumanItemArguments(RouteFields):
     """The ``ask_user`` arguments, today's and the human-item ones."""
 
     model_config = ConfigDict(extra="forbid")

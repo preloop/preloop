@@ -64,7 +64,7 @@ and edition details.
 Now that your account is set up:
 
 ### 1. Complete the quick start
-Get your first approval workflow and automated flow running:
+Get your first approval route and automated flow running:
 - [Quick Start: Preloop Your First Tool →](../quickstart.md)
 
 ### 2. Connect Your MCP Client

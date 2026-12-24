@@ -10,6 +10,29 @@ from preloop.models import models
 
 from .base import CRUDBase
 
+ROUTE_PERMISSION = "manage_approval_routes"
+LEGACY_ROUTE_PERMISSION = "manage_approval_workflows"
+
+
+def canonical_permission(name: str) -> str:
+    """Normalize permissions from role requests and imported grants."""
+    return ROUTE_PERMISSION if name == LEGACY_ROUTE_PERMISSION else name
+
+
+def public_permission_names(names: list[str]) -> list[str]:
+    """Keep clients from either generation working with the same grant."""
+    if ROUTE_PERMISSION in names or LEGACY_ROUTE_PERMISSION in names:
+        return list(dict.fromkeys([*names, ROUTE_PERMISSION, LEGACY_ROUTE_PERMISSION]))
+    return names
+
+
+def _permission_match(name: str) -> Any:
+    """Match either grant during the migration window."""
+    if canonical_permission(name) == ROUTE_PERMISSION:
+        return models.Permission.name.in_((ROUTE_PERMISSION, LEGACY_ROUTE_PERMISSION))
+    return models.Permission.name == name
+
+
 LAST_OWNER_MESSAGE = (
     "This change would leave the account without an owner. "
     "Make another member an owner first."
@@ -91,7 +114,7 @@ def holds_permission(
         )
         .where(
             models.RolePermission.role_id == models.Role.id,
-            models.Permission.name == permission_name,
+            _permission_match(permission_name),
             models.Permission.is_active.is_(True),
         )
         .exists()
@@ -158,7 +181,7 @@ def permission_holders(
         )
         .where(
             models.RolePermission.role_id == models.Role.id,
-            models.Permission.name == permission_name,
+            _permission_match(permission_name),
             models.Permission.is_active.is_(True),
         )
         .exists()
@@ -305,9 +328,10 @@ class CRUDPermission(CRUDBase[models.Permission]):
         Returns:
             Permission if found, None otherwise.
         """
-        return (
-            db.query(models.Permission).filter(models.Permission.name == name).first()
-        )
+        query = db.query(models.Permission).filter(_permission_match(name))
+        if canonical_permission(name) == ROUTE_PERMISSION:
+            query = query.order_by((models.Permission.name == ROUTE_PERMISSION).desc())
+        return query.first()
 
     def get_by_category(
         self, db: Session, *, category: str, skip: int = 0, limit: int = 100
@@ -409,7 +433,7 @@ class CRUDRole(CRUDBase[models.Role]):
             .distinct()
             .all()
         )
-        return {name for (name,) in permissions}
+        return {canonical_permission(name) for (name,) in permissions}
 
     def get_by_name(
         self, db: Session, *, name: str, account_id: Optional[str] = None

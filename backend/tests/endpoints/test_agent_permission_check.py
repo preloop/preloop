@@ -1369,7 +1369,7 @@ def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
     """With no workflow, the service's release becomes a released local hook."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(
-        return_value=("release", "No approval workflow is configured.", None, False)
+        return_value=("release", "No approval route is configured.", None, False)
     )
 
     with patch(
@@ -1385,7 +1385,8 @@ def test_permission_check_release_defers_to_the_host_prompt(client, db_session):
     body = response.json()
     assert body["decision"] == "allow"
     assert body["native_hook_released"] is True
-    assert body["reason"] == "No approval workflow is configured."
+    assert body["reason"] == "No approval route is configured."
+    assert body["reason_code"] == "approval_route_missing"
     assert body["request_id"] is None
 
 
@@ -1393,7 +1394,7 @@ def test_release_leaves_operator_notes_pending(client, db_session):
     """A released call carries nothing, so a pending note waits for the next one."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(
-        return_value=("release", "No approval workflow is configured.", None, False)
+        return_value=("release", "No approval route is configured.", None, False)
     )
     claim = MagicMock(return_value="Operator note")
 

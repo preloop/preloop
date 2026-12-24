@@ -16,6 +16,7 @@ from pydantic import (
 )
 
 from preloop.models.schemas.external_approval import ExternalApprovalResult
+from preloop.route_fields import RouteFields
 
 # `Notification via {channel} to {recipients} ({status})` as stored for the
 # authenticated console timeline. Recipients may be emails or usernames.
@@ -184,7 +185,7 @@ class ApprovalFlowExecutionSummary(BaseModel):
         return str(value) if value else None
 
 
-class ApprovalRequestBase(BaseModel):
+class ApprovalRequestBase(RouteFields):
     """Base schema for approval requests."""
 
     tool_name: str = Field(..., description="Name of the tool being executed")
@@ -212,7 +213,7 @@ class ApprovalRequestCreate(ApprovalRequestBase):
     expires_at: Optional[datetime] = None
 
 
-class ApprovalRequestUpdate(BaseModel):
+class ApprovalRequestUpdate(RouteFields):
     """Schema for updating an approval request."""
 
     external_reference: Optional[str] = None

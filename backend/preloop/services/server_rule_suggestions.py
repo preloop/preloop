@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.models import models
+from preloop.route_fields import RouteFields
 from preloop.services.code_call_profiles import (
     InspectionProfile,
     inspection_root,
@@ -158,7 +159,7 @@ class CodePreset(BaseModel):
     checks: List[SuggestionCheck]
 
 
-class RuleSuggestions(BaseModel):
+class RuleSuggestions(RouteFields):
     """Suggested rules for one server."""
 
     code_presets: List[CodePreset] = Field(default_factory=list)
@@ -182,7 +183,7 @@ class RuleSuggestions(BaseModel):
     reads_line: Optional[str] = None
     otherwise_line: str = OTHERWISE_LINE
     workflow: Optional[str] = Field(
-        None, description="Approval workflow approval rules use"
+        None, description="Approval route approval rules use"
     )
     message: Optional[str] = Field(
         None, description="Why a suggestion or revision is unavailable"

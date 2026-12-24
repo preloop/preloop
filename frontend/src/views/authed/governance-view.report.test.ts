@@ -229,7 +229,7 @@ describe('Weekly review deep links and report evidence', () => {
       const el = await mount('?unsubscribe=weekly-report');
       const notice = el.shadowRoot!.querySelector('[data-unsubscribe]')!;
       const words = notice.textContent!.replace(/\s+/g, ' ');
-      expect(words).to.contain('turn it back on in Rules, AI usage policy.');
+      expect(words).to.contain('turn it back on in Rules, AI usage rules.');
       expect(words).not.to.contain('Policies');
     } finally {
       resetConsolePreferencesForTest();
@@ -239,7 +239,7 @@ describe('Weekly review deep links and report evidence', () => {
       old
         .shadowRoot!.querySelector('[data-unsubscribe]')!
         .textContent!.replace(/\s+/g, ' ')
-    ).to.contain('turn it back on in Policies, AI usage policy.');
+    ).to.contain('turn it back on in Rules, AI usage rules.');
   });
 
   it('asks before stopping the weekly email, then stops it for this user', async () => {
@@ -278,7 +278,7 @@ describe('Weekly review deep links and report evidence', () => {
     mode = 'off';
     const el = await mount();
     await waitUntil(() => el.shadowRoot!.querySelector('[data-review-off]'));
-    expect(text(el)).to.contain('The AI usage policy review is off.');
+    expect(text(el)).to.contain('The AI usage rules review is off.');
     (
       el.shadowRoot!.querySelector('[data-review-off] sl-button') as HTMLElement
     ).click();

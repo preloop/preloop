@@ -952,7 +952,7 @@ allowed_mcp_servers: []
 # channel for the two batched portfolio questions (which projects to
 # review, how deep and for how much, which follow ups to keep, and whether
 # to open the portfolio README pull request): it routes a question through
-# the approval workflow, which captures the deciding identity. run_flow
+# the approval route, which captures the deciding identity. run_flow
 # starts one of the read-only lenses named on callable_flows below, one
 # child per project per lens, and parks this run while they work.
 # get_execution both reads back a child this run started when its

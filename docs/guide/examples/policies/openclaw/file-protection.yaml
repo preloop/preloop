@@ -21,7 +21,7 @@ metadata:
     - files
     - openclaw
 
-approval_workflows:
+approval_routes:
   - name: "file-write-approval"
     timeout_seconds: 600  # 10 minutes
     approvals_required: 1
@@ -29,7 +29,7 @@ approval_workflows:
 tools:
   - name: "write_file"
     source: mcp
-    approval_workflow: "file-write-approval"
+    approval_route: "file-write-approval"
     conditions:
       # System configuration directories
       - expression: "args.path.startsWith('/etc/') || args.path.startsWith('/usr/') || args.path.startsWith('/var/')"
@@ -87,7 +87,7 @@ tools:
 
   - name: "create_file"
     source: mcp
-    approval_workflow: "file-write-approval"
+    approval_route: "file-write-approval"
     conditions:
       # Same conditions as write_file
       - expression: "args.path.contains('.env') || args.path.contains('secret') || args.path.contains('/.ssh/')"
@@ -102,7 +102,7 @@ tools:
 
   - name: "edit_file"
     source: mcp
-    approval_workflow: "file-write-approval"
+    approval_route: "file-write-approval"
     conditions:
       # Sensitive file edits
       - expression: "args.path.contains('.env') || args.path.contains('secret') || args.path.contains('credentials')"

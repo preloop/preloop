@@ -27,9 +27,18 @@ func (r policyRemoval) String() string {
 		return fmt.Sprintf("REMOVES configuration and rules for tool %s", r.Tool)
 	}
 	if r.Workflow != "" {
-		return fmt.Sprintf("REMOVES approval workflow %q from tool %s", r.Workflow, r.Tool)
+		return fmt.Sprintf("REMOVES approval route %q from tool %s", r.Workflow, r.Tool)
 	}
 	return fmt.Sprintf("REMOVES condition from tool %s: %s", r.Tool, r.Condition)
+}
+
+func policyRoute(tool map[string]any) string {
+	if name, ok := tool["approval_route"]; ok {
+		route, _ := name.(string)
+		return route
+	}
+	route, _ := tool["approval_workflow"].(string)
+	return route
 }
 
 const policyToolPathPrefix = "$.tools[name="
@@ -51,8 +60,8 @@ func policyToolRemovals(diff *PolicyDiff) []policyRemoval {
 		if oldTool == nil {
 			continue
 		}
-		oldWorkflow, _ := oldTool["approval_workflow"].(string)
-		newWorkflow, _ := newTool["approval_workflow"].(string)
+		oldWorkflow := policyRoute(oldTool)
+		newWorkflow := policyRoute(newTool)
 		if oldWorkflow != "" && newWorkflow == "" {
 			removals = append(removals, policyRemoval{Tool: tool, Workflow: oldWorkflow})
 		}
@@ -125,7 +134,7 @@ func printPolicyRemovals(out io.Writer, removals []policyRemoval) {
 	for _, removal := range removals {
 		fmt.Fprintf(out, "  ! %s\n", removal) //nolint:errcheck
 	}
-	fmt.Fprintln(out, "  Repeat the existing approval_workflow and conditions in the file to keep them.") //nolint:errcheck
+	fmt.Fprintln(out, "  Repeat the existing approval_route and conditions in the file to keep them.") //nolint:errcheck
 }
 
 // confirmPolicyRemovals decides whether an apply that removes approval
@@ -139,7 +148,7 @@ func confirmPolicyRemovals(cmd *cobra.Command, out io.Writer, removals []policyR
 		return nil
 	}
 	if !nonInteractiveAutoConfirm() && !stdinIsTerminal() {
-		return fmt.Errorf("policy would remove %d approval workflow(s) or condition(s); nothing was applied. Re-run with --yes to apply anyway", len(removals))
+		return fmt.Errorf("policy would remove %d approval route(s) or condition(s); nothing was applied. Re-run with --yes to apply anyway", len(removals))
 	}
 	confirmed, err := confirmAction(cmd.InOrStdin(), out, fmt.Sprintf("Apply this policy and make %d removal(s)? (y/N): ", len(removals)))
 	if err != nil {

@@ -15,7 +15,7 @@ The **Console** is the web-based interface where you manage your organization, c
 *   **Flows**: Create and configure event-driven agentic workflows.
 *   **Agents**: Inspect enrolled agents, recent sessions, captured gateway interactions, operator-driven session lifecycle actions, and live Agent Control presence/commands where the runtime adapter is connected.
 *   **Models**: Configure reusable models, secret-backed credentials, gateway routing, and per-model usage visibility.
-*   **Tools** and **Policies**: The tool catalogue, access rules and approval workflows.
+*   **Tools** and **Rules**: The tool catalogue and access rules. Choose who decides requests in **Inbox → Approval routes**.
 *   **Settings**: Account, records retention, API keys, runners, webhooks, notifications and the emergency kill switch.
 
 !!! cloud "Preloop Cloud and Preloop Enterprise"

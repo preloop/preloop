@@ -10,7 +10,7 @@ rules for traffic that passes through Preloop.
 ## Import in five minutes
 
 1. Download [back-office-saas.yaml](back-office-saas.yaml).
-2. In **Policies**, export your current policy as a backup. Edit the downloaded
+2. In **Rules**, export your current policy as a backup. Edit the downloaded
    file: replace `crm`, `marketing`, `warehouse` and `cdn-analytics` with the exact
    server names configured in Preloop. These are names, not endpoint URLs.
    Keep `preloop-mcp` in the list to allow Preloop builtin tools without notices.
@@ -19,11 +19,11 @@ rules for traffic that passes through Preloop.
    `model.name`, the provider model identifier when available, rather than a
    database UUID. Include every top-tier name you want to monitor in the first
    list and your approved subset in the second list.
-4. On the **Policies** page, choose **Import YAML**, upload the file, review the preview and apply.
+4. On the **Rules** page, choose **Import YAML**, upload the file, review the preview and apply.
    On an account with existing policies, merge the pack's `sensitive_data` and
    `model_io` sections into your exported YAML first: supplied sections replace
-   their current contents. Named approval workflows are added or updated.
-5. Open **Approval workflows**, select **back-office-review**, assign the people
+   their current contents. Named approval routes are added or updated.
+5. Open **Approval routes**, select **back-office-review**, assign the people
    or team who can review data changes, and configure their notification channel.
    The pack imports without requiring existing users, models or MCP servers.
    The importing administrator is the initial approver; review that routing
@@ -102,7 +102,7 @@ hit counts, last user and a redacted excerpt when the Enterprise optimization
 plugin sends it. Open-source Preloop retains Attention notices and the notice summary API;
 importing this pack alone does not schedule an email digest.
 
-Approval requests appear in the approval workflow and its configured channels.
+Approval requests appear in the approval route and its configured channels.
 Blocking and approval decisions carry the rule description in the audit trail.
 See [Model content policies](../model-content-policies.md#notify-only-rules) for
 notice delivery, permissions and aggregation details.

@@ -35,7 +35,7 @@ export function originalCase(id: string, source: RuleSource): unknown {
         : source.can_propose
           ? html`<p>
               Propose a hold on future calls to this tool. An account admin will
-              review the scope and choose a workflow. No arguments are sent.
+              review the scope and choose a route. No arguments are sent.
             </p>`
           : html`<p>
               You cannot save a rule here. An account admin can review your

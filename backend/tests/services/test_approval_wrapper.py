@@ -163,7 +163,7 @@ class TestWithApprovalRequireApprovalNoWorkflow:
 
             result = await wrapped()
 
-        assert "workflow" in result.lower()
+        assert "approval route" in result.lower()
         assert "configured" in result.lower()
 
 
@@ -211,7 +211,7 @@ class TestWithApprovalRequireApprovalWorkflowNotFound:
             result = await wrapped()
 
         assert "Error" in result
-        assert "workflow" in result.lower()
+        assert "approval route" in result.lower()
 
 
 class TestWithApprovalPolicyEvaluationError:

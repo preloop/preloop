@@ -33,7 +33,7 @@ repository, launch Codex, execute tools or change the Codex profile. Existing
 native sessions and their hooks are unaffected.
 
 You need a managed Codex credential with an active binding to the model,
-permission to use it and a Preloop workflow that records a named approval.
+permission to use it and a Preloop route that records a named approval.
 A personal login alone can check a route but cannot authorize this command.
 Use a CLI and server that both support one-shot private review. An older
 server can return a pin without confirming `operator_notes: false`. In that

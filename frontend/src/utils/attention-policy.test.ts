@@ -34,7 +34,7 @@ describe('policy notice attention items', () => {
     expect(ATTENTION_KIND_ORDER.indexOf('policy')).to.be.greaterThan(
       ATTENTION_KIND_ORDER.indexOf('pricing')
     );
-    expect(ATTENTION_KIND_META.policy.plural).to.equal('Policy notices');
+    expect(ATTENTION_KIND_META.policy.plural).to.equal('Rule notices');
   });
 
   it('shows one dismissable card per rule with count and latest excerpt', () => {

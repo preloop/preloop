@@ -5,7 +5,7 @@ for MCP governance. Policies can be defined in YAML/JSON files and imported
 via the API to configure:
 
 - MCP servers
-- Approval workflows
+- Approval routes
 - Tool configurations with conditions
 - Default behaviors
 
@@ -21,7 +21,7 @@ Example YAML:
         transport: "streamable-http"
         auth_type: "bearer"
 
-    approval_workflows:
+    approval_routes:
       - name: "high-risk"
         timeout_seconds: 300
         require_reason: true
@@ -31,7 +31,7 @@ Example YAML:
       - name: "execute_command"
         source: "builtin"
         enabled: true
-        approval_workflow: "high-risk"
+        approval_route: "high-risk"
         conditions:
           - expression: "args.command.contains('rm -rf')"
             action: "require_approval"
@@ -75,10 +75,19 @@ from enum import Enum
 from uuid import UUID
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+    field_serializer,
+    SerializationInfo,
+)
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.mcp_server import AgentKeyHeader
+from preloop.route_fields import ROUTE_FIELDS, RouteFields, policy_output
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
     Action,
@@ -153,7 +162,7 @@ class MCPServerTransport(str, Enum):
     SSE = "sse"
 
 
-class MCPServerDefinition(BaseModel):
+class MCPServerDefinition(RouteFields):
     """MCP server definition in policy YAML.
 
     Attributes:
@@ -199,7 +208,7 @@ class MCPServerDefinition(BaseModel):
             validate_scope_approval_config,
         )
 
-        validate_scope_approval_config(self.auth_config)
+        self.auth_config = validate_scope_approval_config(self.auth_config)
         if self.auth_config and self.auth_config.get("introspection") is not None:
             if self.auth_type not in ("bearer", "oauth"):
                 raise ValueError(
@@ -210,15 +219,15 @@ class MCPServerDefinition(BaseModel):
 
 
 class ApprovalWorkflowType(str, Enum):
-    """Types of approval workflows."""
+    """Types of approval routes."""
 
     SIMPLE = "simple"
     MULTI_STAGE = "multi_stage"
     CONSENSUS = "consensus"
 
 
-class ApprovalWorkflowDefinition(BaseModel):
-    """Approval workflow definition in policy YAML.
+class ApprovalWorkflowDefinition(RouteFields):
+    """Approval route definition in policy YAML.
 
     Note: notification_channels is no longer used in the schema. Approvers
     configure their own notification preferences in user settings.
@@ -230,7 +239,7 @@ class ApprovalWorkflowDefinition(BaseModel):
         timeout_seconds: How long to wait for approval before timing out.
         require_reason: Whether approver must provide a reason.
         is_default: Whether this is the default policy for the account.
-        workflow_type: Type of approval workflow.
+        workflow_type: Type of approval route.
         approvals_required: Number of approvals needed (quorum).
         approver_users: List of usernames who can approve.
         approver_teams: List of team names whose members can approve.
@@ -264,7 +273,7 @@ class ApprovalWorkflowDefinition(BaseModel):
     )
     is_default: bool = Field(False, description="Whether this is the default policy")
     workflow_type: ApprovalWorkflowType = Field(
-        ApprovalWorkflowType.SIMPLE, description="Approval workflow type"
+        ApprovalWorkflowType.SIMPLE, description="Approval route type"
     )
     approvals_required: int = Field(
         1, ge=1, le=10, description="Number of approvals required"
@@ -347,7 +356,7 @@ class ApprovalWorkflowDefinition(BaseModel):
 
     @model_validator(mode="after")
     def validate_ai_driven_settings(self) -> "ApprovalWorkflowDefinition":
-        """Validate AI-driven approval workflow settings."""
+        """Validate AI-driven approval route settings."""
         if self.approval_type == "ai_driven":
             if not self.ai_model:
                 raise ValueError(
@@ -412,7 +421,7 @@ def references_grant(expression: str) -> bool:
     return any(token.group()[0] not in ("'", '"') for token in tokens)
 
 
-class ToolCondition(BaseModel):
+class ToolCondition(RouteFields):
     """Condition for when to apply actions to tool invocations.
 
     Supports two types of conditions, both evaluated in every edition:
@@ -485,14 +494,14 @@ def is_known_tool_source(source: str) -> bool:
     return source.lower() in {item.value for item in ToolSource}
 
 
-class ToolDefinition(BaseModel):
+class ToolDefinition(RouteFields):
     """Tool configuration definition in policy YAML.
 
     Attributes:
         name: Tool name (must match actual tool name).
         source: Source type or MCP server name.
         enabled: Whether the tool is enabled.
-        approval_workflow: Name of approval workflow to use (reference).
+        approval_workflow: Name of approval route to use (reference).
         conditions: List of conditions for conditional behavior.
         description: Optional custom description override.
         custom_config: Additional tool-specific configuration.
@@ -519,7 +528,7 @@ class ToolDefinition(BaseModel):
 
     enabled: bool = Field(True, description="Whether the tool is enabled")
     approval_workflow: Optional[str] = Field(
-        None, description="Name of approval workflow to use"
+        None, description="Name of approval route to use"
     )
     conditions: Optional[List[ToolCondition]] = Field(
         None, description="Conditions for conditional behavior"
@@ -926,7 +935,7 @@ class ApproverView(str, Enum):
     ORIGINAL_UNTIL_DECIDED = "original_until_decided"
 
 
-class SensitiveDataRule(BaseModel):
+class SensitiveDataRule(RouteFields):
     """One rule: which payloads to scan, for which types, and what to do.
 
     Model targets compile to ordinary model I/O rules so there is one
@@ -958,7 +967,7 @@ class SensitiveDataRule(BaseModel):
         ),
     )
     approval_workflow: Optional[str] = Field(
-        None, description="Approval workflow name for require_approval"
+        None, description="Approval route name for require_approval"
     )
     classifiers: Optional[List[str]] = Field(
         None,
@@ -1384,7 +1393,7 @@ class ModelIODetectors(BaseModel):
     )
 
 
-class ModelIORule(BaseModel):
+class ModelIORule(RouteFields):
     """Content policy rule targeting model.request or model.response.
 
     Conditions use the same simple/CEL style as tool rules. Documented
@@ -1406,7 +1415,7 @@ class ModelIORule(BaseModel):
         ),
     )
     approval_workflow: Optional[str] = Field(
-        None, description="Approval workflow name for require_approval"
+        None, description="Approval route name for require_approval"
     )
     detectors: Optional[ModelIODetectors] = Field(
         None, description="Detectors to run for this rule"
@@ -1510,7 +1519,7 @@ def _rule_pii_types(rule: ModelIORule) -> List[str]:
     return list(detectors.pii.types)
 
 
-class DefaultsDefinition(BaseModel):
+class DefaultsDefinition(RouteFields):
     """Account defaults for unmatched MCP calls; native tools keep client fallback.
 
     Missing defaults preserve allow/false. ``inherit_from_parent`` is accepted
@@ -1527,7 +1536,7 @@ class DefaultsDefinition(BaseModel):
     )
     default_approval_workflow: Optional[str] = Field(
         None,
-        description="Resolvable workflow name required for approval defaults",
+        description="Resolvable route name required for approval defaults",
     )
     inherit_from_parent: bool = Field(
         True,
@@ -1596,7 +1605,7 @@ class PolicyToolSet(BaseModel):
         return self
 
 
-class PolicyDocument(BaseModel):
+class PolicyDocument(RouteFields):
     """Complete policy document schema.
 
     This is the root model for YAML/JSON policy files.
@@ -1605,7 +1614,7 @@ class PolicyDocument(BaseModel):
         version: Schema version for compatibility checking.
         metadata: Policy metadata (name, description, etc.).
         mcp_servers: List of MCP server definitions.
-        approval_workflows: List of approval workflow definitions.
+        approval_workflows: List of approval route definitions.
         tools: List of tool configuration definitions.
         model_io: List of model request/response content policy rules.
         sensitive_data: Detector configuration shared by model and tool rules.
@@ -1620,7 +1629,7 @@ class PolicyDocument(BaseModel):
         None, description="MCP server definitions"
     )
     approval_workflows: Optional[List[ApprovalWorkflowDefinition]] = Field(
-        None, description="Approval workflow definitions"
+        None, description="Approval route definitions"
     )
     tools: Optional[List[ToolDefinition]] = Field(
         None, description="Tool configuration definitions"
@@ -1672,7 +1681,7 @@ class PolicyDocument(BaseModel):
     def validate_references(self) -> "PolicyDocument":
         """Validate intra-document consistency (duplicate names and ids).
 
-        Cross-references to MCP servers and approval workflows are not checked
+        Cross-references to MCP servers and approval routes are not checked
         here: they may point at objects already configured in the account, so
         they are resolved by the account-aware check in ``PolicyApplier`` and
         the ``/policies/validate`` endpoint.
@@ -1689,7 +1698,7 @@ class PolicyDocument(BaseModel):
         workflow_names: set[str] = set()
         for workflow in self.approval_workflows or []:
             if workflow.name in workflow_names:
-                raise ValueError(f"Duplicate approval workflow name: '{workflow.name}'")
+                raise ValueError(f"Duplicate approval route name: '{workflow.name}'")
             workflow_names.add(workflow.name)
 
         known_sensitive_types = (
@@ -1733,12 +1742,27 @@ class PolicyDocument(BaseModel):
         return self
 
 
+def policy_schema(*, include_deprecated: bool = False) -> dict[str, Any]:
+    """Describe canonical policy keys for generation and editor completion."""
+    schema = PolicyDocument.model_json_schema()
+    for model in [schema, *schema.get("$defs", {}).values()]:
+        fields = model.get("properties", {})
+        for old in sorted(fields.keys() & ROUTE_FIELDS.keys()):
+            new = ROUTE_FIELDS[old]
+            field = fields.pop(old)
+            fields[new] = {**field, "title": new.replace("_", " ").capitalize()}
+            if include_deprecated:
+                fields[old] = {**field, "deprecated": True}
+    return schema
+
+
 # Export/Import result schemas
 
 
 class PolicyValidationError(BaseModel):
     """Validation error details."""
 
+    error_code: str = "policy_invalid"
     path: str = Field(..., description="JSON path to the error location")
     message: str = Field(..., description="Error message")
     value: Optional[Any] = Field(None, description="The invalid value")
@@ -1764,6 +1788,13 @@ class PolicyDiffItem(BaseModel):
     old_value: Optional[Any] = Field(None, description="Previous value")
     new_value: Optional[Any] = Field(None, description="New value")
 
+    @field_serializer("old_value", "new_value")
+    def _response_aliases(self, value: Any, info: SerializationInfo) -> Optional[Any]:
+        """Expose both spellings without changing internal diff comparisons."""
+        if info.by_alias and isinstance(value, dict):
+            return policy_output(value)
+        return value
+
 
 class PolicyDiffResult(BaseModel):
     """Result of comparing two policies."""
@@ -1782,8 +1813,8 @@ class PolicyImportResult(BaseModel):
     policy_name: str = Field(..., description="Name of the imported policy")
     mcp_servers_created: int = Field(0, description="Number of MCP servers created")
     mcp_servers_updated: int = Field(0, description="Number of MCP servers updated")
-    policies_created: int = Field(0, description="Number of approval workflows created")
-    policies_updated: int = Field(0, description="Number of approval workflows updated")
+    policies_created: int = Field(0, description="Number of approval routes created")
+    policies_updated: int = Field(0, description="Number of approval routes updated")
     tools_created: int = Field(0, description="Number of tool configs created")
     tools_removed: int = Field(0, description="Number of tool configurations pruned")
     tools_updated: int = Field(0, description="Number of tool configs updated")

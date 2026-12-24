@@ -54,7 +54,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   edit_ai_models: 'edit AI models',
   manage_tools: 'manage tools',
   manage_budgets: 'manage budgets',
-  manage_policies: 'manage policies',
+  manage_policies: 'manage rules',
 };
 import { consoleDialogStyles } from '../styles/console-dialog';
 

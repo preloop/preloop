@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { focusTitle } from './tool-directory';
 import {
   send,
@@ -415,7 +416,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     const failure = (kind: 'users' | 'teams', error: unknown): string =>
       error instanceof ApiError && error.status === 403
         ? `To list ${kind}, ask for view_${kind}.`
-        : `Could not load ${kind}. Reopen the workflow to retry.`;
+        : `Could not load ${kind}. Reopen the route to retry.`;
     try {
       const capabilities = await getConfigurationCapabilities().catch(() => ({
         advanced_approvals: false,
@@ -743,7 +744,7 @@ export class ApprovalWorkflowDialog extends LitElement {
       this._handleClose();
     } catch (error: any) {
       this.route = undefined;
-      this._error = error.message || 'Failed to save approval workflow';
+      this._error = error.message || 'Failed to save approval route';
     } finally {
       this._loading = false;
     }
@@ -877,7 +878,7 @@ export class ApprovalWorkflowDialog extends LitElement {
     // approvers or require multiple approvals — the sole user approves.
     if (!this._hasAdvancedApprovals()) {
       return html`<p>
-        One person approves this workflow. Multiple approvers, team routing,
+        One person decides each request. Multiple approvers, team routing,
         quorum and escalations require advanced approvals.
       </p>`;
     }
@@ -1045,34 +1046,34 @@ DENY if:
                       ? html`<rule-picker
                           kind="workflows"
                           source="standard"
-                          label="Escalation workflow"
-                          placeholder="Choose a workflow"
+                          label="Escalation route"
+                          placeholder="Choose a route"
                           .session=${currentConsoleSession()}
                           .selected=${this._escalationWorkflowId}
                           .omit=${this.policy?.id || ''}
                           @choose=${(event: CustomEvent) => (this._escalationWorkflowId = event.detail?.id || '')}
                         ></rule-picker>`
-                      : html`<label class="form-label"
-                            >Escalation Workflow</label
-                          >
+                      : html`<label class="form-label">Escalation route</label>
                           <sl-select
-                            aria-label="Escalation workflow"
+                            aria-label="Escalation route"
                             hoist
                             .value=${this._escalationWorkflowId}
                             @sl-change=${(e: any) =>
                               (this._escalationWorkflowId = e.target.value)}
-                            placeholder="Select a workflow for escalation..."
+                            placeholder="Select a route for escalation..."
                             clearable
                           >
                             ${standardPolicies.map(
                               (p) => html`
-                                <sl-option value=${p.id}>${p.name}</sl-option>
+                                <sl-option value=${p.id}
+                                  >${approvalRouteLabel(p.name)}</sl-option
+                                >
                               `
                             )}
                           </sl-select>`
                   }
                   <small style="color: var(--console-meta-color);">
-                    The approval workflow to use when AI confidence is below
+                    The approval route to use when AI confidence is below
                     threshold.
                   </small>
                 </div>
@@ -1142,7 +1143,7 @@ DENY if:
       !(await confirmDialog({
         title: 'Send test to Slack?',
         message:
-          'Preloop test message. Approval requests from this workflow will appear in this channel with a Review button.',
+          'Preloop test message. Approval requests from this route will appear in this channel with a Review button.',
         confirmLabel: 'Send test',
         variant: 'primary',
       }))
@@ -1280,11 +1281,11 @@ DENY if:
             ? this.route
               ? 'Review routing'
               : this.policy
-                ? 'Edit workflow'
-                : 'Create workflow'
+                ? 'Edit route'
+                : 'Create route'
             : this.policy
-              ? 'Edit Approval Workflow'
-              : 'Create Approval Workflow'
+              ? 'Edit approval route'
+              : 'Create approval route'
         }
         ?open=${this.open}
         @sl-request-close=${this._handleClose}
@@ -1301,7 +1302,7 @@ DENY if:
         ${
           this.route
             ? html`<section class="routing-preview">
-                <h3 tabindex="-1">${this.route.name}</h3>
+                <h3 tabindex="-1">${approvalRouteLabel(this.route.name)}</h3>
                 <p>${routeText(this.route)}</p>
                 <p>
                   ${this.route.required} required. Requesters cannot approve
@@ -1329,7 +1330,7 @@ DENY if:
           <div class="form-field">
             <label class="form-label required">Name</label>
             <sl-input
-              aria-label="Workflow name"
+              aria-label="Route name"
               .value=${this._name}
               @sl-input=${(e: any) => (this._name = e.target.value)}
               placeholder="e.g., Production Safeguards"
@@ -1466,7 +1467,7 @@ DENY if:
               ></sl-switch>
             </div>
             <small style="color: var(--console-meta-color);">
-              ${this.reviewed ? 'Use this workflow when a rule leaves the choice open.' : 'The default policy is used when no specific policy is assigned.'}
+              Use this route when a rule leaves the choice open.
             </small>
           </div>
         </div>
@@ -1484,7 +1485,7 @@ DENY if:
             ?loading=${this._loading}
             ?disabled=${this._capabilitiesLoading || !this._isFormValid()}
           >
-            ${this.reviewed ? (this.route ? 'Save workflow' : 'Review routing') : this.policy ? 'Save Changes' : 'Create Policy'}
+            ${this.reviewed ? (this.route ? 'Save route' : 'Review routing') : this.policy ? 'Save Changes' : 'Create route'}
           </sl-button>
         </div>
       </sl-dialog>

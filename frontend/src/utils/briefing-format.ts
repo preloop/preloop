@@ -365,7 +365,7 @@ const CONFIG_NAMES: Record<string, string> = {
   mcp_server: 'an MCP server',
   tool_configuration: 'a tool',
   tool_rule: 'a tool rule',
-  approval_workflow: 'an approval workflow',
+  approval_workflow: 'an approval route',
   tracker: 'a tracker',
   flow: 'a flow',
   policy: 'a policy',
@@ -610,7 +610,7 @@ export const CHECK_WORDS: Record<string, [string, string]> = {
   'over-hard-budget': ['agent over hard budget', 'agents over hard budget'],
   'over-soft-budget': ['agent over soft budget', 'agents over soft budget'],
   redactions: ['record redacted', 'records redacted'],
-  'policy-blocks': ['policy block', 'policy blocks'],
+  'policy-blocks': ['rule block', 'rule blocks'],
 };
 
 export const CHECK_NAME: Record<string, string> = {
@@ -620,7 +620,7 @@ export const CHECK_NAME: Record<string, string> = {
   'over-hard-budget': 'hard budgets',
   'over-soft-budget': 'soft budgets',
   redactions: 'redactions',
-  'policy-blocks': 'policy blocks',
+  'policy-blocks': 'rule blocks',
 };
 
 export const COVERAGE_WORDS: Record<string, string> = {

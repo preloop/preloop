@@ -25,6 +25,7 @@ import yaml
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
+from preloop.services.policy.schema import policy_schema
 from preloop.models.crud.ai_model import ai_model as crud_ai_model
 from preloop.models.crud.audit_log import crud_audit_log
 from preloop.models.models.ai_model import AIModel
@@ -113,7 +114,7 @@ sensitive_data:
 
 #: The audit-log prompt's version: tools the logs never show need approval.
 UNSEEN_TOOLS_APPROVAL_EXAMPLE = """\
-approval_workflows:
+approval_routes:
   - name: unseen-tool-review
     timeout_seconds: 300
 sensitive_data:
@@ -125,7 +126,7 @@ sensitive_data:
         servers: [<mcp-server-name>]
       condition: "!(tool.name in ['<seen-tool-name>', '<other-seen-tool-name>'])"
       action: require_approval
-      approval_workflow: unseen-tool-review
+      approval_route: unseen-tool-review
 """
 
 #: Sent only with a CURRENT ACCOUNT CONFIGURATION block. Without one the
@@ -174,7 +175,7 @@ GENERIC_TOOL_EXAMPLE = """\
 tools:
   - name: <tool-name>
     source: <mcp-server-name>
-    approval_workflow: <existing-workflow-name>
+    approval_route: <existing-route-name>
     conditions:
       - expression: "args.<operation-argument> in ['<OperationA>', '<OperationB>']"
         action: require_approval
@@ -303,7 +304,7 @@ class PolicyGenerationService:
                 scope_mcp_server_name=scope_mcp_server_name,
                 scope_tool_name=scope_tool_name,
             )
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         context_block = ""
         if include_current_config:
             context_block = self._build_context_block(
@@ -417,7 +418,9 @@ class PolicyGenerationService:
                     target.enabled = False
         return {
             "yaml": yaml.safe_dump(
-                result.document.model_dump(mode="json", exclude_none=True),
+                result.document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 sort_keys=False,
             ),
             "_target_servers": [entry.name for entry in entries],
@@ -478,7 +481,10 @@ class PolicyGenerationService:
             document = PolicyDocument.model_validate(yaml.safe_load(result["yaml"]))
             apply_decisions(document, edits, plan.inventory, plan.current)
             text = yaml.safe_dump(
-                document.model_dump(mode="json", exclude_none=True), sort_keys=False
+                document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
+                sort_keys=False,
             )
             try:
                 matches = preview(text)
@@ -747,7 +753,7 @@ class PolicyGenerationService:
                         rule.approval_workflow = None
                         if destination and rule.condition.action == "require_approval":
                             if destination not in plan.workflows:
-                                raise RuleEditError("Unknown approval workflow.")
+                                raise RuleEditError("Unknown approval route.")
                             rule.condition.approval_workflow = destination
                 result = assemble(current, scope, proposal, plan.workflows)
                 problems = find_reference_problems(
@@ -791,7 +797,9 @@ class PolicyGenerationService:
                     f"The suggestion did not hold up, so it was not shown: {exc}"
                 ) from exc
             yaml_output = yaml.dump(
-                result.document.model_dump(mode="json", exclude_none=True),
+                result.document.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -996,7 +1004,7 @@ class PolicyGenerationService:
                 "Run some MCP tool calls first, then retry."
             )
 
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         context_block = self._build_context_block()
 
         system_prompt = self._build_audit_system_prompt(schema_json, context_block)
@@ -1168,7 +1176,9 @@ class PolicyGenerationService:
                 generated.tools, prompt, scope_mcp_server_name
             )
             return yaml.dump(
-                generated.model_dump(mode="json", exclude_none=True),
+                generated.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -1253,7 +1263,9 @@ class PolicyGenerationService:
             return generated_yaml
 
         return yaml.dump(
-            generated.model_dump(mode="json", exclude_none=True),
+            generated.model_dump(
+                mode="json", exclude_none=True, context="policy_export"
+            ),
             default_flow_style=False,
             sort_keys=False,
         )
@@ -1315,7 +1327,7 @@ class PolicyGenerationService:
         """Export the account's current policy config as YAML context.
 
         The output is structured so the LLM knows it should preserve
-        existing items (MCP servers, approval workflows, tools with rules)
+        existing items (MCP servers, approval routes, tools with rules)
         and only add or modify what the user's prompt requests.
 
         A starter-policy prompt for one MCP server only includes that
@@ -1333,7 +1345,9 @@ class PolicyGenerationService:
                     current.tools, prompt, scope_mcp_server_name
                 )
             current_yaml = yaml.dump(
-                current.model_dump(mode="json", exclude_none=True),
+                current.model_dump(
+                    mode="json", exclude_none=True, context="policy_export"
+                ),
                 default_flow_style=False,
                 sort_keys=False,
             )
@@ -1348,7 +1362,7 @@ class PolicyGenerationService:
                 "\n\n--- CURRENT ACCOUNT CONFIGURATION ---",
                 (
                     f"The account currently has {n_servers} MCP server(s), "
-                    f"{n_policies} approval workflow/ies, {n_tools} tool "
+                    f"{n_policies} approval routes, {n_tools} tool "
                     f"configuration(s), and {n_model_io} model I/O rule(s)."
                 ),
                 "",
@@ -1356,9 +1370,9 @@ class PolicyGenerationService:
                     "IMPORTANT: This is an edit of the current policy. You MUST "
                     "keep the items below unless the user's prompt explicitly "
                     "asks to remove them. Reference existing "
-                    "approval_workflows by name instead of creating "
+                    "approval_routes by name instead of creating "
                     "duplicates. Carry forward existing tool conditions, "
-                    "model_io rules, MCP servers, and workflows that are "
+                    "model_io rules, MCP servers, and routes that are "
                     "compatible with the user's request."
                 ),
                 "",
@@ -1385,8 +1399,8 @@ No markdown fences, no explanation.
 ### RULES
 - The YAML MUST conform to the following JSON Schema.
 - Use `version: "1.0"`.
-- Every `approval_workflow` referenced by a tool or model_io rule MUST
-  be defined in `approval_workflows`.
+- Every `approval_route` referenced by a tool or model_io rule MUST
+  be defined in `approval_routes`.
 - Prefer `condition_type: simple` unless the description clearly
   requires CEL capabilities (contains, startsWith, regex, etc.).
 - If the user mentions specific people or teams, include them in
@@ -1396,10 +1410,10 @@ No markdown fences, no explanation.
 - Fill in sensible `timeout_seconds` (default 300).
 - `defaults.unknown_tools` governs unmatched MCP calls: allow (the
   backward-compatible default), deny, or require_approval. For require_approval,
-  set `defaults.default_approval_workflow` to a defined workflow name.
+  set `defaults.default_approval_route` to a defined route name.
   Native tools retain the client decision. Do not set scoped defaults.
   `require_approval_for_new_tools: true` approves each unmatched MCP route once;
-  it also requires a defined `defaults.default_approval_workflow`.
+  it also requires a defined `defaults.default_approval_route`.
 - To deny every tool on an MCP server except a list, add a
   `sensitive_data` rule scoped to that server whose CEL `condition` is
   true for any tool not on the list, as in the example below. Replace
@@ -1428,9 +1442,9 @@ No markdown fences, no explanation.
 - A tool rule with conditions only affects calls that match a condition;
   other calls keep their current behaviour. Do not add a catch-all
   condition unless the user asks for it.
-- For approvals, reference an existing approval workflow by name (the
+- For approvals, reference an existing approval route by name (the
   default one when the user does not name one). Put it in the tool's
-  `approval_workflow`.
+  `approval_route`.
 - Give each new condition a short `description` in plain words.
 - Never invent an argument. A condition may read a key inside an object
   argument without listed properties only when the tool's description or
@@ -1448,9 +1462,9 @@ If a "CURRENT ACCOUNT CONFIGURATION" block is provided below, you MUST
 follow these rules:
 1. Preserve existing MCP servers. Include them unchanged in
    `mcp_servers` unless the user says to remove or replace one.
-2. Reuse existing approval workflows. If the account already has
-   suitable approval workflows, reference them by name instead of
-   creating new ones. Only create a new workflow when no existing one
+2. Reuse existing approval routes. If the account already has
+   suitable approval routes, reference them by name instead of
+   creating new ones. Only create a new route when no existing one
    satisfies the request.
 3. Keep existing tool rules. For tools already configured with access
    rules or conditions, carry those rules forward unless they
@@ -1501,18 +1515,18 @@ Output ONLY the raw YAML. No fences, no explanation.
 ### RULES
 - The YAML MUST conform to the following JSON Schema.
 - Use `version: "1.0"`.
-- Every `approval_workflow` referenced MUST be defined.
+- Every `approval_route` referenced MUST be defined.
 - Prefer `condition_type: simple` for straightforward conditions.
 - `defaults.unknown_tools` governs unmatched MCP calls: allow (the
   backward-compatible default), deny, or require_approval. For require_approval,
-  set `defaults.default_approval_workflow` to a defined workflow name.
+  set `defaults.default_approval_route` to a defined route name.
   Native tools retain the client decision. Do not set scoped defaults.
   `require_approval_for_new_tools: true` approves each unmatched MCP route once;
-  it also requires a defined `defaults.default_approval_workflow`.
+  it also requires a defined `defaults.default_approval_route`.
 - To require approval for tools the logs never show, add a
   `sensitive_data` rule like the example below. Its condition lists the
   tools seen in the logs, its action is `require_approval`, and its
-  `approval_workflow` is defined (reuse an existing one when it fits).
+  `approval_route` is defined (reuse an existing one when it fits).
   Add one rule per MCP server and replace `<mcp-server-name>` with a
   server name from the CURRENT ACCOUNT CONFIGURATION block.
   `preloop policy apply` rejects a scope server the account does not
@@ -1520,7 +1534,7 @@ Output ONLY the raw YAML. No fences, no explanation.
 
 ### REUSE EXISTING CONFIGURATION
 If a "CURRENT ACCOUNT CONFIGURATION" block is provided below:
-1. **Reuse existing approval workflows** by name when they fit. Only
+1. **Reuse existing approval routes** by name when they fit. Only
    create new ones when the audit patterns require different behaviour.
 2. **Keep existing MCP servers** unchanged in the output.
 3. **Merge with existing tool configs** — add or tighten rules based

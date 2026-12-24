@@ -72,8 +72,7 @@ export function approvalWarning(
   return workflows.some((policy) => policy.is_default)
     ? nothing
     : html`<p>
-        Approval rules block calls until a default approval workflow is
-        configured.
+        Approval rules block calls until a default approval route is configured.
       </p>`;
 }
 

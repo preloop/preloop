@@ -80,10 +80,11 @@ def describe_readiness(
     """Describe configured destinations, not a guarantee that delivery succeeds."""
     result = ApprovalReadiness()
     if workflow is None:
-        result.issues.append(
-            "This request's approval workflow is unavailable. Review it in Approvals and configure a workflow for future requests."
+        result.report(
+            "approval_unavailable" if pending else "approval_route_missing",
+            "This request's approval route is unavailable. Review it in Approvals and configure a route for future requests."
             if pending
-            else "No approval workflow is configured. Choose a workflow and recipients before running. Until one exists, Claude Code and Codex hooks leave the decision to the agent's own prompt, and other agents create a workflow for the requester on their first request."
+            else "No approval route is configured. Choose a route and recipients before running. Until one exists, Claude Code and Codex hooks leave the decision to the agent's own prompt, and other agents create a route for the requester on their first request.",
         )
         if pending or fallback_user_id is None:
             return result
@@ -100,8 +101,9 @@ def describe_readiness(
         if target:
             result.destinations = [target[0].capitalize()]
         else:
-            result.issues.append(
-                "The external approval service has no webhook destination. Configure it in the workflow before running."
+            result.report(
+                "approval_webhook_missing",
+                "The external approval service has no webhook destination. Configure it in the route before running.",
             )
         return result
     if not pending and workflow.approval_mode == "ai_driven":
@@ -194,31 +196,37 @@ def describe_readiness(
     muted_by_bypass = bool(recipient_ids) and recipient_ids <= muted_ids
     if muted_by_bypass:
         destinations.clear()
-        result.issues.append(
-            "Notifications are muted by an active approval bypass. Review the bypass before running."
+        result.report(
+            "approval_notifications_muted",
+            "Notifications are muted by an active approval bypass. Review the bypass before running.",
         )
     result.destinations = sorted(destinations)
     if not deciders and not target:
-        result.issues.append(
-            "No active account member can decide approvals in the console. Add a member with permission to decide approvals."
+        result.report(
+            "approval_decider_missing",
+            "No active account member can decide approvals in the console. Add a member with permission to decide approvals.",
         )
     if not recipients and not target and not chat:
-        result.issues.append(
-            "No active workflow recipients are configured. Choose people or a team in the approval workflow."
+        result.report(
+            "approval_recipient_missing",
+            "No active route recipients are configured. Choose people or a team in the approval route.",
         )
     if not destinations and not muted_by_bypass:
         if owner_id and {user.id for user in recipients} == {owner_id}:
-            result.issues.append(
-                "Only the agent's owner receives requests, and no notification destination is available. Enable notifications or add another recipient."
+            result.report(
+                "approval_destination_missing",
+                "Only the agent's owner receives requests, and no notification destination is available. Enable notifications or add another recipient.",
             )
         else:
-            result.issues.append(
-                "No notification destination is available. Enable email or mobile notifications for a recipient, or configure a workflow destination."
+            result.report(
+                "approval_destination_missing",
+                "No notification destination is available. Enable email or mobile notifications for a recipient, or configure a route destination.",
             )
     required = workflow.approvals_required or 1
     if required > len(deciders):
-        result.issues.append(
-            f"This workflow requires {required} approvals, but only {len(deciders)} active members can decide in the console."
+        result.report(
+            "approval_quorum_unreachable",
+            f"This route requires {required} approvals, but only {len(deciders)} active members can decide in the console.",
         )
     return result
 

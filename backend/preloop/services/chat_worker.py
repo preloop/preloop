@@ -258,10 +258,13 @@ def _approval_prompt(
     data: dict[str, Any],
     *,
     presentation: dict[str, Any] | None = None,
+    requester: str | None = None,
 ) -> str:
     """Format the authorized approval or question for private chat."""
+    from preloop.services.approval_attribution import notification_caller
     from preloop.services.chat_approval_context import (
         approval_context,
+        chat_requester,
         escape_chat_markdown,
         shorten,
     )
@@ -272,8 +275,16 @@ def _approval_prompt(
         connection.provider == "mattermost"
         and not provider_config(connection).verification_secret
     )
+    recorded = data.get("managed_agent_name") or ""
+    agent_name = notification_caller(
+        recorded or (data.get("agent") or {}).get("name"), requester
+    )
+    caller = chat_requester(agent_name)
+    if connection.provider in {"mattermost", "discord", "teams"}:
+        caller = escape_chat_markdown(caller).replace("@", "@\u200b")
+    prefix = f"Asked by {caller}\n" if caller else ""
     if data.get("external_url"):
-        return "Decide on the external service: " + data["external_url"]
+        return prefix + "Decide on the external service: " + data["external_url"]
 
     def command(verb: str, suffix: str = "") -> str:
         return external_command(
@@ -282,18 +293,19 @@ def _approval_prompt(
 
     link = console_url(f"/console/approval/{request_id}")
     if data.get("auto_approved_reason") == "timeout":
-        return f"Preloop approval {request_id} was automatically approved at timeout. {link}"
+        return f"{prefix}Preloop approval {request_id} was automatically approved at timeout. {link}"
     if data.get("is_question"):
         lines, can_answer = question_lines(data)
         if connection.provider == "mattermost":
             lines = [line.replace("@", "@\u200b") for line in lines]
         if can_answer:
             lines.append(f"Reply with: {command('answer', ' ANSWER')}")
-        return "\n".join(["Preloop question", *lines, link])
+        prompt = prefix + "\n".join(["Preloop question", *lines, link])
+        if connection.provider == "discord" and len(prompt) > DISCORD_MESSAGE_CHARS:
+            return f"{prefix}Open Preloop to answer this question. {link}"
+        return prompt
     if data.get("question_schema"):
-        return (
-            f"Preloop approval {request_id} needs your review. Open in Preloop: {link}"
-        )
+        return f"{prefix}Preloop approval {request_id} needs your review. Open in Preloop: {link}"
     headline, rows = approval_context(
         tool_name=data.get("tool_name"),
         server_name=data.get("server_name"),
@@ -301,8 +313,7 @@ def _approval_prompt(
         agent_reasoning=data.get("agent_reasoning"),
         rule_context=data.get("rule_context"),
         tool_args=data.get("tool_args"),
-        agent_name=data.get("managed_agent_name")
-        or (data.get("agent") or {}).get("name"),
+        agent_name=agent_name,
         api_key_name=(data.get("api_key") or {}).get("name"),
     )
     rows = [
@@ -579,10 +590,25 @@ async def process_one(db: Session, app: Any) -> bool:
                         approval_data["chat_recipient_context"] = row.payload.get(
                             "chat_recipient_context", ""
                         )
+                        requester = None
+                        if ", signed in as " in (
+                            approval_data.get("managed_agent_name") or ""
+                        ):
+                            from preloop.models.crud import crud_approval_request
+                            from preloop.services.approval_attribution import (
+                                visible_requester,
+                            )
+
+                            request = crud_approval_request.get(
+                                db, id=request_id, account_id=str(user.account_id)
+                            )
+                            if request:
+                                requester = visible_requester(db, request, user)
                         reply = _approval_prompt(
                             connection,
                             request_id,
                             approval_data,
+                            requester=requester,
                             presentation=presentation,
                         )
                     elif text.startswith("/"):

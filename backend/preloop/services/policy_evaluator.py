@@ -1001,7 +1001,7 @@ def _evaluate_loaded_access_rules(
                     tool_name=tool_name,
                     action=audit_action,
                     rule_description=(
-                        "Tool has approval workflow configured (legacy mode)"
+                        "Tool has approval route configured (legacy mode)"
                     ),
                     tool_args=tool_args,
                     user_id=user_id,
@@ -1012,7 +1012,7 @@ def _evaluate_loaded_access_rules(
             return PolicyDecision(
                 "require_approval",
                 tool_config.approval_workflow_id,
-                "Tool has approval workflow configured (legacy mode)",
+                "Tool has approval route configured (legacy mode)",
                 build_rule_context(
                     source=SOURCE_TOOL_DEFAULT_WORKFLOW,
                     decision="require_approval",
@@ -1226,7 +1226,7 @@ def _unmatched_policy_decision(
         return PolicyDecision(
             "deny",
             None,
-            "defaults.default_approval_workflow is unavailable (failing closed)",
+            "defaults.default_approval_route is unavailable (failing closed)",
             matched=False,
             source="unknown_tools_default",
         )

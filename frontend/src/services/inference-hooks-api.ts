@@ -61,7 +61,7 @@ async function request<T>(
   if (!response.ok)
     throw new ApiError(
       response.status === 403
-        ? 'Permission denied. Managing policies is required.'
+        ? 'Permission denied. Managing rules is required.'
         : response.status === 404
           ? 'Integration or feature not found.'
           : 'The integration request failed. Check the server and retry.',

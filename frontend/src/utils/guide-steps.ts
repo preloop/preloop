@@ -167,7 +167,7 @@ export const GUIDE_STEPS: readonly GuideStepDef[] = [
     done: (i) => count(i.discoveredNotOnboarded) === 0,
     label: (i) =>
       `Onboard ${plural(count(i.discoveredNotOnboarded), 'discovered agent', 'discovered agents')}`,
-    reason: () => 'They run outside your policies today.',
+    reason: () => 'They run outside your rules today.',
     fingerprint: (i) => String(count(i.discoveredNotOnboarded)),
     target: () => ({ href: '/console/agents#not-yet-governed' }),
   },

@@ -111,7 +111,7 @@ describe('Role definitions', () => {
       .to.be.false;
   });
 
-  it('explains the tool write grant in a policy manager preview', async () => {
+  it('explains the tool write grant in a rule manager preview', async () => {
     const root = await mount();
     root.querySelector<HTMLElement>('[data-edit]')!.click();
     await waitUntil(() => !!root.querySelector('form'));
@@ -123,7 +123,7 @@ describe('Role definitions', () => {
     expect(root.textContent).to.contain('Tool proposals');
   });
 
-  it('offers proposal authority separately from policy changes', async () => {
+  it('offers proposal authority separately from rule changes', async () => {
     const root = await mount();
     root.querySelector<HTMLElement>('[data-edit]')!.click();
     await waitUntil(() => !!root.querySelector('form'));
@@ -135,7 +135,7 @@ describe('Role definitions', () => {
       'Propose rule changes'
     );
     expect(field.closest('fieldset')!.textContent).to.contain(
-      'policy manager must approve'
+      'rule manager must approve'
     );
     field.click();
     await waitUntil(() => field.checked);
@@ -724,7 +724,7 @@ describe('Role definitions', () => {
     await waitUntil(() =>
       root
         .querySelector('aside')!
-        .textContent!.includes('Change policies to edit tool configurations')
+        .textContent!.includes('Change rules to edit tool configurations')
     );
   });
 

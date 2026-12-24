@@ -5,8 +5,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from preloop.route_fields import RouteFields
 
-class SupportedReleaseCreate(BaseModel):
+
+class SupportedReleaseCreate(RouteFields):
     """Opt-in inventory row. Creating a row is the only way to enroll a release."""
 
     model_config = ConfigDict(extra="forbid")
@@ -37,7 +39,7 @@ class SupportedReleaseCreate(BaseModel):
         return token
 
 
-class SupportedReleaseUpdate(BaseModel):
+class SupportedReleaseUpdate(RouteFields):
     """Partial inventory update. Identity keys are immutable."""
 
     model_config = ConfigDict(extra="forbid")

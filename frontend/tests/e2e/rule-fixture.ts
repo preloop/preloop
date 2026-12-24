@@ -113,7 +113,7 @@ export async function ruleFixture(
       'tools/summary': tools,
       'tools/rules': tools,
       'mcp-servers': [server],
-      'approval-workflows': [
+      'approval-routes': [
         {
           id: 'reviewers',
           name: 'Review team',

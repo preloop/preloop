@@ -18,6 +18,7 @@ from preloop.models import models
 from preloop.models.crud import policy_proposal as queue
 from preloop.models.crud import crud_user, crud_user_role, tool_sets
 from preloop.models.db.session import get_db_session
+from preloop.route_fields import RouteFields
 from preloop.schemas.management_tools import Change, RuleOperation
 from preloop.services.policy import PolicyApplier, export_current_policy
 from preloop.services.policy_changes import base_digest, canonical, digest, prepare
@@ -70,7 +71,7 @@ def human(
 Human = Annotated[models.User, Depends(human)]
 
 
-class ReviewedRule(BaseModel, extra="forbid", from_attributes=True):
+class ReviewedRule(RouteFields, extra="forbid", from_attributes=True):
     """The rule or insertion anchor seen in the editor's tool inventory."""
 
     id: UUID
@@ -92,7 +93,7 @@ class ReviewedTarget(BaseModel, extra="forbid"):
     rule: ReviewedRule | None = None
 
 
-class ToolEdits(BaseModel, extra="forbid"):
+class ToolEdits(RouteFields, extra="forbid"):
     """Limit the rule editor to individual tool conditions."""
 
     operations: list[RuleOperation] = Field(min_length=1, max_length=100)
@@ -107,12 +108,12 @@ class MemberEdit(BaseModel, extra="forbid"):
 
 
 class ScopedEdit(BaseModel, extra="forbid"):
-    """Request a caller restriction for review by a policy manager."""
+    """Request a caller restriction for review by a rule manager."""
 
     scoped_rule: editor.rules.RuleChange
 
 
-class ModelEdit(BaseModel, extra="forbid"):
+class ModelEdit(RouteFields, extra="forbid"):
     """A single model rule edit against the current account document."""
 
     op: Literal["add", "replace", "remove"]
@@ -180,9 +181,9 @@ def _check_workflow(
 ) -> None:
     """Reject a renamed or recreated destination for an explicit approval."""
     if not isinstance(name, str) or not name or not workflow_id:
-        raise HTTPException(422, "Choose an approval workflow.")
+        raise HTTPException(422, "Choose an approval route.")
     if origins.workflows.get(name) != workflow_id:
-        raise HTTPException(409, "Approval workflow changed. Review the destination.")
+        raise HTTPException(409, "Approval route changed. Review the destination.")
 
 
 @router.post("", status_code=201)
@@ -334,17 +335,17 @@ def _apply(pid: UUID, db: Session, current_user: models.User) -> dict[str, Any]:
     ):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(
-            403, "A different policy manager must approve this tool proposal."
+            403, "A different rule manager must approve this tool proposal."
         )
     if row.patch.get("tool_sets") and not tool_sets.can_manage(db, current_user):
         queue.record_attempt(db, account, actor, pid)
         raise HTTPException(403, "Permission to manage tool sets required")
     if row.patch.get("approval_workflows"):
         if not current_user.is_superuser and not user_holds_permission(
-            db, current_user, "manage_approval_workflows"
+            db, current_user, "manage_approval_routes"
         ):
             queue.record_attempt(db, account, actor, pid)
-            raise HTTPException(403, "Permission to manage approval workflows required")
+            raise HTTPException(403, "Permission to manage approval routes required")
     queue.lock_policy(db, account)
     live = export_current_policy(db, account_id=account, include_credentials=False)
     if base_digest(live) != row.base_digest:

@@ -140,7 +140,7 @@ def test_timeout_decision_requires_workflow_permission_for_apply_and_rollback(
     def authorizer(
         context: AuthorizationContext, action: str, resource: Any
     ) -> Decision:
-        if action == "manage_approval_workflows":
+        if action == "manage_approval_routes":
             return Decision("deny", reason="Workflow management denied")
         return ALLOW
 

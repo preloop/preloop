@@ -63,7 +63,7 @@ export class ToolRuleLadder extends LitElement {
   private workflow(id: string | null): string {
     return (
       this.workflows.find((w) => (id ? w.id === id : w.is_default))?.name ||
-      (id ? 'Selected workflow' : 'Default workflow')
+      (id ? 'Selected route' : 'Default route')
     );
   }
   private get fallback(): [string, string] {
@@ -74,7 +74,7 @@ export class ToolRuleLadder extends LitElement {
       return ['Set by owner', 'Shared server policy'];
     if (!t.is_enabled) return ['Deny', 'Tool disabled'];
     if (t.approval_workflow_id && !this.rules.some((r) => r.is_enabled))
-      return ['Ask ' + this.workflow(t.approval_workflow_id), 'Tool workflow'];
+      return ['Ask ' + this.workflow(t.approval_workflow_id), 'Tool route'];
     if (t.source === 'mcp')
       return [
         this.mcpDefault === 'approve_first_use'

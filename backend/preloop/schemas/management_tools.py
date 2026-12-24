@@ -5,6 +5,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from preloop.route_fields import normalize_fields
+
 
 class AuditSearch(BaseModel):
     """Filter stored audit records before applying the page offset."""
@@ -41,6 +43,8 @@ class RuleOperation(BaseModel, extra="forbid"):
     @model_validator(mode="after")
     def check_target(self) -> "RuleOperation":
         """Reject ignored fields and ambiguous targets."""
+        if self.rule is not None and not self.tool_set:
+            self.rule = normalize_fields(self.rule, {"approval_workflow"})
         if self.op == "set_default":
             if not self.defaults or self.model_fields_set - {"op", "defaults"}:
                 raise ValueError("Provide only defaults with set_default")

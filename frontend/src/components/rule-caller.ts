@@ -181,7 +181,7 @@ export class RuleCaller extends LitElement {
 export const memberDestination = 'The member this rule applies to';
 
 export const scopedPrecedence =
-  'A matching general Deny still wins. Allow skips general approval rules and the tool’s default workflow for this caller only.';
+  'A matching general Deny still wins. Allow skips general approval rules and the tool’s default route for this caller only.';
 
 export const approvalLabels: Record<ApprovalBehavior, string> = {
   every_call: 'Ask on every call',
@@ -197,7 +197,7 @@ export function approvalChoice(
       >Approval behavior<select
         @change=${(event: Event) => change(((event.target as HTMLSelectElement).value as ApprovalBehavior) || null)}
       >
-        <option value="" ?selected=${!behavior}>Use workflow defaults</option>
+        <option value="" ?selected=${!behavior}>Use route defaults</option>
         ${Object.entries(approvalLabels).map(([id, label]) => html`<option value=${id} ?selected=${id === behavior}>${label}</option>`)}
       </select></label
     >

@@ -10,7 +10,6 @@ import {
 } from './reports-page';
 import { badge, recordRead } from './record-list';
 import type { ConsoleSession } from '../../console-session';
-import { isNewConsole } from '../../utils/console-preferences';
 import { consoleHref } from '../../console-route-aliases';
 import { auditActor, auditHref } from '../../utils/audit-link';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -76,26 +75,26 @@ const stopReason = (value: string): string =>
   })[value] ?? humanize(value);
 /** Plain words for a rule ref; the ref itself stays in `title`. */
 export function ruleLabel(ref: string | null | undefined): string {
-  if (!ref) return 'Not a policy rule';
+  if (!ref) return 'No matching rule';
   const [prefix, ...rest] = ref.split('.');
-  if (prefix === 'policy_notice') return `Policy rule ${rest.join('.')}`;
+  if (prefix === 'policy_notice') return `Rule ${rest.join('.')}`;
   const cls =
     prefix === 'must' ? 'requirement' : prefix === 'prefer' ? 'preference' : '';
   if (!cls) return ref;
-  if (rest[0] === 'account') return `Your policy (${cls})`;
+  if (rest[0] === 'account') return `Your rules (${cls})`;
   return `${humanize(rest.join(' '))} (${cls})`;
 }
 const KIND_HELP: Record<string, string> = {
   violation: 'Broke a requirement in your policy.',
   inefficiency: 'Missed a preference. Costs time or money, never blocks.',
-  anomaly: 'Unusual activity your policy does not cover yet.',
+  anomaly: 'Unusual activity your rules do not cover yet.',
 };
 const EVIDENCE_SOURCES: Record<string, string> = {
   weekly_signals: 'Weekly usage counts',
   governance_session_digest: 'Session summary',
   summary: 'Session summary',
   metadata: 'Gateway usage data',
-  policy_notice_hit: 'Policy rule match',
+  policy_notice_hit: 'Rule match',
   spend_outlier_finding: 'Spend outlier',
 };
 /** Plain words for the kinds a first-seen finding names. */
@@ -524,7 +523,7 @@ export class GovernanceView extends LitElement {
             : 'on_platform',
       });
       this.reviewMode = settings.mode;
-      showToast('The AI usage policy review is on.', 'success');
+      showToast('The AI usage rules review is on.', 'success');
     } catch (error) {
       showToast(
         error instanceof Error
@@ -583,7 +582,7 @@ export class GovernanceView extends LitElement {
           .catch(() => undefined);
       if (!hasPermission(this.permissions, 'view_policies') && !this.canCost)
         throw new Error(
-          'Governance review requires View policies or View cost permission.'
+          'Governance review requires View rules or View cost permission.'
         );
       const detail = this.findingId
         ? await getGovernanceFinding(this.findingId)
@@ -748,8 +747,7 @@ export class GovernanceView extends LitElement {
         ? html`<div class="notice" data-unsubscribe>
             <p>
               <strong>Stop the weekly report email?</strong> You can turn it
-              back on in ${isNewConsole() ? 'Rules' : 'Policies'}, AI usage
-              policy.
+              back on in Rules, AI usage rules.
             </p>
             <div class="detail-actions">
               <sl-button
@@ -777,9 +775,9 @@ export class GovernanceView extends LitElement {
       this.modelAnalysisEnabled && this.reviewMode === 'off'
         ? html`<div class="notice" data-review-off>
             <p>
-              <strong>The AI usage policy review is off.</strong> No sessions
-              are read, no review runs and nothing is spent. Findings below are
-              from earlier weeks.
+              <strong>The AI usage rules review is off.</strong> No sessions are
+              read, no review runs and nothing is spent. Findings below are from
+              earlier weeks.
             </p>
             ${
               this.canManage
@@ -791,7 +789,7 @@ export class GovernanceView extends LitElement {
                     >Turn it on</sl-button
                   >`
                 : html`<p class="muted">
-                    Ask someone who manages policies to turn it on.
+                    Ask someone who manages rules to turn it on.
                   </p>`
             }
           </div>`
@@ -841,7 +839,7 @@ export class GovernanceView extends LitElement {
             >
               <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
               The weekly review is off: it used up the free analysis allowance.
-              ${this.canManage && hasPermission(this.permissions, 'view_policies') ? html`<a href=${consoleHref('/console/policies?tab=governance')}>Keep it on with your own model</a>.` : 'Ask someone who manages policies to keep it on with your own model.'}
+              ${this.canManage && hasPermission(this.permissions, 'view_policies') ? html`<a href=${consoleHref('/console/policies?tab=governance')}>Keep it on with your own model</a>.` : 'Ask someone who manages rules to keep it on with your own model.'}
             </sl-alert>`
           : nothing
       }`;
@@ -888,7 +886,7 @@ export class GovernanceView extends LitElement {
               ${this.sortHeader('title', 'Finding')}
               <th>Kind</th>
               ${this.sortHeader('severity', 'Severity')}
-              <th>Policy rule</th>
+              <th>Rule</th>
               <th>Developer</th>
               ${dismissed ? html`<th>Dismissal</th>` : nothing}
               ${this.sortHeader('created_at', 'Found')}${this.canManage ? html`<th class="actions">Actions</th>` : nothing}
@@ -1289,7 +1287,7 @@ export class GovernanceView extends LitElement {
     if (!this.enabled && !this.loading && !this.error) return nothing;
     return html`<view-header
         headerText="Weekly review"
-        description="Each Monday, last week's agent sessions are checked against your AI usage policy. The review reports; it never blocks work."
+        description="Each Monday, last week's agent sessions are checked against your AI usage rules. The review reports; it never blocks work."
       >
         ${hasPermission(this.permissions, 'view_policies') ? html`<a slot="main-column" href=${consoleHref('/console/policies?tab=governance')}>Edit the policy</a>` : nothing}
       </view-header>
@@ -1900,7 +1898,7 @@ class WeeklyFindings extends ReportsPage<WeeklyRow, WeeklyRow> {
         <p>
           ${this.settings?.model_analysis_enabled === false ? 'Model analysis is off. Usage checks run Mondays at 07:00 UTC.' : off ? 'Model review is off.' : 'Next review · Monday at 07:00 UTC'}
         </p>
-        ${policy ? html`<a href="/console/rules?tab=governance">AI usage policy</a>` : nothing}
+        ${policy ? html`<a href="/console/rules?tab=governance">AI usage rules</a>` : nothing}
         <details>
           <summary>More</summary>
           ${

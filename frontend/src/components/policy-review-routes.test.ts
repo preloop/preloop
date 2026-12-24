@@ -52,7 +52,7 @@ function proposal(id = first, status = 'pending'): Record<string, unknown> {
   };
 }
 
-describe('Policy review links', () => {
+describe('Rule review links', () => {
   const original = location.href;
   let cache: ConsoleReadCache;
   let requests: URL[];
@@ -180,7 +180,7 @@ describe('Policy review links', () => {
             'tool-directory-list, write-rule, discovery-rule-form, sl-input'
           )
         ).to.be.null;
-        expect(root.querySelector('a[href*="approval-workflows"]')).to.be.null;
+        expect(root.querySelector('a[href*="approval-routes"]')).to.be.null;
         expect(card.textContent).to.contain('require_approval');
         expect(card.textContent).to.contain('May loosen access');
         const summary = card.querySelector('summary')!;
@@ -405,9 +405,7 @@ describe('Policy review links', () => {
         expect(writes).to.be.empty;
         await answerConfirmDialog(true);
         await waitUntil(() => !card.querySelector('summary'));
-        const receipt = apply
-          ? 'Policy change applied'
-          : 'Policy change declined';
+        const receipt = apply ? 'Rule change applied' : 'Rule change declined';
         expect(document.body.textContent).to.include(receipt);
         expect(writes).to.eql([endpoint + '/' + first + '/' + action]);
         expect(applied.callCount).to.equal(apply ? 1 : 0);

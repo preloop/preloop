@@ -104,11 +104,11 @@ if (decision !== "allow") return { refunded: false, why };
 What Preloop does with that call:
 
 1. Your rules for the tool run first: a blocked tool is denied, a matching rule decides without a human.
-2. Otherwise Preloop creates an approval request and notifies the approvers of the agent's approval workflow (the account default, or one pinned on the agent): mobile and watch push, email, Slack, Mattermost or a [signed webhook](../approvals/notifications.md#webhooks).
-3. The HTTP call stays open until someone decides or the workflow timeout expires (300 seconds unless the workflow sets another value). An expiry returns `decision: "deny"` with `timed_out: true`.
+2. Otherwise Preloop creates an approval request and notifies the approvers of the agent's approval route (the account default, or one pinned on the agent): mobile and watch push, email, Slack, Mattermost or a [signed webhook](../approvals/notifications.md#webhooks).
+3. The HTTP call stays open until someone decides or the route timeout expires (300 seconds unless the route sets another value). An expiry returns `decision: "deny"` with `timed_out: true`.
 4. Treat anything other than an explicit `"allow"` as a deny: network errors, HTTP errors and malformed replies included. The example does that, with tests.
 
-Set the task's `maxDuration` above the approval workflow timeout so trigger.dev does not stop the run while a human is deciding.
+Set the task's `maxDuration` above the approval route timeout so trigger.dev does not stop the run while a human is deciding.
 
 ### With trigger.dev's own `needsApproval`
 
@@ -123,7 +123,7 @@ Both sides self-host. Point `PRELOOP_URL` at your Preloop instance; the task nee
 ## Limits
 
 - Preloop sees what goes through it: the model calls routed to the gateway and the tool calls you send to `permission-check`. It does not see the rest of the task's code, other tools' execution, or trigger.dev's runs, retries and queues. Use trigger.dev's run view for those.
-- The approval wait is a held HTTP request, not a trigger.dev waitpoint, so the run stays active while a human decides. For decisions that may take hours, keep the workflow timeout short and let the agent tell the user a human will follow up.
+- The approval wait is a held HTTP request, not a trigger.dev waitpoint, so the run stays active while a human decides. For decisions that may take hours, keep the route timeout short and let the agent tell the user a human will follow up.
 - `needsApproval` decisions made in your app are not recorded in Preloop unless you also call `permission-check`.
 - Token counts and cost come from the provider response as seen by the gateway. Calls a task makes directly to a provider, bypassing the gateway, are not counted.
 

@@ -6,13 +6,25 @@ Define and manage your AI agent governance policies declaratively using YAML fil
 
 ---
 
+## Approval route names
+
+**Renamed from approval workflows.** Use `approval_routes` to define routes,
+`approval_route` to select one, `default_approval_route` for the default and
+`escalation_route` for a fallback. Exports use these keys. Existing files can
+still use `approval_workflows`, `approval_workflow`, `default_approval_workflow`
+and `escalation_workflow`. If both spellings appear, their values must match.
+
+The former seed name `Default Approval Workflow` always selects the account's
+current default. A custom route with that name cannot override the default.
+New accounts start with `Default Approval Route`.
+
 ## Overview
 
 ![The Policies page with the rules, YAML and sensitive data tabs](../../assets/screenshots/guide/policies.png)
 
 Policy-as-code lets you:
 
-- **Define policies in YAML**: MCP servers, approval workflows, tool configurations, and defaults
+- **Define rules in a policy file**: MCP servers, approval routes, tool configurations, and defaults
 - **Version and diff**: Track changes, compare against live config, rollback to previous versions
 - **Validate before applying**: Catch errors without affecting your running system
 - **Import/export**: Move policies between environments (dev → staging → production)
@@ -39,7 +51,7 @@ mcp_servers:
     auth_config:
       token: ${GITHUB_TOKEN}
 
-approval_workflows:
+approval_routes:
   - name: sre-review
     timeout_seconds: 600
     approvals_required: 1
@@ -49,7 +61,7 @@ tools:
   - name: bash
     source: builtin
     enabled: true
-    approval_workflow: sre-review
+    approval_route: sre-review
     conditions:
       - expression: "args.command.contains('rm')"
         action: deny
@@ -67,7 +79,7 @@ preserves references and returns a warning; its `resolve_env` form field is
 accepted for compatibility and ignored. `policy diff` uses the same local
 resolution and supports `--no-resolve-env`; `validate` inspects the file as
 written. `$NAME` without braces is always literal. Dry runs use the validation
-endpoint and require only the permission to view policies.
+endpoint and require only the permission to view rules.
 
 ## Schema Reference
 
@@ -96,13 +108,15 @@ Define external MCP servers that tools can reference.
 | `auth_type` | string | `none` | `none`, `bearer`, `api_key`, `oauth` |
 | `auth_config` | object | n/a | Auth details. The CLI resolves `${ENV_VAR}` locally |
 
-### `approval_workflows`
+<a id="approval_workflows"></a>
+
+### `approval_routes`
 
 Define how approvals are handled. See [AI-Driven Approvals](../approvals/ai-approvals.md) for AI-specific options.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `name` | string | n/a | Unique workflow name |
+| `name` | string | n/a | Unique route name |
 | `timeout_seconds` | int | `300` | Approval timeout in seconds (30–86400) |
 | `approvals_required` | int | `1` | Number of approvals needed (quorum, 1–10) |
 | `approver_users` | list | n/a | Usernames who can approve |
@@ -127,20 +141,20 @@ Configure individual tool behaviors.
 | `name` | string | n/a | Tool name (must match actual tool) |
 | `source` | string | `builtin` | `builtin`, `mcp`, `http`, or a server name |
 | `enabled` | bool | `true` | Whether the tool is active |
-| `approval_workflow` | string | n/a | Name of approval workflow to use |
+| `approval_route` | string | n/a | Name of approval route to use |
 | `conditions` | list | n/a | List of conditional rules |
 | `description` | string | n/a | Override tool description |
 
 A tool entry replaces that tool's whole configuration, so an existing
-`approval_workflow` or condition that the entry does not repeat is removed.
+`approval_route` or condition that the entry does not repeat is removed.
 To add a `deny` rule to a tool that already requires approval through a
-workflow, repeat the workflow and the existing condition:
+route, repeat the route and the existing condition:
 
 ```yaml
 tools:
   - name: Bash
     source: builtin
-    approval_workflow: high-risk          # existing: keep it
+    approval_route: high-risk          # existing: keep it
     conditions:
       - expression: "args.command == 'deploy'"
         action: require_approval          # existing: keep it
@@ -149,10 +163,10 @@ tools:
 ```
 
 `preloop policy export` prints the current entries to start from. Exported
-workflows mask Slack incoming webhook URLs. When applying the file to a new
-environment or recreating a workflow, supply its webhook URL privately. Applying
-a masked value to the same workflow keeps its saved URL.
-`preloop policy diff` and `preloop policy apply` list every workflow or
+routes mask Slack incoming webhook URLs. When applying the file to a new
+environment or recreating a route, supply its webhook URL privately. Applying
+a masked value to the same route keeps its saved URL.
+`preloop policy diff` and `preloop policy apply` list every route or
 condition a file would remove (`! REMOVES ...`). On a terminal `apply` then
 asks for confirmation; without a terminal it stops without applying unless
 you pass `--yes` (or set `PRELOOP_CONFIRM=1`).
@@ -183,11 +197,11 @@ Tool conditions do not accept `redact`. A `sensitive_data` rule does:
 |-------|------|---------|-------------|
 | `unknown_tools` | string | `allow` | Unmatched MCP and Copilot Studio calls: `allow`, `deny`, or `require_approval` |
 | `require_approval_for_new_tools` | bool | `false` | Require approval once per account and MCP tool route |
-| `default_approval_workflow` | string | n/a | Workflow name, required for approval defaults or approve-once |
+| `default_approval_route` | string | n/a | Route name, required for approval defaults or approve-once |
 | `inherit_from_parent` | bool | `true` | Not used; `apply` accepts any value and ignores it |
 
-`validate` and `apply` resolve workflow names against the file and your account.
-A missing workflow is an error, including with `--dry-run`. Scoped defaults
+`validate` and `apply` resolve route names against the file and your account.
+A missing route is an error, including with `--dry-run`. Scoped defaults
 are rejected: only the account policy supplies defaults.
 
 **Native tool rules in unattended flow runs.** Rules on native agent tools
@@ -231,9 +245,9 @@ the request is pending and allowed once after it is approved. A declined,
 cancelled or expired request never allows a call.
 
 To ask a human for every unmatched MCP call, use `unknown_tools: require_approval`
-and `default_approval_workflow: Review`, where `Review` is a workflow defined in
+and `default_approval_route: Review`, where `Review` is a route defined in
 the file or account. Decisions are audited with `source: unknown_tools_default`.
-Workflow lookup or evaluation errors block execution. An async approved call is
+Route lookup or evaluation errors block execution. An async approved call is
 checked again before replay; a new deny blocks it.
 
 Omitting the block preserves stored defaults. An account with no stored block
@@ -270,7 +284,7 @@ preloop policy apply my-policy.yaml
 # Dry-run (preview without applying)
 preloop policy apply my-policy.yaml --dry-run
 
-# Apply without the confirmation for removed workflows or conditions
+# Apply without the confirmation for removed routes or conditions
 preloop policy apply my-policy.yaml --yes
 
 # Keep variable references literal
@@ -340,11 +354,11 @@ DELETE /api/v1/policies/versions/{id}
 
 The schema validates:
 
-1. **No duplicate names**: MCP server and approval workflow names must be unique
-2. **Valid references**: Tools, `model_io` rules and escalation settings that reference approval workflows or MCP servers must point to a name defined in the file or already configured in your account
-3. **AI policy completeness**: AI-driven workflows require `ai_model` (`ai_guidelines` is optional)
+1. **No duplicate names**: MCP server and approval route names must be unique
+2. **Valid references**: Tools, `model_io` rules and escalation settings that reference approval routes or MCP servers must point to a name defined in the file or already configured in your account
+3. **AI route configuration**: AI-driven routes require `ai_model` (`ai_guidelines` is optional)
 4. **Expression syntax**: Tool condition expressions cannot be empty
-5. **Default references**: `default_approval_workflow` must reference a workflow defined in the file or in your account (see [`defaults`](#defaults))
+5. **Default references**: `default_approval_route` must reference a route defined in the file or in your account (see [`defaults`](#defaults))
 
 If validation fails, you get detailed error messages pointing to the exact issue:
 
@@ -353,12 +367,12 @@ If validation fails, you get detailed error messages pointing to the exact issue
   "is_valid": false,
   "errors": [
     {
-      "path": "$.tools[0].approval_workflow",
-      "message": "Tool 'bash' references approval workflow 'nonexistent' which is not defined. Either add the workflow to your policy file under 'approval_workflows', or configure it in the console first.",
+      "path": "$.tools[0].approval_route",
+      "message": "Tool 'bash' references approval route 'nonexistent' which is not defined. Either add the route to your policy file under 'approval_routes', or configure it in the console first.",
       "value": "nonexistent"
     }
   ],
-  "warnings": ["Available approval workflows: [my-workflow]"]
+  "warnings": ["Available approval routes: [my-route]"]
 }
 ```
 
@@ -368,10 +382,10 @@ If validation fails, you get detailed error messages pointing to the exact issue
 defaults:
   unknown_tools: deny
   require_approval_for_new_tools: true
-  default_approval_workflow: Review
+  default_approval_route: Review
 ```
 
-Define `Review` in `approval_workflows` or configure it in the account. The first
+Define `Review` in `approval_routes` or configure it in the account. The first
 unmatched MCP call records a pending entry and one approval request in the same
 transaction. Concurrent calls reuse that request. Approving it authorizes this
 route for future unmatched calls; denying it refuses them. An expired or
@@ -380,7 +394,7 @@ request. Policy changes do not erase decisions; disabling approve-once skips the
 registry. Explicit matching rules take precedence over registry decisions.
 
 The first observer sets the shared request's approval window using its flow,
-workflow and account cap. Later observers reuse that request and its expiry.
+route and account cap. Later observers reuse that request and its expiry.
 After approval, each parked run retries its own original call under current
 policy. A refusal or expiry ends every run parked on that request; arguments
 from the first caller are not copied into another run's resume instructions.

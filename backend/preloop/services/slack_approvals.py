@@ -35,8 +35,7 @@ from preloop.services.chat_approval_context import (
     shorten,
     approval_arguments,
 )
-from preloop.services.approval_attribution import attach_attribution
-from preloop.services.member_scope import own_work_user_id
+from preloop.services.approval_attribution import visible_requester
 from preloop.services.chat_assistant import ChatBroker
 from preloop.services.chat_providers import (
     ChatProviderConfig,
@@ -77,18 +76,6 @@ def excerpt_block(excerpt: Excerpt) -> dict[str, Any]:
     }
 
 
-def visible_requester(
-    db: Session, request: models.ApprovalRequest, actor: models.User | None
-) -> str | None:
-    """Use the case naming policy for an authorized private recipient."""
-    if actor is None:
-        return None
-    attach_attribution(db, [request])
-    if own_work_user_id(db, actor) is None or request.requester_user_id == actor.id:
-        return getattr(request, "requester_name", None)
-    return None
-
-
 def ordinary_call(request: models.ApprovalRequest) -> bool:
     """Keep specialized questions, external workflows and reviews unchanged."""
     question = approval_question_context(request.tool_name, request.tool_args or {})
@@ -109,13 +96,17 @@ def call_blocks(
     full: bool = False,
 ) -> tuple[list[dict[str, Any]], str, str, str, bool]:
     """Render the same permitted facts in the message and review form."""
-    headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
+    headline, rows = approval_context_for_request(
+        request, api_key_name=api_key_name, requester=requester
+    )
     facts = dict(rows)
-    if not requester and ", signed in as " in facts.get("Agent", ""):
-        agent_label = facts["Agent"]
-        facts["Agent"] = agent_label.split(", signed in as ", 1)[0]
-        headline = headline.replace(agent_label, facts["Agent"], 1)
+    # The stored client label already identifies the signed-in member.
+    # Only a separate, authorized requester may add another name.
     agent = facts.get("Agent") or "API key " + facts.get("API key", "")
+    if requester and (
+        agent == requester or ", signed in as " in facts.get("Agent", "")
+    ):
+        requester = None
     who = "Asked by " + (" · ".join(filter(None, [requester, agent])))
     tool = facts.get("Tool", "")
     blocks: list[dict[str, Any]] = [
@@ -268,7 +259,9 @@ def approval_message(
     )
     context = request.rule_context or {}
     args = omit_preloop_markers(redact_dict(request.tool_args or {}))
-    headline, rows = approval_context_for_request(request, api_key_name=api_key_name)
+    headline, rows = approval_context_for_request(
+        request, api_key_name=api_key_name, requester=requester
+    )
     question = approval_question_context(request.tool_name, args)
     can_answer = False
     interactive_question = question["is_question"] and not uses_external_link(workflow)
@@ -398,7 +391,9 @@ def approval_message(
         if shorten(headline, 150) != headline:
             blocks.append({"type": "section", "text": plain(headline)})
         metadata = [
-            f"{label}: {value}" for label, value in rows if label in {"Server", "Rule"}
+            f"{label}: {value}"
+            for label, value in rows
+            if label in {"Server", "Rule", "Asked by"}
         ]
         if metadata:
             blocks.append(
@@ -406,7 +401,7 @@ def approval_message(
             )
         fields = []
         for label, value in rows:
-            if label in {"Agent", "API key", "Tool", "Server", "Rule"}:
+            if label in {"Agent", "API key", "Tool", "Server", "Rule", "Asked by"}:
                 continue
             if label == "Requests":
                 blocks.append({"type": "section", "text": plain(shorten(value, 3000))})
@@ -631,6 +626,7 @@ async def deliver_approval(
         recipient_voted=recipient_voted,
         requester=visible_requester(db, request, actor)
         if ordinary_call(request)
+        or ", signed in as " in (request.managed_agent_name or "")
         else None,
         api_key_name=api_key.name if api_key else None,
     )

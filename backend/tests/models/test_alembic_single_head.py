@@ -1003,6 +1003,7 @@ def test_flow_runners_revision_chains_onto_approval_rule_context() -> None:
         "20270303_console_hidden",
         "20270303_audit_spend_reads",
         "20270304_builtin_prefix",
+        "20270305_approval_routes",
     ):
         assert script.get_revision(name).down_revision == parent
         parent = name

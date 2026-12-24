@@ -8,6 +8,7 @@ This module provides API endpoints for declarative policy-as-code management:
 - Version management (snapshots, rollback, tagging)
 """
 
+from preloop.services.policy.schema import policy_schema
 import hashlib
 import json
 import logging
@@ -41,6 +42,7 @@ from preloop.models.db.session import get_db_session
 from preloop.models.models.account import Account
 from preloop.models.models.user import User
 from preloop.models.schemas.mcp_server import redact_snapshot_credentials
+from preloop.route_fields import LEGACY_DEFAULT, RouteFields, policy_output
 from preloop.services.policy import (
     ModelIORule,
     PolicyApplier,
@@ -421,7 +423,7 @@ async def validate_policy(
         description=(
             "If true, validate that MCP server references resolve to a server "
             "defined in the file or configured in your account. If false, MCP "
-            "server references are not checked. Approval workflow references "
+            "server references are not checked. Approval route references "
             "are always resolved against the file and your account."
         ),
     ),
@@ -435,7 +437,7 @@ async def validate_policy(
     checking for:
     - Valid YAML/JSON syntax
     - Required fields
-    - Approval workflow references (tools, model_io rules, defaults and
+    - Approval route references (tools, model_io rules, defaults and
       escalation), resolved against the file and the account
     - Expression syntax
     - MCP server references, resolved against the file and the account
@@ -506,10 +508,11 @@ async def validate_policy(
             result.errors.append(
                 PolicyValidationError(
                     path=path,
+                    error_code="approval_route_not_found",
                     message=(
-                        f"{owner} references approval workflow '{name}' which "
-                        f"is not defined. Either add the workflow to your "
-                        f"policy file under 'approval_workflows', or configure "
+                        f"{owner} references approval route '{name}' which "
+                        f"is not defined. Either add the route to your "
+                        f"policy file under 'approval_routes', or configure "
                         f"it in the console first."
                     ),
                     value=name,
@@ -584,12 +587,13 @@ async def validate_policy(
             ):
                 field = (
                     "default_approval_workflow"
-                    if "default_approval_workflow" in error
+                    if "default_approval_route" in error
                     else "require_approval_for_new_tools"
                 )
                 result.errors.append(
                     PolicyValidationError(
                         path=f"$.defaults.{field}",
+                        error_code="approval_route_invalid",
                         message=error,
                         value=getattr(policy.defaults, field),
                     )
@@ -602,7 +606,7 @@ async def validate_policy(
             ):
                 _workflow_error(
                     f"$.approval_workflows[{idx}].escalation_workflow",
-                    f"Approval workflow '{wf.name}'",
+                    f"Approval route '{wf.name}'",
                     wf.escalation_workflow,
                 )
 
@@ -620,8 +624,8 @@ async def validate_policy(
             )
         if missing_workflow_seen and all_available_workflows:
             result.warnings.append(
-                "Available approval workflows: "
-                f"[{', '.join(sorted(all_available_workflows))}]"
+                "Available approval routes: "
+                f"[{', '.join(sorted(all_available_workflows - {LEGACY_DEFAULT}))}]"
             )
 
         if result.errors:
@@ -729,7 +733,7 @@ async def upload_policy(
     This endpoint:
     1. Parses and validates the policy file
     2. Creates/updates MCP servers defined in the policy
-    3. Creates/updates approval workflows
+    3. Creates/updates approval routes
     4. Creates/updates tool configurations
     5. Applies default behavior settings
 
@@ -1275,7 +1279,7 @@ def remove_model_io_rule(
         }
     },
     description=(
-        "Export your current MCP servers, approval workflows, and tool "
+        "Export your current MCP servers, approval routes, and tool "
         "configurations as a YAML or JSON policy file."
     ),
 )
@@ -1293,7 +1297,7 @@ def export_policy(
 
     This endpoint exports:
     - MCP server configurations (without auth credentials) - optional
-    - Approval policies
+    - Approval routes
     - Tool configurations with approval conditions
 
     Args:
@@ -1453,14 +1457,14 @@ async def get_policy_schema() -> dict:
     Returns:
         JSON schema for PolicyDocument.
     """
-    schema = PolicyDocument.model_json_schema()
+    schema = policy_schema(include_deprecated=True)
 
     # Add helpful metadata
     schema["$schema"] = "http://json-schema.org/draft-07/schema#"
     schema["title"] = "Preloop Policy Schema"
     schema["description"] = (
         "Schema for Preloop policy-as-code YAML/JSON files. "
-        "Define MCP servers, approval workflows, tool configurations, "
+        "Define MCP servers, approval routes, tool configurations, "
         "model I/O content rules, and defaults."
     )
 
@@ -1501,7 +1505,9 @@ def _snapshot_to_full(snapshot) -> PolicyVersionFull:
         tools_count=snapshot.tools_count,
         created_at=snapshot.created_at.isoformat(),
         created_by_user_id=snapshot.created_by_user_id,
-        snapshot_data=redact_snapshot_credentials(snapshot.snapshot_data),
+        snapshot_data=policy_output(
+            redact_snapshot_credentials(snapshot.snapshot_data)
+        ),
     )
 
 
@@ -1540,6 +1546,7 @@ def current_file(
         # resubmit every tool, workflow and server in the account.
         visible = may(db, current_user, "view_approvals")
         document = policy.model_dump(
+            context="policy_export",
             mode="json",
             include={"version", "metadata", "defaults"},
             exclude=None if visible else {"defaults": {"default_approval_workflow"}},
@@ -1548,6 +1555,7 @@ def current_file(
         return {
             "text": yaml.safe_dump(document, sort_keys=False, allow_unicode=True),
             "baseline": _baseline(policy, active),
+            "can_view_routes": visible,
             "can_view_workflows": visible,
             "version": {"id": active.id, "version_number": active.version_number}
             if active
@@ -1697,6 +1705,7 @@ def _data_rows(block: dict[str, Any]) -> list[dict[str, Any]]:
                     "scope": scope,
                     "upstream": rule.get("redact_upstream", False),
                     "conditional": bool(rule.get("condition")),
+                    "route": rule.get("approval_workflow"),
                     "workflow": rule.get("approval_workflow"),
                 }
             )
@@ -1833,6 +1842,7 @@ def _changes(current: PolicyDocument, draft: PolicyDocument) -> list[dict[str, A
                         else "modify",
                         "enabled": row["enabled"],
                         "types": row["types"] + row["classifiers"],
+                        "route": row["workflow"],
                         "workflow": row["workflow"],
                         "targets": row["targets"],
                         "scope": row["scope"],
@@ -1890,6 +1900,7 @@ def _changes(current: PolicyDocument, draft: PolicyDocument) -> list[dict[str, A
                 "effect": data.get("effect"),
                 "subjects": data.get("subject_selector")
                 or data.get("selected_account_ids"),
+                "route": data.get("approval_workflow"),
                 "workflow": data.get("approval_workflow"),
             }
         )
@@ -1953,7 +1964,7 @@ def _review_scope(
             }
     permissions = ["manage_policies"]
     if draft.approval_workflows:
-        permissions.append("manage_approval_workflows")
+        permissions.append("manage_approval_routes")
     if draft.tools or draft.tool_sets:
         permissions.append("manage_tools")
     if draft.mcp_servers:
@@ -2136,7 +2147,7 @@ async def _apply_reviewed(
             409, "The file, rules or affected people changed. Compare again."
         )
     for permission, check in (
-        ("manage_approval_workflows", _require_timeout_workflow_permission),
+        ("manage_approval_routes", _require_timeout_workflow_permission),
         ("manage_tools", _require_tools),
         ("manage_mcp_servers", _require_servers),
     ):
@@ -2274,7 +2285,7 @@ async def create_policy_version(
 ) -> PolicyVersionFull:
     """Create a new policy version snapshot.
 
-    Takes a snapshot of the current MCP servers, approval workflows,
+    Takes a snapshot of the current MCP servers, approval routes,
     tool configurations, and defaults.
 
     Args:
@@ -2403,13 +2414,13 @@ async def remove_version_tag(
     return _snapshot_to_metadata(snapshot)
 
 
-@require_permission("manage_approval_workflows")
+@require_permission("manage_approval_routes")
 async def _require_timeout_workflow_permission(
     *, current_user: User, db: Session
 ) -> None:
     """Apply the workflow write permission to policy-as-code changes."""
     await run_db_off_loop(
-        lambda: ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
+        lambda: ensure_permission_in_oss(db, current_user, "manage_approval_routes")
     )
 
 
@@ -2430,7 +2441,7 @@ async def rollback_to_version(
     """Rollback to a previous policy version.
 
     This endpoint applies the snapshot from a previous version, restoring
-    MCP servers, approval workflows, and tool configurations to that state.
+    MCP servers, approval routes, and tool configurations to that state.
 
     If preview_only is True, returns the diff without making changes.
 
@@ -2658,7 +2669,7 @@ class GeneratePolicyFromAuditRequest(BaseModel):
     )
 
 
-class PolicyRuleChange(BaseModel):
+class PolicyRuleChange(RouteFields):
     """One rule of a tool a proposal adds or edits."""
 
     expression: str
@@ -2919,9 +2930,8 @@ async def generate_policy_from_audit(
             )
 
         import json
-        from preloop.services.policy.schema import PolicyDocument
 
-        schema_json = json.dumps(PolicyDocument.model_json_schema(), indent=2)
+        schema_json = json.dumps(policy_schema(), indent=2)
         from preloop.services.policy_references import render_inventory_block
 
         inventory = service.inventory()

@@ -503,8 +503,7 @@ export class ToolListItem extends LitElement {
       return 'This tool is unavailable.';
     if (!this.tool.is_enabled) return 'This tool is disabled.';
     if (this.readOnly || this.mode !== 'global') return null;
-    if (this.tool.approval_workflow_id)
-      return 'The tool workflow requires approval.';
+    if (this.tool.approval_workflow_id) return 'This tool requires approval.';
     return this.mcpDefault ? mcpDefaultText(this.mcpDefault) : null;
   }
 
@@ -1064,7 +1063,7 @@ export class ToolListItem extends LitElement {
             : html`<p>
                 Configure whether agents must provide justification when calling
                 this tool. Justification is used for auditing and approval
-                workflows.
+                routes.
               </p>`
         }
         <sl-radio-group

@@ -60,7 +60,7 @@ Examples:
 
 var agentsExtensionsCheckCmd = &cobra.Command{
 	Use:   "check",
-	Short: "Compare local extensions with an approval policy",
+	Short: "Compare local extensions with an approval rule",
 	Long: `Compare installed extensions with an account policy file.
 
 Pass exactly one of --policy-file (offline) or --online. --online fetches

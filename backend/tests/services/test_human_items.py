@@ -644,7 +644,7 @@ def _patches(meta: dict[str, Any]) -> list[Any]:
         ),
         patch(
             "preloop.models.crud.crud_approval_workflow.get_default",
-            return_value=SimpleNamespace(id=uuid.uuid4()),
+            return_value=SimpleNamespace(id=uuid.uuid4(), name="Review"),
         ),
         patch(
             "preloop.models.crud.crud_account.get",
@@ -681,6 +681,10 @@ async def _ask(
             text = await fn(question="Ship it?", options=["yes", "no"])
     finally:
         hi.ask_user_item_args.reset(token)
+    if not isinstance(text, str):
+        assert text.structured_content["route"] == "Review"
+        assert text.content[0].text.endswith("\nRoute used: Review")
+        text = text.content[0].text.removesuffix("\nRoute used: Review")
     return text, captured
 
 

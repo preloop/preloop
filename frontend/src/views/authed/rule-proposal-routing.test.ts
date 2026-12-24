@@ -81,7 +81,7 @@ describe('Exact rule proposal routing', () => {
       '/tools': [tool],
       '/mcp-servers': [{ id: 'store', name: 'Inventory' }],
       '/policies/model-io-rules': { rules: [model] },
-      '/approval-workflows': [flow],
+      '/approval-routes': [flow],
       '/account/governance-defaults': { defaults: {} },
       '/policies/export': new Response('version: "1.0"\n'),
       '/console/rules/index': { items: [], nextCursor: null },
@@ -175,7 +175,7 @@ describe('Exact rule proposal routing', () => {
           { ...tool, access_rules: [], approval_workflow_id: flow.id },
         ];
         const root = await rules(coverage + '&server=store');
-        expect(root.textContent).to.contain('Tool default (workflow only)');
+        expect(root.textContent).to.contain('Tool default (route only)');
         const action = root.querySelector<HTMLElement>(
           '.access-rule-card sl-button'
         )!;
@@ -270,7 +270,7 @@ describe('Exact rule proposal routing', () => {
           tool_default: true,
         } as Parameters<(typeof directory)['row']>[0]);
         const params = new URL(row.href, location.origin).searchParams;
-        expect(row.name).to.contain('workflow only');
+        expect(row.name).to.contain('route only');
         expect(params.has('rule')).to.be.false;
         expect(params.get('caller')).to.equal('member');
         expect(params.get('intent')).to.equal(direct ? null : 'propose');
@@ -475,7 +475,7 @@ describe('Exact rule proposal routing', () => {
     const root = await rules('/console/rules');
     root.querySelector<HTMLElement>('#generate-policy')!.click();
     await waitUntil(() => !!root.querySelector('policy-generate-dialog')?.open);
-    expect(reads).not.to.include('/approval-workflows');
+    expect(reads).not.to.include('/approval-routes');
     expect(reads.some((path) => path.startsWith('/tools'))).to.be.false;
     currentConsoleSession()!.cache.dispose();
     await waitUntil(() => !root.querySelector('policy-generate-dialog'));
@@ -578,8 +578,7 @@ describe('Exact rule proposal routing', () => {
     expect(reads).to.include('/policies/proposals?proposal=pending');
     expect(
       reads.some(
-        (path) =>
-          path.includes('/tools') || path.includes('/approval-workflows')
+        (path) => path.includes('/tools') || path.includes('/approval-routes')
       )
     ).to.be.false;
     (root.host.getRootNode() as ShadowRoot).host.remove();
@@ -588,7 +587,7 @@ describe('Exact rule proposal routing', () => {
     const page = await enter(await destination());
     expect(page.shadowRoot!.textContent).to.contain('Model requests');
     expect(page.shadowRoot!.querySelector('write-rule')).to.be.null;
-    expect(reads).not.to.include('/approval-workflows');
+    expect(reads).not.to.include('/approval-routes');
     expect(writes).to.be.empty;
   });
 
@@ -598,7 +597,7 @@ describe('Exact rule proposal routing', () => {
         (failed ? 'refused' : 'absent'),
       async () => {
         grants(failed ? [...manager, 'view_approvals'] : manager);
-        replies['/approval-workflows'] = new Response('', { status: 403 });
+        replies['/approval-routes'] = new Response('', { status: 403 });
         const root = await rules(coverage);
         expect(root.querySelector('.access-rule-card')).to.exist;
         root
@@ -607,7 +606,7 @@ describe('Exact rule proposal routing', () => {
         const page = await enter(await destination());
         expect(page.shadowRoot!.querySelector('fieldset')).to.exist;
         expect(page.shadowRoot!.textContent).not.to.contain('Propose change');
-        expect(reads.includes('/approval-workflows')).to.equal(failed);
+        expect(reads.includes('/approval-routes')).to.equal(failed);
         expect(writes).to.be.empty;
       }
     );
@@ -635,7 +634,7 @@ describe('Exact rule proposal routing', () => {
 
   it('keeps a required workflow read failure from enabling a direct edit', async () => {
     grants([...manager, 'view_approvals']);
-    replies['/approval-workflows'] = new Response('', { status: 503 });
+    replies['/approval-routes'] = new Response('', { status: 503 });
     replies['/policies/model-io-rules'] = {
       rules: [
         {
@@ -648,7 +647,7 @@ describe('Exact rule proposal routing', () => {
     const page = await enter(
       new URL('/console/rules/edit?model=output&step=check', location.origin)
     );
-    expect(page.shadowRoot!.textContent).to.contain('verify the workflow');
+    expect(page.shadowRoot!.textContent).to.contain('verify the route');
     expect(!!page.shadowRoot!.querySelector('fieldset,button')).to.be.false;
     expect(writes).to.be.empty;
   });
@@ -687,6 +686,6 @@ describe('Exact rule proposal routing', () => {
     await waitUntil(() => go.called || !!writes.length);
     expect(go.called).to.be.true;
     expect(writes).to.be.empty;
-    expect(root.textContent).to.contain('workflow');
+    expect(root.textContent).to.contain('route');
   });
 });

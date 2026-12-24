@@ -1123,7 +1123,7 @@ export class NotificationPreferencesView extends AuthedElement {
                 ? 'Slack is connected, but messages are not being sent. The chat worker of this install is not running. Requests still reach your Inbox and email.'
                 : history?.last_failure
               : connection.linked && !connection.approval_notifications
-                ? 'Off. An approval workflow that sends to approvers’ direct messages still reaches you here.'
+                ? 'Off. An approval route that sends to approvers’ direct messages still reaches you here.'
                 : 'Requests you can decide arrive as a direct message from Preloop. You decide there.';
     return html`<div class="preference-row">
       <div class="preference-label" style="min-width:0;overflow-wrap:anywhere">

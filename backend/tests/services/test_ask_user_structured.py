@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 
 from preloop.tools.builtin_defs import ASK_USER_TOOL, REQUEST_APPROVAL_TOOL
 
@@ -55,7 +58,7 @@ def _user_ctx():
 
 
 def _workflow_patches():
-    workflow = SimpleNamespace(id=uuid.uuid4())
+    workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
     return [
         patch(
             "preloop.services.dynamic_fastmcp_http.get_current_user_context",
@@ -187,7 +190,9 @@ class TestAskUserForm:
                 input_schema=WAIVER_SCHEMA,
             )
 
-        payload = json.loads(result)
+        payload = json.loads(result.content[0].text)
+        assert payload == result.structured_content
+        assert payload["route"] == "Review"
         assert payload["status"] == "answered"
         # The agent applies this directly: no parsing prose, no typed JSON.
         assert payload["answer"] == answer
@@ -273,7 +278,7 @@ class TestAskUserLegacyPathUnchanged:
             ),
         ):
             result = await fn(question="Favourite colour?", options=["blue", "red"])
-        assert result == "User answered: blue"
+        assert result.content[0].text == "User answered: blue\nRoute used: Review"
 
     async def test_options_only_arguments_carry_no_form_keys(self):
         fn = await _tool_fn("ask_user")
@@ -325,7 +330,10 @@ class TestRequestApprovalForm:
                 input_schema=WAIVER_SCHEMA,
             )
 
+        assert result.structured_content["route"] == "Review"
+        result = result.content[0].text
         assert result.startswith("Approval granted for operation: waive findings")
+        assert "Route used: Review" in result.splitlines()
         payload = json.loads(result.splitlines()[-1])
         assert payload["status"] == "approved"
         assert payload["answer"] == answer
@@ -377,10 +385,11 @@ class TestRequestApprovalForm:
             result = await fn(
                 operation="deploy", context="prod", reasoning="release day"
             )
-        assert result == (
+        assert result.structured_content["route"] == "Review"
+        assert result.content[0].text == (
             "Approval granted for operation: deploy\n"
             "Caller: User: tester\n"
-            "Workflow used: default"
+            "Route used: Review"
         )
 
 
@@ -622,3 +631,165 @@ class TestApprovedReplay:
         assert set(args) == {"operation", "caller", "context", "reasoning"}
         result = await _replay("request_approval", args, None)
         assert "Approval granted" in _result_text(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upgraded", [False, True], ids=["fresh", "upgraded"])
+async def test_default_workflow_round_trip(
+    db_session: Session, test_user: models.User, upgraded: bool
+) -> None:
+    """Resolve the same stored default from a file, an export and an MCP call."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.services import approval_workflow_service as seeds
+    from preloop.services.policy.loader import (
+        PolicyApplier,
+        export_current_policy,
+        export_policy_to_yaml,
+        load_policy_from_string,
+    )
+
+    account = str(test_user.account_id)
+    name = "Default Approval Workflow" if upgraded else "Default Approval Route"
+    description = (
+        "Default workflow for tool approval requests. "
+        "Approval requests will be shown in the Preloop UI."
+    )
+    if not upgraded:
+        description = description.replace("workflow", "route")
+    if upgraded:
+        existing = crud_approval_workflow.create(
+            db_session,
+            account_id=account,
+            obj_in={
+                "name": name,
+                "description": description,
+                "is_default": True,
+                "approver_user_ids": [str(test_user.id)],
+            },
+        )
+
+    with (
+        patch.object(seeds, "get_session_factory", return_value=lambda: db_session),
+        patch.object(db_session, "close"),
+    ):
+        seeds.create_default_approval_workflow_for_account(
+            test_user.account_id, test_user.id
+        )
+
+    seed = crud_approval_workflow.get_default(db_session, account_id=account)
+    assert seed and seed.name == name and seed.description == description
+    seed_id = seed.id
+    if upgraded:
+        assert seed_id == existing.id
+
+    source = """
+version: "1.0"
+metadata: {name: Example}
+defaults:
+  unknown_tools: require_approval
+  default_approval_workflow: Default Approval Workflow
+tools:
+  - name: create_issue
+    source: builtin
+    approval_workflow: Default Approval Workflow
+"""
+    for reapply in (False, True):
+        if reapply:
+            crud_approval_workflow.create(
+                db_session,
+                account_id=account,
+                obj_in={
+                    "name": "Secondary review",
+                    "approver_user_ids": [str(test_user.id)],
+                    "escalation_workflow_id": seed_id,
+                },
+            )
+            exported = export_current_policy(db_session, account)
+            secondary = next(
+                row
+                for row in exported.approval_workflows or []
+                if row.name == "Secondary review"
+            )
+            assert secondary.escalation_workflow == name
+            assert [row.name for row in exported.approval_workflows or []].count(
+                name
+            ) == 1
+            assert any(tool.approval_workflow == name for tool in exported.tools or [])
+            source = export_policy_to_yaml(exported)
+            if not upgraded:
+                # A full file exported before the migration must update the seed.
+                source = source.replace(name, "Default Approval Workflow")
+        policy, validation = load_policy_from_string(source)
+        assert policy and validation.is_valid, validation.errors
+        result = PolicyApplier(db_session, account, actor_id=test_user.id).apply(policy)
+        assert result.success, result.errors
+        assert result.policies_created == 0
+        if reapply:
+            assert result.policies_updated >= 1
+    stored = crud_approval_workflow.get_by_name(db_session, account, name)
+    assert stored and stored.id == seed_id and stored.is_default
+    target = crud_approval_workflow.get_by_name(db_session, account, "Secondary review")
+    assert target and target.escalation_workflow_id == seed_id
+
+    fn = await _tool_fn("request_approval")
+    ctx = _user_ctx()
+    ctx.account_id = account
+    with (
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=ctx,
+        ),
+        patch(
+            "preloop.models.db.session.get_db_session", return_value=iter([db_session])
+        ),
+        patch.object(db_session, "close"),
+        patch(
+            "preloop.services.initialize_mcp.require_approval",
+            new=AsyncMock(return_value=(True, None)),
+        ) as approve,
+    ):
+        reply = await fn(
+            operation="create issue",
+            context="example",
+            reasoning="review",
+            approval_workflow="Default Approval Workflow",
+        )
+    assert f"Route used: {name}" in reply.content[0].text.splitlines()
+    assert reply.structured_content["route"] == name
+    assert approve.await_args is not None
+    assert approve.await_args.kwargs["workflow_id"] == str(seed_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["ask_user", "request_approval"])
+@pytest.mark.parametrize("field", ["approval_route", "approval_workflow"])
+async def test_mcp_route_aliases(name: str, field: str) -> None:
+    """The same destination handles both spellings and mismatches fail before dispatch."""
+    fn = await _tool_fn(name)
+    args = (
+        {"question": "Proceed?"}
+        if name == "ask_user"
+        else {"operation": "deploy", "context": "example", "reasoning": "review"}
+    )
+    route = SimpleNamespace(id=uuid.uuid4(), name="Review")
+    p1, p2, p3 = _workflow_patches()
+    with (
+        p1,
+        p2,
+        p3,
+        patch(
+            "preloop.models.crud.crud_approval_workflow.get_by_name", return_value=route
+        ),
+        patch(
+            "preloop.services.initialize_mcp.require_approval",
+            new=AsyncMock(return_value=(True, "yes")),
+        ) as approve,
+    ):
+        result = await fn(**args, **{field: "Default Approval Workflow"})
+        assert result.structured_content["route"] == "Review"
+        assert "Route used: Review" in result.content[0].text
+        assert approve.await_args.kwargs["workflow_id"] == str(route.id)
+        conflict = await fn(**args, approval_route="Review", approval_workflow="Other")
+        assert conflict.is_error
+        assert conflict.structured_content["error_code"] == "approval_route_conflict"
+        approve.assert_awaited_once()

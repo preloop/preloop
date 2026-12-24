@@ -381,12 +381,12 @@ const CONFIG_LABELS: Record<string, string> = {
   mcp_server: 'MCP server',
   tool_configuration: 'Tool',
   tool_rule: 'Tool rule',
-  approval_workflow: 'Approval workflow',
+  approval_workflow: 'Approval route',
   tracker: 'Tracker',
   flow: 'Flow',
   api_key: 'API key',
   budget_policy: 'Budget',
-  policy: 'Policy',
+  policy: 'Policy file',
 };
 
 function toneFromOutcome(outcome: string | undefined): FeedTone {

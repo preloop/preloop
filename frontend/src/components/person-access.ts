@@ -459,7 +459,7 @@ export class PersonAccess extends LitElement {
         <div>
           <h3>Roles and teams</h3>
           ${this.roles(person)}
-          ${person.approver ? html`<p>Decides calls routed by an approval workflow.</p>` : nothing}
+          ${person.approver ? html`<p>Decides calls routed by an approval route.</p>` : nothing}
           <div class="line">
             ${person.teams.map((team) => html`<a href=${'/console/people/teams?team=' + team.id}>${team.name}</a>`)}
           </div>

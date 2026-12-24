@@ -405,7 +405,7 @@ export class SensitiveDataPanel extends LitElement {
       this._form = blockToForm(this._original);
       this._parseError = '';
     } catch (err: any) {
-      this._parseError = err?.message || 'The active policy YAML is invalid.';
+      this._parseError = err?.message || 'The active policy file is invalid.';
       this._original = undefined;
       this._form = emptyForm();
     }
@@ -485,7 +485,7 @@ export class SensitiveDataPanel extends LitElement {
     try {
       yaml = this._proposedYaml();
     } catch (err: any) {
-      this._parseError = err?.message || 'Could not build the policy YAML.';
+      this._parseError = err?.message || 'Could not build the policy file.';
       return;
     }
     this.dispatchEvent(
@@ -738,7 +738,7 @@ export class SensitiveDataPanel extends LitElement {
                 }
                 by the rule
                 <code>${handWritten.ruleId || 'without an id'}</code> in the
-                policy YAML. Edit that rule there.</span
+                policy file. Edit that rule there.</span
               >`
             : html`<span></span>`
       }
@@ -1536,7 +1536,7 @@ export class SensitiveDataPanel extends LitElement {
         </label>
       </div>
       <label class="classifier-field"
-        >Policy: what counts as sensitive, in your words
+        >Rule: what counts as sensitive, in your words
         <textarea
           data-testid="classifier-policy"
           .value=${item.policy}
@@ -1783,14 +1783,14 @@ export class SensitiveDataPanel extends LitElement {
       <h3 id="sd-yaml">Generated YAML</h3>
       <p class="hint">
         Only the <code>sensitive_data</code> block changes. Save shows the full
-        policy diff before anything is applied.
+        policy file diff before anything is applied.
       </p>
       <pre data-testid="sensitive-yaml" aria-label="Generated YAML">
 ${preview || '# No sensitive_data block'}</pre>
       ${
         diff
           ? html`<details>
-              <summary>Changes against the active policy</summary>
+              <summary>Changes against the active policy file</summary>
               <pre data-testid="sensitive-diff">${diff}</pre>
             </details>`
           : nothing

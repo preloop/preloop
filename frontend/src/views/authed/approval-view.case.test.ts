@@ -610,7 +610,7 @@ describe('ApprovalView in the new console', () => {
     );
     const { view } = await mount();
     expect(text(call(view))).to.include(
-      'The policy kept the original content redacted.'
+      'The rule kept the original content redacted.'
     );
   });
 

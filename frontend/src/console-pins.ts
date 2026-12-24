@@ -67,12 +67,7 @@ const targets: Record<PinPage, [string, string, string?, string?]> = {
     'rules',
     'sensitive-data',
   ],
-  workflows: [
-    'Approval workflows',
-    'rules/approval-workflows',
-    'rules',
-    'workflows',
-  ],
+  workflows: ['Approval routes', 'inbox/approval-routes', 'rules', 'workflows'],
   sets: ['Tool sets', 'tools/tool-sets', 'tools', 'sets'],
   native: ['Native tools', 'tools/native', 'tools', 'native'],
   inventory: ['Compliance', 'reports/compliance', 'reports', 'inventory'],

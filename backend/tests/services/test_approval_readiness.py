@@ -104,7 +104,9 @@ def test_no_active_member_or_recipient(
     monkeypatch.setattr(readiness.crud_readiness, "members", lambda *a, **k: [])
     result = readiness.describe_readiness(db, account=account, workflow=workflow)
     assert any("No active account member" in issue for issue in result.issues)
-    assert any("No active workflow recipients" in issue for issue in result.issues)
+    assert "approval_recipient_missing" in result.issue_codes
+    assert len(result.issue_codes) == len(result.issues)
+    assert any("No active route recipients" in issue for issue in result.issues)
 
 
 def test_webhook_destination_does_not_need_user_notifications(context: tuple) -> None:

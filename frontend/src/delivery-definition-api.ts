@@ -15,7 +15,7 @@ export const sources = {
   tool: ['Tool call succeeded', 'Tool', 'tools'],
   session: ['Agent session ended', 'Agent', 'terminal'],
   artifact: ['Artifact published', 'Artifact type', 'file-earmark-text'],
-  approval: ['Request approved', 'Approval workflow', 'check2-square'],
+  approval: ['Request approved', 'Approval route', 'check2-square'],
 } as const;
 export type Kind = keyof typeof sources;
 export interface Choice {
