@@ -1,5 +1,6 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { SectionRefused } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import {
@@ -15,6 +16,22 @@ import { sessionCaseHref } from '../utils/session-window';
 const SHOWN = 3;
 /** Coming back to the page after this long reads the line again. */
 const STALE_MS = 60_000;
+
+const LIVE = { resource: 'console.home.live' } as const;
+
+/** A refusal hides this line and leaves the rest of Home in place. */
+async function readLive(signal: AbortSignal): Promise<SessionPage> {
+  try {
+    return await querySessions(
+      { limit: SHOWN, filters: { version: 2, state: 'live', sort: 'live' } },
+      signal
+    );
+  } catch (error) {
+    if (error instanceof SessionReadError && [401, 403].includes(error.status))
+      throw new SectionRefused();
+    throw error;
+  }
+}
 
 function who(row: SessionRow): string {
   return (
@@ -111,19 +128,19 @@ export class WorkingNow extends LitElement {
     this.request?.abort();
     const request = (this.request = new AbortController());
     this.readAt = Date.now();
+    const { cache } = currentConsoleSession()!;
     try {
-      const page = await querySessions(
-        { limit: SHOWN, filters: { version: 2, state: 'live', sort: 'live' } },
-        request.signal
-      );
+      // The last answer keeps the line filled while it is read again.
+      const { hit, refresh } = cache.read(LIVE, readLive, request.signal);
+      if (hit) this.page = hit.value;
+      const page = await refresh;
       if (request.signal.aborted) return;
       this.page = page;
       this.failed = false;
     } catch (error) {
       if (request.signal.aborted) return;
       this.page = undefined;
-      this.refused =
-        error instanceof SessionReadError && [401, 403].includes(error.status);
+      this.refused = error instanceof SectionRefused;
       this.failed = !this.refused;
     }
   };

@@ -28,6 +28,7 @@ import {
 } from '../../utils/activity-refresh';
 import './flow-windowed-list';
 import '../../components/console-route-skeleton';
+import { pendingCell } from '../../components/pending-cell';
 import {
   FLOW_GROUP_RESOURCES,
   FLOW_GROUPINGS,
@@ -2915,7 +2916,7 @@ export class FlowsView extends LitElement {
     const choosing =
       !grouped &&
       !this.defaultApplied &&
-      !pager.ready &&
+      (!pager.ready || (pager.partial && !pager.count)) &&
       !pager.pageFailed &&
       !pager.countFailed;
     // The outlet already reserves the toolbar and rows. Avoid building a
@@ -3204,6 +3205,13 @@ export class FlowsView extends LitElement {
       if (column.numeric) return '—';
     }
     if (!row.countsFromServer && column.numeric) return '—';
+    if (
+      this.paged?.pager.partial &&
+      !this.paged.pager.pageFailed &&
+      row.runs &&
+      (column.id === 'tokens' || column.id === 'cost')
+    )
+      return pendingCell();
     if (column.id === 'last_run' && !row.lastRun && !row.lastRunAt)
       return row.source.execution_stats?.total_execs === 0
         ? 'Never run'

@@ -435,8 +435,8 @@ describe('console entry with the prerendered landing page', () => {
         expect(shell()?.querySelector(leaf)).to.exist;
         expect(read.callCount).to.equal(2);
         expect(attempts('GET /api/v1/overview/shell')).to.equal(1);
-        // Returning to Briefing revalidates the person's pinned views.
-        expect(attempts('GET /api/v1/console/me')).to.equal(modern ? 2 : 1);
+        // The pinned views read on entry are still fresh on the way back.
+        expect(attempts('GET /api/v1/console/me')).to.equal(1);
         expectSignOuts(0, 0);
       }
     );

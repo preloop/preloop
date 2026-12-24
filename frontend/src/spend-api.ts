@@ -7,6 +7,11 @@
  * notice paint and fail on their own.
  */
 import {
+  aheadOfVisit,
+  type ConsoleQuery,
+  type ConsoleReadCache,
+} from './console-read-cache';
+import {
   extractErrorMessage,
   fetchWithAuth,
   reviewedWriteCurrent,
@@ -44,6 +49,24 @@ export function bindSpendScope(
   };
 }
 
+/** The projection version keeps answers of an older shape apart. */
+const spendKey = (
+  resource: string,
+  filters: Record<string, string | number>
+): ConsoleQuery => ({ resource, filters: { ...filters, projection: 2 } });
+
+/** Read one region of Spend before its page opens. */
+export async function primeSpend(
+  cache: ConsoleReadCache,
+  resource: string,
+  filters: Record<string, string | number>,
+  load: (signal: AbortSignal) => Promise<unknown>
+): Promise<void> {
+  const key = spendKey(resource, filters);
+  if (!cache.disposed && !cache.peek(key))
+    await cache.read(key, aheadOfVisit(load)).refresh;
+}
+
 /** Keep old report shapes out of both saved reads and in-flight refreshes. */
 export function readSpend<T>(
   signal: AbortSignal,
@@ -57,7 +80,7 @@ export function readSpend<T>(
       refresh: Promise.reject(new DOMException('Aborted', 'AbortError')),
     };
   const { hit, refresh } = cache.read<T>(
-    { resource, filters: { ...filters, projection: 2 } },
+    spendKey(resource, filters),
     async (inner) => {
       try {
         return await load(inner);

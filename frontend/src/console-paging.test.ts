@@ -150,6 +150,99 @@ describe('ConsolePager', () => {
     expect(pager.pageFailed).to.be.true;
   });
 
+  describe('names ahead of slow columns', () => {
+    type Row = { id: string; cost?: number };
+    const query = { resource: 'models' };
+    const setup = () => {
+      const full = Promise.withResolvers<CursorPage<Row>>();
+      const names = Promise.withResolvers<Row[]>();
+      const page = sinon.stub().returns(full.promise);
+      const preview = sinon.stub().returns(names.promise);
+      const open = () =>
+        new ConsolePager<Row>(cache, query, { page, preview }, () => {});
+      return { full, names, page, preview, open };
+    };
+
+    it('shows the names, then the page in the same place', async () => {
+      const { full, names, preview, open } = setup();
+      const pager = open();
+      const read = pager.refresh();
+      expect(pager.ready).to.be.false;
+      names.resolve([{ id: 'a' }, { id: 'b' }]);
+      await waitUntil(() => pager.ready);
+      expect(pager.partial).to.be.true;
+      expect(pager.loading).to.be.true;
+      expect(pager.rows.map((row) => row.id)).to.eql(['a', 'b']);
+      expect(cache.peek({ ...query, cursor: null })).to.equal(undefined);
+      full.resolve({
+        items: [
+          { id: 'a', cost: 1 },
+          { id: 'b', cost: 2 },
+        ],
+        nextCursor: null,
+      });
+      await read;
+      expect(pager.partial).to.be.false;
+      expect(pager.rows.map((row) => row.cost)).to.eql([1, 2]);
+
+      const again = open();
+      void again.refresh();
+      expect(again.rows).to.have.length(2);
+      expect(preview.calledOnce, 'a repeat visit needs no preview').to.be.true;
+    });
+
+    it('never puts late names over the page', async () => {
+      const { full, names, open } = setup();
+      const pager = open();
+      const read = pager.refresh();
+      full.resolve({ items: [{ id: 'a', cost: 1 }], nextCursor: null });
+      await read;
+      names.resolve([{ id: 'a' }]);
+      await names.promise;
+      await Promise.resolve();
+      expect(pager.partial).to.be.false;
+      expect(pager.rows).to.eql([{ id: 'a', cost: 1 }]);
+    });
+
+    it('leaves a failed preview to the page', async () => {
+      const { full, names, open } = setup();
+      const pager = open();
+      const read = pager.refresh();
+      names.reject(new Error('offline'));
+      full.resolve({ items: [{ id: 'a', cost: 1 }], nextCursor: null });
+      await read;
+      expect(pager.pageFailed).to.be.false;
+      expect(pager.rows).to.have.length(1);
+    });
+
+    it('reports a failed page and keeps the names until Retry works', async () => {
+      const { full, names, page, open } = setup();
+      const pager = open();
+      const read = pager.refresh();
+      names.resolve([{ id: 'a' }]);
+      await waitUntil(() => pager.partial);
+      full.reject(new Error('offline'));
+      await read.catch(() => {});
+      expect(pager.pageFailed).to.be.true;
+      expect(pager.rows).to.have.length(1);
+      page.resolves({ items: [{ id: 'a', cost: 1 }], nextCursor: null });
+      await pager.retry();
+      expect(pager.pageFailed).to.be.false;
+      expect(pager.partial).to.be.false;
+    });
+
+    it('drops the names with the scope', async () => {
+      const { names, open } = setup();
+      const pager = open();
+      void pager.refresh().catch(() => {});
+      names.resolve([{ id: 'a' }]);
+      await waitUntil(() => pager.partial);
+      cache.dispose();
+      expect(pager.rows).to.eql([]);
+      expect(pager.ready).to.be.false;
+    });
+  });
+
   describe('when something changed elsewhere', () => {
     type Row = { id: string; state?: string };
     const query = { resource: 'agents' };

@@ -9,7 +9,7 @@ import '../../components/console-windowed-list';
 import type { ConsoleRouteSkeleton } from '../../components/console-route-skeleton';
 import type { ConsoleRow } from '../../components/console-windowed-list';
 import { request, DirectoryError } from '../../components/tool-directory';
-import { ConsolePager } from '../../console-paging';
+import { ConsolePager, primePage } from '../../console-paging';
 import {
   consoleSessionReady,
   type ConsoleSession,
@@ -292,6 +292,21 @@ export function repairStatus(findings?: number | null): string {
  * reports, server paged, with counts from their own reads. Today's roster,
  * settings, map and classic list stay at their paths.
  */
+/** Read the first page of Devices ahead of a likely visit. */
+export async function warmDevices(session: ConsoleSession): Promise<void> {
+  if (!hasPermission(session.permissions, 'view_agents')) return;
+  const query = { ...EMPTY_QUERY, sort: 'label' };
+  await primePage(
+    session.cache,
+    {
+      resource: 'devices.progress',
+      filters: { ...query, window: '' },
+      sort: query.sort,
+    },
+    progressSource(query, () => undefined)
+  );
+}
+
 @customElement('device-coverage')
 export class DeviceCoverage extends LitElement {
   @state() private session: ConsoleSession | null = null;

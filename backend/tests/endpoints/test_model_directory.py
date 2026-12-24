@@ -3,7 +3,9 @@
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import crud, models
@@ -373,3 +375,88 @@ def test_duplicate_budget_check_matches_alias_and_period(
     assert not client.get(path + "/directory", params=other).json()["items"]
     general = client.get(path + "/directory", params=scope).json()["items"]
     assert len(general) == 1 and not general[0]["model_alias"]
+
+
+def test_names_do_not_wait_for_usage(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The quick page is the full one with its measured values left empty."""
+    for name in ("bravo", "alpha"):
+        model = register(db_session, test_user, name)
+        crud.crud_api_usage.log_gateway_request(
+            db_session,
+            endpoint="/openai/v1/responses",
+            method="POST",
+            status_code=200,
+            duration=0.1,
+            user_id=test_user.id,
+            account_id=test_user.account_id,
+            ai_model_id=model.id,
+            model_alias=name,
+            provider_name="custom",
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+            estimated_cost=0.25,
+        )
+    db_session.commit()
+    full = client.get(PATH).json()
+    statements: list[str] = []
+
+    def record(_c: Any, _cur: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        response = client.get(PATH, params={"include_usage": False})
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert response.status_code == 200, response.text
+    quick = response.json()
+    assert not [sql for sql in statements if "FROM api_usage" in sql]
+    assert quick["usage_available"] is False
+    assert full["items"][0]["tokens"] == 15 and full["items"][0]["cost"] == 0.25
+    measured = {
+        "health",
+        "requests",
+        "tokens",
+        "cost",
+        "known_cost",
+        "last_request",
+        "verified",
+        "sessions",
+    }
+    for early, late in zip(quick["items"], full["items"], strict=True):
+        assert not any(early[key] for key in measured)
+        assert {k: v for k, v in early.items() if k not in measured} == {
+            k: v for k, v in late.items() if k not in measured
+        }
+    # Whatever needs the measured values cannot be answered without them.
+    for needs in (
+        {"sort": "-tokens"},
+        {"health": "Failing"},
+        {"unpriced": True},
+        {"count_only": True},
+        {"group": True},
+    ):
+        refused = client.get(PATH, params={"include_usage": False, **needs})
+        assert refused.status_code == 422, needs
+
+
+def test_quick_directory_keeps_the_cost_permission(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leaving usage out never opens a directory or an order that was refused."""
+    register(db_session, test_user, "alpha")
+    monkeypatch.setattr(
+        "preloop.services.model_directory.can_view_directory_cost", lambda *_: False
+    )
+    page = client.get(PATH, params={"include_usage": False}).json()
+    assert page["cost_withheld"] is True
+    assert page["items"][0]["cost"] is None and page["items"][0]["cost_withheld"]
+    refused = client.get(PATH, params={"include_usage": False, "sort": "-cost"})
+    assert refused.status_code in {403, 422}

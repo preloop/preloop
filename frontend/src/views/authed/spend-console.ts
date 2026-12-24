@@ -24,7 +24,11 @@ import {
 } from '../../console-inbox-item';
 import { repriceFacts, repriceStyles } from '../../components/reprice-usage';
 import { validFilterDate } from '../../utils/list-filter-url';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  type ConsoleSession,
+} from '../../console-session';
+import { hasPermission } from '../../permissions';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/price-gap-fix';
 import { replaceListFilters } from '../../utils/list-filter-url';
@@ -50,6 +54,7 @@ import {
   type SpendSeries,
   type SpendWork,
   SpendReadError,
+  primeSpend,
   readSpend,
   bindSpendScope,
   countSpendGroups,
@@ -87,7 +92,7 @@ export const REPRICE_MAX_DAYS = 92;
 
 type Region<T> =
   | { status: 'loading'; value?: T }
-  | { status: 'ready'; value: T; refreshing?: boolean }
+  | { status: 'ready'; value: T }
   | { status: 'error'; value?: T };
 
 /** The same windows as other pages name them, so their links keep the range. */
@@ -291,6 +296,59 @@ export function lineRuns(
     current.values.push(value);
   });
   return runs;
+}
+
+function periodOf({ range, month, dates }: Selection): SpendSelection {
+  return dates ? { dates } : { range, month };
+}
+
+function periodFilters(period: SpendSelection): Record<string, string> {
+  return {
+    range: period.range ?? '',
+    month: period.month ?? '',
+    ...(period.dates ?? {}),
+  };
+}
+
+function groupQueryOf(selection: Selection): GroupQuery {
+  const { only } = selection;
+  return {
+    ...periodOf(selection),
+    dimension: selection.dimension as SpendDimension,
+    search: only?.key ?? (selection.search || undefined),
+    sort: selection.sort,
+    // The search also matches longer names, so read enough to find the one.
+    limit: only ? 200 : PAGE_SIZE,
+    offset: only ? 0 : selection.offset,
+  };
+}
+
+function groupFilters(selection: Selection): Record<string, string | number> {
+  const query = groupQueryOf(selection);
+  return {
+    ...periodFilters(periodOf(selection)),
+    dimension: query.dimension,
+    search: query.search ?? '',
+    sort: query.sort ?? 'amount',
+    offset: query.offset ?? 0,
+    ...(selection.only ? { only: 1 } : {}),
+  };
+}
+
+/** Read the chart and then the first groups of Spend ahead of a visit. */
+export async function warmSpend({
+  cache,
+  permissions,
+}: ConsoleSession): Promise<void> {
+  if (!hasPermission(permissions, 'view_cost')) return;
+  const selection = readSelection('');
+  const period = periodOf(selection);
+  await primeSpend(cache, 'spend.series', periodFilters(period), (signal) =>
+    getSpendSeries(period, signal)
+  );
+  await primeSpend(cache, 'spend.groups', groupFilters(selection), (signal) =>
+    getSpendGroups(groupQueryOf(selection), signal)
+  );
 }
 
 @customElement('spend-console')
@@ -815,20 +873,11 @@ export class SpendConsole extends LitElement {
   }
 
   private get period(): SpendSelection {
-    const { range, month, dates } = this.selection;
-    return dates ? { dates } : { range, month };
+    return periodOf(this.selection);
   }
 
   private get groupQuery(): GroupQuery {
-    return {
-      ...this.period,
-      dimension: this.selection.dimension as SpendDimension,
-      search: this.selection.only?.key ?? (this.selection.search || undefined),
-      sort: this.selection.sort,
-      // The search also matches longer names, so read enough to find the one.
-      limit: this.selection.only ? 200 : PAGE_SIZE,
-      offset: this.selection.only ? 0 : this.selection.offset,
-    };
+    return groupQueryOf(this.selection);
   }
 
   /** Paint a scoped cached answer at once, then refresh it. */
@@ -845,7 +894,7 @@ export class SpendConsole extends LitElement {
     set(
       shown === undefined
         ? { status: 'loading' }
-        : { status: 'ready', value: shown, refreshing: true }
+        : { status: 'ready', value: shown }
     );
     refresh.then(
       (value) => {
@@ -858,12 +907,7 @@ export class SpendConsole extends LitElement {
   }
 
   private periodFilters(): Record<string, string> {
-    const { range, month, dates } = this.period;
-    return {
-      range: range ?? '',
-      month: month ?? '',
-      ...(dates ?? {}),
-    };
+    return periodFilters(this.period);
   }
 
   private loadAll(): void {
@@ -900,14 +944,7 @@ export class SpendConsole extends LitElement {
     ++this.workGeneration;
     if (this.selection.dimension === 'pull_request') return;
     const query = this.groupQuery;
-    const filters = {
-      ...this.periodFilters(),
-      dimension: query.dimension,
-      search: query.search ?? '',
-      sort: query.sort ?? 'amount',
-      offset: query.offset ?? 0,
-      ...(this.selection.only ? { only: 1 } : {}),
-    };
+    const filters = groupFilters(this.selection);
     const only = this.selection.only;
     let opened = false;
     this.openKey = undefined;
@@ -1316,7 +1353,7 @@ export class SpendConsole extends LitElement {
     return html`<section
       class="card"
       aria-label="Spend over time"
-      aria-busy=${region.status !== 'ready' || region.refreshing ? 'true' : 'false'}
+      aria-busy=${region.value === undefined && region.status === 'loading' ? 'true' : 'false'}
     >
       ${head}
       <div class="headline">
@@ -1662,7 +1699,7 @@ export class SpendConsole extends LitElement {
     return html`<section
       class="card"
       style="padding: 0"
-      aria-busy=${region.status !== 'ready' || region.refreshing ? 'true' : 'false'}
+      aria-busy=${region.value === undefined && region.status === 'loading' ? 'true' : 'false'}
     >
       <table aria-label="Spend by ${info.label.toLowerCase()}">
         <thead>

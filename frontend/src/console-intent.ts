@@ -10,17 +10,17 @@ export function warmOnIntent<T>(options: {
   load: () => Promise<unknown>;
   query: ConsoleQuery;
   summary: (signal: AbortSignal) => Promise<T>;
-}): () => void {
+}): () => Promise<void> {
   const { cache, allowed, load, query, summary } = options;
   let importing: Promise<unknown> | undefined;
-  return (): void => {
+  return async (): Promise<void> => {
     if (cache.disposed || !allowed()) return;
     importing ??= load().catch(() => {
       importing = undefined;
     });
     if (!cache.peek(query)) {
       // A foreground visit can join this read and handle any failure itself.
-      void cache.read(query, summary).refresh.catch(() => undefined);
+      await cache.read(query, summary).refresh.catch(() => undefined);
     }
   };
 }

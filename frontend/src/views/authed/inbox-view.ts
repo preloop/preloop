@@ -102,9 +102,10 @@ import {
 import {
   CONSOLE_PAGE_SIZE,
   ConsolePager,
+  primePage,
   type CursorSource,
 } from '../../console-paging';
-import { ConsoleReadCache } from '../../console-read-cache';
+import { ConsoleReadCache, type ConsoleQuery } from '../../console-read-cache';
 import { pageTitle } from '../../utils/page-title';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
@@ -112,7 +113,10 @@ import '@shoelace-style/shoelace/dist/components/select/select.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
-import { currentConsoleSession } from '../../console-session';
+import {
+  currentConsoleSession,
+  type ConsoleSession,
+} from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
 import { ActivityRefresh } from '../../utils/activity-refresh';
@@ -156,6 +160,28 @@ interface InboxReturn {
 
 const returnRows = new WeakMap<ConsoleReadCache, InboxReturn>();
 
+function inboxKey(filters: InboxFilters): ConsoleQuery {
+  return {
+    resource: 'console.inbox',
+    filters: {
+      state: filters.state,
+      kind: filters.kind ?? '',
+      q: filters.q,
+      status: filters.status ?? '',
+      tool: filters.tool ?? '',
+      routed: filters.routed ? 'me' : '',
+    },
+    range: filters.range,
+    sort: filters.state === 'decided' ? 'decided_at.desc' : 'urgency',
+  };
+}
+
+/** Read the first page of the waiting Inbox ahead of a likely visit. */
+export async function warmInbox({ cache }: ConsoleSession): Promise<void> {
+  const filters = inboxFilters('/console/inbox', '');
+  await primePage(cache, inboxKey(filters), rowSource(filters, cache));
+}
+
 function rowSource(
   filters: InboxFilters,
   cache: ConsoleReadCache
@@ -175,6 +201,8 @@ function rowSource(
 
 /** Confirmations of the person's own decisions kept in the list at once. */
 const DECIDED_LINES = 5;
+/** The advisory rows somebody hid. None of them offers a decision. */
+const DISMISSED = { resource: 'console.inbox.dismissed' } as const;
 const DECISION_GROUP = 'Needs your decision';
 /** The server ranks a limit that already stops work above other notices. */
 const STOPPING_PRIORITY = 2;
@@ -1452,19 +1480,7 @@ export class InboxView extends LitElement {
     this.openedFor = '';
     this.pager = new ConsolePager(
       this.cache!,
-      {
-        resource: 'console.inbox',
-        filters: {
-          state: next.state,
-          kind: next.kind ?? '',
-          q: next.q,
-          status: next.status ?? '',
-          tool: next.tool ?? '',
-          routed: next.routed ? 'me' : '',
-        },
-        range: next.range,
-        sort: next.state === 'decided' ? 'decided_at.desc' : 'urgency',
-      },
+      inboxKey(next),
       rowSource(next, this.cache!),
       () => this.onPage()
     );
@@ -1664,10 +1680,15 @@ export class InboxView extends LitElement {
 
   private async loadDismissed(): Promise<void> {
     this.dismissedRead?.abort();
+    const { cache } = this;
+    if (!cache || cache.disposed) return;
     const { signal } = (this.dismissedRead = new AbortController());
     try {
-      const dismissed = await readDismissed(signal);
-      if (!signal.aborted && !this.cache?.disposed && this.isConnected)
+      // A repeat visit keeps this line in place while the list is re-read.
+      const { hit, refresh } = cache.read(DISMISSED, readDismissed, signal);
+      if (hit) this.dismissed = hit.value;
+      const dismissed = await refresh;
+      if (!signal.aborted && !cache.disposed && this.isConnected)
         this.dismissed = dismissed;
     } catch {
       if (!signal.aborted) this.dismissed = [];
@@ -1677,7 +1698,11 @@ export class InboxView extends LitElement {
   private onChanged(): void {
     resetInboxStats();
     if (!this.isConnected || this.cache?.disposed) return;
-    this.cache?.invalidate('console.inbox', 'console.inbox.count');
+    this.cache?.invalidate(
+      'console.inbox',
+      'console.inbox.count',
+      DISMISSED.resource
+    );
     this.refreshPage();
     this.setFinding(this.findingId, true);
     if (this.filters.state === 'waiting') void this.loadDismissed();

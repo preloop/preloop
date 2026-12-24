@@ -277,7 +277,8 @@ for (const section of ['flows', 'models'] as const) {
           : reply({}, 503);
       };
       const view = await mount();
-      await waitUntil(() => sorts.length === 2);
+      // The other order also asks for its names ahead of the usage.
+      await waitUntil(() => sorts.length >= 2);
       await nextFrame();
       expect(sorts[0]).to.equal('-cost');
       expect(sorts[1]).not.to.equal('-cost');

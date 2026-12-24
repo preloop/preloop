@@ -66,7 +66,7 @@ export function refreshKillSwitch(
   const started = epoch;
   const request: Promise<KillSwitchStatus | null> = (
     options.poll
-      ? tabPoll('kill-switch', getKillSwitchStatus)
+      ? tabPoll('kill-switch', () => getKillSwitchStatus(true))
       : getKillSwitchStatus()
   )
     .then((next) => {

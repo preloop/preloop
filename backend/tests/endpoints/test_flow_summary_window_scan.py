@@ -130,3 +130,36 @@ def test_recent_counts_leave_out_older_runs(db_session, test_user) -> None:
     assert stat.recent_failed == 1
     assert stat.lifetime_failed == before.lifetime_failed == 2
     assert stat.recent_runs == stat.lifetime_runs - 1
+
+
+def test_summary_without_usage_reads_no_receipts(client, db_session, test_user) -> None:
+    """The names, runs and order of a list never wait for its spend."""
+    _flow_with_usage(db_session, test_user)
+    params = {
+        "include_stats": "true",
+        "stats_since": (datetime.now(UTC) - timedelta(days=30)).isoformat(),
+        "sort": "-last_run",
+    }
+    full = client.get("/api/v1/flows/summary", params=params)
+    statements: List[str] = []
+    record = _record(db_session, statements)
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        quick = client.get(
+            "/api/v1/flows/summary", params={**params, "include_usage": "false"}
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert quick.status_code == full.status_code == 200
+    assert quick.headers["X-Total-Count"] == full.headers["X-Total-Count"]
+    assert not [sql for sql in statements if "FROM api_usage" in sql]
+    assert [row["id"] for row in quick.json()] == [row["id"] for row in full.json()]
+    unread = ("cost", "token_usage", "window_unpriced_requests")
+    for early, late in zip(quick.json(), full.json(), strict=True):
+        assert [early["execution_stats"][key] for key in unread] == [None] * 3
+        # Everything else is the same answer, not an approximation of it.
+        for key in unread:
+            early["execution_stats"][key] = late["execution_stats"][key]
+        assert early == late

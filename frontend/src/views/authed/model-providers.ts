@@ -27,6 +27,7 @@ import {
 import { consolePanel } from '../../console-route-aliases';
 import {
   currentConsoleSession,
+  type ConsoleSession,
   isHistoryTraversal,
 } from '../../console-session';
 import { confirmDialog } from '../../components/confirm-dialog';
@@ -35,8 +36,10 @@ import {
   CONSOLE_PAGE_SIZE,
   ConsolePager,
   type CursorPage,
+  primePage,
 } from '../../console-paging';
 import { warmOnIntent } from '../../console-intent';
+import { pendingCell } from '../../components/pending-cell';
 import { consoleRouteLoaders } from '../../components/console-route-loaders';
 import {
   ConsoleWindowedList,
@@ -69,6 +72,7 @@ import { consoleDialogStyles } from '../../styles/console-dialog';
 import { modelStyles } from '../../styles/model-console';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import {
+  aheadSpend,
   failureMarker,
   invalidateModels,
   modelSource,
@@ -148,6 +152,22 @@ export function signInFact(row: ModelRow): string {
   if (row.credentials === 'Stored') return stored;
   if (row.credentials === 'Repair') return 'Failed · ' + stored;
   return row.configured ? `${row.credentials} · ${stored}` : row.credentials;
+}
+
+/** Read the first page of Models ahead of a likely visit. */
+export async function warmModels(session: ConsoleSession): Promise<void> {
+  if (!hasPermission(session.permissions, 'view_ai_models')) return;
+  const filters = { group: 'false' };
+  await primePage(
+    session.cache,
+    { resource: 'models', filters, range: 'last-30', sort: 'name' },
+    modelSource(
+      filters,
+      'last-30',
+      'name',
+      hasPermission(session.permissions, 'view_cost') ? aheadSpend : undefined
+    )
+  );
 }
 
 @customElement('model-directory')
@@ -235,6 +255,14 @@ export class ModelDirectory extends LitElement {
     if (!decisions.every((veto) => veto === false)) return 'pending';
     return this.parentCost;
   }
+  /** The amount is on its way: say nothing yet, rather than "not known". */
+  private get costWaits(): boolean {
+    return (
+      this.costAccess === 'pending' &&
+      !!this.pager?.loading &&
+      !this.pager.countFailed
+    );
+  }
   protected updated(changes: PropertyValues<this>): void {
     if (!this.embedded) return;
     if (
@@ -254,7 +282,9 @@ export class ModelDirectory extends LitElement {
     const access = this.costAccess;
     if (access === 'withheld') return summary ? 'Cost withheld' : 'Withheld';
     const amount =
-      access === 'allowed' ? this.spend?.amounts.get(value) : undefined;
+      access === 'allowed'
+        ? (this.spend?.amounts.get(value) ?? aheadSpend.amounts.get(value))
+        : undefined;
     const cost =
       typeof amount?.cost === 'number' && Number.isFinite(amount.cost)
         ? formatUsd(amount.cost)
@@ -1143,8 +1173,12 @@ export class ModelDirectory extends LitElement {
   }
   private row(row: ModelRow, rows: readonly ModelRow[] = []): ConsoleRow {
     const failure = this.failureState(row);
-    const status =
-      row.health === 'Failing'
+    // The names are here and the period's figures are still being read.
+    const pending = !!this.pager?.partial && row.ownership !== 'Shared';
+    const waiting = this.pager?.pageFailed ? '–' : pendingCell();
+    const status = pending
+      ? ''
+      : row.health === 'Failing'
         ? 'Failing'
         : row.unpriced || (row.price === 'none' && !this.providers)
           ? 'Unpriced'
@@ -1160,9 +1194,11 @@ export class ModelDirectory extends LitElement {
             ? html`<sl-badge class="chip" pill variant="warning"
                 >Unpriced</sl-badge
               >`
-            : html`<sl-badge class="chip" pill variant="neutral"
-                >${status}</sl-badge
-              >`;
+            : status
+              ? html`<sl-badge class="chip" pill variant="neutral"
+                  >${status}</sl-badge
+                >`
+              : waiting;
     if (this.providers) {
       const params = new URLSearchParams({
         ...this.filters,
@@ -1252,14 +1288,16 @@ export class ModelDirectory extends LitElement {
         chip,
         this.wrappingFact(price),
         ...this.columns.map((key) =>
-          this.wrappingFact(
-            key === 'cost' && facts.cost === 'Unknown' ? '–' : facts[key]
-          )
+          (key !== 'provider' && pending) || (key === 'cost' && this.costWaits)
+            ? waiting
+            : this.wrappingFact(
+                key === 'cost' && facts.cost === 'Unknown' ? '–' : facts[key]
+              )
         ),
       ],
       detailFacts: false,
       actions: html`<div style="display:var(--model-details,block)">
-          ${this.columns.map((key) => html`<div>${key[0].toUpperCase() + key.slice(1)} · ${facts[key]}</div>`)}
+          ${this.columns.map((key) => html`<div>${key[0].toUpperCase() + key.slice(1)} · ${(key !== 'provider' && pending) || (key === 'cost' && this.costWaits) ? waiting : facts[key]}</div>`)}
         </div>
         ${actions}`,
       content:
@@ -1276,8 +1314,8 @@ export class ModelDirectory extends LitElement {
               >
               ${chip} ${selector} ${since}
               <div>
-                ${price} · ${row.provider} · ${number(row.tokens)} tokens ·
-                ${this.costLabel(row, true)}
+                ${price} · ${row.provider} ·
+                ${pending ? waiting : html`${number(row.tokens)} tokens · ${this.costWaits ? waiting : this.costLabel(row, true)}`}
               </div>
               <details class="details">
                 <summary style="cursor:pointer;line-height:var(--hit)">
@@ -1397,17 +1435,34 @@ export class ModelDirectory extends LitElement {
       ${filter('health', 'Failing', count.health.Failing || 0, 'failing')}
       ${filter('unpriced', 'true', count.unpriced, 'without a price')}
       <span><b>${number(count.requests)}</b> requests</span>
-      <span><b>${this.costLabel(count, true)}</b></span>
+      <span
+        ><b
+          >${this.costWaits ? pendingCell() : this.costLabel(count, true)}</b
+        ></span
+      >
+    </div>`;
+  }
+  /** The figures' words and room while they are counted, so nothing moves. */
+  private pendingFigures(): unknown {
+    if (this.providers || !this.pager || this.pager.countFailed) return nothing;
+    return html`<div class="figures" aria-hidden="true">
+      ${['configured', 'failing', 'without a price', 'requests', ''].map(
+        (words) => html`<span>${pendingCell()} ${words}</span>`
+      )}
     </div>`;
   }
   /** Why some amounts are missing, once, rather than on every row. */
   private costNote(): unknown {
     if (
       this.providers ||
-      this.costAccess !== 'allowed' ||
-      !this.columns.includes('cost')
+      !['allowed', 'pending'].includes(this.costAccess) ||
+      !this.columns.includes('cost') ||
+      !(this.pager?.rows.length || this.costWaits)
     )
       return nothing;
+    // The line keeps its place while the amounts are read, so the rows below
+    // it do not move when they arrive.
+    if (this.costAccess === 'pending') return html`<p class="cost-note"></p>`;
     const labels = new Set(
       this.pager?.rows.map((row) =>
         this.costLabel(row).replace(/^\$.*\+$/, '+')
@@ -1421,9 +1476,7 @@ export class ModelDirectory extends LitElement {
         ? '– means no cost is known: no request had a price, or the usage is not yours to see.'
         : '',
     ].filter(Boolean);
-    return lines.length
-      ? html`<p class="cost-note">${lines.join(' ')}</p>`
-      : nothing;
+    return html`<p class="cost-note">${lines.join(' ')}</p>`;
   }
   private toolbar(count?: ModelCount): unknown {
     return html`<div class="bar filters">
@@ -1447,12 +1500,12 @@ export class ModelDirectory extends LitElement {
         ${Object.keys(this.filters).length ? html`<button @click=${this.clear}>Clear filters</button>` : nothing}
         ${
           !count
-            ? nothing
+            ? this.pendingFigures()
             : this.providers
               ? html`<span class="count"
                   >${count.health.Failing || 0} failing ·
                   ${number(count.requests)} requests ·
-                  ${this.costLabel(count, true)}</span
+                  ${this.costWaits ? pendingCell() : this.costLabel(count, true)}</span
                 >`
               : this.figures(count)
         }
@@ -1523,6 +1576,7 @@ export class ModelDirectory extends LitElement {
     const empty = pager.ready && !pager.rows.length && count?.total === 0;
     const partial =
       !this.providers &&
+      !pager.partial &&
       pager.rows.some(
         (row) => row.ownership !== 'Shared' && row.requests === null
       );
@@ -1708,6 +1762,13 @@ export class ModelDirectory extends LitElement {
         gap: var(--sl-spacing-2x-small) var(--sl-spacing-large);
         color: var(--console-meta-color);
       }
+      /* "failing" becomes a button when there is something to open. */
+      @media (max-width: 767px), (pointer: coarse) {
+        .figures[aria-hidden] > :nth-child(2) {
+          min-height: 44px;
+          align-content: center;
+        }
+      }
       .figures b {
         color: var(--console-body-color, var(--sl-color-neutral-900));
         font-variant-numeric: tabular-nums;
@@ -1716,6 +1777,7 @@ export class ModelDirectory extends LitElement {
         margin-inline-start: auto;
       }
       .cost-note {
+        min-height: 1lh;
         margin: 0 0 var(--sl-spacing-small);
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);

@@ -288,7 +288,7 @@ export class ConsoleHeader extends LitElement {
     if (this.noticesCheck !== 'ready') this.noticesCheck = 'checking';
     try {
       const notices = await (poll
-        ? tabPoll('runner-notices', api.getRunnerOwnerNotices)
+        ? tabPoll('runner-notices', () => api.getRunnerOwnerNotices(true))
         : api.getRunnerOwnerNotices());
       if (!this.isConnected || generation !== this.runnerNoticeGeneration)
         return;

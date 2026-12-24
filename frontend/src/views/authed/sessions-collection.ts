@@ -70,14 +70,16 @@ const queryKey = (criteria: Criteria) => ({
   resource: 'sessions',
   filters: { criteria: criteriaKey(criteria) },
 });
-const project = (page: SessionPage): CursorPage<SessionRow> => ({
+type SavedPage = CursorPage<SessionRow> & { cost_withheld?: boolean };
+const project = (page: SessionPage): SavedPage => ({
   items: page.items,
   nextCursor: page.next_cursor,
+  cost_withheld: page.cost_withheld,
 });
 
 /** Warm only the opt-in page and its scoped first read. */
-export function warmSessions(session: ConsoleSession): void {
-  warmOnIntent({
+export function warmSessions(session: ConsoleSession): Promise<void> {
+  return warmOnIntent({
     cache: session.cache,
     allowed: () =>
       session.enabled &&
@@ -372,8 +374,6 @@ export class SessionsCollection extends LitElement {
             page = await querySessions({ ...query, cursor, limit }, signal);
           signal.throwIfAborted();
           check(page);
-          if (!refused && this.pager === pager)
-            this.confirmed = page.cost_withheld === false;
           this.partial = page.coverage === 'names_only';
           return project(page);
         },
@@ -396,6 +396,14 @@ export class SessionsCollection extends LitElement {
       },
       () => {
         if (this.pager !== pager) return;
+        // The answer decides, whoever asked for it: a link rested on before
+        // the visit may have started the read this list joined.
+        if (!refused && !pager.loading && !pager.pageFailed)
+          this.confirmed =
+            pager.ready &&
+            pager.pages.every(
+              (page: SavedPage) => page.cost_withheld === false
+            );
         if (this.sourceRows !== pager.rows) {
           this.sourceRows = pager.rows;
           this.rows = mergeSessions([], pager.rows);
@@ -578,6 +586,7 @@ export class SessionsCollection extends LitElement {
                 .account=${this.session.cache.scope.account}
                 .sort=${filters.sort || 'live'}
                 .confirmed=${this.confirmed && !error && !pager?.loading}
+                .checking=${!error && !!pager?.loading}
                 .costs=${hasPermission(this.session.permissions, 'view_cost')}
                 .warm=${this.warm}
                 .rows=${rows}
@@ -706,6 +715,7 @@ export class SessionsCollection extends LitElement {
         html`<session-views
           .session=${this.session}
           .confirmed=${this.confirmed && !this.pager?.loading && !this.pager?.pageFailed && !this.pager?.countFailed}
+          .checking=${!!this.pager?.loading && !this.pager.pageFailed}
           .criteria=${this.criteria}
           .selected=${this.selected}
           .rows=${this.rows}

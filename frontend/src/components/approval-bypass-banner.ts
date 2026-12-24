@@ -160,11 +160,12 @@ export class ApprovalBypassBanner extends LitElement {
     const generation = ++this.generation;
     try {
       const status = await (poll
-        ? tabPoll('bypass', getApprovalBypassStatus)
+        ? tabPoll('bypass', () => getApprovalBypassStatus(true))
         : getApprovalBypassStatus());
       if (generation === this.generation) this.status = status;
     } catch {
-      if (generation === this.generation) this.status = null;
+      // An active bypass stays on screen when one background check fails.
+      if (generation === this.generation && !poll) this.status = null;
     }
   }
 

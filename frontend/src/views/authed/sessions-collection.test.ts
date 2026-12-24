@@ -223,6 +223,22 @@ describe('Sessions collection', () => {
     }
   });
 
+  it('keeps the cost cell quiet, not empty, while access is checked again', async () => {
+    const first = await mount();
+    await waitUntil(() => table(first)?.rows.length);
+    await waitUntil(() =>
+      find(table(first), 'td.cost').textContent?.includes('$')
+    );
+    first.remove();
+    read = () => new Promise(() => {});
+    const again = await mount();
+    const cost = find(table(again), 'td.cost');
+    expect(cost.querySelector('[data-pending-cell]')).to.exist;
+    expect(cost.textContent, 'no saved amount before the check').not.to.include(
+      '$'
+    );
+  });
+
   for (const width of [360, 390, 767, 768, 820, 1199, 1200, 1280, 1440]) {
     it(`uses measured two-line slots, real links and compact actions at ${width}px`, async () => {
       await setViewport({ width, height: 844 });

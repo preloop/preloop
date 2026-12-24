@@ -30,6 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: Inbox puts requests before grouped notices. Spend links keep
   their dates and scope. The Audit log says when its range leaves events out.
 
+- New console: pages open faster. A page you return to shows its last answer at
+  once, Home and Inbox included, and refreshes behind it. Resting on a menu
+  link reads that page ahead. Models and Flows show names first and fill in
+  usage and cost in place. The header no longer shifts after it loads.
+- An active approval bypass stays on screen when one background check fails.
+
 - Slack approvals now show the requester in eligible direct messages and
   offer full review of long arguments. For existing users with Quiet duplicate
   alerts enabled, a queued private chat approval now delays email by 60 seconds

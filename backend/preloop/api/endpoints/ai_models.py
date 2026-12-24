@@ -94,6 +94,7 @@ from preloop.services.ai_model_pricing import (
     get_effective_pricing_bulk,
 )
 from preloop.services.model_directory import (
+    USAGE_SORTS,
     DirectoryCount,
     DirectoryPage,
     directory,
@@ -680,6 +681,15 @@ def get_model_directory(
     cursor: str | None = Query(None, max_length=64),
     count_only: bool = False,
     limit: int = Query(50, ge=1, le=50),
+    include_usage: Annotated[
+        bool,
+        Query(
+            description=(
+                "Measure usage, cost, sessions and health. Without them the rows "
+                "return at once with those values empty."
+            ),
+        ),
+    ] = True,
 ) -> DirectoryPage | DirectoryCount:
     """List visible models or provider contexts with a fixed set of bulk reads."""
     from sqlalchemy.exc import SQLAlchemyError
@@ -696,6 +706,14 @@ def get_model_directory(
     if not current_user.id or account.id != current_user.account_id:
         raise HTTPException(404, "Account not found")
     _require_model_reader(db, current_user)
+    if not include_usage and (
+        count_only
+        or group
+        or health
+        or unpriced
+        or sort.removeprefix("-") in USAGE_SORTS
+    ):
+        raise HTTPException(422, "This selection needs usage.")
     account_id = str(account.id)
     can_view_cost = can_view_directory_cost(db, current_user)
     if not can_view_cost and sort.removeprefix("-") == "cost":
@@ -724,7 +742,7 @@ def get_model_directory(
     )
     usage: dict[str, dict[str, Any]] = {}
     sessions: dict[str, int] = {}
-    available = True
+    available = include_usage
     prior = None
 
     def usage_groups(since: datetime, until: datetime) -> list[dict[str, Any]]:
@@ -740,7 +758,7 @@ def get_model_directory(
             limit=None,
         )
 
-    if ids:
+    if ids and include_usage:
         try:
             # The page asks for its rows and their count together, over the
             # same models and window.
@@ -807,6 +825,12 @@ def get_model_directory(
         prior_cost=prior,
         can_view_cost=can_view_cost,
     )
+    if not include_usage and isinstance(result, DirectoryPage):
+        # Health follows from the requests nobody counted here. Say nothing
+        # rather than "Pending", which is an answer.
+        for row in result.items:
+            if row.ownership != "Shared":
+                row.health = ""
     # Only the returned registrations need inbox keys. Use the same restricted
     # window and grouped rows that supplied their totals, even after a rename.
     if isinstance(result, DirectoryPage) and available and not group:

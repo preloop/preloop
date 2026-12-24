@@ -12,6 +12,7 @@ import {
 import type { MCPServer } from './mcp-server-card';
 import { REST_API_PREFIX } from '../api-path';
 import {
+  primePage,
   ConsolePager,
   type ConsoleCount,
   type CursorPage,
@@ -263,6 +264,29 @@ function pathFor(path: string, filters: Filters): string {
     path +
     '?' +
     new URLSearchParams(Object.entries(filters).filter(([, v]) => v)).toString()
+  );
+}
+
+/** Read a directory's first page before its page opens. */
+export function primeDirectory(
+  cache: ConsoleReadCache,
+  path: string,
+  filters: Filters
+): Promise<void> {
+  return primePage(
+    cache,
+    { resource: path, filters },
+    {
+      page: (cursor, limit, signal) =>
+        request<CursorPage<unknown>>(
+          pathFor(path, {
+            ...filters,
+            limit: String(limit),
+            cursor: cursor ?? '',
+          }),
+          { signal }
+        ),
+    }
   );
 }
 

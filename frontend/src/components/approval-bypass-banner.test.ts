@@ -78,4 +78,20 @@ describe('approval-bypass-banner', () => {
     expect(banner.textContent).to.contain('auto-approved');
     expect(getComputedStyle(banner).color).to.equal('rgb(1, 2, 3)');
   });
+
+  it('keeps an active bypass on screen when a background check fails', async () => {
+    const el = await fixture<ApprovalBypassBanner>(
+      html`<approval-bypass-banner></approval-bypass-banner>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('.banner'));
+    const working = window.fetch;
+    window.fetch = async () => new Response('{}', { status: 503 });
+    try {
+      await el['refresh'](true);
+      await el.updateComplete;
+      expect(el.shadowRoot!.querySelector('.banner')).to.exist;
+    } finally {
+      window.fetch = working;
+    }
+  });
 });

@@ -2,6 +2,7 @@ import { css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
+import { pendingCell } from './pending-cell';
 import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
 import { pressConsoleLink } from '../console-transition';
 import { formatEstimate } from '../work-case-api';
@@ -110,6 +111,8 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
   @property() account = '';
   @property({ type: Boolean }) costs = false;
   @property({ type: Boolean }) confirmed = false;
+  /** The costs are being read again, so say nothing about them yet. */
+  @property({ type: Boolean }) checking = false;
   @property({ attribute: false }) warm?: (row: SessionRow) => void;
 
   constructor() {
@@ -171,7 +174,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       <td class="wide" title=${model}>${model}</td>
       <td class="wide num">${turns}</td>
       <td class="wide num">${elapsed}</td>
-      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? sessionPrice(row) : '—'}</td>` : nothing}
+      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? sessionPrice(row) : this.checking ? pendingCell() : '—'}</td>` : nothing}
       <td class="action">
         <a
           class="window"

@@ -118,6 +118,16 @@ export interface ModelSpend {
   refusedSort: () => void;
 }
 
+/**
+ * Amounts of a page read ahead of its visit. A visit that starts before that
+ * read ends joins it, so its amounts must be found here. They go away with
+ * their rows, and the directory shows them only once access is confirmed.
+ */
+export const aheadSpend: ModelSpend = {
+  amounts: new WeakMap(),
+  refusedSort: () => undefined,
+};
+
 export const priceLabels: Record<string, string> = {
   override: 'Account override',
   model_config: 'Model',
@@ -209,6 +219,17 @@ export async function readPrice(
   return price;
 }
 
+/** Columns whose values and order come from the measured period. */
+const USAGE_SORTS = new Set([
+  'health',
+  'tokens',
+  'cost',
+  'requests',
+  'sessions',
+  'last_request',
+  'failures',
+]);
+
 /** Reads this close together belong to one refresh. */
 const WINDOW_REUSE_MS = 15_000;
 
@@ -251,7 +272,23 @@ export function modelSource(
       }
     });
   }
+  // The measured window decides these, so names cannot come first.
+  const measured =
+    USAGE_SORTS.has(sort.replace(/^-/, '')) ||
+    filters.group === 'true' ||
+    !!filters.health ||
+    !!filters.unpriced;
   return {
+    preview: measured
+      ? undefined
+      : async (limit, signal) => {
+          renew();
+          const response = await read<{ items: ModelRow[] }>(
+            '&include_usage=false&limit=' + limit,
+            signal
+          );
+          return response.items;
+        },
     async page(cursor, limit, signal) {
       if (cursor === null) renew();
       const response = await read<

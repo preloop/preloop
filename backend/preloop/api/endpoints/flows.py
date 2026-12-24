@@ -1394,6 +1394,15 @@ def read_flow_summaries(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=0, le=500),
     include_stats: bool = False,
+    include_usage: Annotated[
+        bool,
+        Query(
+            description=(
+                "With statistics, also sum the window's spend and tokens. "
+                "Without them the runs return at once and those values are null."
+            )
+        ),
+    ] = True,
     stats_since: Optional[datetime] = None,
     include_retired: Annotated[
         bool,
@@ -1466,7 +1475,8 @@ def read_flow_summaries(
             current_user=current_user,
             stats_since=stats_since,
             cost_visible=cost_visible,
-            lifetime_usage=stats_since is None,
+            lifetime_usage=stats_since is None and include_usage,
+            window_usage=include_usage,
             catalogue=catalogue,
         )
     summaries = []
@@ -1497,6 +1507,7 @@ def _attach_flow_stats(
     stats_since: Optional[datetime],
     cost_visible: bool | None = None,
     lifetime_usage: bool = True,
+    window_usage: bool = True,
     catalogue: FlowListQuery | None = None,
 ) -> None:
     """Project the same owned-flow statistics into both catalogue contracts.
@@ -1509,6 +1520,8 @@ def _attach_flow_stats(
         cost_visible: Whether the caller can see spend and token usage.
         lifetime_usage: Also sum the lifetime spend and tokens. When False,
             ``estimated_cost`` is None.
+        window_usage: Also sum the window's spend and tokens. When False,
+            both are None and the unpriced count is unknown, never zero.
         catalogue: Reuse the creator scope already used for ranking, if any.
     """
     if flows:
@@ -1537,6 +1550,7 @@ def _attach_flow_stats(
             flow_ids,
             start_date=stats_since,
             include_lifetime_usage=lifetime_usage and cost_visible,
+            include_window_usage=window_usage and cost_visible,
         )
         # The list's Last run cell links the run and prints its outcome;
         # without these it could only say when, from the window counts.

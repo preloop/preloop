@@ -648,7 +648,7 @@ export class ConsoleNavigation extends LitElement {
   /** The account name, shown first in the phone and rail drawer. */
   @property({ type: String }) account = '';
   /** Called on a link's focus or pointer intent (passive warming only). */
-  @property({ attribute: false }) warm?: (href: string) => void;
+  @property({ attribute: false }) warm?: (href: string | null) => void;
 
   @property({ attribute: false }) path = '';
   /** The query of the current address, to mark a sub-page such as a tab. */
@@ -1183,6 +1183,13 @@ export class ConsoleNavigation extends LitElement {
     Router.go(href);
   }
 
+  /** A link was reached. `null` says the pointer left it again. */
+  private readonly _rest = (href: string): void => {
+    warmDestination(href);
+    this.warm?.(href);
+  };
+  private readonly _leave = (): void => this.warm?.(null);
+
   private _item(
     entry: NavEntry,
     extra: TemplateResult | typeof nothing,
@@ -1206,14 +1213,9 @@ export class ConsoleNavigation extends LitElement {
       @pointerdown=${pressConsoleLink}
       title=${entry.label}
       aria-current=${current ? 'page' : nothing}
-      @pointerenter=${() => {
-        warmDestination(entry.href);
-        this.warm?.(entry.href);
-      }}
-      @focus=${() => {
-        warmDestination(entry.href);
-        this.warm?.(entry.href);
-      }}
+      @pointerenter=${() => this._rest(entry.href)}
+      @pointerleave=${this._leave}
+      @focus=${() => this._rest(entry.href)}
       @click=${(e: MouseEvent) => this._follow(e, entry.href)}
       ><sl-icon name=${entry.icon} aria-hidden="true"></sl-icon
       ><span class="label">${entry.label}</span>${extra}</a
@@ -1250,8 +1252,9 @@ export class ConsoleNavigation extends LitElement {
                     href=${link.href}
                     aria-current=${link === sub ? 'page' : nothing}
                     @pointerdown=${pressConsoleLink}
-                    @focus=${() => warmDestination(link.href)}
-                    @pointerenter=${() => warmDestination(link.href)}
+                    @focus=${() => this._rest(link.href)}
+                    @pointerenter=${() => this._rest(link.href)}
+                    @pointerleave=${this._leave}
                     @click=${(e: MouseEvent) => this._follow(e, link.href)}
                     >${link.label}</a
                   >`

@@ -549,6 +549,9 @@ interface PinWatch {
   stop: () => void;
 }
 const watches = new WeakMap<object, PinWatch>();
+/** When the pins of a scope were last read, for the next page to reuse. */
+const verified = new WeakMap<object, { at: number; revision?: string }>();
+const PIN_REFRESH_MS = 60_000;
 
 /** One revalidation per mounted collection, even with multiple filter bars. */
 export function watchPins(changed: () => void): () => void {
@@ -576,11 +579,13 @@ export function watchPins(changed: () => void): () => void {
     request?.abort();
     request = new AbortController();
     const { signal } = request;
-    await refreshPersonalViews(signal);
-    if (!signal.aborted && !cache.disposed && !watch.ready) {
-      watch.ready = true;
-      update();
-    }
+    const read = await refreshPersonalViews(signal);
+    if (signal.aborted || cache.disposed) return;
+    if (read) verified.set(cache, { at: Date.now(), revision });
+    else verified.delete(cache);
+    if (watch.ready) return;
+    watch.ready = true;
+    update();
   };
   const unsubscribe = subscribeConsolePreferences(() => {
     const next = getNavigation()?.permission_revision;
@@ -597,12 +602,25 @@ export function watchPins(changed: () => void): () => void {
   const storage = (event: StorageEvent) => {
     if (event.key === 'preloop.console.changed') void refresh();
   };
-  const interval = window.setInterval(refresh, 60000);
+  // Moving between pages must not read the same pins again. A page mounted
+  // from an earlier read renews it when that read would have been renewed.
+  const saved = verified.get(cache);
+  const known = !!saved && saved.revision === revision;
+  const age = known ? Date.now() - saved.at : 0;
+  let interval: number | undefined;
+  const first = window.setTimeout(
+    () => {
+      void refresh();
+      interval = window.setInterval(refresh, PIN_REFRESH_MS);
+    },
+    Math.max(0, PIN_REFRESH_MS - age)
+  );
   document.addEventListener('visibilitychange', refresh);
   window.addEventListener('focus', refresh);
   window.addEventListener('storage', storage);
   const stop = () => {
     request?.abort();
+    window.clearTimeout(first);
     window.clearInterval(interval);
     document.removeEventListener('visibilitychange', refresh);
     window.removeEventListener('focus', refresh);
@@ -615,9 +633,13 @@ export function watchPins(changed: () => void): () => void {
     stop();
     update();
   });
-  const watch: PinWatch = { listeners, stop, ready: takeInitialViews() };
+  const watch: PinWatch = { listeners, stop, ready: known };
   watches.set(cache, watch);
   const unbind = bind(watch);
+  if (takeInitialViews() && !known) {
+    watch.ready = true;
+    verified.set(cache, { at: Date.now(), revision });
+  }
   if (watch.ready) changed();
   else void refresh();
   return unbind;

@@ -30047,6 +30047,17 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: include_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Measure usage, cost, sessions and health. Without them the
+            rows return at once with those values empty.
+          default: true
+          title: Include Usage
+        description: Measure usage, cost, sessions and health. Without them the rows
+          return at once with those values empty.
       responses:
         '200':
           description: Successful Response
@@ -40509,6 +40520,17 @@ paths:
           type: boolean
           default: false
           title: Include Stats
+      - name: include_usage
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: With statistics, also sum the window's spend and tokens. Without
+            them the runs return at once and those values are null.
+          default: true
+          title: Include Usage
+        description: With statistics, also sum the window's spend and tokens. Without
+          them the runs return at once and those values are null.
       - name: stats_since
         in: query
         required: false

@@ -34,6 +34,7 @@ import { rangeOption } from '../../utils/briefing-format';
 import { trackBriefingReturn } from '../../utils/briefing-visit';
 import { pageTitle } from '../../utils/page-title';
 import { focusFormTitle } from '../../services/console-form';
+import type { ConsoleReadCache } from '../../console-read-cache';
 import { currentConsoleSession } from '../../console-session';
 import {
   enterConsolePage,
@@ -514,13 +515,28 @@ export class BriefingView extends LitElement {
     this.stepsTimer = window.setTimeout(() => (this.stepsReady = true), 2500);
     // Bound the wait for every control below the queue, even on a hung read.
     this.holdTimer = window.setTimeout(this.releasePlan, PLAN_HOLD_MS);
-    void getAccountDetails()
-      .then((details: { organization_name?: string | null }) => {
-        const name = details?.organization_name?.trim();
-        if (name && this.isConnected && !this.abort.signal.aborted)
-          this.account = name;
-      })
-      .catch(() => undefined);
+    void this.readAccountName(cache);
+  }
+
+  /** Coming back to Home shows the last name at once. */
+  private async readAccountName(cache?: ConsoleReadCache): Promise<void> {
+    const load = async (): Promise<string> => {
+      const details: { organization_name?: string | null } =
+        await getAccountDetails();
+      return details?.organization_name?.trim() ?? '';
+    };
+    const { signal } = this.abort;
+    try {
+      const read =
+        cache && !cache.disposed
+          ? cache.read({ resource: 'console.home.account' }, load, signal)
+          : undefined;
+      if (read?.hit) this.account = read.hit.value;
+      const name = await (read?.refresh ?? load());
+      if (name && this.isConnected && !signal.aborted) this.account = name;
+    } catch {
+      /* The sentence falls back to "Your account". */
+    }
   }
 
   disconnectedCallback(): void {

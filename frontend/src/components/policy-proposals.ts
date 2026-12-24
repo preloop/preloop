@@ -72,6 +72,8 @@ export class PolicyProposals extends LitElement {
   @state() private rows: Proposal[] = [];
   @state() private busy?: Proposal;
   @state() private loading = false;
+  /** This scope's answer is already known from an earlier visit. */
+  @state() private known = false;
   @state() private retry = false;
   @state() private error = '';
   @state() private more = false;
@@ -224,7 +226,7 @@ export class PolicyProposals extends LitElement {
         (this.proposal && !this.lifetime.signal.aborted) ||
         this.error ||
         this.rows.length ||
-        (this.cache && this.loading)
+        (this.cache && this.loading && !this.known)
       )
     );
   }
@@ -256,7 +258,7 @@ export class PolicyProposals extends LitElement {
     this.busy = undefined;
     this.rows = [];
     this.error = '';
-    this.loading = this.retry = this.more = false;
+    this.loading = this.retry = this.more = this.known = false;
     this.requestUpdate();
   }
 
@@ -321,6 +323,8 @@ export class PolicyProposals extends LitElement {
             )
           : undefined;
       if (read?.hit) {
+        // A repeat visit that had none leaves no room for a skeleton.
+        this.known = true;
         this.rows = read.hit.value;
         savedAt = read.hit.savedAt;
       }
@@ -596,7 +600,7 @@ export class PolicyProposals extends LitElement {
         : nothing
     }
     ${
-      this.loading && this.cache && !this.rows.length
+      this.loading && this.cache && !this.known && !this.rows.length
         ? html`<sl-card
             role="status"
             aria-busy="true"

@@ -323,11 +323,16 @@ describe('Scoped model directory and budgets', () => {
           .filter((path) => path.includes('/directory?'))
           .map((path) => new URL(path, location.origin).searchParams)
           .filter((params) => params.get('q') === value);
-      await waitUntil(() => requests().length === 2);
+      // The names come first, then the full rows and the count.
+      const names = () =>
+        requests().filter((params) => params.get('include_usage') === 'false');
+      await waitUntil(() => requests().length === 3);
       expect(requests().map((p) => p.has('count_only'))).to.have.members([
+        false,
         false,
         true,
       ]);
+      expect(names()).to.have.length(1);
       expect(search.value).to.equal(value);
     };
     await check('custom/demo');
@@ -348,7 +353,7 @@ describe('Scoped model directory and budgets', () => {
     await waitUntil(() => content(directory).includes('111 of 120 models'));
     expect(
       paths.filter((path) => path.includes('/directory?')).length
-    ).to.equal(2);
+    ).to.equal(3);
     failed = true;
     const second = await fixture(html`<model-directory></model-directory>`);
     await waitUntil(() => content(second).includes('Could not load'));
@@ -358,6 +363,37 @@ describe('Scoped model directory and budgets', () => {
     await waitUntil(
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
+  });
+  it('shows the names while usage is read, and the amounts in the same row', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const base = window.fetch;
+    window.fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes('/directory?') && !url.includes('include_usage=false'))
+        await gate;
+      return base(input, init);
+    };
+    try {
+      const el = await fixture(html`<model-directory></model-directory>`);
+      const rows = () =>
+        el.shadowRoot!.querySelector('console-windowed-list')?.shadowRoot;
+      await waitUntil(() => rows()?.textContent?.includes(row.name));
+      expect(rows()!.querySelector('[data-pending-cell]')).to.exist;
+      expect(content(el)).not.to.include('Unknown cost');
+      expect(
+        el.shadowRoot!.querySelector('.figures, .cost-note'),
+        'the lines above the list hold their place'
+      ).to.exist;
+      const top = rows()!.querySelector('[data-id]')!.getBoundingClientRect();
+      release();
+      await waitUntil(() => !rows()!.querySelector('[data-pending-cell]'));
+      const after = rows()!.querySelector('[data-id]')!.getBoundingClientRect();
+      expect(after.top).to.be.closeTo(top.top, 0.5);
+      expect(after.height).to.be.closeTo(top.height, 0.5);
+    } finally {
+      window.fetch = base;
+    }
   });
   describe('failures since acknowledgement', () => {
     const start = '2026-09-01T00:00:00Z';

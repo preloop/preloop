@@ -4532,6 +4532,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
         start_date: Optional[datetime] = None,
         *,
         include_lifetime_usage: bool = True,
+        include_window_usage: bool = True,
         recent_since: Optional[datetime] = None,
     ) -> List[Any]:
         """Get execution statistics for a list of flow IDs.
@@ -4558,6 +4559,9 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 scan grows with each run, and the windowed flows list does
                 not show either figure, so it passes ``False`` and gets
                 ``estimated_cost=None`` instead.
+            include_window_usage: Sum the gateway rows of the window's runs.
+                Pass ``False`` when the caller does not show spend or tokens:
+                the counts are then the whole read.
             recent_since: Also count ``recent_runs`` and ``recent_failed``
                 from this time, in the scan that is made anyway and without
                 the usage reads a full window needs.
@@ -4729,27 +4733,30 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                     func.sum(getattr(per_execution.c, column)), 0
                 ).label(column)
 
-            window_cost = db.execute(
-                select(
-                    self.model.flow_id,
-                    func.sum(per_execution.c.estimated_cost).label("estimated_cost"),
-                    _total("unpriced_requests"),
-                    _total("prompt_tokens"),
-                    _total("completion_tokens"),
-                    _total("total_tokens"),
-                    _total("cache_read_tokens"),
-                    _total("cache_write_tokens"),
-                    _total("covered_prompt_tokens"),
-                )
-                .select_from(self.model)
-                .join(per_execution, true())
-                .where(
-                    self.model.flow_id.in_(flow_ids),
-                    self.model.start_time >= start_date,
-                )
-                .group_by(self.model.flow_id)
-            ).all()
-            window_usage = {str(row.flow_id): row for row in window_cost}
+            if include_window_usage:
+                window_cost = db.execute(
+                    select(
+                        self.model.flow_id,
+                        func.sum(per_execution.c.estimated_cost).label(
+                            "estimated_cost"
+                        ),
+                        _total("unpriced_requests"),
+                        _total("prompt_tokens"),
+                        _total("completion_tokens"),
+                        _total("total_tokens"),
+                        _total("cache_read_tokens"),
+                        _total("cache_write_tokens"),
+                        _total("covered_prompt_tokens"),
+                    )
+                    .select_from(self.model)
+                    .join(per_execution, true())
+                    .where(
+                        self.model.flow_id.in_(flow_ids),
+                        self.model.start_time >= start_date,
+                    )
+                    .group_by(self.model.flow_id)
+                ).all()
+                window_usage = {str(row.flow_id): row for row in window_cost}
             for row in exec_stats:
                 window_map[str(row.flow_id)] = {
                     "runs": int(row.runs or 0),

@@ -54,6 +54,23 @@ export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
  */
 export class SectionRefused extends Error {}
 
+/**
+ * Load ahead of a visit. Nobody asked for this read, so a refusal of it must
+ * not end the scope: the page itself asks again and handles its own refusal.
+ */
+export function aheadOfVisit<T>(
+  load: (signal: AbortSignal) => Promise<T>
+): (signal: AbortSignal) => Promise<T> {
+  return async (signal) => {
+    try {
+      return await load(signal);
+    } catch (error) {
+      if (readStatus(error) === 403) throw new SectionRefused();
+      throw error;
+    }
+  };
+}
+
 export function readStatus(error: unknown): number | undefined {
   return (error as { status?: number } | null)?.status;
 }

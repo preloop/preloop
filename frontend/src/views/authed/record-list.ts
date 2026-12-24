@@ -4,6 +4,8 @@ import { REST_API_PREFIX } from '../../api-path';
 import {
   ConsolePager,
   countLabel,
+  primePage,
+  type CursorSource,
   type CursorPage,
   type ConsoleCount,
 } from '../../console-paging';
@@ -90,6 +92,36 @@ export function badge(label: string, variant = 'neutral'): TemplateResult {
 
 const anchors = new WeakMap<ConsoleReadCache, Map<string, ListAnchor>>();
 
+function recordPage<T>(
+  path: string,
+  selection: Selection
+): CursorSource<T>['page'] {
+  return (cursor, limit, signal) =>
+    recordRead<CursorPage<T>>(
+      path +
+        '/page?limit=' +
+        limit +
+        (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
+      signal,
+      selection
+    );
+}
+
+/** Read a record list's first page before its page opens. */
+export function primeRecords(
+  cache: ConsoleReadCache,
+  resource: string,
+  path: string,
+  selection: Selection,
+  cacheFilters: Selection
+): Promise<void> {
+  return primePage(
+    cache,
+    { resource, filters: cacheFilters },
+    { page: recordPage(path, selection) }
+  );
+}
+
 /** Events and Artifacts share one scoped cache, cursor pager and viewport. */
 export class RecordList<T extends { id: string }> {
   pager?: ConsolePager<T>;
@@ -147,15 +179,7 @@ export class RecordList<T extends { id: string }> {
       cache,
       { resource: this.resource, filters: cacheFilters },
       {
-        page: (cursor, limit, signal) =>
-          recordRead<CursorPage<T>>(
-            this.path +
-              '/page?limit=' +
-              limit +
-              (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
-            signal,
-            selection
-          ),
+        page: recordPage<T>(this.path, selection),
         count: (signal) =>
           recordRead<ConsoleCount>(this.path + '/count', signal, selection),
       },

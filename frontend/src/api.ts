@@ -636,6 +636,11 @@ export interface AuthFetchOptions extends RequestInit {
    * busy server is otherwise not asked again once its page is left.
    */
   outlivesPage?: boolean;
+  /**
+   * A timed background check. When a busy server turns it away the next tick
+   * asks again, so it adds no retries to the load.
+   */
+  poll?: boolean;
 }
 
 /**
@@ -815,7 +820,9 @@ export async function fetchWithAuth(
     // background load would either swallow the modal a click deserves or pop
     // one nobody asked for, depending on which request happened to start
     // first.
-    const key = coalesceKey(url, options.passive);
+    // A click must not inherit the refusal a background check accepts.
+    const key =
+      (options.poll ? 'poll|' : '') + coalesceKey(url, options.passive);
     const pending = inFlightGets.get(key);
     // A cross-tab storage event can arrive after this request starts.
     const token = localStorage.getItem('accessToken');
@@ -895,6 +902,7 @@ async function performFetchWithAuth(
     verifySession,
     retryAuth = true,
     outlivesPage: _outlivesPage,
+    poll,
     ...options
   } = requested;
   const passive = isPassive === true;
@@ -942,6 +950,7 @@ async function performFetchWithAuth(
   const overviewResponse = overviewRead ? await overviewRead : null;
   let response = overviewResponse ?? (await fetch(url, options));
   if (
+    !poll &&
     isRefusedRead(response) &&
     ['GET', 'HEAD'].includes((options.method || 'GET').toUpperCase())
   ) {
@@ -11362,9 +11371,12 @@ export async function deleteBudgetPolicy(id: string): Promise<void> {
  *
  * Drives the console warning banner. Deliberately cheap so it can be polled.
  */
-export async function getApprovalBypassStatus(): Promise<ApprovalBypassStatus> {
+export async function getApprovalBypassStatus(
+  poll = false
+): Promise<ApprovalBypassStatus> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-bypasses/status'
+    REST_API_PREFIX + '/approval-bypasses/status',
+    { poll }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch approval bypass status');
@@ -11445,9 +11457,12 @@ export async function revokeAllApprovalBypasses(): Promise<ApprovalBypass[]> {
  *
  * Drives the halted-state banner; deliberately cheap so it can be polled.
  */
-export async function getKillSwitchStatus(): Promise<KillSwitchStatus> {
+export async function getKillSwitchStatus(
+  poll = false
+): Promise<KillSwitchStatus> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/account/kill-switch/status'
+    REST_API_PREFIX + '/account/kill-switch/status',
+    { poll }
   );
   if (!response.ok) {
     throw new Error('Failed to fetch kill switch status');
@@ -12154,8 +12169,12 @@ export interface RunnerOwnerNotice {
   created_at: string;
 }
 
-export async function getRunnerOwnerNotices(): Promise<RunnerOwnerNotice[]> {
-  const response = await fetchWithAuth(`${REST_API_PREFIX}/runner-notices`);
+export async function getRunnerOwnerNotices(
+  poll = false
+): Promise<RunnerOwnerNotice[]> {
+  const response = await fetchWithAuth(`${REST_API_PREFIX}/runner-notices`, {
+    poll,
+  });
   if (!response.ok)
     throw new ApiError('Could not load runner notifications', response.status);
   return response.json();

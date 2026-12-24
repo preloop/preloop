@@ -564,13 +564,14 @@ describe('Flows shared list behind the personal switch', () => {
         .filter((url) => url.pathname === '/api/v1/flows/summary')
         .map((url) => url.searchParams.get('stats_since'));
     const el = await mount(cache);
-    await waitUntil(() => list(el)?.rows.length && cutoffs().length === 2);
+    // The names, the full page and the count.
+    await waitUntil(() => list(el)?.rows.length && cutoffs().length === 3);
     expect(new Set(cutoffs())).to.have.length(1);
     ahead += 60_000;
     el['paged']!.invalidate();
-    await waitUntil(() => cutoffs().length === 4);
-    expect(new Set(cutoffs().slice(2))).to.have.length(1);
-    expect(cutoffs()[2]).not.to.equal(cutoffs()[0]);
+    await waitUntil(() => cutoffs().length === 5);
+    expect(new Set(cutoffs().slice(3))).to.have.length(1);
+    expect(cutoffs()[3]).not.to.equal(cutoffs()[0]);
   });
 
   it('uses the receipt, invalidates Home and revalidates the visible list', async () => {
@@ -585,7 +586,10 @@ describe('Flows shared list behind the personal switch', () => {
     await waitUntil(() => !!root.querySelector('sl-menu-item[value=resume]'));
     expect(cache.peek({ resource: 'home' })).to.equal(undefined);
     expect(
-      fetchStub.args.filter((args) => args[0].includes('limit=50'))
+      fetchStub.args.filter(
+        ([url]) =>
+          url.includes('limit=50') && !url.includes('include_usage=false')
+      )
     ).to.have.length(2);
   });
 
