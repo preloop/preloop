@@ -39,6 +39,7 @@ import {
   LIMIT_FIELDS,
   limitAdvice,
   limitAmount,
+  limitAtMax,
   limitPredicate,
   limitSettingHref,
   suggestedLimit,
@@ -58,7 +59,7 @@ export function branchFor(
   category: string | null | undefined,
   limit: RunLimit | null = null
 ): RepairBranch {
-  if (limit?.setting) return 'limit';
+  if (limit?.setting) return limitAtMax(limit) ? 'prompt' : 'limit';
   // Another model has another hosted limit. Nothing on the flow changes the rest.
   if (limit) return limit.key === 'limit_hosted' ? 'prompt' : 'external';
   const value = (category || '').toLowerCase();
@@ -668,7 +669,7 @@ export class RunRepair extends LitElement {
       </p>
       <fieldset>
         <legend>What fixes it</legend>
-        ${this.limit?.setting ? option('limit', 'A higher limit', `Raise "${LIMIT_FIELDS[this.limit.setting].label}" on this flow and run again.`) : nothing}
+        ${this.limit?.setting && !limitAtMax(this.limit) ? option('limit', 'A higher limit', `Raise "${LIMIT_FIELDS[this.limit.setting].label}" on this flow and run again.`) : nothing}
         ${option('signin', 'Tracker sign-in', 'Replace or renew the sign-in the run used.')}
         ${option('rule', 'A rule', 'Change the rule that refused or held a call.')}
         ${option('prompt', 'Prompt or model', 'Edit the flow and run again with the change.')}
