@@ -20,12 +20,14 @@ import {
   switchAccount,
   type Membership,
 } from '../../../hierarchy-api';
-import { groupMemberships } from './membership-order';
 import {
-  membershipKind,
+  groupMemberships,
+  isOrphanMembership,
   membershipPath,
-  portableSwitchUrl,
-} from '../../../components/console-launchers';
+  membershipTree,
+  type MembershipRow,
+} from './membership-order';
+import { portableSwitchUrl } from '../../../components/console-launchers';
 
 /** Above this many accounts the menu gets a search box. */
 export const SEARCH_THRESHOLD = 8;
@@ -70,6 +72,70 @@ export class AccountSwitcher extends LitElement {
     :host([new-frame]) sl-menu-item::part(label) {
       font-size: 14px;
     }
+    /* The connector lines run through the row edge to edge, so the row owns
+       the vertical space instead of the item's padding. */
+    :host([new-frame]) sl-menu-item[data-account]::part(base) {
+      padding-block: 0;
+    }
+    :host([new-frame]) .search {
+      box-sizing: border-box;
+      min-width: 300px;
+      max-width: min(420px, calc(100vw - 16px));
+      padding: var(--sl-spacing-x-small);
+      border: solid var(--sl-panel-border-width) var(--sl-panel-border-color);
+      border-bottom: 0;
+      border-radius: var(--sl-border-radius-medium)
+        var(--sl-border-radius-medium) 0 0;
+      background: var(--sl-panel-background-color);
+    }
+    :host([new-frame]) .search + sl-menu {
+      border-top: 0;
+      border-radius: 0 0 var(--sl-border-radius-medium)
+        var(--sl-border-radius-medium);
+    }
+    .tree-row {
+      display: flex;
+      align-items: center;
+      min-height: 36px;
+    }
+    .tree-row .label {
+      min-width: 0;
+      padding-block: 6px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .rail {
+      position: relative;
+      flex: none;
+      align-self: stretch;
+      width: 18px;
+    }
+    .rail::before,
+    .rail.branch::after {
+      position: absolute;
+      left: 6px;
+      content: '';
+      border-color: var(--console-hairline, var(--sl-color-neutral-300));
+      border-style: solid;
+      border-width: 0;
+    }
+    .rail.through::before {
+      inset-block: 0;
+      border-left-width: 1px;
+    }
+    .rail.branch:not(.through)::before {
+      top: 0;
+      height: 50%;
+      border-left-width: 1px;
+    }
+    .rail.branch::after {
+      top: 50%;
+      width: 8px;
+      border-top-width: 1px;
+    }
+    .tree-row.context .name {
+      color: var(--console-meta-color);
+    }
     .menu-heading {
       padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
       font-weight: 600;
@@ -90,6 +156,9 @@ export class AccountSwitcher extends LitElement {
         min-height: 44px;
         min-width: 44px;
         align-items: center;
+      }
+      .tree-row {
+        min-height: 44px;
       }
     }
     @media (max-width: 767px) {
@@ -339,7 +408,6 @@ export class AccountSwitcher extends LitElement {
   }
 
   private item(m: Membership, depth: number) {
-    if (this.newFrame) return this.frameItem(m);
     return html`<sl-menu-item
       class=${depth > 0 ? 'child' : 'root'}
       style=${depth > 0 ? `padding-left: ${depth * 1.25}rem` : ''}
@@ -352,25 +420,49 @@ export class AccountSwitcher extends LitElement {
   }
 
   /**
-   * A membership in the new frame: its name (the full path while searching,
-   * or when another membership has the same name) and what kind it is.
+   * One account of the tree. The place in the tree is drawn, so the visible
+   * text is only the name; the full path is the accessible name and tooltip.
    */
-  private frameItem(m: Membership) {
-    const duplicate = this.memberships.some(
-      (o) => o.account_id !== m.account_id && o.account_name === m.account_name
-    );
-    const name =
-      this.query.trim() || duplicate
-        ? membershipPath(m, this.memberships)
-        : m.account_name;
+  private treeItem({ membership: m, rails, matches }: MembershipRow) {
+    const orphan = isOrphanMembership(m, this.memberships);
+    const path =
+      membershipPath(m, this.memberships) + (orphan ? ', sub-account' : '');
     return html`<sl-menu-item
       data-account=${m.account_id}
       type="checkbox"
+      aria-label=${path}
+      title=${path}
       ?checked=${m.account_id === this.currentId}
       @click=${() => this.pick(m.account_id)}
-      ><span class="name">${name}</span
-      ><span class="kind">${membershipKind(m, this.memberships)}</span>
-    </sl-menu-item>`;
+      ><span class="tree-row ${matches ? '' : 'context'}"
+        >${rails.map(
+          (through, level) =>
+            html`<span
+              class="rail ${through ? 'through' : ''} ${
+                level === rails.length - 1 ? 'branch' : ''
+              }"
+              aria-hidden="true"
+            ></span>`
+        )}<span class="label"
+          ><span class="name">${m.account_name}</span>${
+            orphan ? html`<span class="kind">Sub-account</span>` : nothing
+          }</span
+        ></span
+      ></sl-menu-item
+    >`;
+  }
+
+  /** From the search box, Down enters the list and Escape closes the menu. */
+  private searchKey(event: KeyboardEvent): void {
+    if (event.key === 'Escape' || event.key === 'Tab') return;
+    event.stopPropagation();
+    if (event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const menu = this.renderRoot.querySelector('sl-menu');
+    const first = menu?.getAllItems()[0];
+    if (!menu || !first) return;
+    menu.setCurrentItem(first);
+    first.focus();
   }
 
   /** The new frame's Account and scope menu. */
@@ -380,9 +472,9 @@ export class AccountSwitcher extends LitElement {
     );
     const name = current?.account_name ?? 'Account';
     const path = current ? membershipPath(current, this.memberships) : name;
-    const groups = groupMemberships(this.memberships, lastUsedAccounts());
-    const ordered = groups.flatMap((g) => [g.root, ...g.children]);
-    const shown = ordered.filter((m) => this.matchesSearch(m));
+    const shown = membershipTree(this.memberships, lastUsedAccounts(), (m) =>
+      this.matchesSearch(m)
+    );
     return html`<sl-dropdown
         distance="8"
         placement="bottom-start"
@@ -400,24 +492,26 @@ export class AccountSwitcher extends LitElement {
           <sl-icon slot="prefix" name="building" aria-hidden="true"></sl-icon>
           <span class="trigger-name">${name}</span>
         </sl-button>
-        <sl-menu aria-label="Account and scope">
-          <div class="menu-heading" role="presentation">Account and scope</div>
-          ${
-            this.memberships.length > SEARCH_THRESHOLD
-              ? html`<sl-input
+        ${
+          this.memberships.length > SEARCH_THRESHOLD
+            ? html`<div class="search">
+                <sl-input
                   aria-label="Find an account"
                   size="small"
                   placeholder="Find an account"
                   data-testid="account-search"
                   clearable
                   .value=${this.query}
-                  @keydown=${(e: KeyboardEvent) => e.stopPropagation()}
+                  @keydown=${this.searchKey}
                   @sl-input=${(e: Event) =>
                     (this.query = (e.target as HTMLInputElement).value)}
-                ></sl-input>`
-              : nothing
-          }
-          ${shown.map((m) => this.frameItem(m))}
+                ></sl-input>
+              </div>`
+            : nothing
+        }
+        <sl-menu aria-label="Account and scope">
+          <div class="menu-heading" role="presentation">Account and scope</div>
+          ${shown.map((row) => this.treeItem(row))}
           ${
             this.query.trim() && shown.length === 0
               ? html`<div class="switch-note" role="status">

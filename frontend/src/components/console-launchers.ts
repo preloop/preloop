@@ -19,7 +19,6 @@ import {
   sessionEntryMode,
   type SessionMode,
 } from '../utils/session-window';
-import type { Membership } from '../hierarchy-api';
 import type { SupportAssistant } from './support-assistant';
 import type { NavAccess, NavEntry } from './console-navigation';
 import { askPreloopAgent, FIND_EVENT } from './agent-ask';
@@ -891,36 +890,6 @@ export const FIND_DEBOUNCE_MS = 150;
 
 // ---------------------------------------------------------------------------
 // Account and scope
-
-/** `Root › Child › Grandchild` for a membership, over the memberships known. */
-export function membershipPath(
-  membership: Membership,
-  memberships: readonly Membership[]
-): string {
-  const byId = new Map(memberships.map((m) => [m.account_id, m]));
-  const names = [membership.account_name];
-  const seen = new Set([membership.account_id]);
-  let parent = membership.parent_account_id;
-  while (parent && byId.has(parent) && !seen.has(parent)) {
-    seen.add(parent);
-    const next = byId.get(parent)!;
-    names.unshift(next.account_name);
-    parent = next.parent_account_id;
-  }
-  return names.join(' › ');
-}
-
-/** The line under a membership's name: Account, or whose sub-account. */
-export function membershipKind(
-  membership: Membership,
-  memberships: readonly Membership[]
-): string {
-  const parent = memberships.find(
-    (m) => m.account_id === membership.parent_account_id
-  );
-  if (parent) return `Sub-account of ${membershipPath(parent, memberships)}`;
-  return membership.parent_account_id ? 'Sub-account' : 'Account';
-}
 
 /** View options that mean the same in every account. */
 const PORTABLE_PARAMS = new Set(['tab', 'range', 'period', 'view']);
