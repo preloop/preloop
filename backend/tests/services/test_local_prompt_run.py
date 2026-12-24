@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from preloop.api.endpoints import work_cases
 from preloop.models import models
 from preloop.services import session_hook_events
+from preloop.services.audit import get_audit_service
 from preloop.services.local_prompt_run import link_local_call, local_run
 
 
@@ -18,6 +19,8 @@ from preloop.services.local_prompt_run import link_local_call, local_run
 def audit(db_session: Session, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Read the stored execution records of one approval."""
     monkeypatch.setattr(session_hook_events, "emit_account_event", lambda event: None)
+    # A test app that shut down earlier in this process has switched it off.
+    monkeypatch.setattr(get_audit_service(), "enabled", True)
     return lambda approval_id: list(
         db_session.scalars(
             select(models.AuditLog).where(
