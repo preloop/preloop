@@ -461,10 +461,16 @@ and dispatches on other refs use hosted capacity. The initial selector and fixed
 jobs always run on GitHub-hosted Ubuntu. Windows installers, Defender and Pester tests,
 and Windows and macOS parity legs need their corresponding operating systems.
 
+The tests-only rerun that follows a pull request approval picks fresh routes
+for its backend shards, so they can use the private pool like a first attempt.
+Retries of failed jobs, and full reruns, use hosted runners. JavaScript CodeQL
+always runs hosted because its queries need more heap than the shared local
+runners allow.
+
 ### Main and nightly CI
 
 A main push starts a hosted settle job in `ci.yml`. It waits at least
-`CI_MAIN_SETTLE_MINUTES` minutes after the latest push (default 15, range
+`CI_MAIN_SETTLE_MINUTES` minutes after the latest push (default 8, range
 1–60) and checks that no other main CI workload is active. A newer push
 supersedes the previous waiter. The new waiter cancels an older executing
 main push unless at least 70% of its workload jobs have finished with no
@@ -508,7 +514,8 @@ App webhook receiver to subscribe to `workflow_job` and forward completed
 failed jobs as repository dispatch event `ci-infrastructure-job-failed`.
 Include numeric `run_id` and `job_id` fields in `client_payload`. The
 default-branch listener verifies the job belongs to the current trusted
-first attempt and checks the live Actions job metadata for infrastructure
+first attempt, or to a tests-only approval rerun with an unfinished private
+backend shard, and checks the live Actions job metadata for infrastructure
 failure before canceling. Forks, Dependabot, superseded runs and further
 attempts cannot trigger recovery. Test, lint and build failures do not
 provide evidence for early cancellation.

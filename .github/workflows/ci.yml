@@ -249,6 +249,10 @@ jobs:
     outputs:
       routes: ${{ steps.pick.outputs.routes }}
       private_backend: ${{ steps.pick.outputs.private_backend }}
+      # Stays at the attempt that picked these routes. A later retry of only
+      # the failed shards does not re-run this job, so the numbers differ and
+      # the retry goes to hosted runners.
+      attempt: ${{ github.run_attempt }}
       tests_only: ${{ needs.backend-plan.outputs.tests_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -701,7 +705,7 @@ jobs:
     name: Start recovery only for assigned private capacity
     # Start the bounded watch when the matrix is ready to queue.
     needs: [changes, pick-runner, backend-plan]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && github.run_attempt == 1) }}
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && (github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt))) }}
     permissions:
       contents: read
       actions: write
@@ -889,7 +893,7 @@ jobs:
   # Subprocess-heavy files run in serial groups. Each regular
   # group runs its planned files with pytest-xdist (--dist worksteal),
   # one cloned database per worker. Coverage is still collected in every
-  # shard and combined before the 60% floor.
+  # shard and combined before the 88% floor.
   #
   # Each shard uses its own PostgreSQL container and host-assigned port.
   # The prepare step creates the job database and pytest clones worker copies.
@@ -897,7 +901,9 @@ jobs:
     permissions:
       contents: read
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
-    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
+    # The tests-only approval rerun is planned work, not a recovery: it uses the
+    # routes picked in its own attempt. Every other retry stays hosted.
+    runs-on: ${{ (fromJSON((github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt)) && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
     # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
@@ -1995,10 +2001,10 @@ jobs:
           coverage combine "${coverage_files[@]}"
           coverage xml -o coverage.xml
           if [ "$BACKEND_FULL" = "true" ]; then
-            coverage report --fail-under=60
+            coverage report --fail-under=88
           else
             coverage report
-            echo "Selective run: 60% floor applies only to whole-suite runs."
+            echo "Selective run: 88% floor applies only to whole-suite runs."
           fi
 
       - name: Upload coverage
