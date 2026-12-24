@@ -1619,10 +1619,10 @@ export class AgentsView extends LitElement {
   private directoryAction(action: string): void {
     if (!this.inventorySession) return;
     const params = new URLSearchParams(location.search);
-    params.set('tab', 'map');
+    params.delete('tab');
     const links: Record<string, string> = {
       flows: '/console/flows',
-      map: '/console?' + params,
+      map: '/console/map' + (params.size ? '?' + params : ''),
       coverage: '/console/devices',
       types: '/console/settings/compliance?kind=agent',
       approval: '/console/rules?discovery=1',
