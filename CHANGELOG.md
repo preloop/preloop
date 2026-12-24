@@ -302,6 +302,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `runner fg` without `--name` now keeps the saved name instead of resetting
   it to the hostname.
 
+### Security
+
+- Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
+  and `/wp-admin` instead of the console single-page app.
+
 ## [1.1.0-rc.13] - 2026-12-09
 
 ### Security
