@@ -21,9 +21,7 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.ci_policy import effective_routes
 from preloop.api.endpoints.audit import AuditLogResponse
-from preloop.models import models
 from preloop.models.crud import (
-    agent_hold,
     crud_account,
     crud_audit_log,
     crud_user,
@@ -428,9 +426,14 @@ class ManagementBridge:
         """Replay the frozen arguments after independent human verification."""
         grant, allowed = await self.access(caller, CALL_OPERATION)
         row = await run_db_async(
-            lambda db: agent_hold.get(db, grant.account_id, grant.user_id, request_id)
+            lambda db: agent_holds.read(db, grant.account_id, grant.user_id, request_id)
         )
-        if not row or not decisions.covers(row) or row.status != "held":
+        # A committed request goes on only to return its stored receipt.
+        if (
+            not row
+            or not decisions.covers(row)
+            or row.status not in {"held", "committed"}
+        ):
             raise ToolError("This decision does not authorize the request.")
         args = {
             "operation_id": row.payload["operation_id"],
@@ -525,9 +528,9 @@ class ManagementBridge:
             raise ToolError("An authorized read is required.")
         scope = request_scope(caller, grant, op, request_id, arguments)
 
-        def lookup(db: Session) -> models.AgentHold | None:
+        def lookup(db: Session) -> agent_holds.HoldRecord | None:
             """Read the scoped journal without trusting a client-supplied hold id."""
-            return agent_hold.get(db, grant.account_id, grant.user_id, request_id)
+            return agent_holds.read(db, grant.account_id, grant.user_id, request_id)
 
         prior = await run_db_async(lookup)
         if prior:

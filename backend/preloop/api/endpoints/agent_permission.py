@@ -157,7 +157,7 @@ def resolve_permission_identity_in_session(
     runtime_session = None
     runtime_session_id = _runtime_session_id_from_api_key(api_key)
     if runtime_session_id is not None:
-        runtime_session = crud_runtime_session.get_account_session(
+        runtime_session = crud_runtime_session.get_for_key_authentication(
             db,
             account_id=api_key.account_id,
             runtime_session_id=runtime_session_id,

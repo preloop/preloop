@@ -23,6 +23,7 @@ from preloop.services.builtin_management import release
 from preloop.utils.permissions import _check_authorizer, require_permission
 
 router = APIRouter(prefix="/agent", tags=["Preloop agent"])
+UNVERIFIED = "Could not verify yet. Check again."
 
 
 class Review(BaseModel):
@@ -154,15 +155,24 @@ class AgentDecision(BaseModel):
 
 
 def pending(
-    db: Session, user: models.User, request_id: UUID, *, lock: bool = False
+    db: Session,
+    user: models.User,
+    request_id: UUID,
+    *,
+    lock: bool = False,
+    committed: bool = False,
 ) -> tuple[models.AgentHold, bool]:
-    """Scope a consent card to its actual requester and active account."""
+    """Scope a consent card to its actual requester and active account.
+
+    ``committed`` also finds a request that was already applied, so a repeated
+    approval can return its receipt.
+    """
     hold = agent_hold.get(db, user.account_id, user.id, request_id, lock=lock)
     state = agent.eligibility(db, user)
     if (
         not hold
         or "plan_id" in hold.payload
-        or hold.status != "held"
+        or hold.status not in ({"held", "committed"} if committed else {"held"})
         or hold.payload.get("agent_id") != agent.AGENT
         or not hold.payload.get("runtime_key_id")
         or not state["available"]
@@ -176,6 +186,8 @@ def pending(
     ):
         raise HTTPException(403, "You cannot review this change.")
     _check_authorizer("view_owner_consent", {"current_user": user, "db": db})
+    if hold.status == "committed":
+        return hold, state["can_audit"]
     try:
         agent_holds.check_frozen(hold, hold.payload)
     except ToolError as exc:
@@ -261,6 +273,14 @@ def preview_example(
     return effective_access.preview(payload, request, current_user, db)
 
 
+def verified_receipts(db: Session, hold: models.AgentHold) -> list[dict[str, str]]:
+    """Return the receipts only when each matches its audit record."""
+    try:
+        return agent_hold.committed_receipts(db, hold)
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(502, UNVERIFIED) from exc
+
+
 @router.post("/holds/{request_id}")
 def decide_agent_hold(
     request: Request,
@@ -272,13 +292,29 @@ def decide_agent_hold(
 ) -> dict[str, Any]:
     """Apply one reviewed request or close it without another model turn."""
     proof = agent.human(current_user, authorization)
-    hold, _ = pending(db, current_user, request_id, lock=not body.approve)
+    hold, _ = pending(
+        db, current_user, request_id, lock=not body.approve, committed=body.approve
+    )
     if not hmac.compare_digest(hold.digest, body.digest):
         raise HTTPException(409, "Review the change again.")
     if hold.payload.get("consent") is not True:
         raise HTTPException(403, "You are not a decider for this request.")
     if not body.revision:
         raise HTTPException(409, agent_review.CHANGED)
+    receipt = dict(
+        request_id=request_id,
+        conversation_id=hold.payload["conversation_id"],
+        digest=hold.digest,
+        revision=body.revision,
+    )
+    if hold.status == "committed":
+        # The change was applied, but the first answer may have been lost.
+        return dict(
+            **receipt,
+            status="committed",
+            decision="approved",
+            receipts=verified_receipts(db, hold),
+        )
     bridge = agent_review.bridge_for(request)
 
     def verify(session: Session, actor: models.User, row: models.AgentHold) -> None:
@@ -292,12 +328,6 @@ def decide_agent_hold(
             raise HTTPException(409, agent_review.CHANGED)
 
     verify(db, current_user, hold)
-    receipt = dict(
-        request_id=request_id,
-        conversation_id=hold.payload["conversation_id"],
-        digest=hold.digest,
-        revision=body.revision,
-    )
     if not body.approve:
         event_id = crud.deny(db, hold, (body.reason or "").strip() or None)
         return dict(
@@ -315,12 +345,9 @@ def decide_agent_hold(
         raise HTTPException(
             409, "Access or the request changed. Review it again."
         ) from exc
-    try:
-        receipts = agent_hold.committed_receipts(db, hold)
-        if result.get("status") != "committed" or result.get("receipts") != receipts:
-            raise ValueError("Missing receipt")
-    except (ValueError, LookupError) as exc:
-        raise HTTPException(502, "Could not verify yet. Check again.") from exc
+    receipts = verified_receipts(db, hold)
+    if result.get("status") != "committed" or result.get("receipts") != receipts:
+        raise HTTPException(502, UNVERIFIED)
     return dict(**receipt, status="committed", decision="approved", receipts=receipts)
 
 

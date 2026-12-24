@@ -115,6 +115,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Built-in Preloop agent: its model and tool calls work again. They were refused
+  with 401 because the check of the agent's own key could not see the private
+  conversation the key belongs to. Other people still cannot read it.
+- Built-in Preloop agent: approving a held change no longer ends in an error
+  after the change was made. Approving the same request again returns the same
+  receipt and changes nothing. A flow can be named in any letter case, and when
+  two flows have the same name the agent changes neither.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
 - Creating an account no longer records a failed sign-in when the email address
