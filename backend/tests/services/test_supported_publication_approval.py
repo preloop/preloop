@@ -189,6 +189,7 @@ def _user_context(seed, *, execution_id=None) -> SimpleNamespace:
 
 
 async def _call_request_approval(seed, **kwargs) -> str:
+    """Return the text a client reads from the request_approval result."""
     mcp = initialize_mcp_with_tools()
     tool = await mcp.get_tool("request_approval")
     patches = _provider_patches()
@@ -202,12 +203,14 @@ async def _call_request_approval(seed, **kwargs) -> str:
         patches[2],
         patches[3],
     ):
-        return await tool.fn(
+        result = await tool.fn(
             operation=kwargs.get("operation", "publish isolated product repositories"),
             context=kwargs.get("context", "frozen checkouts are ready"),
             reasoning=kwargs.get("reasoning", "human review before writer leases"),
             publication_candidates=kwargs.get("publication_candidates"),
         )
+    # A pending request also carries structured content; a refusal is plain text.
+    return result if isinstance(result, str) else result.content[0].text
 
 
 async def _human_approve(request_id, user_id) -> None:
