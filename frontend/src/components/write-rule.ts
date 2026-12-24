@@ -1,4 +1,5 @@
 import { approvalRouteLabel } from '../utils/approval-route-label';
+import { pageCrumb } from './page-crumb';
 import { toolLabel } from '../utils/tool-label';
 import {
   approvalChoice,
@@ -1373,7 +1374,7 @@ export class WriteRule extends LitElement {
     const done = !!this.receipt;
     const agent = plan && done ? planStepLink(this.plan, 'connect') : '';
     const busy = this.saving || this.settingPending;
-    return html`<footer>
+    return html`<footer class=${this.overlay ? '' : 'page-actions'}>
       <sl-button
         size="small"
         ?disabled=${busy}
@@ -1511,22 +1512,21 @@ export class WriteRule extends LitElement {
             <div slot="footer">${this.controls()}</div></sl-dialog
           >`
         : html`<main class="page">
-            <header>
-              <div>
-                <h1 tabindex="-1">Rule editor</h1>
-                ${
-                  this.manager
-                    ? html`<div class="state">
-                        Review matches and calls left out before saving.
-                      </div>`
-                    : nothing
-                }
-              </div>
-              ${this.controls()}
-            </header>
-            <div class="links">
-              <a href=${this.back}>Back</a><a href="/console/rules">Rules</a>
-              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/inbox/approval-routes">Approval routes</a>` : nothing}
+            <div class="page-top">
+              ${pageCrumb([{ label: 'Rules', href: '/console/rules' }], 'Rule editor')}
+              <header class="page-head">
+                <div>
+                  <h1 tabindex="-1">Rule editor</h1>
+                  ${
+                    this.manager
+                      ? html`<div class="page-state">
+                          Review matches and calls left out before saving.
+                        </div>`
+                      : nothing
+                  }
+                </div>
+                ${this.controls()}
+              </header>
             </div>
             ${content}
           </main>`

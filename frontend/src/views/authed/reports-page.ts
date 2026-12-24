@@ -1,3 +1,5 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import '../../components/view-header';
 import { css, html, nothing, type LitElement, type TemplateResult } from 'lit';
 import {
@@ -241,6 +243,7 @@ export const reportStyles = [
       }
     }
   `,
+  pageFrameStyles,
 ];
 
 export function day(date?: string | null): string {
@@ -593,7 +596,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
       !list.pager.pageFailed
     )
       return html`<p class="record-panel">${empty}</p>`;
-    return html`<div class="record-tools">
+    return html`<div class="record-tools page-bar">
         <input
           type="search"
           aria-label=${'Search ' + this.title}
@@ -601,7 +604,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
           .value=${String(this.filters.q ?? '')}
           @input=${(e: Event) => this.filter('q', (e.target as HTMLInputElement).value, true)}
         />
-        ${extra}
+        ${extra ? html`<page-filters>${extra}</page-filters>` : nothing}
         ${list.pager?.count?.total === 1 && list.pager.count.matched === 1 ? html`<span class="record-count" role="status">1 result</span>` : list.count()}
         ${
           this.viewKey

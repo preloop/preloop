@@ -617,12 +617,14 @@ export class FlowsView extends LitElement {
         /* The first page may arrive before the independent count chooses
            grouping. Leave room for the flat List/Cards switch in either mode. */
         .paged list-toolbar::part(views) {
-          min-width: 9.5rem;
+          min-width: 9.85rem;
           min-height: var(--hit);
         }
         /* The selection bar takes the toolbar over, as for the filters. */
         .paged:has(console-flow-groups[selecting]) .page-links,
-        .page-links[hidden] {
+        .page-links[hidden],
+        .flow-tools[data-folded]
+          :is(.page-links > :not(.group-note), .flow-sort) {
           display: none;
         }
         .group-note {
@@ -2950,7 +2952,12 @@ export class FlowsView extends LitElement {
                 >`
             )}
         </div>
-        <div slot="filters" class="flow-tools" ?hidden=${choosing}>
+        <div
+          slot="filters"
+          class="flow-tools"
+          ?hidden=${choosing}
+          ?data-folded=${this.phone && !this.filterPanel}
+        >
           ${choosing ? nothing : this.renderToolbar()}
           <div class="page-links" ?hidden=${this.selection.count > 0}>
             ${

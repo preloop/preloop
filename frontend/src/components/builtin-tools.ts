@@ -1,3 +1,4 @@
+import { pageCrumb } from './page-crumb';
 import { toolLabel, observeToolLabels } from '../utils/tool-label';
 import './builtin-prefix-setting';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
@@ -304,18 +305,19 @@ export class BuiltinTools extends LitElement {
     const filtered = !!(f.q || f.status || f.rule);
     const many = anyOf(this.params, ['mcp_status', 'mcp_rule']);
     return html`<div class="page">
-      <div class="links"><a href="/console/tools">← Tools</a></div>
-      <header>
-        <div>
-          <h1 tabindex="-1">Preloop tools</h1>
-          <div class="state">
-            Built into Preloop. Rules apply as for any server.
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Tools', href: '/console/tools' }], 'Preloop tools')}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Preloop tools</h1>
+            <div class="page-state">
+              Built into Preloop. Rules apply as for any server.
+            </div>
           </div>
-        </div>
-        ${this.can('view_policies') && this.can('manage_policies') ? html`<builtin-server-settings></builtin-server-settings>` : nothing}
-      </header>
-      ${tabs('Servers')}
-      <div class="bar">
+          ${this.can('view_policies') && this.can('manage_policies') ? html`<div class="page-actions"><builtin-server-settings></builtin-server-settings></div>` : nothing}
+        </header>
+      </div>
+      <div class="bar page-bar">
         <sl-input
           size="small"
           type="search"

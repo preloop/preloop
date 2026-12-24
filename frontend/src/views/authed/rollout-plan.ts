@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -101,27 +102,8 @@ export class RolloutPlan extends LitElement {
       .page {
         padding: 0 0 var(--sl-spacing-3x-large);
       }
-      header {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: var(--sl-spacing-medium);
+      .page-top {
         margin-bottom: var(--sl-spacing-medium);
-      }
-      h1 {
-        margin: 0;
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-      }
-      h1[tabindex='-1']:focus {
-        outline: none;
-      }
-      .state {
-        margin-top: 4px;
-        min-height: 1.3em;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
-        overflow-wrap: anywhere;
       }
       .slots {
         background: var(--console-surface);
@@ -176,6 +158,7 @@ export class RolloutPlan extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   connectedCallback(): void {
@@ -401,26 +384,28 @@ export class RolloutPlan extends LitElement {
       </p>`;
     const team = this.plan?.team;
     return html`<div class="page">
-      <header>
-        <div>
-          <h1 tabindex="-1">Rollout plan</h1>
-          <div class="state" role="status">
-            ${
-              team && team.steps.length
-                ? this.plan?.can_edit
-                  ? planSummary(
-                      team,
-                      currentConsoleSession()?.cache.scope.person
-                    )
-                  : memberSummary(team)
-                : nothing
-            }
+      <div class="page-top">
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Rollout plan</h1>
+            <div class="page-state" role="status">
+              ${
+                team && team.steps.length
+                  ? this.plan?.can_edit
+                    ? planSummary(
+                        team,
+                        currentConsoleSession()?.cache.scope.person
+                      )
+                    : memberSummary(team)
+                  : nothing
+              }
+            </div>
           </div>
-        </div>
-        <div class="head-actions">
-          ${this.renderPrimary(team?.steps ?? [])} ${this.renderMore()}
-        </div>
-      </header>
+          <div class="page-actions">
+            ${this.renderMore()} ${this.renderPrimary(team?.steps ?? [])}
+          </div>
+        </header>
+      </div>
       ${this.stopError ? html`<div class="error" role="alert">${this.stopError}</div>` : nothing}
       <outcome-stop
         choice="team"

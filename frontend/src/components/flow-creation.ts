@@ -1,3 +1,5 @@
+import { pageCrumb } from './page-crumb';
+import { pageFrameStyles } from '../styles/page-frame';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getFlowPreset, getUserProfile } from '../api';
@@ -865,15 +867,12 @@ export class FlowCreation extends LitElement {
   render(): unknown {
     const blocked = this.revoked || this.denied;
     return html`<div class="flow-page" @choices-denied=${() => this.revoke()}>
-      <header>
-        <nav class="flow-crumb">
-          <a href="/console/flows">Flows</a
-          ><sl-icon name="chevron-right"></sl-icon>New flow
-        </nav>
-        <div class="flow-head">
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Flows', href: '/console/flows' }], 'New flow')}
+        <header class="flow-head page-head">
           <div class="flow-title">
             <h1 tabindex="-1">New flow</h1>
-            <p class="flow-sentence">
+            <p class="flow-sentence page-state">
               ${
                 this.step <= 2 &&
                 this.params.has('review_trigger') &&
@@ -884,7 +883,7 @@ export class FlowCreation extends LitElement {
               }
             </p>
           </div>
-          <div class="flow-actions">
+          <div class="flow-actions page-actions">
             ${
               this.step < 4 && !blocked
                 ? html`<sl-button
@@ -916,8 +915,8 @@ export class FlowCreation extends LitElement {
                     >`
             }
           </div>
-        </div>
-      </header>
+        </header>
+      </div>
       ${renderFlowSteps(steps, this.step)}
       ${
         this.error
@@ -1074,5 +1073,6 @@ export class FlowCreation extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

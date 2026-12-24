@@ -375,7 +375,7 @@ export class AgentPageActivity extends LitElement {
         <h2 id="ap-sessions-title">Recent sessions</h2>
         <div class="ap-card-tools">
           <select
-            class="ap-select"
+            class="ap-select page-select"
             aria-label="Session state"
             .value=${this.status}
             @change=${(event: Event) =>

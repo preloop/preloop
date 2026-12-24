@@ -559,6 +559,29 @@ describe('CostView', () => {
     expect(url.searchParams.get('as_of')).to.equal('2026-03-08T15:00:00.000Z');
   });
 
+  it('puts every breakdown in one choice, without a second row of tabs', async () => {
+    setNewConsoleForTest(true);
+    history.replaceState({}, '', '/console/spend/breakdowns');
+    try {
+      const el = await fixture<CostView>(html`<cost-view></cost-view>`);
+      const root = el.shadowRoot!;
+      await waitUntil(() => el['loadedTabs'].has('agents'));
+      const group = root.querySelector('sl-tab-group')!;
+      await group.updateComplete;
+      const nav = group.shadowRoot!.querySelector('[part~="nav"]')!;
+      expect(nav.getClientRects().length).to.equal(0);
+      const choices = [
+        ...root.querySelectorAll('[data-breakdown] sl-option'),
+      ].map((option) => option.getAttribute('value'));
+      const tabs = [...group.querySelectorAll('sl-tab')].map((tab) =>
+        tab.getAttribute('panel')
+      );
+      expect(choices).to.include.members(tabs);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
+  });
+
   it('exports only the disjoint estimate fields and gates agent drilldown', async () => {
     profilePayload = { permissions: ['view_cost'] };
     summaryPayload = {

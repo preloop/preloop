@@ -1,3 +1,5 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { pinControl } from '../../components/pin-view';
 /**
  * Gateway traffic shows each reportable model request in a window, its
@@ -454,17 +456,12 @@ export class GatewayConsole extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .tools {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-        }
-        .tools input[type='search'] {
-          grid-column: 1 / -1;
-          width: auto;
+        /* A read row is four lines high here. */
+        tr.waiting {
+          height: 106px;
         }
         .pager {
-          grid-column: 1 / -1;
-          margin-left: 0;
+          flex-basis: 100%;
           justify-content: space-between;
         }
         select,
@@ -503,6 +500,7 @@ export class GatewayConsole extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   @state() private filters = readTrafficFilters(location.search);
@@ -756,7 +754,7 @@ export class GatewayConsole extends LitElement {
 
   private renderTools() {
     const shown = this.page?.items.length ?? 0;
-    return html`<div class="tools">
+    return html`<div class="tools page-bar">
       <input
         type="search"
         aria-label="Search gateway traffic"
@@ -771,47 +769,50 @@ export class GatewayConsole extends LitElement {
           }, 250);
         }}
       />
-      <select
-        aria-label="State"
-        .value=${this.filters.result}
-        @change=${(event: Event) => {
-          this.setFilters({
-            result: (event.target as HTMLSelectElement).value as TrafficResult,
-          });
-          this.loadPage();
-        }}
-      >
-        ${RESULTS.map(
-          (r) =>
-            html`<option
-              value=${r.value}
-              ?selected=${r.value === this.filters.result}
-            >
-              ${r.label}
-            </option>`
-        )}
-      </select>
-      <select
-        aria-label="Range"
-        .value=${this.filters.range}
-        @change=${(event: Event) => {
-          this.setFilters({
-            range: (event.target as HTMLSelectElement).value as TrafficRange,
-          });
-          this.loadAll();
-        }}
-      >
-        ${RANGES.map(
-          (r) =>
-            html`<option
-              value=${r.value}
-              ?selected=${r.value === this.filters.range}
-            >
-              ${r.label}
-            </option>`
-        )}
-      </select>
-      ${pinControl('gateway', { range: this.filters.range, result: this.filters.result, restricted: !!(this.filters.key || this.filters.model || this.filters.provider) })}
+      <page-filters .active=${this.filters.result === RESULTS[0].value ? 0 : 1}>
+        <select
+          aria-label="State"
+          .value=${this.filters.result}
+          @change=${(event: Event) => {
+            this.setFilters({
+              result: (event.target as HTMLSelectElement)
+                .value as TrafficResult,
+            });
+            this.loadPage();
+          }}
+        >
+          ${RESULTS.map(
+            (r) =>
+              html`<option
+                value=${r.value}
+                ?selected=${r.value === this.filters.result}
+              >
+                ${r.label}
+              </option>`
+          )}
+        </select>
+        <select
+          aria-label="Range"
+          .value=${this.filters.range}
+          @change=${(event: Event) => {
+            this.setFilters({
+              range: (event.target as HTMLSelectElement).value as TrafficRange,
+            });
+            this.loadAll();
+          }}
+        >
+          ${RANGES.map(
+            (r) =>
+              html`<option
+                value=${r.value}
+                ?selected=${r.value === this.filters.range}
+              >
+                ${r.label}
+              </option>`
+          )}
+        </select>
+        ${pinControl('gateway', { range: this.filters.range, result: this.filters.result, restricted: !!(this.filters.key || this.filters.model || this.filters.provider) })}
+      </page-filters>
       <div class="pager" aria-live="polite">
         <span
           >${rangeLabel(this.filters.offset, shown, this.count, 'results')}</span
@@ -975,7 +976,7 @@ export class GatewayConsole extends LitElement {
               : Array.from(
                   { length: 8 },
                   () =>
-                    html`<tr>
+                    html`<tr class="waiting">
                       <td>
                         <span class="skeleton" style="width: 9rem"></span>
                       </td>

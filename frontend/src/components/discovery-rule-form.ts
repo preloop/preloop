@@ -1,3 +1,4 @@
+import { pageCrumb } from './page-crumb';
 import { Router } from '../router';
 import { focusConsoleHeading, pressConsoleLink } from '../console-transition';
 import { pageTitle } from '../utils/page-title';
@@ -244,17 +245,19 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
   /** Keep the heading and return link mounted while the rule loads. */
   private page(content: unknown, action: unknown = nothing): unknown {
     return html`<main class="page">
-      <header>
-        <div>
-          <a @pointerdown=${pressConsoleLink} href="/console/rules">Rules</a>
-          <h1 tabindex="-1">${ruleName}</h1>
-          <small ?data-skeleton-facts=${!this.data?.draft}
-            >Review each new or changed definition once across this
-            account.</small
-          >
-        </div>
-        ${action}
-      </header>
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Rules', href: '/console/rules' }], ruleName)}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">${ruleName}</h1>
+            <small class="page-state" ?data-skeleton-facts=${!this.data?.draft}
+              >Review each new or changed definition once across this
+              account.</small
+            >
+          </div>
+          <div class="page-actions">${action}</div>
+        </header>
+      </div>
       ${content}
     </main>`;
   }

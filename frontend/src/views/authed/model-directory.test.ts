@@ -86,6 +86,10 @@ function field(el: Element, selector: string, value: string): void {
   );
 }
 const content = (el: Element) => el.shadowRoot!.textContent || '';
+const crumb = (el: Element) =>
+  el
+    .shadowRoot!.querySelector('view-header')
+    ?.shadowRoot!.querySelector<HTMLElement>('.page-crumb a');
 const at = (path: string) => history.replaceState(null, '', path);
 
 describe('Scoped model directory and budgets', () => {
@@ -364,6 +368,45 @@ describe('Scoped model directory and budgets', () => {
       () => !second.shadowRoot!.querySelector('console-windowed-list')
     );
   });
+  it('puts the filters and the sort behind one button on a phone', async () => {
+    const original = { width: innerWidth, height: innerHeight };
+    await setViewport({ width: 390, height: 844 });
+    try {
+      const el = await fixture(html`<model-directory></model-directory>`);
+      await waitUntil(
+        () => !!el.shadowRoot!.querySelector('console-windowed-list')
+      );
+      const filters = el.shadowRoot!.querySelector('page-filters')!;
+      const toggle = filters.shadowRoot!.querySelector<HTMLElement>('.toggle')!;
+      const state = el.shadowRoot!.querySelector(
+        'select[aria-label="All states"]'
+      )!;
+      expect(state.checkVisibility()).to.be.false;
+      expect(toggle.getAttribute('aria-expanded')).to.equal('false');
+      toggle.click();
+      await filters.updateComplete;
+      expect(state.checkVisibility()).to.be.true;
+      const sort = filters.shadowRoot!.querySelector('select')!;
+      sort.value = '-name';
+      sort.dispatchEvent(new Event('change'));
+      await el.updateComplete;
+      expect(new URLSearchParams(location.search).get('sort')).to.equal(
+        '-name'
+      );
+      state.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          composed: true,
+        })
+      );
+      await filters.updateComplete;
+      expect(state.checkVisibility()).to.be.false;
+      expect(filters.shadowRoot!.activeElement).to.equal(toggle);
+    } finally {
+      await setViewport(original);
+    }
+  });
   it('shows the names while usage is read, and the amounts in the same row', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
@@ -382,8 +425,8 @@ describe('Scoped model directory and budgets', () => {
       expect(rows()!.querySelector('[data-pending-cell]')).to.exist;
       expect(content(el)).not.to.include('Unknown cost');
       expect(
-        el.shadowRoot!.querySelector('.figures, .cost-note'),
-        'the lines above the list hold their place'
+        el.shadowRoot!.querySelector('.figures'),
+        'the line above the list holds its place'
       ).to.exist;
       const top = rows()!.querySelector('[data-id]')!.getBoundingClientRect();
       release();
@@ -567,9 +610,9 @@ describe('Scoped model directory and budgets', () => {
       );
       await waitUntil(() => batches().length === 3);
       expect(since(el)).to.be.undefined;
-      expect(
-        el.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
-      ).to.equal('/console/models?health=Failing');
+      expect(crumb(el)?.getAttribute('href')).to.equal(
+        '/console/models?health=Failing'
+      );
       next(Response.json({ model: 0 }));
       await waitUntil(() => since(el) === '0 failed since fix');
     });
@@ -1382,11 +1425,23 @@ describe('Scoped model directory and budgets', () => {
       .textContent!.replace(/\s+/g, ' ');
     for (const words of ['120 configured', '2 failing', '1 without a price'])
       expect(figures).to.contain(words);
-    const notes = directory.shadowRoot!.querySelectorAll('.cost-note');
-    expect(notes).to.have.length(1);
-    expect(notes[0]!.textContent).to.contain('at least this much');
-    expect(notes[0]!.textContent).to.contain('no cost is known');
+    // One way to filter by price: the figure itself.
+    expect(
+      [...directory.shadowRoot!.querySelectorAll('button')].filter((b) =>
+        /unpriced|without a price/i.test(b.textContent!)
+      )
+    ).to.have.length(1);
+    // The value says why it is not the whole cost, without a legend.
+    expect(content(directory)).not.to.contain('+ means');
     const list = directory.shadowRoot!.querySelector('console-windowed-list')!;
+    const why = [...list.shadowRoot!.querySelectorAll('explained-value')].map(
+      (value) => value.shadowRoot!.querySelector('button')!
+    );
+    expect(why[0]!.getAttribute('aria-label')).to.contain('at least this much');
+    expect(why[1]!.getAttribute('aria-label')).to.contain('No cost is known');
+    why[0]!.focus();
+    const tooltip = why[0]!.closest('sl-tooltip')!;
+    await waitUntil(() => tooltip.open, 'the reason opens on focus');
     const cells = [
       ...list.shadowRoot!.querySelectorAll('tr.data td:last-child'),
     ].map((cell) => cell.textContent!.trim());
@@ -1752,12 +1807,8 @@ describe('Scoped model directory and budgets', () => {
       pricingGate = new Promise((resolve) => (answer = resolve));
       at('/console/models/model?pricing=edit');
       const view = await mount();
-      await waitUntil(
-        () => !!view.shadowRoot!.querySelector('view-header a[slot=top]')
-      );
-      const back = view.shadowRoot!.querySelector<HTMLElement>(
-        'view-header a[slot=top]'
-      )!;
+      await waitUntil(() => !!crumb(view));
+      const back = crumb(view)!;
       back.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Tab', bubbles: true })
       );
@@ -1794,18 +1845,14 @@ describe('Scoped model directory and budgets', () => {
     const target = '/console/runs/run?tab=events#request';
     at('/console/models/providers?back=' + encodeURIComponent(target));
     const directory = await fixture(html`<model-directory></model-directory>`);
-    expect(
-      directory.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
-    ).to.equal(target);
+    expect(crumb(directory)?.getAttribute('href')).to.equal(target);
     const providers = '/console/models/providers?health=Failing#connection';
     at('/console/models/model?back=' + encodeURIComponent(providers));
     const view = await fixture(
       html`<ai-model-detail-view modelId="model"></ai-model-detail-view>`
     );
-    await waitUntil(() => content(view).includes('Back to providers'));
-    expect(
-      view.shadowRoot!.querySelector('a[slot=top]')?.getAttribute('href')
-    ).to.equal(providers);
+    await waitUntil(() => crumb(view)?.textContent?.trim() === 'Providers');
+    expect(crumb(view)?.getAttribute('href')).to.equal(providers);
     const finding = '/console/reports/weekly-review/findings/finding-1';
     at(
       '/console/models/model?pricing=edit&back=' + encodeURIComponent(finding)

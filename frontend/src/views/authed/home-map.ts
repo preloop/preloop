@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 /**
@@ -196,37 +197,13 @@ export class HomeMap extends LitElement {
       .page {
         padding: 0 0 var(--sl-spacing-3x-large);
       }
-      h1 {
-        margin: 0;
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-      }
-      .state,
       .meta {
         color: var(--console-meta-color);
         font-size: var(--console-text-meta);
         overflow-wrap: anywhere;
       }
-      .state {
-        margin-top: 4px;
-        min-height: 1.3em;
-      }
-      nav.tabs {
-        display: flex;
-        gap: var(--sl-spacing-large);
-        margin: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
-        border-bottom: 1px solid var(--console-hairline);
-      }
-      nav.tabs a {
-        padding: var(--sl-spacing-x-small) 0;
-        color: var(--console-meta-color);
-        text-decoration: none;
-        border-bottom: 2px solid transparent;
-        margin-bottom: -1px;
-      }
-      nav.tabs a[aria-current='page'] {
-        color: var(--sl-color-neutral-1000);
-        border-bottom-color: var(--sl-color-primary-600);
+      .page-top {
+        margin-bottom: var(--sl-spacing-medium);
       }
       .toolbar {
         display: flex;
@@ -509,6 +486,7 @@ export class HomeMap extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   /** Who opens the work activity map; the server scopes what it shows. */
@@ -1290,7 +1268,11 @@ export class HomeMap extends LitElement {
         (k) => KIND_TITLES[k] === title
       )!;
     const reserved = [...this.slots.values()].some((s) => s.includes(null));
-    return html`<div class="toolbar" role="group" aria-label="Map filters">
+    return html`<div
+      class="toolbar page-bar"
+      role="group"
+      aria-label="Map filters"
+    >
       ${
         getNavigation()?.children.settings?.includes('account')
           ? html`<a class="scope" href="/console/settings/account"
@@ -1455,15 +1437,19 @@ export class HomeMap extends LitElement {
     const devices = getNavigation()?.children.devices?.includes('devices');
     const gaps = gapsSentence(this.map);
     return html`<div class="page">
-      <h1 tabindex="-1">Home</h1>
-      <div class="state">
-        ${this.account || 'Your account'} · See what agents can reach and where
-        coverage is missing.
+      <div class="page-top">
+        <header class="page-head">
+          <h1 tabindex="-1">Home</h1>
+          <div class="state page-state">
+            ${this.account || 'Your account'} · See what agents can reach and
+            where coverage is missing.
+          </div>
+        </header>
+        <nav class="tabs page-tabs" aria-label="Home">
+          <a href="/console?tab=briefing">Briefing</a>
+          <a href="/console/map" aria-current="page">Map</a>
+        </nav>
       </div>
-      <nav class="tabs" aria-label="Home">
-        <a href="/console?tab=briefing">Briefing</a>
-        <a href="/console/map" aria-current="page">Map</a>
-      </nav>
       ${this.renderToolbar()}
       <div class="gaps">
         <p class="meta">

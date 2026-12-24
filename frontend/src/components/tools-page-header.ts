@@ -24,13 +24,13 @@ export class ToolsPageHeader extends LitElement {
   }
 
   render(): unknown {
-    return html`<div class="page">
-      <header>
+    return html`<div class="page-top">
+      <header class="page-head">
         <div>
           <h1 tabindex="-1">${this.heading}</h1>
-          <div class="state">${this.state}</div>
+          <div class="page-state">${this.state}</div>
         </div>
-        <div class="actions"><slot name="actions"></slot></div>
+        <div class="page-actions"><slot name="actions"></slot></div>
       </header>
       ${tabs(this.active)}
     </div>`;

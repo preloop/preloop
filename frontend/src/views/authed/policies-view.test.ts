@@ -1911,7 +1911,7 @@ describe('PoliciesView', () => {
         await waitUntil(() => !view['_loading']);
         const trigger = view.shadowRoot!.querySelector<
           HTMLElementTagNameMap['sl-button']
-        >('.coverage-header .actions sl-button[variant=primary]')!;
+        >('.coverage-header .page-actions sl-button[variant=primary]')!;
         await trigger.updateComplete;
         trigger.focus();
         trigger.click();

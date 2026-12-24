@@ -1,3 +1,5 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 import { fetchWithAuth, hasPermission } from '../../api';
@@ -513,6 +515,7 @@ export class ArtifactsView extends AuthedElement {
         color: var(--sl-color-danger-700);
       }
     `,
+    pageFrameStyles,
   ];
 
   private list?: RecordList<FileRecord>;
@@ -703,7 +706,7 @@ export class ArtifactsView extends AuthedElement {
       </view-header>
       <div class="records-page record-grid">
         <div>
-          <div class="record-tools">
+          <div class="record-tools page-bar">
             <input
               id="file-query"
               type="search"
@@ -712,43 +715,48 @@ export class ArtifactsView extends AuthedElement {
               .value=${this.filters.q}
               @input=${this.onSearchInput}
             />
-            <select
-              aria-label="Availability"
-              .value=${this.availability}
-              @change=${(e: Event) => {
-                this.availability = (e.target as HTMLSelectElement).value;
-                this.applyFilters({});
-              }}
+            <page-filters
+              @open-change=${(e: CustomEvent<boolean>) => (this.moreFilters = e.detail)}
             >
-              <option value="">Any state</option>
-              <option value="available">Available</option>
-              <option value="expired">Expired</option>
-              <option value="evicted">Evicted</option>
-              <option value="unavailable">Unavailable</option>
-            </select>
-            <select
-              aria-label="Time range"
-              .value=${this.filters.range}
-              @change=${(e: Event) => {
-                const range = (e.target as HTMLSelectElement)
-                  .value as DateRange;
-                if (range === 'custom') this.moreFilters = true;
-                this.applyFilters({ range });
-              }}
-            >
-              <option value="">Any time</option>
-              <option value="24h">24 hours</option>
-              <option value="7d">7 days</option>
-              <option value="30d">30 days</option>
-              <option value="custom">Custom</option>
-            </select>
-            <button
-              aria-expanded=${this.moreFilters}
-              @click=${() => (this.moreFilters = !this.moreFilters)}
-            >
-              Filters
-            </button>
-            ${pinControl('artifacts', { availability: this.availability, range: this.filters.range || (this.filters.sessionId ? '' : 'any'), agent: this.filters.agent, sessionId: this.filters.sessionId, kind: this.filters.kinds, held: this.filters.held ? '1' : '', view: this.filters.layout, order: this.oldest ? 'oldest' : '', restricted: !!(this.filters.from || this.filters.to || this.filters.tool || this.filters.labels.length) })}
+              <select
+                aria-label="Availability"
+                .value=${this.availability}
+                @change=${(e: Event) => {
+                  this.availability = (e.target as HTMLSelectElement).value;
+                  this.applyFilters({});
+                }}
+              >
+                <option value="">Any state</option>
+                <option value="available">Available</option>
+                <option value="expired">Expired</option>
+                <option value="evicted">Evicted</option>
+                <option value="unavailable">Unavailable</option>
+              </select>
+              <select
+                aria-label="Time range"
+                .value=${this.filters.range}
+                @change=${(e: Event) => {
+                  const range = (e.target as HTMLSelectElement)
+                    .value as DateRange;
+                  if (range === 'custom') this.moreFilters = true;
+                  this.applyFilters({ range });
+                }}
+              >
+                <option value="">Any time</option>
+                <option value="24h">24 hours</option>
+                <option value="7d">7 days</option>
+                <option value="30d">30 days</option>
+                <option value="custom">Custom</option>
+              </select>
+              <button
+                class="wide-only"
+                aria-expanded=${this.moreFilters}
+                @click=${() => (this.moreFilters = !this.moreFilters)}
+              >
+                Filters
+              </button>
+              ${pinControl('artifacts', { availability: this.availability, range: this.filters.range || (this.filters.sessionId ? '' : 'any'), agent: this.filters.agent, sessionId: this.filters.sessionId, kind: this.filters.kinds, held: this.filters.held ? '1' : '', view: this.filters.layout, order: this.oldest ? 'oldest' : '', restricted: !!(this.filters.from || this.filters.to || this.filters.tool || this.filters.labels.length) })}
+            </page-filters>
             ${empty ? nothing : list.count()}
           </div>
           ${disclose(

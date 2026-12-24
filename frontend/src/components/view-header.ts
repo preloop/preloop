@@ -1,3 +1,5 @@
+import { pageCrumb, type CrumbLink } from './page-crumb';
+import { pageFrameStyles } from '../styles/page-frame';
 import { isNewConsole } from '../utils/console-preferences';
 import { pressConsoleLink } from '../console-transition';
 import type { ConsolePage } from './console-page';
@@ -27,6 +29,10 @@ export class ViewHeader extends LitElement {
 
   @property({ type: String })
   width = '';
+
+  /** Pages above a detail page. The New console draws them as breadcrumb. */
+  @property({ attribute: false })
+  crumbs: readonly CrumbLink[] = [];
 
   /** Optional counts beside page tabs, keyed by tab label. */
   @property({ attribute: false })
@@ -241,42 +247,37 @@ export class ViewHeader extends LitElement {
           flex-wrap: wrap;
           gap: var(--sl-spacing-small);
         }
-        /* One reading order on every phone page: title, the sentence, then
-           the action row, then the page tabs. */
-        :host([modern]) .main-column {
-          display: flex;
-          flex-direction: column;
-        }
-        :host([modern]) .main-column .header {
-          display: contents;
-        }
-        :host([modern]) .main-column h1 {
-          order: 1;
-        }
-        :host([modern]) .description,
-        :host([modern]) ::slotted([slot='description']) {
-          order: 2;
-        }
-        :host([modern]) ::slotted([slot='main-column']) {
-          order: 3;
-          margin-top: var(--sl-spacing-small);
-        }
-        /* A lone action keeps its natural width, like a row of actions. */
-        :host([modern]) ::slotted(sl-button[slot='main-column']),
-        :host([modern]) ::slotted(button[slot='main-column']),
-        :host([modern]) ::slotted(a[slot='main-column']) {
-          width: auto;
-          align-self: flex-start;
-        }
-        :host([modern]) ::slotted([slot='meta']) {
-          order: 4;
-        }
-        :host([modern]) .main-column > nav,
-        :host([modern]) .main-column > :not(.header, .description, slot) {
-          order: 5;
-        }
+      }
+      /* New console: the shared page frame (styles/page-frame.ts). */
+      :host([modern]) {
+        margin-bottom: 0 !important;
+      }
+      .page-actions ::slotted(div) {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        width: auto;
+        margin: 0;
+      }
+      .page-actions ::slotted(*) {
+        width: auto;
+      }
+      .page-actions ::slotted([hidden]) {
+        display: none;
+      }
+      .page-actions ::slotted(sl-button) {
+        --sl-spacing-medium: var(--sl-spacing-small);
+      }
+      .page-head .page-state ::slotted([slot='description']) {
+        margin: 0;
+        max-inline-size: none;
+        font-size: var(--console-text-meta);
+        line-height: 20px;
+        color: var(--console-meta-color);
       }
     `,
+    pageFrameStyles,
   ];
 
   /**
@@ -312,8 +313,9 @@ export class ViewHeader extends LitElement {
     if (!links?.length) return nothing;
     const active = sections ? this.page?.section : this.page?.current;
     const more = sections ? undefined : this.page?.more;
+    const modern = this.hasAttribute('modern');
     return html`<nav
-      class=${sections ? 'sections' : 'tabs'}
+      class=${sections ? 'sections' : modern ? 'tabs page-tabs' : 'tabs'}
       aria-label=${sections ? 'Page sections' : 'Page tabs'}
     >
       ${links.map((item) => {
@@ -336,7 +338,31 @@ export class ViewHeader extends LitElement {
     </nav>`;
   }
 
+  private renderModern(): unknown {
+    const title = this.page?.title ?? this.headerText;
+    return html`<div class="page-top">
+      ${this.crumbs.length ? pageCrumb(this.crumbs, title) : html`<slot name="top"></slot>`}
+      <header class="page-head">
+        <h1
+          tabindex="-1"
+          @focus=${this._onHeadingFocus}
+          @blur=${this._onHeadingBlur}
+        >
+          <slot name="title-prefix"></slot>${title}
+        </h1>
+        <div class="page-state">
+          ${this.description || html`<slot name="description"></slot>`}
+        </div>
+        <div class="page-actions">
+          <slot name="meta"></slot><slot name="main-column"></slot>
+        </div>
+      </header>
+      ${this.navigation()}<slot name="tabs"></slot>${this.navigation(true)}
+    </div>`;
+  }
+
   render() {
+    if (this.hasAttribute('modern')) return this.renderModern();
     return html`
       <div class="column-layout ${this.width}">
         <div class="main-column">

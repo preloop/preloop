@@ -1,3 +1,4 @@
+import { pageCrumb } from '../../components/page-crumb';
 import { disclose } from '../../console-motion';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { toolLabel } from '../../utils/tool-label';
@@ -4130,19 +4131,21 @@ defaults:
     `;
     return html`<div class="coverage-header">
       <div class="page">
-        <header>
-          <div>
-            <h1 tabindex="-1">Model rules and server coverage</h1>
-            <div class="state">
-              Check tool calls and model input and output.
+        <div class="page-top">
+          ${pageCrumb([{ label: 'Rules', href: '/console/rules' }], 'Model rules and server coverage')}
+          <header class="page-head">
+            <div>
+              <h1 tabindex="-1">Model rules and server coverage</h1>
+              <div class="page-state">
+                Check tool calls and model input and output.
+              </div>
             </div>
-          </div>
-          <div class="actions">
-            ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
-            ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
-          </div>
-        </header>
-        ${rulesTabs('Rules', session.permissions)}
+            <div class="page-actions">
+              ${rulesMore(session.permissions, capabilitiesOf(this._features), this._features.preloop_agent === true, actions)}
+              ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" variant="primary" ?disabled=${this._loading} @click=${this._openGenerateDialog}>Describe a change</sl-button>` : nothing}
+            </div>
+          </header>
+        </div>
         ${this._workflowLookupFailed ? html`<p role="status">Approval routes are unavailable. Reload to check routing.</p>` : nothing}
       </div>
     </div>`;

@@ -1,3 +1,4 @@
+import { pageCrumb } from './page-crumb';
 import { canReviewToolRule } from '../utils/rule-authority';
 import { css, html, nothing } from 'lit';
 import {
@@ -161,7 +162,7 @@ export function tabs(
   warm?: () => void,
   setsHref = '/console/tools/tool-sets'
 ): unknown {
-  return html`<nav aria-label="Tools">
+  return html`<nav class="page-tabs" aria-label="Tools">
     ${[
       ['Servers', '/console/tools'],
       ['Tool sets', setsHref],
@@ -183,22 +184,15 @@ export function tabs(
 export function serverTabs(
   query: URLSearchParams,
   server: string,
-  panel: string,
-  agents: boolean
+  panel: string
 ): unknown {
   const params = new URLSearchParams(query);
   params.set('server', server);
   for (const key of ['connect', 'section', 'dialog']) params.delete(key);
   const href = '/console/tools?' + params;
-  return html`<nav aria-label="Server">
-      ${['Tools', 'Rules', 'Connections'].map((title) => html`<a href=${href + '&section=' + title.toLowerCase()} aria-current=${panel === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
-    </nav>
-    <div class="links">
-      <a href="/console/tools/tool-sets">Tool sets</a>
-      ${agents ? html`<a href="/console/agents">Agents</a>` : nothing}
-      <a href="/console/rules">All rules</a
-      ><a href="/console/agents/connections">Agent connections</a>
-    </div>`;
+  return html`<nav class="page-tabs" aria-label="Server">
+    ${['Tools', 'Rules', 'Connections'].map((title) => html`<a href=${href + '&section=' + title.toLowerCase()} aria-current=${panel === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
+  </nav>`;
 }
 
 /** Size the title with the same labels while the count checks access. */
@@ -546,6 +540,7 @@ export function rulesTabs(
         { label: 'Policy file', href: '/console/rules/policy-file' },
       ];
   return html`<nav
+    class="page-tabs"
     aria-label=${routes ? 'Inbox' : 'Rules'}
     @keydown=${moveRulesFocus}
   >
@@ -734,21 +729,23 @@ export function rulesRoute(
     pending: {
       styles: [toolsLayout, placeholderStyles, ruleDirectoryLayout],
       content: html`<div class="page">
-        ${active !== heading ? html`<div class="links"><a>Rules</a>${heading}</div>` : nothing}
-        <header>
-          <div>
-            <h1 tabindex="-1">${heading}</h1>
-            <div class="state">${state}</div>
-          </div>
-          <div class="actions" inert aria-hidden="true">
-            <sl-button size="small" disabled caret>More</sl-button>
-            ${key === 'tools-seen' || (list ? canReviewToolRule(permissions) : hasPermission(permissions, 'manage_policies')) ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
-          </div>
-        </header>
-        ${rulesTabs(active, permissions)}
+        <div class="page-top">
+          ${active !== heading ? pageCrumb([{ label: 'Rules', href: '/console/rules' }], heading) : nothing}
+          <header class="page-head">
+            <div>
+              <h1 tabindex="-1">${heading}</h1>
+              <div class="page-state">${state}</div>
+            </div>
+            <div class="page-actions" inert aria-hidden="true">
+              <sl-button size="small" disabled caret>More</sl-button>
+              ${key === 'tools-seen' || (list ? canReviewToolRule(permissions) : hasPermission(permissions, 'manage_policies')) ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
+            </div>
+          </header>
+          ${active === heading ? rulesTabs(active, permissions) : nothing}
+        </div>
         ${
           columns
-            ? html` <div class="bar" inert aria-hidden="true">
+            ? html` <div class="bar page-bar" inert aria-hidden="true">
                   <span class="search-slot search"></span>
                   <span class="filter-slot"></span
                   ><span class="filter-slot"></span>
@@ -790,17 +787,15 @@ export function toolsRoute(
           pending: {
             styles: [toolsLayout, placeholderStyles],
             content: html`<div class="page">
-              <div class="links">
-                <a href="/console/tools">← Tools</a>
-                <a href="/console/tools?editor=advanced">What you can call</a>
+              <div class="page-top">
+                ${pageCrumb([{ label: 'Tools', href: '/console/tools' }], 'Connection setup')}
+                <header class="page-head">
+                  <div>
+                    <h1 tabindex="-1">Connection setup</h1>
+                    <div class="page-state">${setupState}</div>
+                  </div>
+                </header>
               </div>
-              <header>
-                <div>
-                  <h1 tabindex="-1">Connection setup</h1>
-                  <div class="state">${setupState}</div>
-                </div>
-              </header>
-              ${tabs('Servers')}
               <div data-skeleton-facts>
                 ${Array.from({ length: 5 }, () => html`<span class="reserve" data-skeleton-row></span>`)}
               </div>
@@ -824,17 +819,18 @@ export function toolsRoute(
       pending: {
         styles: [toolsLayout, placeholderStyles],
         content: html`<div class="page">
-          <div class="links"><a href="/console/tools">← Tools</a></div>
-          <header>
-            <div>
-              <h1 tabindex="-1">Preloop tools</h1>
-              <div class="state">
-                Built into Preloop. Rules apply as for any server.
+          <div class="page-top">
+            ${pageCrumb([{ label: 'Tools', href: '/console/tools' }], 'Preloop tools')}
+            <header class="page-head">
+              <div>
+                <h1 tabindex="-1">Preloop tools</h1>
+                <div class="page-state">
+                  Built into Preloop. Rules apply as for any server.
+                </div>
               </div>
-            </div>
-          </header>
-          ${tabs('Servers')}
-          <div class="bar" inert aria-hidden="true">
+            </header>
+          </div>
+          <div class="bar page-bar" inert aria-hidden="true">
             <span class="search-slot"></span><span class="filter-slot"></span
             ><span class="filter-slot"></span>
             <span class="count" data-skeleton-count data-kind="tools"></span>
@@ -916,25 +912,26 @@ export function toolsRoute(
         ? [toolsLayout, placeholderStyles, ruleDirectoryLayout]
         : [toolsLayout, placeholderStyles],
       content: html`<div class="page">
-        ${tools ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
+        <div class="page-top">
+          ${tools ? pageCrumb([{ label: 'Tools', href: '/console/tools' }], heading) : nothing}
+          <header class="page-head">
+            <div>
+              <h1 tabindex="-1">${heading}</h1>
+              <div class="page-state">${state}</div>
+            </div>
+            <div
+              class=${sets ? 'page-actions set-actions' : 'page-actions'}
+              inert
+              aria-hidden="true"
+            >
+              ${sets ? pendingSetActions : nothing}
+              ${!sets && (!workflows || can('view_policies')) ? html`<sl-button size="small" disabled caret>More</sl-button>` : nothing}
+              ${action ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
+            </div>
+          </header>
+          ${server ? serverTabs(params, server, detail) : workflows ? rulesTabs(heading, permissions, true) : tools ? nothing : tabs(sets || native ? heading : 'Servers')}
+        </div>
         ${sets ? continueSetup(params) : nothing}
-        <header>
-          <div>
-            <h1 tabindex="-1">${heading}</h1>
-            <div class="state">${state}</div>
-          </div>
-          <div
-            class=${sets ? 'actions set-actions' : 'actions'}
-            inert
-            aria-hidden="true"
-          >
-            ${sets ? pendingSetActions : nothing}
-            ${!sets && (!workflows || can('view_policies')) ? html`<sl-button size="small" disabled caret>More</sl-button>` : nothing}
-            ${action ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
-          </div>
-        </header>
-        ${server ? serverTabs(params, server, detail, can('view_agents')) : workflows ? rulesTabs(heading, permissions, true) : tabs(sets || native ? heading : 'Servers')}
-        ${servers ? html`<div class="links"><a href="/console/tools?editor=advanced">What you can call</a></div>` : nothing}
         ${native && can('view_policies') ? html`<div class="default" aria-hidden="true"></div>` : nothing}
         ${rules && !action ? html`<small>Read only. An account admin can review your access.</small>` : nothing}
         ${
@@ -942,7 +939,7 @@ export function toolsRoute(
             ? nothing
             : html`
                 ${server && detail === 'tools' ? html`<div class="groups-slot" aria-hidden="true"></div>` : nothing}
-                <div class="bar" inert aria-hidden="true">
+                <div class="bar page-bar" inert aria-hidden="true">
                   <span
                     class=${rules ? 'search-slot search' : 'search-slot'}
                   ></span>

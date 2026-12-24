@@ -2811,6 +2811,7 @@ ${JSON.stringify(finding.evidence, null, 2)}</pre>
     return html`<view-header
         headerText=${device ? deviceLabel(device) : 'Device fleet'}
         width="wide"
+        .crumbs=${onDevice ? [{ label: 'Devices', href: this.listHref() }] : []}
       >
         ${
           onDevice

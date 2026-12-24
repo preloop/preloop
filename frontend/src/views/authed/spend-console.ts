@@ -1,3 +1,5 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import '../../components/pull-request-spend';
 import { pinControl } from '../../components/pin-view';
@@ -491,6 +493,12 @@ export class SpendConsole extends LitElement {
         gap: var(--sl-spacing-small);
         padding: var(--sl-spacing-large) 0 var(--sl-spacing-medium);
       }
+      @media (max-width: 767px) {
+        .group-word {
+          position: absolute;
+          clip-path: inset(50%);
+        }
+      }
       .tools label {
         display: flex;
         align-items: center;
@@ -680,27 +688,24 @@ export class SpendConsole extends LitElement {
         .card {
           padding: var(--sl-spacing-medium);
         }
+        .strip {
+          padding-block: 0;
+          margin-bottom: 12px;
+        }
         .graph {
-          height: 8rem;
+          height: 6rem;
+        }
+        .headline {
+          margin-bottom: var(--sl-spacing-small);
         }
         .tools {
-          display: grid;
-          grid-template-columns: auto 1fr;
-          padding: var(--sl-spacing-medium) 0;
-        }
-        .tools input[type='search'] {
-          grid-column: 1;
-          grid-row: 2;
-          width: auto;
+          padding-top: 12px;
         }
         .sort-toggle {
           display: block;
-          grid-column: 2;
-          grid-row: 2;
         }
         .pager {
-          grid-column: 1 / -1;
-          margin-left: 0;
+          flex-basis: 100%;
           justify-content: space-between;
         }
         .icon-button {
@@ -770,6 +775,7 @@ export class SpendConsole extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   /** Whether the person may change budgets and reprice past usage. */
@@ -1613,9 +1619,9 @@ export class SpendConsole extends LitElement {
     const shown = this.groups.value?.groups.length ?? 0;
     const offset = this.selection.offset;
     const hasMore = this.groups.value?.has_more ?? false;
-    return html`<div class="tools">
+    return html`<div class="tools page-bar">
       <label
-        >Group by
+        ><span class="group-word">Group by</span>
         <select
           aria-label="Group by"
           .value=${info.value}
@@ -1649,14 +1655,16 @@ export class SpendConsole extends LitElement {
       ${
         info.value === 'pull_request' || this.selection.only
           ? nothing
-          : html`<button
-                class="sort-toggle"
-                aria-label="Sort ${info.plural}"
-                @click=${this.toggleSort}
+          : html`<page-filters
+                ><button
+                  class="sort-toggle"
+                  aria-label="Sort ${info.plural}"
+                  @click=${this.toggleSort}
+                >
+                  ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
+                </button>
+                ${this.selection.dates ? nothing : pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}</page-filters
               >
-                ${this.selection.sort === 'amount' ? 'Highest first' : 'A to Z'}
-              </button>
-              ${this.selection.dates ? nothing : pinControl('spend', { group: this.selection.dimension, range: this.selection.range ?? 'period', month: this.selection.month, sort: this.selection.sort })}
               <div class="pager" aria-live="polite">
                 <span
                   >${rangeLabel(offset, shown, this.count, info.plural)}

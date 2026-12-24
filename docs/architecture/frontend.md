@@ -351,6 +351,19 @@ change of account or person clears the list.
 
 Every console background comes from one surface ladder declared per theme at document level: `--console-page`, `--console-surface`, `--console-surface-raised`, and `--console-hairline`. Declaring them on the document matters because Shoelace's dark theme is a class on `<html>` that shadow-scoped CSS cannot select, while custom properties inherit into every shadow root. In dark mode the ladder gets lighter with elevation (cards carry no border or shadow; the lightness step is the elevation); in light mode cards keep a hairline and the smallest shadow. Two rules follow from it and are enforced across the views: a depth limit of two (page, then surface: nothing inside a card gets a filled box of its own; rows separate by hairline), and states are tints, not paint (status chips are a 16% tint of their tone with dark ink; solid fills survive only on section count badges and the danger pill of a failed run). Link text and meta text are tested for WCAG AA contrast on all three rungs in both themes (`console-surfaces.test.ts`).
 
+### Page frame of the new console (`src/styles/page-frame.ts`)
+
+Every new-console page opens with one block: breadcrumb (detail pages only),
+title and state sentence, actions, tabs, then a `.page-bar` with search, filters
+and count. `pageFrameStyles` holds the positions and the one control height;
+`view-header` and `console-route-skeleton` draw the same block, so nothing moves
+when a page replaces its placeholder. `page-crumb.ts` renders the breadcrumb,
+`page-filters.ts` folds filters and sort behind one button on a phone, and
+`explained-value.ts` puts the reason for an incomplete figure on the figure.
+Links to related pages go in the header's More menu. A new page adds the styles
+last in `static styles`. `tests/csp/page-frame.spec.ts` walks the routes at 1440
+and 390 pixels and fails when a page leaves the frame.
+
 ### New console frame (opt-in, `src/views/authed/console-shell.ts`, `src/utils/console-preferences.ts`)
 
 Each person can switch to the new console frame from the person menu

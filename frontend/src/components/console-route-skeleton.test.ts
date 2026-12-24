@@ -227,11 +227,11 @@ describe('delayed Tools and Flow modules', () => {
     [
       '/console/tools?scope=all&mcp_rule=no_rules',
       'Tools without a rule',
-      'Servers',
+      '',
       'Tool',
     ],
     ['/console/tools?server=one', 'Server', 'Tools', 'Tool'],
-    ['/console/tools?scope=all', 'All tools', 'Servers', 'Tool'],
+    ['/console/tools?scope=all', 'All tools', '', 'Tool'],
     ['/console/tools?server=one&section=rules', 'Server', 'Rules', 'Tool'],
     ['/console/tools/tool-sets', 'Tool sets', 'Tool sets', 'Tool set'],
     ['/console/tools?tab=tool-sets', 'Tool sets', 'Tool sets', 'Tool set'],
@@ -258,9 +258,19 @@ describe('delayed Tools and Flow modules', () => {
       const root = el.shadowRoot!;
       expect(root.activeElement).to.equal(root.querySelector('h1'));
       expect(root.querySelector('h1')!.textContent!.trim()).to.equal(heading);
-      expect(
-        root.querySelector('nav [aria-current="page"]')!.textContent!.trim()
-      ).to.equal(active);
+      // Tabs name the open list; a page below the list has a breadcrumb.
+      if (active)
+        expect(
+          root
+            .querySelector('.page-tabs [aria-current="page"]')!
+            .textContent!.trim()
+        ).to.equal(active);
+      else {
+        expect(root.querySelector('.page-tabs')).to.equal(null);
+        expect(
+          root.querySelector('.page-crumb a')!.textContent!.trim()
+        ).to.equal('Tools');
+      }
       expect(root.querySelector('[aria-busy=true]')).to.exist;
       expect(
         root.querySelector('[data-skeleton-count]')!.textContent!.trim()
@@ -307,9 +317,9 @@ describe('delayed Tools and Flow modules', () => {
     const server = pending('/console/tools?connect=one');
     await nextFrame();
     const root = parent.firstElementChild!.shadowRoot!;
-    expect(root.querySelector('nav [aria-current=page]')!.textContent).to.equal(
-      'Connections'
-    );
+    expect(
+      root.querySelector('.page-tabs [aria-current=page]')!.textContent
+    ).to.equal('Connections');
     expect(root.querySelector('console-windowed-list')).to.equal(null);
     server();
   });

@@ -1179,7 +1179,11 @@ export class UserDetailView extends LitElement {
           .filter(Boolean)
           .join(' · ')
       : '';
-    return html`<view-header headerText=${name} width="wide">
+    return html`<view-header
+      headerText=${name}
+      width="wide"
+      .crumbs=${[{ label: 'People', href: consoleHref('/console/settings/users') }]}
+    >
       <a slot="top" class="back" href=${consoleHref('/console/settings/users')}
         >← All users</a
       >

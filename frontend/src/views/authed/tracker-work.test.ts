@@ -355,10 +355,11 @@ describe('Tracker work in the new console', () => {
       html`<tracker-work tracker="example" page="tracker"></tracker-work>`
     );
     await waitUntil(() => document.title.includes('Example') && !!refuse);
-    expect(!!page.shadowRoot!.querySelector('nav')).to.be.true;
+    expect(!!page.shadowRoot!.querySelector('.page-tabs')).to.be.true;
     refuse();
     await waitUntil(() => !!page.shadowRoot!.querySelector('[role=alert]'));
-    expect(!!page.shadowRoot!.querySelector('nav, .primary')).to.be.false;
+    expect(!!page.shadowRoot!.querySelector('.page-tabs, .primary')).to.be
+      .false;
     expect(button(page, 'Retry')).to.be.undefined;
     expect(document.title).to.contain('Tracker not found');
   });
@@ -428,7 +429,7 @@ describe('Tracker work in the new console', () => {
     cache.dispose();
     await page.updateComplete;
     expect(document.title).not.to.contain('Example');
-    expect(!!ui.querySelector('nav')).to.be.false;
+    expect(!!ui.querySelector('.page-tabs')).to.be.false;
   });
 
   it('confirms impact, uses the legacy soft delete, then checks removal', async () => {
@@ -531,7 +532,7 @@ describe('Tracker work in the new console', () => {
     const selected = () =>
       view
         .shadowRoot!.querySelector('tracker-work')
-        ?.shadowRoot?.querySelector('[aria-current=page]')
+        ?.shadowRoot?.querySelector('.page-tabs [aria-current=page]')
         ?.textContent?.trim();
     await waitUntil(() => selected() === 'Projects');
     for (const [tab, title] of [
@@ -608,7 +609,7 @@ describe('Tracker work in the new console', () => {
     expect(back.textContent).to.contain('Back to Trackers');
     expect(back.getAttribute('href')).to.equal(root);
     expect(button(page, 'Retry')).to.be.undefined;
-    expect(!!ui.querySelector('nav, .primary')).to.be.false;
+    expect(!!ui.querySelector('.page-tabs, .primary')).to.be.false;
     expect(document.title).to.contain('Tracker not found');
     page.remove();
     // A server failure is different: retrying can help there.

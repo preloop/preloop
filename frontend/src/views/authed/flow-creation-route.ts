@@ -1,3 +1,4 @@
+import { pageCrumb } from '../../components/page-crumb';
 import { css, html } from 'lit';
 import { flowStepsStyles, renderFlowSteps } from '../../components/flow-steps';
 import { hasPermission, type UserPermissions } from '../../permissions';
@@ -55,17 +56,17 @@ export function flowCreationRoute(
         `,
       ],
       content: html`<div class="flow-page">
-        <header>
-          <div class="flow-crumb">Flows <span>›</span> New flow</div>
-          <div class="flow-head">
+        <div class="page-top">
+          ${pageCrumb([{ label: 'Flows', href: '/console/flows' }], 'New flow')}
+          <header class="flow-head page-head">
             <div class="flow-title">
               <h1 tabindex="-1">New flow</h1>
-              <p class="flow-sentence">
+              <p class="flow-sentence page-state">
                 Choose the event and what happens next.
               </p>
             </div>
-          </div>
-        </header>
+          </header>
+        </div>
         ${renderFlowSteps(['Preset', 'Setup', 'Review', 'Saved'], 1)}
         <div class="flow-grid">
           <div class="flow-card">

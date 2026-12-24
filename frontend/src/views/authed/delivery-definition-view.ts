@@ -1,3 +1,5 @@
+import { pageCrumb } from '../../components/page-crumb';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -87,22 +89,17 @@ export class DeliveryDefinitionView extends LitElement {
       }
       .line,
       article,
-      .heading,
       .row-actions {
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-medium);
       }
-      .line,
-      .heading {
+      .page-top {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      .line {
         justify-content: space-between;
         flex-wrap: wrap;
-      }
-      .heading {
-        margin: var(--sl-spacing-small) 0 var(--sl-spacing-large);
-      }
-      .heading p {
-        margin: var(--sl-spacing-2x-small) 0 0;
       }
       .line > *,
       article > * {
@@ -150,7 +147,6 @@ export class DeliveryDefinitionView extends LitElement {
       .sample time {
         font-variant-numeric: tabular-nums;
       }
-      .records-page .back,
       .reports .report {
         display: inline-flex;
         align-items: center;
@@ -218,14 +214,12 @@ export class DeliveryDefinitionView extends LitElement {
           flex-basis: 100%;
           justify-content: end;
         }
-        .heading {
-          gap: var(--sl-spacing-small);
-        }
         .reports dialog footer {
           flex-wrap: nowrap;
         }
       }
     `,
+    pageFrameStyles,
   ];
   @state() private saved?: Definition;
   @state() private preview?: Definition;
@@ -879,17 +873,19 @@ export class DeliveryDefinitionView extends LitElement {
   }
   render() {
     return html`<div class="page reports records-page">
-      <a class="back" href="/console"
-        ><sl-icon name="arrow-left" aria-hidden="true"></sl-icon>Home</a
-      >
-      <div class="heading">
-        <div>
-          <h1 tabindex="-1">${title}</h1>
-          <p class="meta">
-            ${this.saved ? `Account definition · ${this.saved.revision ? 'Revision ' + this.saved.revision : 'Defaults'}` : 'Account definition'}
-          </p>
-        </div>
-        ${this.draft ? html`<sl-button variant="primary" size="small" ?disabled=${!this.preview || !this.valid || this.loading || !!this.error} @click=${() => this.openDialog('save')}>Save changes</sl-button>` : nothing}
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Home', href: '/console' }], title)}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">${title}</h1>
+            <p class="meta page-state">
+              ${this.saved ? `Account definition · ${this.saved.revision ? 'Revision ' + this.saved.revision : 'Defaults'}` : 'Account definition'}
+            </p>
+          </div>
+          <div class="page-actions">
+            ${this.draft ? html`<sl-button variant="primary" size="small" ?disabled=${!this.preview || !this.valid || this.loading || !!this.error} @click=${() => this.openDialog('save')}>Save changes</sl-button>` : nothing}
+          </div>
+        </header>
       </div>
       ${
         this.error === 'denied'

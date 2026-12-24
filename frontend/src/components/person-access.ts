@@ -490,6 +490,7 @@ export class PersonAccess extends LitElement {
       hasPermission(this.session?.permissions, 'manage_users');
     const shape: ConsoleRouteShape = {
       heading: p?.name || 'Person',
+      crumbs: [{ label: 'People', href: '/console/people' }],
       state: p
         ? [
             p.active ? 'Active' : 'Inactive',
@@ -534,6 +535,10 @@ export class PersonAccess extends LitElement {
                   },
                 ]
               : []),
+            { label: 'Teams', href: '/console/people/teams' },
+            { label: 'Roles', href: '/console/people/roles' },
+            { label: 'Agent connections', href: '/console/agents/connections' },
+            { label: 'All rules', href: '/console/rules' },
           ]
         : [],
       chain: [
@@ -553,14 +558,7 @@ export class PersonAccess extends LitElement {
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${
           p
-            ? html`<div class="links">
-                  <a href="/console/people">Members</a
-                  ><a href="/console/people/teams">Teams</a
-                  ><a href="/console/people/roles">Roles</a
-                  ><a href="/console/agents/connections">Connections</a
-                  ><a href="/console/rules">Rules</a>
-                </div>
-                ${this.identity(p)}
+            ? html`${this.identity(p)}
                 ${this.tab === 'Access' ? keyed(p, this.details(p)) : html`<slot></slot>`}
                 <h2>Recent cases</h2>
                 ${p.can_view_activity === false ? html`<p>You cannot view this member’s activity.</p>` : nothing}

@@ -3,6 +3,7 @@
  * per list that paints cached pages first and refreshes behind them, the
  * place a reader left on each page, and the page frame's styles.
  */
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { css, html, nothing, unsafeCSS, type TemplateResult } from 'lit';
 import { CONSOLE_PAGE_SIZE } from '../../console-paging';
@@ -496,26 +497,10 @@ export const groupedStyles = [
       color: var(--console-body-color);
       --hit: 32px;
     }
-    .page-head {
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: var(--sl-spacing-medium);
-      margin-bottom: var(--sl-spacing-large);
+    /* These pages have no gap of their own under the header. */
+    .page.page.page {
+      --page-top-gap: 16px;
     }
-    h1 {
-      margin: 0;
-      font-size: var(--console-text-h1);
-      font-weight: 600;
-      line-height: 1.25;
-    }
-    .sentence {
-      margin: var(--sl-spacing-x-small) 0 0;
-      font-size: var(--console-text-meta);
-      color: var(--console-meta-color);
-      min-height: 1.25rem;
-    }
-    .head-actions,
     .tools,
     .bulk-bar,
     .chips {
@@ -523,33 +508,6 @@ export const groupedStyles = [
       align-items: center;
       gap: var(--sl-spacing-small);
       flex-wrap: wrap;
-    }
-    .tabs {
-      display: flex;
-      gap: 1.375rem;
-      border-bottom: 1px solid var(--console-hairline);
-      margin-bottom: var(--sl-spacing-medium);
-    }
-    .tabs a,
-    .tabs button {
-      display: inline-flex;
-      align-items: center;
-      min-height: var(--hit);
-      padding: 0 0 2px;
-      margin-bottom: -1px;
-      border: none;
-      border-bottom: 2px solid transparent;
-      background: none;
-      color: var(--console-meta-color);
-      font: inherit;
-      font-weight: 500;
-      cursor: pointer;
-      text-decoration: none;
-    }
-    .tabs [aria-current='page'],
-    .tabs [aria-selected='true'] {
-      color: var(--console-body-color);
-      border-bottom-color: var(--console-action);
     }
     .tools {
       margin-bottom: var(--sl-spacing-medium);
@@ -633,11 +591,6 @@ export const groupedStyles = [
       border-color: transparent;
       background: none;
       color: var(--console-meta-color);
-    }
-    .head-actions .btn {
-      font-size: var(--console-text-meta);
-      min-height: max(var(--hit), 2rem);
-      padding-inline: var(--sl-spacing-medium);
     }
     .card {
       background: var(--console-surface);
@@ -969,4 +922,5 @@ export const groupedStyles = [
     }
   `,
   reducedMotionStyles,
+  pageFrameStyles,
 ];

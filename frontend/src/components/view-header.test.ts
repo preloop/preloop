@@ -230,7 +230,7 @@ describe('ViewHeader', () => {
         const root = element.shadowRoot!;
         const title = root.querySelector('h1')!.getBoundingClientRect();
         const sentence = root
-          .querySelector('.description')!
+          .querySelector(modern ? '.page-state' : '.description')!
           .getBoundingClientRect();
         const action = element
           .querySelector('#primary')!

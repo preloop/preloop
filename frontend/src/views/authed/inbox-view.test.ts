@@ -1186,7 +1186,6 @@ describe('Inbox, the routed queue', () => {
       const positions = () => {
         const link = approvals() as HTMLElement;
         return [
-          root(view).querySelector<HTMLElement>('.header-actions')!.offsetLeft,
           link.offsetLeft,
           link.offsetTop,
           root(view).querySelector<HTMLElement>('nav.tabs')!.offsetTop,

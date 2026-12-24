@@ -1,3 +1,4 @@
+import { pageCrumb } from '../../components/page-crumb';
 import { css, html, type TemplateResult } from 'lit';
 import { pressConsoleLink } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
@@ -15,95 +16,10 @@ export const flowDetailLayout = css`
   .flow-page {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--sl-spacing-large);
-  }
-  .flow-crumb {
-    display: flex;
-    overflow-wrap: anywhere;
-    align-items: center;
-    gap: var(--sl-spacing-x-small);
-    color: var(--console-meta-color);
-    font-size: var(--console-text-meta);
-    margin-bottom: var(--sl-spacing-small);
-  }
-  .flow-crumb a {
-    color: var(--console-link-color);
-    text-decoration: none;
-  }
-  .flow-head {
-    display: flex;
     gap: var(--sl-spacing-medium);
-    align-items: center;
-    justify-content: space-between;
-  }
-  .flow-title {
-    flex: 1 1 auto;
-    align-self: stretch;
-    min-width: 0;
-  }
-  .flow-head h1 {
-    margin: 0;
-    font-size: var(--console-text-h1);
-    line-height: 1.2;
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
-  .flow-head h1:focus:not(:focus-visible) {
-    outline: none;
-  }
-  .flow-sentence {
-    min-height: 1.5em;
-    margin: var(--sl-spacing-x-small) 0 0;
-    color: var(--console-meta-color);
-    font-size: var(--console-text-body);
-    overflow-wrap: anywhere;
-  }
-  .flow-actions {
-    display: flex;
-    flex-wrap: wrap;
-    max-width: 100%;
-    flex: none;
-    gap: var(--sl-spacing-small);
-    align-items: center;
-    justify-content: flex-end;
   }
   .flow-actions resource-actions {
     width: max-content;
-  }
-  .flow-tabs {
-    display: flex;
-    gap: var(--sl-spacing-x-small);
-    border-bottom: 1px solid var(--console-hairline);
-    overflow-x: auto;
-    margin-top: calc(-1 * var(--sl-spacing-small));
-  }
-  .flow-tabs :is(button, a) {
-    background: none;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    color: var(--console-meta-color);
-    font: inherit;
-    font-size: var(--console-text-body);
-    padding: var(--sl-spacing-small) var(--sl-spacing-medium);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .flow-tabs a {
-    display: inline-flex;
-    align-items: center;
-    text-decoration: none;
-    box-sizing: border-box;
-  }
-  .flow-tabs a.pending {
-    background: var(--console-hover-tint);
-  }
-  .flow-tabs a[aria-current='page'],
-  .flow-tabs button[aria-selected='true'] {
-    color: var(--sl-color-neutral-900);
-    border-bottom-color: var(--sl-color-primary-600);
-  }
-  .flow-tabs button:focus-visible {
-    outline: var(--sl-focus-ring);
   }
   .flow-grid {
     display: grid;
@@ -279,16 +195,6 @@ export const flowDetailLayout = css`
     }
   }
   @media (max-width: 767px) {
-    .flow-head {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-    .flow-sentence {
-      min-height: calc(1.5em + 1.2em);
-    }
-    .flow-tabs :is(button, a) {
-      padding-inline: var(--sl-spacing-small);
-    }
     .cases-head,
     .cases-foot,
     .case-row,
@@ -297,9 +203,6 @@ export const flowDetailLayout = css`
     }
     .case-filters button {
       padding-inline: var(--sl-spacing-x-small);
-    }
-    .flow-actions {
-      justify-content: flex-start;
     }
     .flow-facts {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -327,23 +230,19 @@ export const flowDetailLayout = css`
     .case-note button,
     .cases-head .fact-link,
     .case-subject a,
-    .flow-tabs :is(button, a),
     .related-row,
-    .case-filters button,
-    .flow-crumb a {
+    .case-filters button {
       min-height: 44px;
     }
     .case-subject a {
       min-width: 44px;
     }
-    .flow-crumb a,
     .case-filters button {
       min-width: 44px;
       justify-content: center;
       display: inline-flex;
       align-items: center;
     }
-    .flow-actions sl-button::part(base),
     .edit-foot sl-button::part(base),
     .pager sl-button::part(base) {
       min-height: 44px;
@@ -351,12 +250,6 @@ export const flowDetailLayout = css`
     }
   }
 `;
-
-export function pendingCaseLinks(): TemplateResult {
-  return html`<span class="fact-link" aria-hidden="true"
-    ><span class="stroke first-placeholder"></span
-  ></span>`;
-}
 
 export function pendingCaseRows(): TemplateResult[] {
   return Array.from(
@@ -397,28 +290,26 @@ export function flowDetailRoute(
     pending: {
       styles: [flowDetailLayout],
       content: html`<div class="flow-page">
-        <header class="flow-head">
-          <div class="flow-title">
-            <nav class="flow-crumb" aria-label="Breadcrumb">
-              <a href="/console/flows">Flows</a>
-              <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
-              <span aria-current="page">Flow</span>
-            </nav>
-            <h1 tabindex="-1">Flow ${stroke}</h1>
-            <p class="flow-sentence">${stroke}</p>
-          </div>
-          <div class="flow-actions" inert aria-hidden="true">
-            <sl-button disabled variant="primary"
-              >${hasPermission(permissions, 'edit_flows') ? 'Edit flow' : 'Open runs'}</sl-button
-            >
-            <sl-button disabled
-              ><sl-icon name="three-dots-vertical"></sl-icon
-            ></sl-button>
-          </div>
-        </header>
-        <nav class="flow-tabs" aria-label="Flow views">
-          ${FLOW_TABS.map(({ id, label }) => html`<a href=${flowTabHref(path, search, id)} @pointerdown=${pressConsoleLink} aria-current=${tab === id ? 'page' : 'false'}>${label}</a>`)}
-        </nav>
+        <div class="page-top">
+          ${pageCrumb([{ label: 'Flows', href: '/console/flows' }], 'Flow')}
+          <header class="flow-head page-head">
+            <div class="flow-title">
+              <h1 tabindex="-1">Flow ${stroke}</h1>
+              <p class="flow-sentence page-state">${stroke}</p>
+            </div>
+            <div class="flow-actions page-actions" inert aria-hidden="true">
+              <sl-button disabled variant="primary"
+                >${hasPermission(permissions, 'edit_flows') ? 'Edit flow' : 'Open runs'}</sl-button
+              >
+              <sl-button disabled
+                ><sl-icon name="three-dots-vertical"></sl-icon
+              ></sl-button>
+            </div>
+          </header>
+          <nav class="flow-tabs page-tabs" aria-label="Flow views">
+            ${FLOW_TABS.map(({ id, label }) => html`<a href=${flowTabHref(path, search, id)} @pointerdown=${pressConsoleLink} aria-current=${tab === id ? 'page' : 'false'}>${label}</a>`)}
+          </nav>
+        </div>
         <div class="flow-grid">
           <div class="flow-main">
             <section class="flow-facts" data-skeleton-facts>
@@ -428,7 +319,6 @@ export function flowDetailRoute(
               <div class="cases-head">
                 <div>
                   <h2>Recent cases</h2>
-                  ${pendingCaseLinks()}
                 </div>
                 <div class="case-filters" inert aria-hidden="true">
                   ${CASE_FILTERS.map(({ id, label }) => html`<button disabled aria-pressed=${filter === id}>${label}</button>`)}

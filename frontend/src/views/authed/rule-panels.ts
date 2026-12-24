@@ -1,3 +1,4 @@
+import { pageCrumb } from '../../components/page-crumb';
 import { canReviewToolRule } from '../../utils/rule-authority';
 import { pinControl } from '../../components/pin-view';
 import '../../components/rule-directory';
@@ -92,22 +93,6 @@ export class RulePanels extends LitElement {
       }
       .surface[data-skeleton-facts] sl-skeleton {
         min-height: var(--target);
-      }
-      nav {
-        gap: 0 var(--sl-spacing-large);
-      }
-      .crumb {
-        display: flex;
-        align-items: center;
-        gap: var(--sl-spacing-small);
-        color: var(--console-meta-color);
-        font-size: var(--console-text-meta);
-      }
-      .crumb a {
-        display: inline-flex;
-        align-items: center;
-        min-height: var(--target);
-        min-width: var(--target);
       }
       .defaults {
         max-width: var(--console-reading-width, 68ch);
@@ -375,7 +360,7 @@ export class RulePanels extends LitElement {
       >Clear filters</sl-button
     >`;
     return html`<section aria-label=${label}>
-      <div class="bar">
+      <div class="bar page-bar">
         <sl-input
           clearable
           size="small"
@@ -705,18 +690,20 @@ export class RulePanels extends LitElement {
     const active = p === 'files' || p === 'sensitive-data' ? title : 'Rules';
     const waiting = plugin && !this.capabilities;
     return html`<main class="page">
-      ${active === 'Rules' ? html`<div class="crumb"><a href="/console/rules">Rules</a><sl-icon name="chevron-right"></sl-icon>${title}</div>` : nothing}
-      <header>
-        <div>
-          <h1 tabindex="-1">${title}</h1>
-          <div class="state">${description}</div>
-        </div>
-        <div class="actions">
-          ${this.more()}
-          ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!this.primaryReady} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
-        </div>
-      </header>
-      ${rulesTabs(active, this.session.permissions)}
+      <div class="page-top">
+        ${active === 'Rules' ? pageCrumb([{ label: 'Rules', href: '/console/rules' }], title) : nothing}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">${title}</h1>
+            <div class="page-state">${description}</div>
+          </div>
+          <div class="page-actions">
+            ${this.more()}
+            ${this.manage || p === 'tools-seen' ? html`<sl-button size="small" variant="primary" ?disabled=${!this.primaryReady} @click=${this.primary}>${this.reviewing ? 'Checking…' : action}</sl-button>` : nothing}
+          </div>
+        </header>
+        ${active === 'Rules' ? nothing : rulesTabs(active, this.session.permissions)}
+      </div>
       ${!this.manage ? html`<div class="note">You cannot ${p === 'tools-seen' ? 'decide a route' : p === 'defaults' ? 'change rule defaults' : p === 'files' ? 'apply a policy file' : p === 'governance' ? 'save guidance' : access ? 'add an access rule' : 'add a data rule'} here. An account admin can review your access.</div>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}

@@ -437,7 +437,7 @@ describe('Provider sign-in in the server inventory', () => {
     await waitUntil(() => panel()?.textContent?.includes('Needs sign-in'));
     expect(location.search).to.equal('?connect=documents&keep=yes');
     expect(host().textContent).to.include('service assignment');
-    expect(host().querySelector('.state')!.textContent).to.include(
+    expect(host().querySelector('.page-state')!.textContent).to.include(
       'Needs sign-in'
     );
     expect(panel()!.querySelector('sl-button')!.textContent).to.include(
@@ -721,7 +721,7 @@ describe('Provider sign-in in the server inventory', () => {
         ).to.be.true;
         requests = [];
         await detail();
-        expect(host().querySelector('.state')!.textContent).to.contain(
+        expect(host().querySelector('.page-state')!.textContent).to.contain(
           diagnostic
         );
         expect(retry(host())!.getAttribute('href')).to.equal(setup);
@@ -762,9 +762,11 @@ describe('Provider sign-in in the server inventory', () => {
     await waitUntil(
       () =>
         !retry(host()) &&
-        host().querySelector('.state')?.textContent?.includes('Server · Active')
+        host()
+          .querySelector('.page-state')
+          ?.textContent?.includes('Server · Active')
     );
-    expect(host().querySelector('.state')!.textContent).to.contain(
+    expect(host().querySelector('.page-state')!.textContent).to.contain(
       'Server · Active'
     );
     expect(host().textContent).to.contain('Not connected');
@@ -834,13 +836,13 @@ describe('Provider sign-in in the server inventory', () => {
     ];
     await open('/console/tools?server=documents#setup_mcp=success');
     await waitUntil(() =>
-      host().querySelector('.state')?.textContent?.includes('Connected')
+      host().querySelector('.page-state')?.textContent?.includes('Connected')
     );
     expect(retry(host())).to.be.null;
     servers = [{ ...pending, sign_in_issue: null, last_error: 'Untrusted' }];
     await detail();
     await waitUntil(() =>
-      host().querySelector('.state')?.textContent?.includes('Scan failed')
+      host().querySelector('.page-state')?.textContent?.includes('Scan failed')
     );
     expect(host().textContent).not.to.contain('Untrusted');
     expect(retry(host())).to.be.null;
