@@ -51,6 +51,7 @@ import {
   decidedLine,
   decidedTitle,
   decisionChip,
+  reportRefusal,
   requestLine,
   requestTitle,
   timeLeft,
@@ -2519,11 +2520,18 @@ export class InboxView extends LitElement {
     this.bulkBusy = true;
     this.bulkResult = '';
     try {
-      const { done, failed } = await runBulk(rows, choice);
+      const { done, failed, lost } = await runBulk(rows, choice);
+      // Kept above the page: these rows leave the list with the next read.
+      for (const { row, status } of lost)
+        void reportRefusal(row, approve, status);
       if (!this.isConnected || this.cache?.disposed) return;
       const verb = approve ? 'Approved' : 'Denied';
       const parts: string[] = [];
       if (done.length) parts.push(`${verb} ${done.length}.`);
+      if (lost.length)
+        parts.push(
+          `${lost.length} did not count: already decided. See the top of the page.`
+        );
       if (failed.length) {
         const reasons = new Map<string, string[]>();
         for (const { row, message } of failed)
@@ -2541,7 +2549,7 @@ export class InboxView extends LitElement {
       }
       this.bulkResult = parts.join(' ');
       this.selected = new Map(failed.map(({ row }) => [row.id, row]));
-      if (done.length) this.onChanged();
+      if (done.length || lost.length) this.onChanged();
     } finally {
       this.bulkBusy = false;
     }
@@ -2889,7 +2897,7 @@ export class InboxView extends LitElement {
         this.bulkResult
           ? html`<div
               class="bulk-result"
-              role=${this.bulkResult.includes('Could not') ? 'alert' : 'status'}
+              role=${/Could not|did not count/.test(this.bulkResult) ? 'alert' : 'status'}
             >
               ${this.bulkResult}
             </div>`

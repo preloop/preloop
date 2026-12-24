@@ -32,6 +32,7 @@ import {
 import { InboxCountEvent } from '../../console-inbox-item';
 import '../../components/approval-bypass-banner';
 import '../../components/kill-switch-banner';
+import '../../components/refused-decisions';
 import '../../components/usage-nudge-banner';
 import '../../components/console-reload-notice';
 import '../../components/capability-extension';
@@ -3732,6 +3733,7 @@ export class ConsoleShell extends LitElement {
                        severe state and must be impossible to miss on any
                        console page (#157). -->
                   <kill-switch-banner></kill-switch-banner>
+                  ${this._newFrame ? html`<refused-decisions></refused-decisions>` : nothing}
                   <!-- A relaxed governance state is visible on every console
                        page, not just the approvals view. -->
                   <approval-bypass-banner></approval-bypass-banner>

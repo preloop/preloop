@@ -1,4 +1,6 @@
+import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 import { INBOX_CHANGED_EVENT } from '../../console-inbox-item';
+import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 import {
   dropLive,
   endLive,
@@ -3084,7 +3086,7 @@ describe('Inbox, the routed queue', () => {
           return json({
             results: [
               { id: 'req-1', ok: true, status: 'approved' },
-              { id: 'req-2', ok: false, status: 'expired', error: 'expired' },
+              { id: 'req-2', ok: false, status: 'pending', error: 'Not saved' },
             ],
             succeeded: 1,
             failed: 1,
@@ -3136,10 +3138,83 @@ describe('Inbox, the routed queue', () => {
       expect(result.getAttribute('role')).to.equal('alert');
       expect(result.textContent).to.contain('Approved 1.');
       expect(result.textContent).to.contain('Could not approve 1');
-      expect(result.textContent).to.contain('expired');
+      expect(result.textContent).to.contain('Not saved');
       expect(root(view).querySelector('.bulk')!.textContent).to.contain(
         '1 selected'
       );
+    });
+
+    it('keeps a call that somebody else denied in view, and out of the selection', async () => {
+      let batch: unknown;
+      fetchStub.callsFake(async (input, init) => {
+        const url = new URL(String(input), location.origin);
+        requests.push(url);
+        if (url.pathname.endsWith('/approval-requests/decide-batch')) {
+          batch = JSON.parse(String(init?.body));
+          return json({
+            results: [
+              { id: 'req-1', ok: true, status: 'approved' },
+              {
+                id: 'req-2',
+                ok: false,
+                status: 'declined',
+                error: 'Request already declined',
+              },
+            ],
+            succeeded: 1,
+            failed: 1,
+          });
+        }
+        if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
+        if (url.pathname.endsWith('/console/inbox/dismissed'))
+          return json({ items: [] });
+        if (url.pathname.endsWith('/console/inbox')) return pages(url);
+        return json({});
+      });
+      const view = await mount();
+      await ready(view);
+      await several(view);
+      const all =
+        root(view).querySelector<HTMLInputElement>('.pick-all input')!;
+      all.click();
+      await view.updateComplete;
+      expect(checkboxes(view).every((box) => box.checked)).to.equal(true);
+      expect(root(view).querySelector('.bulk')!.textContent).to.contain(
+        '2 selected'
+      );
+      const approve = Array.from(
+        root(view).querySelectorAll<HTMLElement>('.bulk sl-button')
+      ).find((b) => b.textContent!.replace(/\s+/g, ' ').includes('Approve 2'))!;
+      approve.click();
+      await waitUntil(() =>
+        document
+          .querySelector('confirm-dialog')
+          ?.shadowRoot?.querySelector('inbox-decision')
+      );
+      const previews = document
+        .querySelector('confirm-dialog')!
+        .shadowRoot!.querySelectorAll('inbox-decision');
+      expect(previews).to.have.length(2);
+      for (const preview of previews) {
+        await preview.updateComplete;
+        expect(preview.shadowRoot!.textContent).to.contain('amount: 24000');
+        expect(preview.shadowRoot!.querySelector('sl-button')).not.to.exist;
+      }
+      await confirmYes();
+      await waitUntil(() => root(view).querySelector('.bulk-result'));
+      expect(batch).to.deep.equal({
+        ids: ['req-1', 'req-2'],
+        approved: true,
+        comment: null,
+      });
+      const result = root(view).querySelector('.bulk-result')!;
+      expect(result.getAttribute('role')).to.equal('alert');
+      expect(result.textContent).to.contain('Approved 1.');
+      expect(result.textContent).to.contain('1 did not count');
+      const [refused] = refusedDecisions();
+      expect(refused.text).to.contain('Your Approve did not count.');
+      putAwayRefusal(refused.id);
+      expect(root(view).textContent).not.to.contain('1 selected');
     });
 
     it('selects with X, clears with Escape and never decides without confirm', async () => {

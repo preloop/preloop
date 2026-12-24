@@ -2,7 +2,6 @@ import { approvalRouteLabel } from '../utils/approval-route-label';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
-import { currentConsoleSession } from '../console-session';
 import { argumentSummary } from '../utils/argument-summary';
 import { visibleApprovalArguments } from '../utils/approval-identity';
 import { pressConsoleLink } from '../console-transition';
@@ -17,9 +16,14 @@ import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import { approveRequest, declineRequest } from '../api';
 import {
   hasDecisionFacts,
+  INBOX_CHANGED_EVENT,
   pendingDecision,
+  readInboxPage,
+  refreshInboxCount,
   type InboxRow,
 } from '../console-inbox-item';
+import { keepRefusal, refusedDecisions } from '../console-refusals';
+import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import { Router } from '../router';
@@ -442,6 +446,109 @@ export function ruleFromCallHref(evidence: ApprovalEvidence): string | null {
   return `/console/rule-editor?from_approval=${encodeURIComponent(evidence.request_id)}`;
 }
 
+/** A refusal that no second press can change: this answer is lost. */
+export function isFinalRefusal(error: unknown): boolean {
+  const { status, message } = (error ?? {}) as {
+    status?: number;
+    message?: string;
+  };
+  return (
+    [403, 404, 409, 412].includes(status ?? 0) ||
+    (status === 400 && /^Request already /.test(message ?? ''))
+  );
+}
+
+/** What the row was about, in its closed line's words. */
+export function decisionAbout(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (row.kind === 'questions') return row.title;
+  const { line } = argumentSummary(
+    visibleApprovalArguments(evidence.arguments)
+  );
+  return [inboxToolLabel(evidence), line].filter(Boolean).join(' · ');
+}
+
+/** Who decided instead, as far as this person may know. */
+async function outcomeOf(row: InboxRow): Promise<InboxRow | undefined> {
+  try {
+    const page = await readInboxPage(
+      {
+        state: 'decided',
+        range: '30d',
+        kind: row.kind,
+        ...(row.evidence.tool ? { tool: String(row.evidence.tool) } : {}),
+      },
+      null,
+      50
+    );
+    return page.items.find((item) => item.id === row.id);
+  } catch {
+    return undefined;
+  }
+}
+
+/** One plain sentence on what stands, and one on the answer that is lost. */
+function lostText(
+  row: InboxRow,
+  approved: boolean,
+  status?: string,
+  decided?: InboxRow
+): string {
+  const question = row.kind === 'questions';
+  const mine = question
+    ? approved
+      ? 'Your answer'
+      : 'Your Dismiss'
+    : approved
+      ? 'Your Approve'
+      : 'Your Deny';
+  const evidence = decided?.evidence as unknown as ApprovalEvidence | undefined;
+  const state = evidence?.status ?? status;
+  if (!state || state === 'pending')
+    return `This request changed or is no longer yours to decide. ${mine} did not count.`;
+  if (state === 'expired')
+    return `The time to answer was over. ${mine} came too late and did not count.`;
+  const by = evidence ? decidedBy(evidence, question) : '';
+  const word =
+    by ||
+    (state === 'approved' ? 'Approved' : state === 'declined' ? 'Denied' : '');
+  const first = word
+    ? `Already ${word[0].toLowerCase()}${word.slice(1)}.`
+    : 'This request is closed.';
+  return `${first} ${mine} did not count.`;
+}
+
+/**
+ * Keep a refused decision in view until the person puts it away, first with
+ * what the refusal itself says and then with who decided.
+ */
+export async function reportRefusal(
+  row: InboxRow,
+  approved: boolean,
+  status?: string
+): Promise<string> {
+  const keep = (text: string): string => {
+    keepRefusal({
+      id: row.id,
+      about: decisionAbout(row),
+      text,
+      href: `/console/approvals/${encodeURIComponent(String(row.evidence.request_id))}`,
+    });
+    return text;
+  };
+  const cache = currentConsoleSession()?.cache;
+  const text = keep(lostText(row, approved, status));
+  const decided = await outcomeOf(row);
+  if (!decided || cache !== currentConsoleSession()?.cache) return text;
+  // Read and put away before the name arrived.
+  if (!refusedDecisions().some((item) => item.id === row.id)) return text;
+  return keep(lostText(row, approved, status, decided));
+}
+
+/** The state a refusal names: "Request already declined". */
+export const refusedStatus = (message?: string): string | undefined =>
+  /^Request already (\w+)/.exec(message ?? '')?.[1];
+
 function refusal(error: unknown): string {
   const status = (error as { status?: number })?.status;
   if (status === 409 || status === 412)
@@ -766,7 +873,8 @@ export class InboxDecision extends LitElement {
       !hasDecisionFacts(this.row)
     )
       return;
-    const id = this.row.id;
+    const { row } = this;
+    const id = row.id;
     if (approved && evidence.can_approve === false) return;
     const question = this.row.kind === 'questions';
     // Never approve from a summary: the first press shows what it leaves out.
@@ -808,6 +916,12 @@ export class InboxDecision extends LitElement {
         status?: string;
         rule_context?: { caller_stopped_at?: string } | null;
       } | null;
+      // Somebody was faster: the server answers with what stands instead.
+      const lost = approved ? 'declined' : 'approved';
+      if ([lost, 'expired', 'cancelled'].includes(result?.status ?? ''))
+        throw Object.assign(new Error(`Request already ${result!.status}`), {
+          status: 409,
+        });
       if (this.isConnected && this.row?.id === id) {
         this.done = approved;
         // The answer knows better than the row: the agent may have left
@@ -847,7 +961,30 @@ export class InboxDecision extends LitElement {
       settle(false);
     } catch (error) {
       settle(true);
-      if (!this.isConnected || this.row?.id !== id) return;
+      const here = this.isConnected && this.row?.id === id;
+      if (isFinalRefusal(error)) {
+        // The row may be gone already, and this element with it.
+        void reportRefusal(
+          row,
+          approved,
+          refusedStatus((error as Error).message)
+        );
+        currentConsoleSession()?.cache.invalidate(
+          'console.inbox',
+          'console.inbox.count',
+          'console.home.inbox'
+        );
+        window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
+        void refreshInboxCount();
+      } else if (!here)
+        // The page moved on before the answer, so no row can say it.
+        keepRefusal({
+          id,
+          about: decisionAbout(row),
+          text: `Could not confirm your ${approved ? 'Approve' : 'Deny'}. Open the case to see if it counted.`,
+          href: `/console/approvals/${encodeURIComponent(evidence.request_id)}`,
+        });
+      if (!here) return;
       this.message = refusal(error);
       this.dispatchEvent(
         new CustomEvent('inbox-refused', {

@@ -25,6 +25,13 @@ import {
   type ApprovalEvidence,
 } from './inbox-decision';
 import './inbox-decision';
+import {
+  keepRefusal,
+  putAwayRefusal,
+  refusedDecisions,
+} from '../console-refusals';
+import type { RefusedDecisions } from './refused-decisions';
+import './refused-decisions';
 
 const base: InboxRow = {
   id: 'approval:req-1',
@@ -843,6 +850,113 @@ describe('inbox-decision', () => {
     ).to.contain('This request changed. Review it again.');
     expect(counts.at(-1)).to.equal(2);
     expect(button(el, 'Approve')).to.exist;
+  });
+
+  describe('a decision the server refused', () => {
+    const decided = (evidence: Record<string, unknown>): Response =>
+      json({
+        items: [row(evidence, { state: 'decided' })],
+        next_cursor: null,
+      });
+    const lines = (): string[] => refusedDecisions().map((item) => item.text);
+    afterEach(() => {
+      for (const { id } of refusedDecisions()) putAwayRefusal(id);
+    });
+
+    for (const [status, detail] of [
+      [400, 'Request already declined'],
+      [409, 'Request already declined'],
+    ] as const)
+      it(`says who decided after a ${status}, also when the row has left`, async () => {
+        let release!: (response: Response) => void;
+        answer = () => new Promise((done) => (release = done));
+        const posting = fetchStub;
+        const el = await mount(row());
+        button(el, 'Approve').click();
+        await waitUntil(() => posts.length === 1);
+        // The list is read again meanwhile and drops the row.
+        el.remove();
+        posting.callsFake(async (input: RequestInfo | URL) =>
+          String(input).includes('state=decided')
+            ? decided({
+                status: 'declined',
+                votes: [{ username: 'Example approver', approved: false }],
+              })
+            : json({ waiting: 0, decided: 1, mine: 0, by_kind: {} })
+        );
+        release(json({ detail }, status));
+        await waitUntil(() =>
+          lines()[0]?.includes('Already denied by Example approver.')
+        );
+        expect(lines()).to.deep.equal([
+          'Already denied by Example approver. Your Approve did not count.',
+        ]);
+        expect(refusedDecisions()[0].about).to.contain('240.00');
+      });
+
+    it('says so without a name when the reader may not see one', async () => {
+      answer = async () => json({ detail: 'Request already declined' }, 400);
+      const el = await mount(row());
+      button(el, 'Approve').click();
+      await waitUntil(() => lines().length === 1);
+      expect(lines()[0]).to.equal(
+        'Already denied. Your Approve did not count.'
+      );
+    });
+
+    it('never takes an answer that names another outcome for success', async () => {
+      answer = async () => json({ id: 'req-1', status: 'declined' });
+      const el = await mount(row());
+      const done = sinon.spy();
+      el.addEventListener('inbox-decided', done);
+      button(el, 'Approve').click();
+      await waitUntil(() => lines().length === 1);
+      expect(done.called).to.equal(false);
+      expect(el.shadowRoot!.textContent).not.to.contain('Approved');
+    });
+
+    it('does not guess after a lost connection', async () => {
+      let fail!: (error: Error) => void;
+      answer = () => new Promise((_, reject) => (fail = reject));
+      const el = await mount(row());
+      button(el, 'Deny').click();
+      await waitUntil(() => posts.length === 1);
+      el.remove();
+      fail(new TypeError('Failed to fetch'));
+      await waitUntil(() => lines().length === 1);
+      expect(lines()[0]).to.contain('Could not confirm your Deny.');
+    });
+
+    it('stays above every page until it is put away', async () => {
+      const strip = await fixture<RefusedDecisions>(
+        html`<refused-decisions></refused-decisions>`
+      );
+      expect(strip.shadowRoot!.querySelector('li')).to.equal(null);
+      answer = async () => json({ detail: 'Request already expired' }, 400);
+      const el = await mount(row());
+      button(el, 'Approve').click();
+      await waitUntil(() => strip.shadowRoot!.querySelector('li'));
+      expect(
+        strip.shadowRoot!.querySelector('[role="alert"]')!.textContent
+      ).to.contain('Your Approve came too late and did not count.');
+      strip.shadowRoot!.querySelector('button')!.click();
+      await strip.updateComplete;
+      expect(strip.shadowRoot!.querySelector('li')).to.equal(null);
+      expect(lines()).to.deep.equal([]);
+    });
+
+    it('goes with the signed-in person', () => {
+      const first = new ConsoleReadCache({ userId: 'u1', scope: 'a1' } as any);
+      setConsoleSession({
+        cache: first,
+        enabled: true,
+        permissions: [],
+      } as any);
+      keepRefusal({ id: 'approval:1', about: 'a', text: 'b', href: '/c' });
+      expect(lines()).to.deep.equal(['b']);
+      setConsoleSession(null);
+      expect(lines()).to.deep.equal([]);
+    });
   });
 
   it('says the request is no longer assigned on a refusal', async () => {

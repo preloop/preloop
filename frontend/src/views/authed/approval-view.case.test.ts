@@ -22,6 +22,7 @@ import {
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
 import type { ApprovalCase } from '../../work-case-api';
+import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 
 /** Rendered text with template line wrapping collapsed. */
 function text(node: Node | null | undefined): string {
@@ -470,6 +471,42 @@ describe('ApprovalView in the new console', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' }));
     expect(decisions).to.deep.equal([]);
   });
+
+  for (const status of [400, 409])
+    it(`never shows a decision refused with ${status} as made`, async () => {
+      const current = request();
+      stubFetch(current, caseOf());
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (init?.method === 'POST' && url.includes('/req-1/')) {
+            Object.assign(current, { status: 'declined' });
+            return json({ detail: 'Request already declined' }, status);
+          }
+          return url.endsWith('/api/v1/approval-requests/req-1')
+            ? json(current)
+            : url.endsWith('/api/v1/cases/approval/req-1')
+              ? json(caseOf({ status: current.status as string }))
+              : json([]);
+        }
+      );
+      const { view } = await mount();
+      view
+        .shadowRoot!.querySelector<HTMLElement>(
+          'work-case > sl-button.approve'
+        )!
+        .click();
+      await waitUntil(() => refusedDecisions().length === 1);
+      const [lost] = refusedDecisions();
+      expect(lost.text).to.equal('Already denied. Your Approve did not count.');
+      expect(lost.about).to.contain('24000');
+      expect(view['decisionTaken']).to.equal(false);
+      await waitUntil(() => view['approvalRequest']?.status === 'declined');
+      expect(
+        view.shadowRoot!.querySelector('work-case > sl-button.approve')
+      ).to.equal(null);
+      putAwayRefusal(lost.id);
+    });
 
   it('answers a routed question without using the tool-call shortcuts', async () => {
     stubFetch(
