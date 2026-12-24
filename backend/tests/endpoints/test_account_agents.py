@@ -2521,6 +2521,17 @@ def test_account_agent_governance_native_tool_approvals(client, db_session, test
     assert clear_response.status_code == 200
     assert clear_response.json()["config"]["native_tool_approvals"] is None
 
+    # Claude Code's own prompts are a separate choice, unset until chosen.
+    url = f"/api/v1/agents/{agent_id}/governance"
+    assert clear_response.json()["config"]["claude_code_prompts"] is None
+    assert client.put(url, json={"claude_code_prompts": "off"}).status_code == 422
+    client.put(url, json={"claude_code_prompts": "terminal"})
+    # A client that does not know the choice must not reset it.
+    config = client.put(url, json={"native_tool_approvals": "off"}).json()["config"]
+    assert config["claude_code_prompts"] == "terminal"
+    config = client.put(url, json={"claude_code_prompts": None}).json()["config"]
+    assert config["claude_code_prompts"] is None
+
 
 def test_account_agent_enrollment_validate_and_restore(client, db_session, test_user):
     """Managed agent enrollments should support validation and restore actions."""

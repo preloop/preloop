@@ -2564,6 +2564,7 @@ async def _ask_without_workflow(
     *,
     rule_outcome: Any = None,
     approvals_off: bool = False,
+    prompts_local: bool = False,
     workflow: Any = None,
     configure: AsyncMock | None = None,
     **kwargs: Any,
@@ -2574,6 +2575,7 @@ async def _ask_without_workflow(
         source: Hook source reported by the adapter.
         rule_outcome: Result of the native access rules, None when none match.
         approvals_off: Whether native tool approvals are switched off.
+        prompts_local: Whether Claude Code's own prompts stay in the terminal.
         workflow: A workflow every lookup returns, None for an empty account.
         configure: Spy for the workflow pinned on first use.
         **kwargs: Extra ``request_agent_permission`` arguments (flows).
@@ -2604,6 +2606,10 @@ async def _ask_without_workflow(
         patch(
             "preloop.services.agent_permission_service.native_tool_approvals_disabled",
             new=AsyncMock(return_value=approvals_off),
+        ),
+        patch(
+            "preloop.services.agent_permission_service.claude_code_prompts_stay_local",
+            new=AsyncMock(return_value=prompts_local),
         ),
         patch(
             "preloop.services.native_flow_park.pending_park_reason",
@@ -2806,15 +2812,153 @@ async def test_require_rule_keeps_its_context_on_claude_codes_own_prompt() -> No
     assert "approval_behavior" not in rule
 
 
+class _RealDB:
+    """Adapt the sync test session to the service's async execute call."""
+
+    def __init__(self, session: Any) -> None:
+        self._session = session
+
+    async def execute(self, statement: Any) -> Any:
+        return self._session.execute(statement)
+
+
+async def _stored_choices(
+    db_session: Any, account_id: Any, agent: dict, defaults: dict
+) -> tuple[bool, bool]:
+    """Store governance for one agent and resolve both settings with real SQL."""
+    from preloop.models.crud import crud_account
+    from preloop.services.agent_permission_service import (
+        claude_code_prompts_stay_local,
+        native_tool_approvals_disabled,
+    )
+
+    agent_id = uuid.uuid4()
+    crud_account.update(
+        db_session,
+        db_obj=crud_account.get(db_session, id=account_id),
+        obj_in={
+            "meta_data": {
+                "subject_governance": {
+                    "managed_agents": {str(agent_id): agent},
+                    "account_defaults": defaults,
+                }
+            }
+        },
+    )
+    db = _RealDB(db_session)
+    return (
+        await native_tool_approvals_disabled(db, str(account_id), agent_id),
+        await claude_code_prompts_stay_local(db, str(account_id), agent_id),
+    )
+
+
 @pytest.mark.asyncio
-async def test_approvals_off_leaves_claude_codes_own_prompt_local() -> None:
-    """Nobody is asked, so nothing may be recorded as approved either."""
+@pytest.mark.parametrize(
+    "agent,defaults",
+    [
+        ({"native_tool_approvals": "off"}, {}),
+        ({}, {"native_tool_approvals": "off"}),
+        (
+            {"native_tool_approvals": "off", "claude_code_prompts": "ask"},
+            {"claude_code_prompts": "terminal"},
+        ),
+    ],
+)
+async def test_native_approvals_off_does_not_decide_claude_codes_own_prompt(
+    db_session, test_user, agent, defaults
+) -> None:
+    """The stored settings ask for the prompt and auto-approve ordinary calls."""
+    approvals_off, prompts_local = await _stored_choices(
+        db_session, test_user.account_id, agent, defaults
+    )
+    assert (approvals_off, prompts_local) == (True, False)
+
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off=approvals_off,
+        prompts_local=prompts_local,
+        hook_event_name="PermissionRequest",
+    )
+    create.assert_awaited_once()
+    assert create.await_args.kwargs["approval_workflow"] is _HUMAN_ROUTE
+    # Recorded for a person, not approved by the standing "off" setting.
+    assert create.await_args.kwargs["standing_bypass_reason"] is None
+
+    # An ordinary would-ask call of the same agent is still auto-approved.
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off=approvals_off,
+        prompts_local=prompts_local,
+    )
+    create.assert_awaited_once()
+    assert (
+        create.await_args.kwargs["standing_bypass_reason"]
+        == "native_tool_approvals_off"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent,defaults",
+    [
+        ({"claude_code_prompts": "terminal"}, {}),
+        ({"native_tool_approvals": "enforce"}, {"claude_code_prompts": "terminal"}),
+    ],
+)
+async def test_an_administrator_leaves_claude_codes_prompts_in_the_terminal(
+    db_session, test_user, agent, defaults
+) -> None:
+    """The choice works on the agent and as the account default."""
+    _off, prompts_local = await _stored_choices(
+        db_session, test_user.account_id, agent, defaults
+    )
+    assert prompts_local is True
+
     (decision, reason, request_id, _), _db, create = await _ask_without_workflow(
         "claude_code",
         workflow=_HUMAN_ROUTE,
-        approvals_off=True,
+        prompts_local=prompts_local,
         hook_event_name="PermissionRequest",
     )
     assert (decision, request_id) == ("release", None)
-    assert "switched off" in reason
+    assert "left in the terminal" in reason
+    create.assert_not_awaited()
+
+    # A rule that requires approval still asks, and other calls are held.
+    for extra in (
+        {
+            "rule_outcome": ("require_approval", "Ask", None, None),
+            "hook_event_name": "PermissionRequest",
+        },
+        {},
+    ):
+        _result, _db, create = await _ask_without_workflow(
+            "claude_code",
+            workflow=_HUMAN_ROUTE,
+            prompts_local=prompts_local,
+            **extra,
+        )
+        create.assert_awaited_once()
+        assert create.await_args.kwargs["standing_bypass_reason"] is None
+
+
+@pytest.mark.asyncio
+async def test_native_approvals_off_keeps_the_deny_rule_and_the_missing_route() -> None:
+    """The deny rule decides, and without a route the terminal does."""
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off=True,
+        rule_outcome=("deny", "No deletes", None, None),
+        hook_event_name="PermissionRequest",
+    )
+    assert decision == "deny"
+    create.assert_not_awaited()
+
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "claude_code", approvals_off=True, hook_event_name="PermissionRequest"
+    )
+    assert decision == "release"
     create.assert_not_awaited()

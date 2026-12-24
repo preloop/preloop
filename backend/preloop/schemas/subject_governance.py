@@ -10,6 +10,8 @@ from preloop.route_fields import RouteFields
 
 NATIVE_TOOL_APPROVALS_ENFORCE = "enforce"
 NATIVE_TOOL_APPROVALS_OFF = "off"
+CLAUDE_CODE_PROMPTS_ASK = "ask"
+CLAUDE_CODE_PROMPTS_TERMINAL = "terminal"
 
 
 class SubjectGovernanceConfig(RouteFields):
@@ -36,6 +38,16 @@ class SubjectGovernanceConfig(RouteFields):
             "no approver, so the audit trail stays complete. Unlike a "
             "time-boxed approval bypass this setting does not expire; it stays "
             'off until changed. Absent/None means "enforce".'
+        ),
+    )
+    claude_code_prompts: Optional[Literal["ask", "terminal"]] = Field(
+        None,
+        description=(
+            "Where prompts Claude Code raises itself are answered, when its "
+            'PermissionRequest hook is installed: "ask" asks a person in '
+            'Preloop, "terminal" leaves them in the terminal. Independent of '
+            "native_tool_approvals. None inherits the account default. An "
+            "update that omits the field keeps the stored value."
         ),
     )
 
@@ -82,6 +94,13 @@ class AccountGovernanceDefaults(RouteFields):
             "executions without an explicit per-subject setting inherit this; "
             "absent/None means "
             '"enforce".'
+        ),
+    )
+    claude_code_prompts: Optional[Literal["ask", "terminal"]] = Field(
+        None,
+        description=(
+            "Account default for prompts Claude Code raises itself. Agents "
+            'without their own setting inherit this; absent/None means "ask".'
         ),
     )
     approval_workflow_id: Optional[str] = Field(

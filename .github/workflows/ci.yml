@@ -249,6 +249,10 @@ jobs:
     outputs:
       routes: ${{ steps.pick.outputs.routes }}
       private_backend: ${{ steps.pick.outputs.private_backend }}
+      # Stays at the attempt that picked these routes. A later retry of only
+      # the failed shards does not re-run this job, so the numbers differ and
+      # the retry goes to hosted runners.
+      attempt: ${{ github.run_attempt }}
       tests_only: ${{ needs.backend-plan.outputs.tests_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -383,11 +387,14 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      # A self-hosted runner has its own npm cache. Restoring the 1.3 GB archive
+      # there took about 30 seconds a run and once stalled until the job limit.
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
+          package-manager-cache: false
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: frontend/package-lock.json
 
       # App + [dev] extra hash-pinned via app-dev.txt. `--no-deps` then
@@ -446,7 +453,9 @@ jobs:
           POSTGRES_USER: test_user
           POSTGRES_PASSWORD: test_password
           POSTGRES_DB: postgres
-        ports: ['5432']
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
         options: >-
           --health-cmd "pg_isready -U test_user"
           --health-interval 2s
@@ -701,7 +710,7 @@ jobs:
     name: Start recovery only for assigned private capacity
     # Start the bounded watch when the matrix is ready to queue.
     needs: [changes, pick-runner, backend-plan]
-    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && github.run_attempt == 1) }}
+    if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && (needs.pick-runner.outputs.private_backend == 'true' && (github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt))) }}
     permissions:
       contents: read
       actions: write
@@ -889,7 +898,7 @@ jobs:
   # Subprocess-heavy files run in serial groups. Each regular
   # group runs its planned files with pytest-xdist (--dist worksteal),
   # one cloned database per worker. Coverage is still collected in every
-  # shard and combined before the 60% floor.
+  # shard and combined before the 88% floor.
   #
   # Each shard uses its own PostgreSQL container and host-assigned port.
   # The prepare step creates the job database and pytest clones worker copies.
@@ -897,7 +906,9 @@ jobs:
     permissions:
       contents: read
     name: Backend Tests (${{ matrix.group }}/${{ needs.backend-plan.outputs.count }})
-    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
+    # The tests-only approval rerun is planned work, not a recovery: it uses the
+    # routes picked in its own attempt. Every other retry stays hosted.
+    runs-on: ${{ (fromJSON((github.run_attempt == 1 || (needs.pick-runner.outputs.tests_only == 'true' && needs.pick-runner.outputs.attempt == github.run_attempt)) && needs.pick-runner.outputs.routes || '{}').backend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, backend-plan, pick-runner]
     if: ${{ !cancelled() && needs.backend-plan.result == 'success' && needs.pick-runner.result == 'success' && needs.changes.outputs.backend == 'true' && (needs.changes.outputs.evidence_backend == '' || needs.backend-plan.outputs.tests_only == 'true') }}
     # Shards are planned to nine minutes (run_backend_shard.JOB_BUDGET).
@@ -914,7 +925,9 @@ jobs:
           POSTGRES_USER: test_user
           POSTGRES_PASSWORD: test_password
           POSTGRES_DB: postgres
-        ports: ['5432']
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
         options: >-
           --health-cmd "pg_isready -U test_user"
           --health-interval 2s
@@ -1219,7 +1232,10 @@ jobs:
     permissions:
       contents: read
     name: ${{ matrix.name }}
-    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
+    # The checks entry ends with the CSP sweep, which takes too long on the private
+    # AWS runners: 20 of 39 attempts on 23-24 December hit the 10-minute limit there,
+    # and none on hosted runners. AWS and the shared hosts carry the same label.
+    runs-on: ${{ matrix.kind == 'checks' && 'ubuntu-24.04' || (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     # A tests-only approval rerun re-runs this job only because it follows
     # pick-runner; the frontend already passed on this commit.
@@ -1391,7 +1407,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
+          package-manager-cache: false
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: runtime-plugins/openclaw-preloop/package-lock.json
 
       # Runtime + pytest hash-pinned together (a merge of runtime.txt and
@@ -1588,7 +1605,8 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
+          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
           cache-dependency-path: environments/preloop/tools/package-lock.json
 
       - name: Install pinned Playwright MCP and Chromium
@@ -1964,7 +1982,7 @@ jobs:
           path: coverage-shards
           merge-multiple: true
 
-      # A selective run covers only what the diff can affect, so the 60%
+      # A selective run covers only what the diff can affect, so the 88%
       # floor applies to whole-suite runs (tags, ci:full, nightly, ...).
       # Exactly this attempt's shards, plus Backend Fast when its files were
       # left out of the shard plan. A tests-only approval rerun puts every
@@ -1995,10 +2013,10 @@ jobs:
           coverage combine "${coverage_files[@]}"
           coverage xml -o coverage.xml
           if [ "$BACKEND_FULL" = "true" ]; then
-            coverage report --fail-under=60
+            coverage report --fail-under=88
           else
             coverage report
-            echo "Selective run: 60% floor applies only to whole-suite runs."
+            echo "Selective run: 88% floor applies only to whole-suite runs."
           fi
 
       - name: Upload coverage
