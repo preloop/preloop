@@ -2371,7 +2371,8 @@ describe('Agents and connections directories', () => {
     button(root, 'Check connection').click();
     await waitUntil(() => root.textContent?.includes('Waiting for a new call'));
     calls++;
-    button(root, 'Check connection').click();
+    // Coming back from the app is enough: nobody has to press Check again.
+    window.dispatchEvent(new Event('focus'));
     await waitUntil(() => !!button(root, 'Done'));
     expect(api.calls.filter((c) => c.method !== 'GET')).to.have.length(0);
   });

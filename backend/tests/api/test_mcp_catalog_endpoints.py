@@ -390,3 +390,33 @@ def test_tools_without_a_date_are_refused() -> None:
             docs_url="https://example.com",
             tools=[{"name": "read", "access": "read"}],
         )
+
+
+@pytest.mark.parametrize(
+    ("url", "status", "asked"),
+    [
+        ("https://mcp.deepwiki.com/mcp", 405, False),
+        # A listed server that starts to want a sign-in is asked how.
+        ("https://mcp.deepwiki.com/mcp", 401, True),
+        ("https://mcp.unlisted.example/mcp", 405, True),
+    ],
+)
+def test_check_skips_discovery_only_for_a_listed_open_server(
+    monkeypatch: pytest.MonkeyPatch, url: str, status: int, asked: bool
+) -> None:
+    """The sample server must not cost seven requests for an absent sign-in."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from preloop.api.endpoints import mcp_servers
+    from preloop.services.upstream_mcp_oauth import OAuthError
+
+    http = MagicMock(get=AsyncMock(return_value=MagicMock(status_code=status)))
+    discover = AsyncMock(side_effect=OAuthError("none"))
+    monkeypatch.setattr(mcp_servers, "OAuthHTTP", lambda: http)
+    monkeypatch.setattr(mcp_servers, "discover", discover)
+
+    result = asyncio.run(mcp_servers._check_sign_in(url, {"sets": []}))
+
+    assert discover.called is asked
+    assert result == {"sets": [], "oauth": False, "required": status == 401}

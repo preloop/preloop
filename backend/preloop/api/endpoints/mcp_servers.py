@@ -1185,12 +1185,25 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(
             422, "Could not reach this server. Check its address and try again."
         ) from exc
+    required = response.status_code in {401, 403}
+    if not required and _listed_open(url):
+        # Discovery would ask seven well-known addresses for a sign-in that the
+        # vendor documents as absent, and the person waits for every answer.
+        return {**impact, "oauth": False, "required": False}
     try:
         await discover(url, {}, http)
         oauth = True
     except OAuthError:
         oauth = False
-    return {**impact, "oauth": oauth, "required": response.status_code in {401, 403}}
+    return {**impact, "oauth": oauth, "required": required}
+
+
+def _listed_open(url: str) -> bool:
+    """Whether the catalog lists exactly this address as needing no sign-in."""
+    return any(
+        entry.auth_type == "none" and entry.url == url
+        for entry in load_catalog().servers
+    )
 
 
 @router.post("/mcp-servers/{server_id}/impact")

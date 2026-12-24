@@ -462,8 +462,8 @@ export class RulePicker extends LitElement {
   @property() placeholder = 'Choose a tool';
   @property() source = '';
   @property() omit = '';
-  /** Choose the row by itself when it is the only one there is. */
-  @property({ type: Boolean }) only = false;
+  /** Start with the account's default row, or with the only one there is. */
+  @property({ type: Boolean }) suggest = false;
   private offered = false;
   @state() private offset = 0;
 
@@ -487,15 +487,16 @@ export class RulePicker extends LitElement {
   }
   protected updated(): void {
     const p = this.list?.pager;
-    if (!this.only || this.offered || !p?.ready || p.loading) return;
+    if (!this.suggest || this.offered || !p?.ready || p.loading) return;
     this.offered = true;
-    const [row] = p.rows;
+    const row =
+      p.rows.find((item) => item.default) ??
+      (p.hasMore || p.rows.length > 1 ? undefined : p.rows[0]);
     if (
       this.selected ||
       this.query ||
-      p.hasMore ||
       p.pageFailed ||
-      p.rows.length !== 1 ||
+      !row ||
       row.unavailable ||
       row.ready === false
     )

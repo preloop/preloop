@@ -330,7 +330,7 @@ def _decision(
         return Step(
             "decision",
             NEEDS_YOU,
-            "A held call is waiting in Needs you.",
+            "A held call is waiting for a decision.",
             "/console/inbox/approvals",
             {"pending": pending},
         )

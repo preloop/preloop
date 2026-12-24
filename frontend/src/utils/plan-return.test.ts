@@ -1,10 +1,15 @@
 import { expect } from '@open-wc/testing';
+import sinon from 'sinon';
+import { ConsoleReadCache } from '../console-read-cache';
+import { setConsoleSession } from '../console-session';
 import { PLAN_CHANGED_EVENT } from '../console-plan-api';
 import {
   backToPlan,
   forgetPlanReturn,
   keepPlanReturn,
   planParam,
+  planStepLink,
+  rereadPlan,
   withPlan,
 } from './plan-return';
 
@@ -49,6 +54,42 @@ describe('Return to the plan', () => {
     expect(backToPlan(true)).to.be.true;
     at('/console/tools');
     expect(backToPlan(true)).to.be.false;
+  });
+
+  it('offers the next step of the same plan only while it is to do', async () => {
+    localStorage.setItem('accessToken', 'token');
+    const steps = [
+      { key: 'rule', state: 'done', href: '/console/rules' },
+      { key: 'connect', state: 'todo', href: '/next?plan=approve' },
+    ];
+    const fetched = sinon
+      .stub(window, 'fetch')
+      .callsFake(async () =>
+        Response.json({ rails: [{ outcome: 'approve', steps }] })
+      );
+    const cache = new ConsoleReadCache({
+      account: 'account',
+      person: 'person',
+      effectivePerson: 'person',
+      scope: 'account',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: [], cache });
+    try {
+      at('/console/rules');
+      expect(await rereadPlan()).to.equal(undefined);
+      expect(fetched.called).to.equal(false);
+      at('/console/rules?plan=approve');
+      const plan = await rereadPlan();
+      expect(planStepLink(plan, 'connect')).to.equal('/next?plan=approve');
+      expect(planStepLink(plan, 'rule')).to.equal('');
+      at('/console/rules?plan=review');
+      expect(planStepLink(plan, 'connect')).to.equal('');
+    } finally {
+      setConsoleSession(null);
+      localStorage.removeItem('accessToken');
+      fetched.restore();
+    }
   });
 
   it('carries the plan to the next step', () => {

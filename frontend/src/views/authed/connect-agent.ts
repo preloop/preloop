@@ -299,7 +299,17 @@ export class ConnectAgent extends LitElement {
     this.more = false;
     if (this.live) this.choose('app');
   }
+  connectedCallback(): void {
+    super.connectedCallback();
+    window.addEventListener('focus', this.returned);
+  }
+  /** Back from the terminal or the app: look again without being asked. */
+  private returned = (): void => {
+    if (this.step === 3 && !this.verified && !this.busy && this.baseline)
+      void this.verify(true);
+  };
   disconnectedCallback(): void {
+    window.removeEventListener('focus', this.returned);
     this.release?.();
     this.stop();
     super.disconnectedCallback();
@@ -693,7 +703,7 @@ export class ConnectAgent extends LitElement {
     } else if (this.verified) this.close();
     else await this.verify();
   }
-  private async verify(): Promise<void> {
+  private async verify(quiet = false): Promise<void> {
     this.busy = true;
     this.session.cache.invalidate(connectionsPath, connectionsPath + '.count');
     const ticket = this.generation;
@@ -733,8 +743,9 @@ export class ConnectAgent extends LitElement {
       return;
     }
     if (!this.selected) {
-      this.error =
-        'No call from your app yet. Sign in from the app and ask it to use a tool, then check again.';
+      if (!quiet)
+        this.error =
+          'No call from your app yet. Sign in from the app and ask it to use a tool, then check again.';
       return;
     }
     this.verified =
@@ -749,7 +760,7 @@ export class ConnectAgent extends LitElement {
           (!baseline.last_use ||
             parseUTCDate(result.last_use) > parseUTCDate(baseline.last_use)));
     if (this.verified) this.dispatchEvent(new Event('verified'));
-    else
+    else if (!quiet)
       this.error =
         'Waiting for a new call on this connection. Retry after using it.';
   }

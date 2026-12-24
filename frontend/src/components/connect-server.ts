@@ -5,6 +5,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { scanMCPServer, type CatalogServer } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
+import type { ConsolePlan } from '../console-plan-api';
 import type { PresetDiscovery } from './plan-rule-review';
 import {
   watchPendingSignIns,
@@ -28,7 +29,13 @@ import {
   readServerRequest,
   type ServerRequest,
 } from '../utils/server-requests';
-import { keepPlanReturn, planOf, withPlan } from '../utils/plan-return';
+import {
+  keepPlanReturn,
+  planOf,
+  planStepLink,
+  rereadPlan,
+  withPlan,
+} from '../utils/plan-return';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
@@ -600,6 +607,8 @@ export class ConnectServer extends MCPServerForm {
         time: server.last_scan_at,
       };
       void this.answerRequest(id);
+      this.plan = await rereadPlan(!!this.resume);
+      if (opts.signal.aborted) return;
       this.dispatchEvent(new CustomEvent('inventory-change'));
     } catch {
       this.errorMessage =
@@ -882,6 +891,23 @@ export class ConnectServer extends MCPServerForm {
         permissions. No call has run.
       </div>`;
   }
+  /** The plan as it stands after this server was scanned. */
+  @state() private plan?: ConsolePlan;
+  private get planRule(): string {
+    return withPlan(
+      '/console/rules?dialog=write&server=' + this.saved!.id,
+      !!this.resume
+    );
+  }
+  /** The plan's next step is this server's rule: offer it as the main action. */
+  private get nextRule(): boolean {
+    return (
+      this.step === 3 &&
+      !!this.verification &&
+      this.canWrite &&
+      !!planStepLink(this.plan, 'rule', !!this.resume)
+    );
+  }
   private receipt(): unknown {
     const r = this.verification;
     if (!r && this.isLoading)
@@ -909,14 +935,11 @@ export class ConnectServer extends MCPServerForm {
       }
       <div class="links">
         ${
-          r && this.canWrite
+          r && this.canWrite && !this.nextRule
             ? html`<a
                 href=${
                   planOf(!!this.resume)
-                    ? withPlan(
-                        '/console/rules?dialog=write&server=' + this.saved!.id,
-                        !!this.resume
-                      )
+                    ? this.planRule
                     : '/console/rules/edit?server=' + this.saved!.id
                 }
                 >Write a rule</a
@@ -1008,26 +1031,34 @@ export class ConnectServer extends MCPServerForm {
             else if (this.step === 0) this._showCatalog();
             else this.go(this.step - 1);
           }}
-          >${this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
+          >${this.nextRule ? 'Done' : this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
         >
         ${
-          !choosing
+          this.nextRule
             ? html`<sl-button
                 size="small"
                 variant="primary"
-                ?disabled=${this.unverifiedSave}
-                ?loading=${this.isLoading || this.oauthConnecting}
-                @click=${() => {
-                  if (this.step === 0) void this.check();
-                  else if (this.step === 1) this.review();
-                  else if (this.step === 2) void this.handleSave();
-                  else if (label === 'Done') this.closeModal(true);
-                  else if (consent) void this.authorize();
-                  else void this.verify(true);
-                }}
-                >${label}</sl-button
+                data-next
+                href=${this.planRule}
+                >Write a rule</sl-button
               >`
-            : nothing
+            : !choosing
+              ? html`<sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.unverifiedSave}
+                  ?loading=${this.isLoading || this.oauthConnecting}
+                  @click=${() => {
+                    if (this.step === 0) void this.check();
+                    else if (this.step === 1) this.review();
+                    else if (this.step === 2) void this.handleSave();
+                    else if (label === 'Done') this.closeModal(true);
+                    else if (consent) void this.authorize();
+                    else void this.verify(true);
+                  }}
+                  >${label}</sl-button
+                >`
+              : nothing
         }
       </footer></sl-dialog
     >`;

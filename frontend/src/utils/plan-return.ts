@@ -1,4 +1,9 @@
-import { announcePlanChange, type OutcomeChoice } from '../console-plan-api';
+import {
+  announcePlanChange,
+  readPlan,
+  type ConsolePlan,
+  type OutcomeChoice,
+} from '../console-plan-api';
 import { currentConsoleSession } from '../console-session';
 import { Router } from '../router';
 
@@ -60,6 +65,35 @@ export function withPlan(href: string, resumed = false): string {
   const plan = planOf(resumed);
   if (!plan) return href;
   return `${href}${href.includes('?') ? '&' : '?'}plan=${plan}`;
+}
+
+/** Read the plan again for a receipt; without one there is nothing to read. */
+export async function rereadPlan(
+  resumed = false
+): Promise<ConsolePlan | undefined> {
+  if (!planOf(resumed)) return;
+  try {
+    return await readPlan(currentConsoleSession()?.cache).refresh;
+  } catch {
+    // The receipt still leads back to the plan.
+  }
+}
+
+/**
+ * Where the plan's next step opens, while that step is still to do. A receipt
+ * offers it directly, so nobody has to go back to the plan in between. Empty
+ * without a plan, or once the step is done.
+ */
+export function planStepLink(
+  plan: ConsolePlan | undefined,
+  key: string,
+  resumed = false
+): string {
+  const outcome = planOf(resumed);
+  const step = plan?.rails
+    .find((rail) => rail.outcome === outcome)
+    ?.steps.find((item) => item.key === key);
+  return step?.state === 'todo' ? (step.href ?? '') : '';
 }
 
 /**

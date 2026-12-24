@@ -36,6 +36,20 @@ describe('Your plan rail', () => {
       html`<outcome-rail .rail=${value} scope="s-1"></outcome-rail>`
     );
 
+  it('offers no choice of server before one exists', async () => {
+    const target = { key: 'server_id', label: 'Server', revision: 'r' };
+    const todo = [
+      step('server', 'todo', '/console/tools?add_server=1'),
+      step('rule', 'todo'),
+      step('decision', 'waiting'),
+    ];
+    const empty = await mount({ ...rail(todo), target } as OutcomeRail);
+    expect(empty.shadowRoot!.querySelector('plan-target')).to.equal(null);
+    todo[0] = step('server', 'done', '/console/tools');
+    const some = await mount({ ...rail(todo), target } as OutcomeRail);
+    expect(some.shadowRoot!.querySelector('plan-target')).to.exist;
+  });
+
   it('lists each ordered need with Continue beside the first actionable step', async () => {
     const view = await mount(
       rail([
@@ -47,8 +61,8 @@ describe('Your plan rail', () => {
     );
     const rows = [...view.shadowRoot!.querySelectorAll('.step')];
     expect(
-      rows.map(
-        (r) => r.querySelector(':scope > div > div:first-child')!.textContent
+      rows.map((r) =>
+        r.querySelector(':scope > div > div:first-child')!.textContent!.trim()
       )
     ).to.deep.equal([
       'Connect a server',
