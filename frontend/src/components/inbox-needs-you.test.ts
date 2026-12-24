@@ -524,8 +524,13 @@ describe('Needs you and the Inbox badge', () => {
     expect(el.shadowRoot!.querySelectorAll('article.agent')).to.have.length(1);
   });
 
-  for (const width of [320, 390])
-    it(`keeps the late queue count and scroll boundary clear at ${width}`, async () => {
+  // Wider letters stand in for the wider fonts of other systems.
+  for (const [width, spacing] of [
+    [320, 0],
+    [390, 0],
+    [390, 1],
+  ])
+    it(`keeps the late queue count and scroll boundary clear at ${width}, letters ${spacing}px apart`, async () => {
       await setViewport({ width, height: 844 });
       await loadShoelaceTokens();
       const counts = {
@@ -540,7 +545,7 @@ describe('Needs you and the Inbox badge', () => {
       );
       const el = await fixture<InboxNeedsYou>(
         html`<inbox-needs-you
-          style="width:calc(100vw - 2rem);font:14px system-ui"
+          style="width:calc(100vw - 2rem);font:14px system-ui;letter-spacing:${spacing}px"
         ></inbox-needs-you>`
       );
       await waitUntil(() => badge === 3);

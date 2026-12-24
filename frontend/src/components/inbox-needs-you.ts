@@ -465,8 +465,8 @@ export class InboxNeedsYou extends LitElement {
         flex: none;
       }
       /* Share the phone header's existing height with the count, leaving
-         both actions their full targets even in a 320px viewport. */
-      @container (max-width: 22rem) {
+         both actions their full targets on any phone and in wide fonts. */
+      @container (max-width: 26rem) {
         .kept > header:has(.full) {
           display: grid;
           grid-template-columns: auto minmax(0, 1fr) auto auto;
