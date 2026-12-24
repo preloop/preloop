@@ -139,6 +139,42 @@ def test_expire_by_hook_marks_expired_and_broadcasts(client: Any, db_session: Se
     assert broadcast.await_args.args[2] == {"expired_reason": "hook_deadline"}
 
 
+def test_expire_by_hook_names_the_call_of_a_prompt(
+    client: Any, db_session: Session
+) -> None:
+    """The hook may name the held call, also after the route expired it."""
+    from preloop.models.crud import crud_api_key
+
+    token = _runtime_token(client)
+    key = crud_api_key.get_by_key(db_session, key=token)
+    row = _pending_row(db_session, key.account_id, None)
+    row.managed_agent_id = uuid.UUID(str(key.context_data["managed_agent_id"]))
+    row.status = "expired"
+    row.rule_context = {"asked_locally_on_expiry": True}
+    db_session.commit()
+
+    @asynccontextmanager
+    async def fake_db() -> AsyncIterator[Any]:
+        yield MagicMock()
+
+    with (
+        patch("preloop.models.db.session.get_async_db_session", fake_db),
+        patch.object(ApprovalService, "expire_request", AsyncMock(return_value=row)),
+    ):
+        for body, status in (
+            ({"tool_use_id": "x" * 201}, 422),
+            ({"tool_use_id": "toolu_1"}, 200),
+        ):
+            response = client.post(
+                f"/api/v1/approvals/{row.id}/expire",
+                json={"reason": "hook_deadline", **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert response.status_code == status, response.text
+    db_session.refresh(row)
+    assert row.rule_context["local_tool_use_id"] == "toolu_1"
+
+
 def test_expire_by_hook_refuses_another_agents_approval(
     client: Any, db_session: Session
 ):

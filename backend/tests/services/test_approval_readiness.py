@@ -196,6 +196,19 @@ def test_native_workflow_precedence_and_no_creation(
     db.commit.assert_not_called()
 
 
+def test_a_route_that_does_not_exist_yet_has_no_name(context: tuple) -> None:
+    """A name without an id reads as a route that is set up."""
+    db, account, user, workflow = context
+    result = readiness.describe_readiness(
+        db, account=account, workflow=None, fallback_user_id=user.id
+    )
+    assert (result.workflow_name, result.workflow_id) == (None, None)
+    assert "approval_route_missing" in result.issue_codes
+    assert result.recipients == ["Jane Doe"]
+    result = readiness.describe_readiness(db, account=account, workflow=workflow)
+    assert result.workflow_name and result.workflow_id == str(workflow.id)
+
+
 def test_push_requires_enabled_preference_token_and_provider(
     context: tuple, monkeypatch: pytest.MonkeyPatch
 ) -> None:

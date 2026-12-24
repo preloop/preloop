@@ -1,3 +1,9 @@
+import type { ApprovalRuleContext } from '../types';
+import {
+  approvalOutcomeLabel,
+  localPromptOutcome,
+  type LocalPromptFacts,
+} from '../utils/approvals';
 import { approvalRouteLabel } from '../utils/approval-route-label';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
@@ -74,6 +80,9 @@ export interface ApprovalEvidence {
   can_approve?: boolean;
   /** The server marks this call as hard to undo. Unknown counts as marked. */
   high_risk?: boolean;
+  /** Claude Code asked the same question in its terminal. */
+  asked_locally_on_expiry?: boolean;
+  local_run?: ApprovalRuleContext['local_run'];
 }
 
 export interface InboxDecidedDetail {
@@ -124,7 +133,11 @@ export function decidedText(
 }
 
 /** One literal chip per decision state; the chip check reads each variant. */
-export function decisionChip(status: string, question = false): unknown {
+export function decisionChip(
+  status: string,
+  question = false,
+  evidence: LocalPromptFacts['rule_context'] = null
+): unknown {
   // A question is answered or dismissed; nobody approved anything.
   if (question && status === 'approved')
     return html`<sl-badge class="chip" variant="success" pill
@@ -145,7 +158,11 @@ export function decisionChip(status: string, question = false): unknown {
       >`;
     case 'expired':
       return html`<sl-badge class="chip" variant="neutral" pill
-        >Expired</sl-badge
+        >${
+          localPromptOutcome({ status, rule_context: evidence })
+            ? approvalOutcomeLabel({ status, rule_context: evidence })
+            : 'Expired'
+        }</sl-badge
       >`;
     case 'cancelled':
       return html`<sl-badge class="chip" variant="neutral" pill
@@ -989,7 +1006,7 @@ export class InboxDecision extends LitElement {
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions')}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when

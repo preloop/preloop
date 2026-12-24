@@ -302,7 +302,7 @@ export class InboxSummary extends LitElement {
       html`${count(Math.max(0, stats.approved - (stats.auto_approved_by_bypass || 0)))}
       approved`,
       html`${count(stats.declined)} denied`,
-      html`${count(stats.expired)} timed out`,
+      html`${count(stats.expired)} not answered`,
     ];
     if (stats.auto_approved_by_bypass > 0)
       facts.push(

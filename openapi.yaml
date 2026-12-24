@@ -63126,6 +63126,15 @@ components:
             minimum: 0.0
           - type: 'null'
           title: Waited Seconds
+        tool_use_id:
+          anyOf:
+          - type: string
+            maxLength: 200
+            minLength: 1
+          - type: 'null'
+          title: Tool Use Id
+          description: The harness's id of the held call. For a prompt the harness
+            also asks itself, a recorded end of this call shows that it ran.
       type: object
       title: ApprovalExpireRequest
       description: Why the waiter gave up on an approval.

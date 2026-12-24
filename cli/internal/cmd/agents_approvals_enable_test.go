@@ -369,7 +369,7 @@ func TestAddingApprovalHooksAppliesThePromptChoice(t *testing.T) {
 		if !nativeApprovalGatesInstalled(agent) || claudePromptHookInstalled() != step.installed || claudePromptsOptedOut(agent) == step.installed {
 			t.Errorf("%s: wrong hooks", step.name)
 		}
-		if strings.Contains(out.String(), "also asked in Preloop") != step.installed || strings.Contains(out.String(), "stay in the terminal") == step.installed {
+		if strings.Contains(out.String(), "own prompts is installed") != step.installed || strings.Contains(out.String(), "stay in the terminal") == step.installed {
 			t.Errorf("%s: output contradicts the choice: %s", step.name, out.String())
 		}
 	}

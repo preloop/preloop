@@ -45,6 +45,7 @@ REASONS = {
     "approval_unavailable": "The required approval route is unavailable.",
     "approval_denied": "The approval was declined, cancelled or could not be granted.",
     "approval_expired": "The approval expired or the permission check timed out.",
+    "approval_not_answered": "Nobody answered in Preloop. Claude Code may have asked in its terminal.",
     "approval_pending": "The execution is paused pending approval.",
 }
 
@@ -113,7 +114,7 @@ def write_denial(
     principal_name: str | None = None,
     approval_id: str | None = None,
 ) -> None:
-    """Record a redacted shell call or count a refusal against its principal."""
+    """Record a redacted call, or count a refusal against its principal."""
     message = REASONS[reason_code]
     if reason_code == "permission_denied" and rule_message:
         rule_message = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", rule_message)
@@ -126,18 +127,22 @@ def write_denial(
     target = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", target)
     redacted, _ = redact_text(scrub_secrets(target))
     target = "".join(char for char in (redacted or "unknown") if char.isprintable())
-    if command is not None:
+    # Nobody refused an unanswered prompt, so no tool's prompt counts as one.
+    asked_locally = reason_code == "approval_not_answered"
+    if command is not None or asked_locally:
         from preloop.models.crud import crud_audit_log
         from preloop.services.sensitive_data.storage import (
             StorageScope,
             apply_storage_redaction,
         )
 
-        command = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", command)
-        safe_command, _ = redact_text(scrub_secrets(command))
+        shell_args = {}
+        if command is not None:
+            command = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", command)
+            shell_args["command"], _ = redact_text(scrub_secrets(command))
         arguments = apply_storage_redaction(
             account_id,
-            {"command": safe_command},
+            shell_args,
             scope=StorageScope(
                 target="tool.args",
                 tool_name=target,
@@ -170,6 +175,7 @@ def write_denial(
             status={
                 "approval_pending": "pending_approval",
                 "approval_expired": "expired",
+                "approval_not_answered": "expired",
                 "approval_denied": "declined",
             }.get(reason_code, "denied"),
             details={
@@ -177,7 +183,13 @@ def write_denial(
                 "tool_name": target,
                 "tool_args": arguments,
                 "rule_matched": message,
-                "policy_decision": "deny",
+                # Claude Code decides an unanswered prompt itself, so Preloop
+                # neither refused the call nor knows whether it ran.
+                **(
+                    {"asked_locally": True}
+                    if asked_locally
+                    else {"policy_decision": "deny"}
+                ),
                 "error_code": reason_code,
                 "runtime_principal_type": principal_type,
                 "runtime_principal_id": str(principal_id),

@@ -166,6 +166,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude Code's own prompts: `preloop agents status` and
+  `preloop agents approvals enable` no longer say "Asked in Preloop" when the
+  account has no approval route. They say what is missing and link to it.
+- Claude Code's own prompts: an approval nobody answered in Preloop no longer
+  says "Timed out" and "The call did not run". It says "Not answered in
+  Preloop", or "Allowed in the terminal" once Claude Code reports that the call
+  ran. Inbox, case page and audit log agree. The second needs an updated CLI.
 - Agent hooks: a permission check that the server answers with "busy, ask again"
   (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
   time limit. Before, one busy answer denied the tool call. A check that stays
