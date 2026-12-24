@@ -687,6 +687,36 @@ describe('PreloopSessionObserver', () => {
     expect(fetchStub.withArgs(path).callCount).to.equal(2);
   });
 
+  it('rechecks a masked case pin while its first read is still settling', async () => {
+    const path = '/api/v1/runtime-sessions/' + session.id;
+    fetchStub.withArgs(path).callsFake(async () => Response.json({ session }));
+    const el = document.createElement(
+      'preloop-session-observer'
+    ) as PreloopSessionObserver;
+    el.caseMode = 'replay';
+    el.hideCost = true;
+    el.sessions = [];
+    el.selectedSessionId = session.id;
+    const select = el['selectSession'].bind(el);
+    const settling = Promise.withResolvers<void>();
+    const selectStub = sinon.stub(
+      el,
+      'selectSession' as never
+    ) as sinon.SinonStub;
+    selectStub.callsFake(async (id: string) => {
+      await select(id);
+      await settling.promise;
+    });
+    await fixture(html`<div>${el}</div>`);
+    await waitUntil(() => !!el['activeSession']);
+    expect(el['pinnedSessionPending']).to.equal(session.id);
+
+    el.hideCost = false;
+    await waitUntil(() => el['activeSession']?.raw.estimated_cost === 0.42);
+    expect(fetchStub.withArgs(path).callCount).to.equal(2);
+    settling.resolve();
+  });
+
   it('masks a retained pin, cached activity and later live charges on refusal', async () => {
     const older = { ...session, id: 'older-session', agent_id: 'agent-1' };
     fetchStub
@@ -1264,12 +1294,11 @@ describe('PreloopSessionObserver', () => {
     )) as PreloopSessionObserver;
     await el.updateComplete;
     const panel = el.shadowRoot!.querySelector('.observer') as HTMLElement;
-    expect(panel.getAttribute('style')).to.contain(
-      'height: max(560px, calc(100dvh - 120px))'
-    );
-    expect(panel.getBoundingClientRect().height).to.be.at.most(
-      Math.max(560, window.innerHeight - 120) + 1
-    );
+    const height = () => panel.getBoundingClientRect().height;
+    expect(height()).to.be.closeTo(Math.max(560, window.innerHeight - 120), 1);
+    // A page with a message box under the panel leaves it less room.
+    el.style.setProperty('--session-room', '300px');
+    expect(height()).to.be.closeTo(300, 1);
 
     const embedded = (await fixture(
       html`<preloop-session-observer

@@ -23,6 +23,7 @@ import {
 import { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
+import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
 import './inbox-needs-you';
 import type { InboxNeedsYou } from './inbox-needs-you';
 
@@ -105,6 +106,85 @@ describe('Needs you and the Inbox badge', () => {
 
   const label = (el: InboxNeedsYou) =>
     el.shadowRoot!.querySelector('.count')?.textContent ?? '';
+
+  it('follows a call that runs when its agent asks again', async () => {
+    let live: (message: unknown) => void = () => undefined;
+    sinon
+      .stub(unifiedWebSocketManager, 'subscribe')
+      .callsFake((topic, callback) => {
+        if (topic === 'approvals') live = callback;
+        return () => undefined;
+      });
+    const held = {
+      ...row(1),
+      kind: 'approvals',
+      id: 'approval:req-1',
+      title: 'Example agent asks to run example_tool',
+      evidence: {
+        request_id: 'req-1',
+        agent: 'Example agent',
+        tool: 'example_tool',
+        arguments: {},
+        arguments_complete: true,
+        status: 'pending',
+        can_approve: true,
+        high_risk: false,
+      },
+    } as unknown as InboxRow;
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      String(input).includes('/inbox/count')
+        ? json({ waiting: 1, decided: 0, mine: 0, by_kind: { approvals: 1 } })
+        : json({ items: [held], next_cursor: null })
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => el.shadowRoot!.querySelector('inbox-decision'));
+    const card = () => el.shadowRoot!.querySelector('inbox-decision')!;
+    const said = () =>
+      card().shadowRoot!.querySelector('.said')?.textContent ?? '';
+    expect(said()).not.to.contain('asks again');
+    const message = {
+      type: 'approval_updated',
+      approval_request_id: 'req-1',
+      status: 'pending',
+      awaiting_poll: true,
+    };
+    live(message);
+    await waitUntil(() => said().includes('Runs when the agent asks again'));
+
+    card().dispatchEvent(
+      new CustomEvent('inbox-decided', {
+        detail: {
+          id: 'approval:req-1',
+          approved: true,
+          text: 'Approved example_tool. The call has not run yet: it runs when the agent asks again.',
+          href: '/console/approvals/req-1',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    const line = () =>
+      el.shadowRoot!.querySelector('.settled')?.textContent ?? '';
+    await waitUntil(() => line().includes('has not run yet'));
+    live({
+      ...message,
+      status: 'approved',
+      awaiting_poll: false,
+      call_state: 'running',
+    });
+    await el.updateComplete;
+    expect(line()).to.contain('has not run yet');
+    live({
+      ...message,
+      status: 'approved',
+      awaiting_poll: false,
+      call_state: 'executed',
+    });
+    await waitUntil(() => line().includes('The call ran.'));
+    expect(line()).not.to.contain('has not run');
+  });
 
   it('names failing flows and budgets that wait behind requests', async () => {
     const request = (i: number) =>
@@ -2324,6 +2404,24 @@ describe('Needs you: a saved read that the refresh changes', () => {
       expect(el.shadowRoot!.querySelector('inbox-decision')).to.exist;
       say('inbox-refused');
       await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
+    });
+
+    it('counts again after every gap', async () => {
+      items = [row(1)];
+      waiting = 1;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 1);
+      for (const next of [11, 12, 13]) {
+        dropLive();
+        waiting = next;
+        returnLive();
+        await waitUntil(
+          () => el.shadowRoot!.textContent!.includes(String(next)),
+          `the count ${next}`
+        );
+      }
     });
 
     it('takes a decision made elsewhere off the page', async () => {

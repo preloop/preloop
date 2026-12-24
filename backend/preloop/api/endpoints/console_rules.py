@@ -1418,6 +1418,7 @@ def native_change(
         account.meta_data = set_account_governance_defaults(
             account.meta_data,
             defaults=dict(
+                get_account_governance_defaults(account.meta_data),
                 native_tool_approvals=change.mode,
                 approval_workflow_id=str(change.workflow_id)
                 if route

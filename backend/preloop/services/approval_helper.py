@@ -1417,6 +1417,13 @@ async def require_approval(
                             )
                             if transferred:
                                 timeout_notice = transferred.timeout_approval_notice
+                                # From here on an approval runs the call only
+                                # when the agent asks again: open pages say so.
+                                await ApprovalService(
+                                    handoff_db, base_url
+                                )._broadcast_approval_update(
+                                    transferred, "updated", webhook=False
+                                )
                         if transferred:
                             return False, await pending_response()
                         # A concurrent decision won the lock. Read its outcome.

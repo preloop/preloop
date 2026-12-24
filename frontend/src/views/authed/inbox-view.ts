@@ -47,6 +47,7 @@ import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
+import { heldCallNews, NOT_RUN_YET } from '../../utils/approvals';
 import {
   decidedLine,
   decidedTitle,
@@ -296,7 +297,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question, row.evidence.did_not_run === true)}${
+    }${decisionChip(String(status), question, row.evidence.did_not_run === true, row.evidence.awaiting_poll === true)}${
       at
         ? html`<time
             class="when"
@@ -1267,7 +1268,8 @@ export class InboxView extends LitElement {
     );
     for (const topic of LIVE_TOPICS) {
       this.cleanup.push(
-        unifiedWebSocketManager.subscribe(topic, () => {
+        unifiedWebSocketManager.subscribe(topic, (message: unknown) => {
+          if (topic === 'approvals') this.onHeldCall(message);
           this.cache?.expire('console.inbox.count');
           // A new request has somebody waiting. The rest only adds notices.
           if (topic === 'approvals') this.activity.prompt();
@@ -2100,6 +2102,31 @@ export class InboxView extends LitElement {
 
   /** The person's own decisions, each in the place its row had. */
   @state() private decided: ResultLine[] = [];
+
+  /**
+   * A held call was handed back to its agent, or has run. The Decided list
+   * is not read again by itself, so the row on screen takes the news.
+   */
+  private onHeldCall(message: unknown): void {
+    const news = heldCallNews(message);
+    if (!news) return;
+    const { id, awaitingPoll, ended } = news;
+    const shown = this.pager?.patch(id, (row) => {
+      row.evidence = { ...row.evidence, awaiting_poll: awaitingPoll };
+    });
+    if (shown)
+      this.renderRoot
+        .querySelectorAll<InboxDecision>(
+          `article[data-id="${CSS.escape(id)}"] inbox-decision`
+        )
+        .forEach((decision) => decision.requestUpdate());
+    if (ended && this.decided.some((line) => line.id === id))
+      this.decided = this.decided.map((line) =>
+        line.id === id
+          ? { ...line, text: line.text.replace(NOT_RUN_YET, ended) }
+          : line
+      );
+  }
 
   /** Say what was decided once the row itself has left the list. */
   private keepLine(

@@ -158,6 +158,21 @@ def rig(
     db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> Fixture:
     """Run local PostgreSQL handlers with no email, provider or external transport."""
+    return build_rig(db_session, test_user, monkeypatch)
+
+
+def build_rig(
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    own_sessions: bool = False,
+) -> Fixture:
+    """Build the rig. ``own_sessions`` keeps the application's session lifecycle.
+
+    The shared session hides rows that are used after their session closed, so
+    tests of that lifecycle commit their data and set ``own_sessions``.
+    """
     monkeypatch.setenv("PRELOOP_AGENT", "true")
     monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "admins")
     monkeypatch.setattr(agent.settings, "flow_artifact_direct_upload", True)
@@ -194,7 +209,8 @@ def rig(
     ):
         app.include_router(router, prefix="/api/v1")
     app.include_router(console_preferences.router, prefix="/api/v1/console")
-    app.dependency_overrides[get_db_session] = lambda: db_session
+    if not own_sessions:
+        app.dependency_overrides[get_db_session] = lambda: db_session
     token = create_access_token({"sub": str(test_user.id)})
     client = TestClient(app, headers={"Authorization": "Bearer " + token})
 
@@ -230,8 +246,9 @@ def rig(
         return operation(db_session)
 
     monkeypatch.setattr(conversations, "dispatch", launch)
-    monkeypatch.setattr(management_tools, "run_db_async", local)
-    monkeypatch.setattr(broker, "run_db_async", local)
+    if not own_sessions:
+        monkeypatch.setattr(management_tools, "run_db_async", local)
+        monkeypatch.setattr(broker, "run_db_async", local)
     monkeypatch.setattr(
         invitations,
         "send_invitation_email",
@@ -655,7 +672,14 @@ async def test_separate_interactive_consent(rig: Fixture, approve: bool) -> None
     decision = rig.client.post(path, json=data)
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == ("committed" if approve else "cancelled")
-    assert rig.client.post(path, json=data).status_code == 404
+    repeated = rig.client.post(path, json=data)
+    if approve:
+        # The first answer may be lost, so a repeat returns the same receipt.
+        assert repeated.status_code == 200
+        assert repeated.json() == decision.json()
+        assert rig.client.post(path, json={**data, "approve": False}).status_code == 404
+    else:
+        assert repeated.status_code == 404
     history = rig.client.get(f"/api/v1/agent/conversations/{row.id}/decisions")
     assert history.status_code == 200
     assert "runtime_key_id" not in history.text and "digest" not in history.text
@@ -1295,7 +1319,7 @@ async def test_other_session_and_child_run_cannot_decide(rig: Fixture) -> None:
     decision = rig.client.post(path, json=data)
     assert decision.status_code == 200, decision.text
     assert decision.json()["status"] == "committed"
-    assert rig.client.post(path, json=data).status_code == 404
+    assert rig.client.post(path, json=data).json() == decision.json()
     assert not rig.enabled(flow)
 
 

@@ -1359,6 +1359,51 @@ describe('Inbox, the routed queue', () => {
     expect(ids()[0]).to.equal('approval:req-3');
   });
 
+  it('says on a decided row and on the kept line when the call has run', async () => {
+    const live = (extra: Record<string, unknown>) =>
+      (unifiedWebSocketManager.subscribe as sinon.SinonStub)
+        .getCalls()
+        .filter((call) => call.args[0] === 'approvals')
+        .forEach((call) =>
+          call.args[1]({
+            type: 'approval_updated',
+            approval_request_id: 'req-1',
+            status: 'approved',
+            awaiting_poll: false,
+            ...extra,
+          })
+        );
+    const base = approval(1);
+    const past = {
+      ...base,
+      state: 'decided' as const,
+      eligible: false,
+      decided_at: new Date().toISOString(),
+      evidence: { ...base.evidence, status: 'approved', awaiting_poll: true },
+    };
+    pages = () => json({ items: [past], next_cursor: null });
+    const view = await mount('/console/inbox', '?state=decided');
+    await ready(view);
+    const said = () => root(view).querySelector('article')!.textContent!;
+    expect(said()).to.contain('Approved, not run yet');
+    expect(said()).to.contain('Runs when the agent asks again');
+    live({ call_state: 'running' });
+    await waitUntil(() => !said().includes('not run yet'));
+    expect(said()).not.to.contain('asks again');
+
+    view['decided'] = [
+      {
+        id: 'approval:req-9',
+        text: 'Approved a. The call has not run yet: it runs when the agent asks again.',
+        after: null,
+      },
+    ];
+    live({ approval_request_id: 'req-9', call_state: 'failed' });
+    expect(view['decided'][0].text).to.equal(
+      'Approved a. The call was let through and failed.'
+    );
+  });
+
   it('restores Decided from a case link and respects an explicit state', () => {
     expect(inboxFilters('/console/inbox', '?tab=decided').state).to.equal(
       'decided'

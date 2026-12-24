@@ -84,7 +84,15 @@ spec:
             - name: GATEWAY_ERROR_ALERT_INTERVAL_SECONDS
               value: {{ . | quote }}
             {{- end }}
+            {{- if .Values.gateway.databaseUrlSecret }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.gateway.databaseUrlSecret | quote }}
+                  key: database-url
+            {{- else }}
             {{- include "preloop.databaseUrlEnv" . | nindent 12 }}
+            {{- end }}
             - name: DATABASE_POOL_SIZE
               value: {{ .Values.database.pool.gateway.size | quote }}
             - name: DATABASE_MAX_OVERFLOW

@@ -4384,10 +4384,6 @@ class ContainerAgentExecutor(AgentExecutor):
                 decoded_line = map_line(stamped.read(line), str.rstrip)
 
                 if decoded_line:  # Skip empty lines
-                    if line_count <= 5:  # Log first 5 lines for debugging
-                        self.logger.debug(
-                            f"Docker log line #{line_count}: {decoded_line[:100]}"
-                        )
                     yield decoded_line
 
             self.logger.info(

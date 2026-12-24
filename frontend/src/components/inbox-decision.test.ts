@@ -433,6 +433,63 @@ describe('inbox-decision', () => {
     });
   });
 
+  describe('when the agent already has the answer pending', () => {
+    const later = (extra: Record<string, unknown> = {}) =>
+      row({ awaiting_poll: true, ...extra });
+    const said = (el: InboxDecision) =>
+      el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+    it('says before the decision when the call runs', async () => {
+      expect(requestLine(later())).to.contain('Runs when the agent asks again');
+      const el = await mount(later());
+      expect(said(el)).to.contain(
+        'Approve lets this call run once, when the agent asks again.'
+      );
+      expect(said(el)).not.to.contain('stopped waiting');
+    });
+
+    it('says after the decision that the call has not run', async () => {
+      const heard: string[] = [];
+      answer = async () =>
+        json({ id: 'req-1', status: 'approved', awaiting_poll: true });
+      // The agent got its answer while the person was reading.
+      const el = await mount(row());
+      el.addEventListener('inbox-decided', (event) =>
+        heard.push((event as CustomEvent<{ text: string }>).detail.text)
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => heard.length === 1);
+      expect(heard[0]).to.match(
+        /^Approved .*\. The call has not run yet: it runs when the agent asks again\.$/
+      );
+    });
+
+    it('marks the closed row, and says only Denied after a denial', async () => {
+      answer = async () =>
+        json({ id: 'req-1', status: 'approved', awaiting_poll: true });
+      const el = await fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${later()}></inbox-decision>`
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => said(el).includes('Approved, not run yet'));
+      const evidence = later().evidence as unknown as ApprovalEvidence;
+      expect(
+        decidedText(evidence, false, false, undefined, 'declined')
+      ).to.match(/^Denied [^.]*\.$/);
+    });
+
+    it('says so on a decided row until the call has run', () => {
+      const decided = (extra: Record<string, unknown>) =>
+        decidedLine(
+          row({ status: 'approved', ...extra }, { state: 'decided' })
+        );
+      expect(decided({ awaiting_poll: true })).to.contain(
+        'Runs when the agent asks again'
+      );
+      expect(decided({})).not.to.contain('asks again');
+    });
+  });
+
   describe('a decided row', () => {
     const by = (extra: Record<string, unknown>, question = false) =>
       decidedBy(row(extra).evidence as unknown as ApprovalEvidence, question);

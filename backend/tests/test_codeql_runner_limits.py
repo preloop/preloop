@@ -28,6 +28,14 @@ def test_codeql_limits_shared_runners_without_constraining_hosted() -> None:
     assert "threads" not in analyze["with"]
 
 
+def test_javascript_codeql_never_uses_shared_runner_memory() -> None:
+    """The JavaScript queries run out of heap in the shared 2560 MiB budget."""
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert workflow["jobs"]["analyze"]["runs-on"].startswith(
+        "${{ matrix.language == 'javascript-typescript' && 'ubuntu-24.04' || "
+    )
+
+
 def test_javascript_codeql_sets_up_node_before_extraction() -> None:
     """The JavaScript extractor has Node on self-hosted ubuntu-latest runners."""
     workflow = yaml.safe_load(WORKFLOW.read_text())
