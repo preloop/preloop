@@ -717,8 +717,8 @@ the stored value and fields you leave out are kept. A nested object you send
 (`agent_config`, `git_clone_config`, `webhook_config`, `result_schema`,
 `custom_commands`, `schedule_config`, `notifications`) replaces the stored
 object whole, so read it, change it and send all of it. Two exceptions: an
-omitted webhook secret is kept, and `max_budget` / `max_iterations` sent
-without an `agent_config` are merged into the stored one. Because a nested
+omitted webhook secret is kept, and `max_budget`, `max_iterations` and
+`max_total_tokens` sent without an `agent_config` are merged into the stored one. Because a nested
 object is replaced whole, a read-modify-write of one is exactly where
 `If-Match` matters.
 

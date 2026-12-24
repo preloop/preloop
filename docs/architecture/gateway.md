@@ -275,10 +275,10 @@ effective ceilings as `effective_limits` (`{kind: {value, source}}`, where
 `source` is `flow` or `environment`), and the console shows them on the
 flow page as **Run limits** ("None" with a hint when nothing is set).
 
-The flow API also accepts `max_budget` (USD) and `max_iterations` as top-level
-fields, which is what the console's flow form edits ("Spend limit per run" and
-"Maximum model calls per run"). They are stored as `limits.max_usd` and
-`limits.max_turns`, merged onto the stored `agent_config` when an update
+The flow API also accepts `max_budget` (USD), `max_iterations` and
+`max_total_tokens` as top-level fields, which is what the console's flow form
+edits under its limits. They are stored as `limits.max_usd`,
+`limits.max_turns` and `limits.max_total_tokens`, merged onto the stored `agent_config` when an update
 carries no `agent_config`, and returned on every flow read from those same
 keys. `null` clears a limit; an omitted field leaves it unchanged. OpenHands
 also uses `max_turns` as its own `-i` iteration cap when
