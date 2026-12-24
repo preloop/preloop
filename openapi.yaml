@@ -111071,6 +111071,11 @@ components:
             type: string
           type: array
           title: Bound Callers
+        private:
+          type: boolean
+          title: Private
+          description: One agent's own selection. Nobody else can use it.
+          default: false
       type: object
       required:
       - name

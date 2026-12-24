@@ -339,7 +339,7 @@ def _personal_samples(
                 "rule": controlling.detail
                 if show_rules
                 and controlling
-                and controlling.key in {"policy", "tool_set"}
+                and controlling.key in {"policy", "tool_set", "private_selection"}
                 and controlling.outcome in {"approval", "block"}
                 else None,
                 "workflow": (result.approval_route or {}).get("workflow_name")

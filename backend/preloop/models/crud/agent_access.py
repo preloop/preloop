@@ -474,6 +474,18 @@ def private_owner(db: Session, account_id: UUID, set_id: UUID) -> UUID | None:
     )
 
 
+def private_sets(db: Session, account_id: UUID) -> set[UUID]:
+    """Tool sets that each belong to one agent and serve nobody else."""
+    receipt = models.AgentAccess
+    return set(
+        db.scalars(
+            select(receipt.tool_set_id).where(
+                receipt.account_id == account_id, receipt.tool_set_id.is_not(None)
+            )
+        )
+    )
+
+
 def visible_servers(db: Session, user: models.User, ids: set[UUID]) -> set[UUID]:
     """Apply resource visibility without reading server credentials."""
     from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable

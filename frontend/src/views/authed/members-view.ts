@@ -331,6 +331,8 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  /** An invite link brought a person here who may not invite. */
+  @state() private inviteDenied = false;
   /** Invite several people: drafts live only inside that dialog. */
   @state() private invitingSeveral = false;
   @state() private resumed?: ReviewedDraft;
@@ -427,6 +429,8 @@ export class MembersView extends LitElement {
           this.pending ? 'Pending invitations' : 'People'
         );
       this.inviting = invite && this.canInvite;
+      this.inviteDenied =
+        (invite || several) && !!session?.enabled && !this.canInvite;
       this.invitingSeveral = several && this.allowed && this.canInvite;
       if (this.allowed && hasPermission(session?.permissions, 'manage_users')) {
         void getFeatures()
@@ -1030,6 +1034,14 @@ export class MembersView extends LitElement {
         }}
       >
         ${this.renderFilters()}
+        ${
+          this.inviteDenied
+            ? html`<p slot="notice" role="status" data-invite-denied>
+                Inviting people needs permission. Ask an account admin to invite
+                them, or to review your access.
+              </p>`
+            : nothing
+        }
         ${
           failed || this.message
             ? html`<div slot="notice" role="alert">

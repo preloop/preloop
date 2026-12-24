@@ -949,6 +949,15 @@ describe('members-view', () => {
       signal: new AbortController().signal,
     });
     expect(view.shadowRoot!.querySelector('invite-person')!.open).to.be.false;
+    // The link led somewhere, so the page says why the form is missing.
+    expect(
+      view
+        .shadowRoot!.querySelector('[data-invite-denied]')!
+        .textContent!.replace(/\s+/g, ' ')
+    ).to.contain('Inviting people needs permission');
+    history.replaceState({}, '', '/console/people');
+    const plain = await mount();
+    expect(plain.shadowRoot!.querySelector('[data-invite-denied]')).to.be.null;
     localStorage.removeItem('accessToken');
   });
 
