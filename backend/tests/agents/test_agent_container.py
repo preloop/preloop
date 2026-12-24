@@ -273,7 +273,9 @@ class TestContainerAgentExecutor:
         assert logs[0] == "Log line 1"
         assert logs[1] == "Log line 2"
         assert logs[2] == "Log line 3"
-        mock_container.log.assert_called_once_with(stdout=True, stderr=True, tail=3)
+        mock_container.log.assert_called_once_with(
+            stdout=True, stderr=True, timestamps=True, tail=3
+        )
 
     @pytest.mark.asyncio
     async def test_get_logs_string_format(self, container_executor, mock_docker):
@@ -1147,8 +1149,10 @@ async def test_finished_container_removed_after_capture(
         "State": {"Status": "exited"},
     }
 
-    async def frames(*, stdout: bool, stderr: bool, follow: bool) -> AsyncIterator[str]:
-        assert stdout and stderr and follow
+    async def frames(
+        *, stdout: bool, stderr: bool, follow: bool, timestamps: bool
+    ) -> AsyncIterator[str]:
+        assert stdout and stderr and follow and timestamps
         yield "fixture stdout"
 
     await persist_execution_log(

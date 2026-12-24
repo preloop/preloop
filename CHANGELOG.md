@@ -241,6 +241,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply that repeats an earlier one shows on its own turn, and a turn without
   recorded text says so. History limits and masking are those of Replay.
 
+- The log of a running flow keeps the line a person is reading in place. Lines
+  no longer come back at the top with the run's start time, each one shows when
+  the agent wrote it, and the count is right. Two identical lines are both kept.
+  Stopping a run no longer stores its log a second time.
+
 - New console: a session's header and **In this case** keep up with the turns,
   the cost and the time while the page is open.
 
