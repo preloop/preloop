@@ -47,7 +47,10 @@ from preloop.models.crud.console_inbox_usage import (
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
 from preloop.models.models.budget import BudgetPeriod
-from preloop.models.schemas.approval_request import approval_question_context
+from preloop.models.schemas.approval_request import (
+    approval_question_context,
+    names_danger,
+)
 
 WAITING = "waiting"
 DECIDED = "decided"
@@ -629,12 +632,14 @@ def _approval_entry(
     requester: str | None = None,
     asker: str | None = None,
     tool_source: str | None = None,
+    destructive: bool = False,
 ) -> InboxEntry:
     """Project one request with complete arguments for the decision view.
 
     ``requester`` names the person whose credential made the call, so a row
     can say who asked as well as which agent. ``asker`` names the agent or
-    flow when the request itself stored no name.
+    flow when the request itself stored no name. ``destructive`` is what the
+    tool's own server says about it.
     """
     votes = [v for v in (row.responses or []) if isinstance(v, dict)]
     mine = next((v for v in votes if v.get("user_id") == str(user.id)), None)
@@ -670,6 +675,7 @@ def _approval_entry(
         "server": row.server_name,
         "arguments": arguments,
         "can_approve": can_approve,
+        "high_risk": destructive or names_danger(row.tool_name, arguments),
         "reasoning": row.agent_reasoning,
         "rule": rule_context.get("rule_description")
         or rule_context.get("description")
@@ -1967,6 +1973,9 @@ def read_page(
             names = _requesters(db, user, requests)
             askers = _askers(db, user, access, requests)
             sources = crud_approval_request.tool_sources(db, user.account_id, requests)
+            destructive = crud_approval_request.marked_destructive(
+                db, user.account_id, requests
+            )
             for row, own, can_approve, expired in rows:
                 candidates.append(
                     _approval_entry(
@@ -1985,6 +1994,7 @@ def read_page(
                         ),
                         requester=names.get(row.api_key_id) if row.api_key_id else None,
                         asker=askers.get(row.id),
+                        destructive=row.id in destructive,
                     )
                 )
     if not routed_to_me and not history_filter and kind in (None, "access"):

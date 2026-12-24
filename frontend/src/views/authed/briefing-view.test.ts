@@ -366,6 +366,7 @@ describe('Home in the new frame', () => {
             arguments_complete: true,
             arguments: { project: 'Example project '.repeat(10), revision: 42 },
             can_approve: true,
+            high_risk: false,
             status: 'pending',
           },
         },
@@ -526,7 +527,7 @@ describe('Home in the new frame', () => {
           const decision = shadow.querySelector('inbox-decision')!;
           const approve = [
             ...decision.shadowRoot!.querySelectorAll('sl-button'),
-          ].find((button) => button.textContent?.trim() === 'Approve');
+          ].find((button) => button.textContent?.trim() === 'Review');
           expect(approve?.disabled).to.equal(false);
           expect(
             approve?.shadowRoot?.querySelector('button')?.disabled

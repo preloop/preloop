@@ -86,6 +86,47 @@ def public_event_detail(event_type: str, detail: str) -> str:
     return _EMAIL_RE.sub("[redacted]", text)
 
 
+_DANGER_TOKENS = (
+    "push",
+    "deploy",
+    "rm ",
+    "rm\t",
+    "delete",
+    "drop ",
+    "force",
+    "prod",
+    "production",
+    "stripe",
+    "charge",
+    "transfer",
+)
+
+
+def names_danger(
+    tool_name: Optional[str], tool_args: Optional[Dict[str, Any]] = None
+) -> bool:
+    """Whether the call itself names something hard to undo.
+
+    Unlike ``classify_approval_risk`` this says nothing about an unknown tool:
+    it reports only what the tool name or its command states.
+
+    Args:
+        tool_name: The called tool.
+        tool_args: Its arguments; only a shell command is read.
+
+    Returns:
+        True when the name or command carries a known danger word.
+    """
+    name = (tool_name or "").lower()
+    args = tool_args if isinstance(tool_args, dict) else {}
+    command = str(args.get("command") or args.get("cmd") or "").lower()
+    if any(token in f"{name} {command}" for token in _DANGER_TOKENS):
+        return True
+    return name in {"bash", "shell"} and any(
+        token in command for token in ("rm", "git push", "kubectl", "terraform")
+    )
+
+
 def classify_approval_risk(
     tool_name: Optional[str],
     tool_args: Optional[Dict[str, Any]] = None,
@@ -94,30 +135,9 @@ def classify_approval_risk(
     """Describe an unmatched hook escalation as unassessed on all surfaces."""
     if (rule_context or {}).get("source") == "agent_permission_hook":
         return "unassessed"
+    if names_danger(tool_name, tool_args):
+        return "danger"
     name = (tool_name or "").lower()
-    args = tool_args if isinstance(tool_args, dict) else {}
-    command = str(args.get("command") or args.get("cmd") or "").lower()
-    blob = f"{name} {command}"
-    danger_tokens = (
-        "push",
-        "deploy",
-        "rm ",
-        "rm\t",
-        "delete",
-        "drop ",
-        "force",
-        "prod",
-        "production",
-        "stripe",
-        "charge",
-        "transfer",
-    )
-    if any(token in blob for token in danger_tokens):
-        return "danger"
-    if name in {"bash", "shell"} and any(
-        token in command for token in ("rm", "git push", "kubectl", "terraform")
-    ):
-        return "danger"
     if name in {"read", "glob", "grep", "ls", "list_dir"}:
         return "low"
     return "danger"

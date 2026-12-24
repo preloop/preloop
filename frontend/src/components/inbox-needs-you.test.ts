@@ -111,6 +111,7 @@ describe('Needs you and the Inbox badge', () => {
           request_id: String(i),
           tool: 'example_tool',
           can_approve: true,
+          high_risk: false,
           arguments_complete: true,
           arguments: {},
           status: 'pending',
@@ -224,6 +225,7 @@ describe('Needs you and the Inbox badge', () => {
         agent: 'Example agent',
         tool: 'create_refund',
         can_approve: true,
+        high_risk: false,
         arguments_complete: true,
         arguments: { amount: 240 },
         status: 'pending',
@@ -580,6 +582,7 @@ describe('Needs you and the Inbox badge', () => {
                 server: 'Example tools',
                 rule: 'Review before publication',
                 can_approve: true,
+                high_risk: false,
                 arguments_complete: true,
                 arguments: {
                   project: 'Example project '.repeat(10),
@@ -599,9 +602,9 @@ describe('Needs you and the Inbox badge', () => {
       const all = root.querySelector<HTMLAnchorElement>('header a')!;
       const explanation = root
         .querySelector('inbox-decision')!
-        .shadowRoot!.querySelector('.consequence')!;
-      // Home summarises a long value; the full list is one press away (#3355).
-      expect(explanation.textContent).to.include('the arguments above');
+        .shadowRoot!.querySelector('.said')!;
+      // Home shortens a long value; Review shows all of it (#3355).
+      expect(explanation.textContent).to.include('…');
       expect(label(el)).to.equal('3 waiting');
       expect(count.scrollWidth).to.equal(count.clientWidth);
       expect(all.getAttribute('href')).to.equal('/console/inbox');
@@ -773,7 +776,7 @@ describe('Needs you and the Inbox badge', () => {
     expect(el.getBoundingClientRect().height).to.equal(0);
   });
 
-  it('remembers the extra rule line only on decisions that showed one', async () => {
+  it('remembers held calls by their own shape', async () => {
     const items = [1, 2].map((i) => ({
       ...row(i),
       id: 'approval:' + i,
@@ -799,7 +802,7 @@ describe('Needs you and the Inbox badge', () => {
     const stored = localStorage.getItem(
       'preloop.console.home.needs-you:p:a:one'
     );
-    expect(JSON.parse(stored!)).to.deep.equal(['ruled', 'decision']);
+    expect(JSON.parse(stored!)).to.deep.equal(['held', 'held']);
   });
 
   it('sizes the placeholder from the shapes of the last visit, without content', async () => {
@@ -1190,6 +1193,7 @@ describe('Needs you: hide and dismiss on Home', () => {
         tool: 'publish_change',
         agent: 'Review worker',
         can_approve: true,
+        high_risk: false,
         arguments_complete: true,
         arguments: {},
       },
@@ -1739,6 +1743,7 @@ describe('Needs you: a saved read that the refresh changes', () => {
       tool: 'publish_change',
       agent: 'Review worker',
       can_approve: true,
+      high_risk: false,
       arguments_complete: true,
       arguments: { project: 'Restricted project' },
     },
@@ -1883,7 +1888,11 @@ describe('Needs you: a saved read that the refresh changes', () => {
     ];
     open();
     const root = el.shadowRoot!;
-    await waitUntil(() => root.textContent!.includes('45 min left'));
+    await waitUntil(() =>
+      root
+        .querySelector('inbox-decision')
+        ?.shadowRoot?.textContent?.includes('45 min left')
+    );
     expect(root.querySelector('article.stale, button.latest')).to.equal(null);
     expect(
       root.querySelector('inbox-decision')!.shadowRoot!.textContent
@@ -2054,10 +2063,11 @@ describe('Needs you: a saved read that the refresh changes', () => {
     await el.reveal();
     const decision = root.querySelector('inbox-decision')!.shadowRoot!;
     expect(decision.textContent).not.to.contain('Restricted project');
-    const approve = [...decision.querySelectorAll('sl-button')].find(
-      (button) => button.textContent?.trim() === 'Approve'
-    );
-    expect(approve?.disabled).to.equal(true);
+    expect(
+      [...decision.querySelectorAll('sl-button')].map((button) =>
+        button.textContent!.trim()
+      )
+    ).to.deep.equal(['Deny', 'Review']);
     expect(writes).to.deep.equal([]);
   });
 
