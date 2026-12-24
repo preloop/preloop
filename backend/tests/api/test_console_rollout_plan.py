@@ -865,14 +865,16 @@ def test_each_plan_change_writes_exactly_one_event(
 # --------------------------------------------------------------------------
 
 
-def inbox(db: Session, user: models.User, kind: str = "steps") -> list[dict[str, Any]]:
-    """The steps handed to this person."""
+def inbox(db: Session, user: models.User) -> list[dict[str, Any]]:
+    """The steps handed to this person and the notices about hand-offs."""
     from preloop.models.crud import console_inbox
 
-    rows, _ = console_inbox.read_page(
-        db, user, console_inbox.InboxAccess(view_flows=True), kind=kind
-    )
-    return rows
+    access = console_inbox.InboxAccess(view_flows=True)
+    return [
+        row
+        for kind in ("steps", "assignments")
+        for row in console_inbox.read_page(db, user, access, kind=kind)[0]
+    ]
 
 
 def inbox_count(db: Session, user: models.User) -> int:
