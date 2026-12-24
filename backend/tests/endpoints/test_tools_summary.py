@@ -105,7 +105,7 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     individual.assert_not_called()
     assert len(summary) == len(full)
     for original, projected in zip(full, summary, strict=True):
-        row = projected.model_dump()
+        row = projected.model_dump(by_alias=True)
         assert "schema" not in row
         assert "parameters" not in row
         for key, value in original.items():
