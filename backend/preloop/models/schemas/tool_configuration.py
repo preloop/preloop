@@ -50,7 +50,13 @@ class ToolConfigurationCreate(ToolConfigurationBase):
     """Schema for creating tool configuration."""
 
     tool_name: str
-    account_id: str
+    account_id: Optional[str] = Field(
+        None,
+        description=(
+            "Ignored by the API: the configuration always belongs to the "
+            "caller's account"
+        ),
+    )
     upstream_name: Optional[str] = Field(None, description="Stable MCP tool name")
     tool_source: str = "builtin"
     managed_agent_id: Optional[str] = Field(

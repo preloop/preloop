@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving the first rule on a tool from the rule editor no longer fails with
+  "Field required".
 - New console, Audit log: a call made with an agent's own credential names that
   agent instead of "System". Searching for an agent finds its allowed, held,
   denied, failed and refused calls, and the export holds the same events.
