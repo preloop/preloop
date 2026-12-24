@@ -2394,6 +2394,13 @@ export class FlowExecutionView extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
+    // Live updates moved the run on: the copy from the first read is history.
+    const kept = currentConsoleSession()?.cache.peek<FlowExecution>({
+      resource: 'run',
+      filters: { id: this.executionId ?? '' },
+    });
+    if (kept && kept.value.status !== this.execution?.status)
+      this.forgetCopies();
     this.retire();
     this.renewedRun = undefined;
     this.stopDurationTicker();

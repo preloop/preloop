@@ -3,6 +3,12 @@
  * cases, five sessions, Talk and Open in window, tabs and old links.
  * Synthetic data only; every request is answered by a local stub.
  */
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { render as litRender } from 'lit';
 import sinon from 'sinon';
@@ -391,6 +397,43 @@ describe('AgentDetailView in the new console', () => {
     await waitUntil(() =>
       $(el, 'h1[data-agent-heading]')!.textContent!.includes('Renamed agent')
     );
+  });
+
+  it('asks again after a gap, past a kept copy and a spend read from before it', async () => {
+    startLive();
+    try {
+      (await mount()).remove();
+      const totals = {
+        resource: 'agent-totals',
+        filters: { agent: 'agent-1', range: 'last-30' },
+      };
+      const cache = currentConsoleSession()!.cache;
+      await waitUntil(() => cache.peek(totals));
+      // This visit's spend read hangs; its answer is from before the gap.
+      let spendReads = 0;
+      fetchStub.callsFake((input: RequestInfo | URL, init?: RequestInit) =>
+        /\/agents\/agent-1\?.*include=aggregate/.test(String(input)) &&
+        ++spendReads === 1
+          ? new Promise<Response>(() => {})
+          : route(input, init)
+      );
+      const el = await mount();
+      await waitUntil(() => spendReads === 1);
+      dropLive();
+      world.agent = agent({ display_name: 'Renamed in the gap' });
+      returnLive();
+      await waitUntil(
+        () =>
+          $(el, 'h1[data-agent-heading]')!.textContent!.includes(
+            'Renamed in the gap'
+          ),
+        'the kept name stayed',
+        { timeout: 4000 }
+      );
+      await waitUntil(() => spendReads === 2, 'spend was not read again');
+    } finally {
+      endLive();
+    }
   });
 
   it('drops the kept copy when the server no longer answers for it', async () => {

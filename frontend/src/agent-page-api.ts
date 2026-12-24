@@ -201,7 +201,8 @@ export function readAgentIdentity(
 export function readAgentTotals(
   agentId: string,
   range: AgentRangeWindow,
-  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse
+  project: (detail: ManagedAgentDetailResponse) => ManagedAgentDetailResponse,
+  signal?: AbortSignal
 ): Read<ManagedAgentDetailResponse> {
   return cached<ManagedAgentDetailResponse>(
     'agent-totals',
@@ -218,7 +219,8 @@ export function readAgentTotals(
           },
           inner
         )
-      )
+      ),
+    signal
   );
 }
 

@@ -737,6 +737,40 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(back.shadowRoot)).not.to.contain('PR reviewer');
   });
 
+  it('replaces the kept run with the live answer', async () => {
+    const shown = execution({ status: 'WAITING_FOR_HUMAN', end_time: null });
+    stubFetch(shown, runCase({ status: 'WAITING_FOR_HUMAN' }));
+    await activate('viewer', ['view_flows', 'view_cost']);
+    const first = await mount();
+    first.view.remove();
+    // Decided, and the run ended, while nobody looked.
+    Object.assign(shown, execution({ status: 'SUCCEEDED' }));
+    const { view } = await mount();
+    await waitUntil(() => view['execution']?.status === 'SUCCEEDED');
+  });
+
+  it('does not come back to a wait the person already saw end', async () => {
+    let hang = false;
+    const shown = execution({ status: 'WAITING_FOR_HUMAN', end_time: null });
+    stubFetch(shown, runCase(), undefined, null, (url, method) =>
+      hang && method === 'GET' && url.endsWith('/executions/exec-1')
+        ? new Promise<Response>(() => {})
+        : null
+    );
+    await activate('viewer', ['view_flows', 'view_cost']);
+    const { view } = await mount();
+    Object.assign(shown, { status: 'SUCCEEDED' });
+    await view['refreshExecutionMetadata']();
+    expect(view['execution']?.status).to.equal('SUCCEEDED');
+    view.remove();
+    hang = true;
+    const back = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(back['execution']?.status).not.to.equal('WAITING_FOR_HUMAN');
+  });
+
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
     stubFetch(continuation(), runCase());
     await activate('viewer', ['view_flows', 'view_cost']);

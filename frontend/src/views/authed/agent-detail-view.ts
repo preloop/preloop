@@ -1998,9 +1998,13 @@ export class AgentDetailView extends LitElement {
   @state() private spendLoading = false;
   @state() private spendError: string | null = null;
   private spendGeneration = 0;
+  private spendController?: AbortController;
 
   private async loadSpend(): Promise<void> {
     const generation = ++this.spendGeneration;
+    // A read under way may be older than what made this one necessary.
+    this.spendController?.abort();
+    const controller = (this.spendController = new AbortController());
     if (isNewConsole() && !this.pagePermission('view_cost')) {
       this.aggregate = null;
       this.spendLoading = false;
@@ -2019,7 +2023,8 @@ export class AgentDetailView extends LitElement {
           (detail) =>
             detail.agent?.cost_withheld || detail.agent?.is_shared
               ? { ...detail, aggregate: null }
-              : detail
+              : detail,
+          controller.signal
         );
         if (read.hit && !this.spendWithheld)
           this.aggregate = read.hit.value.aggregate;
