@@ -89,6 +89,21 @@ def catalogue(mocker: Any) -> tuple[Any, ...]:
     return account, servers, batch, individual, agent_id
 
 
+def test_rules_index_names_the_route_both_ways_inside_each_rule(
+    catalogue: tuple[Any, ...],
+) -> None:
+    """Nested rules carry the new route name, not only the tool row."""
+    account = catalogue[0]
+    rows = tools.list_tool_rules(
+        account=account, current_user=MagicMock(), db=MagicMock()
+    )
+    rules = [rule for row in rows for rule in row.access_rules]
+    assert rules
+    for rule in rules:
+        assert rule["approval_workflow_id"]
+        assert rule["approval_route_id"] == rule["approval_workflow_id"]
+
+
 def test_summary_preserves_policy_and_token_estimates_without_schemas(
     catalogue: tuple[Any, ...],
 ) -> None:
@@ -105,7 +120,7 @@ def test_summary_preserves_policy_and_token_estimates_without_schemas(
     individual.assert_not_called()
     assert len(summary) == len(full)
     for original, projected in zip(full, summary, strict=True):
-        row = projected.model_dump()
+        row = projected.model_dump(by_alias=True)
         assert "schema" not in row
         assert "parameters" not in row
         for key, value in original.items():
