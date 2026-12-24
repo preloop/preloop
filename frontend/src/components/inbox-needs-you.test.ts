@@ -2259,6 +2259,24 @@ describe('Needs you: a saved read that the refresh changes', () => {
       await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
     });
 
+    it('counts again after every gap', async () => {
+      items = [row(1)];
+      waiting = 1;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 1);
+      for (const next of [11, 12, 13]) {
+        dropLive();
+        waiting = next;
+        returnLive();
+        await waitUntil(
+          () => el.shadowRoot!.textContent!.includes(String(next)),
+          `the count ${next}`
+        );
+      }
+    });
+
     it('takes a decision made elsewhere off the page', async () => {
       items = [approval, row(2)];
       waiting = 2;

@@ -3920,11 +3920,18 @@ describe('AgentDetailView', () => {
     const body = JSON.parse(putCall!.args[1].body);
     expect(body.native_tool_approvals).to.equal('off');
 
-    // The workflow select mutes and the bypass warning appears.
+    // The bypass warning appears. The route still decides Claude Code's own
+    // prompts, so it mutes only when those stay in the terminal.
     await element.updateComplete;
     const select = element.shadowRoot?.querySelector(
       '#agent-approval-workflow-select'
     ) as any;
+    expect(select.disabled).to.be.false;
+    (element as any).governance = {
+      ...(element as any).governance,
+      claude_code_prompts: 'terminal',
+    };
+    await element.updateComplete;
     expect(select.disabled).to.be.true;
     const note = element.shadowRoot?.querySelector(
       '#agent-native-tool-approvals-off-note'
@@ -3954,6 +3961,52 @@ describe('AgentDetailView', () => {
     expect(
       element.shadowRoot?.querySelector('#agent-native-tool-approvals-off-note')
     ).to.not.exist;
+  });
+
+  it("saves where Claude Code's own prompts are answered", async () => {
+    const element = await fixture<AgentDetailView>(
+      html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
+    );
+    await waitUntil(
+      () => !(element as any).loading && (element as any).agent !== null
+    );
+    (element as any).activeTab = 'tools';
+    await waitUntil(() => (element as any).editorContextReady);
+    await element.updateComplete;
+    const control = () =>
+      element.shadowRoot?.querySelector('#agent-claude-code-prompts') as any;
+    expect(control().value).to.equal('');
+    expect(control().textContent.replace(/\s+/g, ' ')).to.contain(
+      'Default: ask in Preloop'
+    );
+
+    control().value = 'terminal';
+    control().dispatchEvent(new CustomEvent('sl-change'));
+    const put = () =>
+      fetchStub
+        .getCalls()
+        .filter(
+          (call) =>
+            String(call.args[0]) === '/api/v1/agents/agent-1/governance' &&
+            call.args[1]?.method === 'PUT'
+        )
+        .pop();
+    await waitUntil(put);
+    const body = JSON.parse(put()!.args[1].body);
+    expect(body.claude_code_prompts).to.equal('terminal');
+    // The other setting is not touched.
+    expect(body.native_tool_approvals).to.equal(null);
+
+    (element as any).accountClaudeCodePrompts = 'terminal';
+    await element.updateComplete;
+    expect(control().textContent).to.contain('Default: terminal');
+
+    (element as any).agent = {
+      ...(element as any).agent,
+      agent_kind: 'codex_cli',
+    };
+    await element.updateComplete;
+    expect(control(), 'only Claude Code has these prompts').to.not.exist;
   });
 
   it('lets the user update the available models from the Models & Spend tab', async () => {

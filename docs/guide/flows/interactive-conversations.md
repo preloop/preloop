@@ -47,6 +47,8 @@ so native conversation state is paired with the same repository checkout.
 OpenCode is pinned to **1.18.29**. Its documented `serve` process stays alive
 inside the container; `run --attach` submits each turn to that server with an
 explicit session ID. The server's `/event` stream supplies assistant text deltas.
+The client can exit before it prints its last events, so the driver reads the
+finished reply, or its error, from the server's session messages.
 The control plane persists answer snapshots and clients poll the shared API.
 There is no browser-owned agent connection.
 
@@ -74,10 +76,6 @@ workspace checkpoint. It keeps the saved checkout, commits and uncommitted files
 even if the flow's source branch has moved on the remote. It does not update or
 rebase the checkout onto the latest source branch. A different restored branch
 still fails the checkpoint guard. Flows without a repository do not enter Git branch planning or this guard.
-A separate limitation remains in the pinned OpenCode transport: the local
-no-repository check reaches the model endpoint but the attached CLI omits
-completion events, leaving the first turn Failed before it can save a resumable
-checkpoint.
 
 Editing the flow prompt does not replay it into an existing conversation:
 follow-up turns contain only the new message. The conversation keeps the turn
@@ -208,10 +206,10 @@ The opt-in `test_conversation_repository_integration.py` test uses local
 PostgreSQL, pinned OpenCode 1.18.29 and a synthetic model endpoint. With
 `OPENCODE_CONVERSATION_SMOKE=1` and that OpenCode version on `PATH`, it exercises
 idle stop and two resumes using a real bare Git upstream, checkpoint capture and
-restore, native history and persisted answers/turn counts. It also covers a
-conversation without a repository as an expected failure for the transport
-limitation above. The ordinary branch regression tests execute
-the generated clone and restore shell, including the branch guard.
+restore, native history and persisted answers/turn counts, with and without a
+repository. Without one the attached CLI prints no completion events, so this
+test covers the driver reading the reply from the server. The ordinary branch
+regression tests execute the generated clone and restore shell, including the branch guard.
 
 OpenCode references: [server API](https://opencode.ai/docs/server/),
 [CLI](https://opencode.ai/docs/cli/). The pinned executable's `serve --help`,

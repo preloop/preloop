@@ -198,6 +198,27 @@ describe('ApprovalView in the new console', () => {
     }
   });
 
+  it('looks again after every gap', async () => {
+    startLive();
+    try {
+      const current = request();
+      stubFetch(current, caseOf());
+      const { view } = await mount();
+      await waitUntil(() => !view['loading']);
+      for (const tool_name of ['first', 'second', 'third']) {
+        dropLive();
+        Object.assign(current, { tool_name });
+        returnLive();
+        await waitUntil(
+          () => view['approvalRequest']?.tool_name === tool_name,
+          tool_name
+        );
+      }
+    } finally {
+      endLive();
+    }
+  });
+
   for (const busy of ['loading', 'submitting'] as const)
     it(`looks again once it is no longer ${busy}`, async () => {
       startLive();

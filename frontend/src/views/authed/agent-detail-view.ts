@@ -161,6 +161,7 @@ import type {
   ManagedAgentUsageByModel,
   RuntimeSessionActivityItem,
   RuntimeSessionSummary,
+  ClaudeCodePrompts,
   SubjectGovernanceConfig,
 } from '../../types';
 import type { AccessRuleSummary } from '../../components/governance-rule-set-editor';
@@ -541,6 +542,7 @@ export class AgentDetailView extends LitElement {
     tool_enabled_overrides: {},
     approval_workflow_id: null,
     native_tool_approvals: null,
+    claude_code_prompts: null,
   };
 
   /**
@@ -549,6 +551,10 @@ export class AgentDetailView extends LitElement {
    */
   @state()
   private accountNativeApprovalDefault: 'enforce' | 'off' | null = null;
+
+  /** Account default for Claude Code's own prompts; unset means ask. */
+  @state()
+  private accountClaudeCodePrompts: ClaudeCodePrompts | null = null;
 
   @state()
   private allowedModelsText = '';
@@ -2286,6 +2292,8 @@ export class AgentDetailView extends LitElement {
         this.confirmedGovernance = governance.config;
         this.accountNativeApprovalDefault =
           defaults?.defaults.native_tool_approvals ?? null;
+        this.accountClaudeCodePrompts =
+          defaults?.defaults.claude_code_prompts ?? null;
         this.scopedToolRules = normalizeScopedToolRules(
           governance.config.tool_rules
         );
@@ -3933,6 +3941,7 @@ export class AgentDetailView extends LitElement {
         tool_enabled_overrides: this.toolEnabledOverrides,
         approval_workflow_id: this.governance.approval_workflow_id ?? null,
         native_tool_approvals: this.governance.native_tool_approvals ?? null,
+        claude_code_prompts: this.governance.claude_code_prompts ?? null,
       };
       const response = await updateAgentGovernance(this.agentId, config);
       if (generation !== this.editorContextGeneration) return;
@@ -4167,6 +4176,69 @@ export class AgentDetailView extends LitElement {
       return own;
     }
     return this.accountNativeApprovalDefault === 'off' ? 'off' : 'enforce';
+  }
+
+  private saveClaudeCodePrompts(value: string): void {
+    const next = value === 'ask' || value === 'terminal' ? value : null;
+    if ((this.governance.claude_code_prompts ?? null) === next) return;
+    this.governance = { ...this.governance, claude_code_prompts: next };
+    void this.saveGovernance();
+  }
+
+  /** Only Claude Code has a hook for the prompts it raises itself. */
+  private isClaudeCode(): boolean {
+    return (
+      (this.agent?.agent_kind || this.agent?.session_source_type) ===
+      'claude_code'
+    );
+  }
+
+  /** The route also decides Claude Code's own prompts, whatever the mode. */
+  private approvalRouteApplies(): boolean {
+    return (
+      this.effectiveNativeToolApprovals() !== 'off' ||
+      (this.isClaudeCode() &&
+        (this.governance.claude_code_prompts ??
+          this.accountClaudeCodePrompts) !== 'terminal')
+    );
+  }
+
+  private renderClaudeCodePrompts() {
+    if (!this.isClaudeCode()) return nothing;
+    return html`
+      <div
+        style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium);"
+      >
+        <div style="flex: 1 1 260px; min-width: 0;">
+          <div class="stat-label">Claude Code's own prompts</div>
+          <div class="meta-line">
+            Questions Claude Code still asks itself, for example before it
+            removes files with a wildcard. The setting above does not affect
+            them. They reach Preloop once the hook is installed on the machine.
+          </div>
+        </div>
+        <sl-select
+          aria-label="Claude Code's own prompts"
+          id="agent-claude-code-prompts"
+          size="small"
+          hoist
+          style="width: 250px; max-width: 100%;"
+          .value=${this.governance.claude_code_prompts ?? ''}
+          @sl-change=${(e: Event) =>
+            this.saveClaudeCodePrompts((e.target as HTMLSelectElement).value)}
+        >
+          <sl-option value=""
+            >${
+              this.accountClaudeCodePrompts === 'terminal'
+                ? 'Default: terminal'
+                : 'Default: ask in Preloop'
+            }</sl-option
+          >
+          <sl-option value="ask">Ask in Preloop</sl-option>
+          <sl-option value="terminal">Leave in the terminal</sl-option>
+        </sl-select>
+      </div>
+    `;
   }
 
   private getGovernanceTool(toolName: string): GovernanceToolDefinition | null {
@@ -6866,9 +6938,9 @@ export class AgentDetailView extends LitElement {
                     style="display: flex; flex-direction: column; gap: var(--sl-spacing-small); flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
                   >
                     <div
-                      style="display: flex; align-items: center; justify-content: space-between; gap: var(--sl-spacing-medium);"
+                      style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--sl-spacing-medium);"
                     >
-                      <div>
+                      <div style="flex: 1 1 260px; min-width: 0;">
                         <div
                           class="stat-label"
                           style="display: flex; align-items: center; gap: 6px;"
@@ -6892,14 +6964,14 @@ export class AgentDetailView extends LitElement {
                         </div>
                       </div>
                       <div
-                        style="display: flex; align-items: center; gap: var(--sl-spacing-medium); flex-shrink: 0;"
+                        style="display: flex; align-items: center; flex-wrap: wrap; gap: var(--sl-spacing-small) var(--sl-spacing-medium); max-width: 100%;"
                       >
                         <sl-select
                           aria-label="Native tool approval mode"
                           id="agent-native-tool-approvals-mode"
                           size="small"
                           hoist
-                          style="min-width: 250px;"
+                          style="width: 250px; max-width: 100%;"
                           .value=${this.governance.native_tool_approvals ?? ''}
                           @sl-change=${(e: Event) => {
                             this.saveNativeToolApprovalsMode(
@@ -6931,13 +7003,11 @@ export class AgentDetailView extends LitElement {
                           size="small"
                           hoist
                           style=${
-                            this.effectiveNativeToolApprovals() === 'off'
-                              ? 'min-width: 280px; opacity: 0.5;'
-                              : 'min-width: 280px;'
+                            this.approvalRouteApplies()
+                              ? 'width: 280px; max-width: 100%;'
+                              : 'width: 280px; max-width: 100%; opacity: 0.5;'
                           }
-                          ?disabled=${
-                            this.effectiveNativeToolApprovals() === 'off'
-                          }
+                          ?disabled=${!this.approvalRouteApplies()}
                           .value=${this.governance.approval_workflow_id ?? ''}
                           @sl-change=${(e: Event) => {
                             const value = (e.target as HTMLSelectElement).value;
@@ -6959,6 +7029,7 @@ export class AgentDetailView extends LitElement {
                         </sl-select>
                       </div>
                     </div>
+                    ${this.renderClaudeCodePrompts()}
                     ${
                       this.canViewApprovalReadiness
                         ? html`<approval-readiness
