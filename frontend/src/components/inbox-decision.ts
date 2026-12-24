@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
@@ -206,7 +207,10 @@ export function whyHeld(evidence: ApprovalEvidence): string {
       : evidence.compared
         ? JSON.stringify(evidence.compared)
         : '';
-  const name = evidence.rule_name || evidence.rule || evidence.workflow || '';
+  const name =
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '');
   const why = evidence.why || compared;
   if (name && why) return `${name}: ${why}`;
   return name || why;
@@ -266,7 +270,11 @@ const voteLine = (votes: Vote[]): string =>
 
 /** The rule that held the call, by the name people gave it. */
 function heldBy(evidence: ApprovalEvidence): string {
-  return evidence.rule_name || evidence.rule || evidence.workflow || '';
+  return (
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '')
+  );
 }
 
 /** Whether a text already names something, so the next line need not. */
@@ -1168,7 +1176,7 @@ export class InboxDecision extends LitElement {
           : evidence.own
             ? html`<p class="consequence">
                   You asked for this call.
-                  ${evidence.workflow ? `${evidence.workflow} decides it.` : 'Another person decides it.'}
+                  ${evidence.workflow ? `${approvalRouteLabel(evidence.workflow)} decides it.` : 'Another person decides it.'}
                 </p>
                 <div class="actions">${this.renderCaseLinks(evidence)}</div>`
             : !row.eligible

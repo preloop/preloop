@@ -661,10 +661,15 @@ describe('inbox-decision', () => {
 
   it('never offers a decision on the requester’s own call', async () => {
     const el = await mount(
-      row({ own: true, workflow: 'Refunds' }, { eligible: false })
+      row(
+        { own: true, workflow: 'Default Approval Workflow' },
+        { eligible: false }
+      )
     );
     expect(buttons(el)).to.have.length(0);
     expect(el.shadowRoot!.textContent).to.contain('You asked for this call.');
+    expect(el.shadowRoot!.textContent).to.contain('Default Approval Route');
+    expect(el.shadowRoot!.textContent).not.to.contain('Approval Workflow');
     expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
   });
 

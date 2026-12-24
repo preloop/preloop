@@ -711,12 +711,16 @@ describe('ApprovalView in the new console', () => {
           explanation: null,
           rule_id: null,
         },
+        routing: {
+          ...(caseOf().routing as object),
+          workflow: 'Default Approval Workflow',
+        },
       })
     );
     const { frame } = await mount();
     expect(frame.heading).to.equal('Example flow asked to run create_refund');
     const words = text(frame.shadowRoot);
-    expect(words).to.include('Held for approval by Refund approvers.');
+    expect(words).to.include('Held for approval by Default Approval Route.');
     expect(words).to.include('The rule was not recorded.');
     expect(words).not.to.include('AI agent');
   });

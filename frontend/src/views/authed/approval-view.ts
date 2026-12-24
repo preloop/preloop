@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
@@ -2607,8 +2608,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           }`
         : data
           ? data.routing.workflow
-            ? html`Held for approval by ${data.routing.workflow}. The rule was
-              not recorded.`
+            ? html`Held for approval by
+              ${approvalRouteLabel(data.routing.workflow)}. The rule was not
+              recorded.`
             : unknown
           : html`<span class="stroke"></span>`;
     const routing = data?.routing;

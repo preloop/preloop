@@ -2157,6 +2157,40 @@ def test_identical_rules_are_one_row(
     assert [r["name"] for r in index()["items"]] == ["On its own"]
 
 
+@pytest.mark.parametrize("name", ["route", "workflow"])
+def test_one_row_follows_either_name_of_a_route(
+    editor: TestClient, db_session: Session, test_user: models.User, name: str
+) -> None:
+    """Grouped rows, their tools and a change to all accept both names."""
+    seed(db_session, test_user, 0, 3)
+    first = workflow(db_session, test_user, users=[test_user.id])
+    second = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+
+    def save(**fields: Any) -> list[str]:
+        draft = {
+            "action": "require_approval",
+            "description": "Held lookups",
+            **fields,
+        }
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        done = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        )
+        assert done.status_code == 200, done.text
+        return list(done.json()["ids"])
+
+    ids = save(pattern="s0_lookup_*", **{name + "_id": str(first.id)})
+    save(rule_id=ids[0], copies=True, **{name + "_id": str(second.id)})
+    for flow, copies in ((first, 0), (second, 3)):
+        filters = {name: str(flow.id)}
+        rows = editor.get(ROOT + "/index", params={"grouped": True, **filters}).json()
+        assert [row["copies"] for row in rows["items"]] == ([copies] if copies else [])
+        nested = editor.get(ROOT + "/index", params={"copies_of": ids[0], **filters})
+        assert len(nested.json()["items"]) == copies
+
+
 def test_rules_without_a_name_or_with_another_route_stay_apart(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:
