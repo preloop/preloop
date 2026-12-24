@@ -1388,6 +1388,7 @@ def test_independent_reviews(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
     reverse: bool,
@@ -1397,7 +1398,6 @@ def test_independent_reviews(
     from preloop.models.crud import crud_account
 
     vars(test_user)["_auth_session_digest"] = "console"
-    reviewer = _reviewer(db_session, test_user)
     from preloop.models.crud import crud_mcp_tool
     from tests.api.test_effective_access import _server
 
@@ -1437,8 +1437,10 @@ def test_independent_reviews(
         assert response.status_code == 201, response.text
         proposals.append(response.json()["id"])
     overlap = proposals.pop()
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
-    pending = client.get(ROOT).json()
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    response = client.get(ROOT)
+    assert response.status_code == 200, response.text
+    pending = response.json()
     assert {r["effect"]["risk"] for r in pending} == {"tightens", "same"}
     assert all(not r["summary"]["loosens"] for r in pending)
     assert any(
@@ -1493,6 +1495,7 @@ def test_review_effect_and_feedback(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
     monkeypatch: pytest.MonkeyPatch,
@@ -1503,7 +1506,6 @@ def test_review_effect_and_feedback(
     from tests.api.test_console_inbox import workflow
 
     vars(test_user)["_auth_session_digest"] = "console"
-    reviewer = _reviewer(db_session, test_user)
     route = workflow(db_session, test_user, users=[test_user.id])
     db_session.commit()
     server = _server(db_session, test_user.account_id)
@@ -1511,18 +1513,20 @@ def test_review_effect_and_feedback(
         ids=[f"{server.id}/lookup", f"{server.id}/refund"],
         action="require_approval",
         member_only=True,
-        member_id=str(reviewer.id),
+        member_id=str(policy_reviewer.id),
         workflow_id=str(route.id),
     )
     submitted = client.post(ROOT, json={"scoped_rule": body})
     assert submitted.status_code == 201, submitted.text
     pid = submitted.json()["id"]
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
-    [review] = client.get(ROOT, params={"prefix": pid[:8].upper()}).json()
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
+    response = client.get(ROOT, params={"prefix": pid[:8].upper()})
+    assert response.status_code == 200, response.text
+    [review] = response.json()
     assert review["id"] == pid
     assert review["proposer_name"] == (test_user.full_name or test_user.username)
     effect = review["effect"]
-    assert effect["caller"] == reviewer.username
+    assert effect["caller"] == policy_reviewer.username
     assert effect["risk"] == "tightens", effect
     assert not review["summary"]["loosens"]
     assert "route defaults" in effect["cadence"]
@@ -1532,7 +1536,7 @@ def test_review_effect_and_feedback(
     assert group["before"] == "Allowed by default"
     assert sorted(group["tools"]) == ["lookup", "refund"]
     crud_approval_workflow.update(
-        db_session, db_obj=route, obj_in={"approver_user_ids": [reviewer.id]}
+        db_session, db_obj=route, obj_in={"approver_user_ids": [policy_reviewer.id]}
     )
     assert client.post(f"{ROOT}/{pid}/apply").status_code == 409
     [stale] = client.get(ROOT).json()
@@ -1570,6 +1574,7 @@ def test_review_deny_to_allow(
     caller: UserContext,
     client: TestClient,
     test_user: models.User,
+    policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
 ) -> None:
@@ -1579,7 +1584,6 @@ def test_review_deny_to_allow(
     from tests.api.test_effective_access import _server
 
     server = _server(db_session, test_user.account_id)
-    reviewer = _reviewer(db_session, test_user)
     vars(test_user)["_auth_session_digest"] = "console"
     draft = dict(
         ids=[f"{server.id}/lookup"],
@@ -1588,7 +1592,7 @@ def test_review_deny_to_allow(
         action="deny",
     )
     pid = client.post(ROOT, json={"scoped_rule": draft}).json()["id"]
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     assert client.post(f"{ROOT}/{pid}/apply").status_code == 200
     account = crud_account.get(db_session, id=test_user.account_id)
     assert account
@@ -1599,7 +1603,7 @@ def test_review_deny_to_allow(
     app.dependency_overrides[get_current_active_user] = lambda: test_user
     draft.update(rule_id=rule["id"], action="allow")
     assert client.post(ROOT, json={"scoped_rule": draft}).status_code == 201
-    app.dependency_overrides[get_current_active_user] = lambda: reviewer
+    app.dependency_overrides[get_current_active_user] = lambda: policy_reviewer
     [review] = client.get(ROOT).json()
     assert review["summary"]["loosens"]
     [group] = review["effect"]["groups"]
