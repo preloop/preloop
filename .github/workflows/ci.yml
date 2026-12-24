@@ -1970,7 +1970,7 @@ jobs:
           path: coverage-shards
           merge-multiple: true
 
-      # A selective run covers only what the diff can affect, so the 60%
+      # A selective run covers only what the diff can affect, so the 88%
       # floor applies to whole-suite runs (tags, ci:full, nightly, ...).
       # Exactly this attempt's shards, plus Backend Fast when its files were
       # left out of the shard plan. A tests-only approval rerun puts every
