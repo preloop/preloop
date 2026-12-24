@@ -409,6 +409,28 @@ describe('spend-console', () => {
     expect(amounts.querySelectorAll('tbody tr')).to.have.length(29);
   });
 
+  it('keeps the point in small axis amounts', async () => {
+    const small = series();
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...small,
+        total: 0.01,
+        limit: null,
+        remaining_usd: null,
+        points: small.points.map((point) => ({
+          ...point,
+          amount: 0,
+          cumulative: 0.01,
+        })),
+      });
+    const element = await mount();
+    expect(
+      [...element.shadowRoot!.querySelectorAll('.axis')].map((label) =>
+        label.textContent!.trim()
+      )
+    ).to.deep.equal(['$0', '$0.0050', '$0.01']);
+  });
+
   it('reads exact amounts by keyboard on the chart', async () => {
     const element = await mount();
     const graph = element.shadowRoot!.querySelector<HTMLElement>('.graph')!;

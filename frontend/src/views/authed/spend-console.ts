@@ -1498,7 +1498,7 @@ export class SpendConsole extends LitElement {
         return html`<span
           class="axis"
           style="position:absolute;left:0;top:calc(${(y(amount) / height) * 100}% - 0.5em);font-size:12px;color:var(--console-meta-color)"
-          >${formatUsd(amount).replace('.00', '')}</span
+          >${formatUsd(amount).replace(/\.00$/, '')}</span
         >`;
       })}
       ${[...ticks].map(

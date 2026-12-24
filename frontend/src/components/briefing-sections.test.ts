@@ -606,6 +606,19 @@ describe('Home Briefing sections', () => {
       );
     const el = await mount();
     const link = el.shadowRoot!.querySelector('a[href="/console/delivery"]');
+    // Its name and sentence share the columns of the rows around it.
+    const starts = (id: string) =>
+      ['.name', '.sentence'].map((part) =>
+        Math.round(
+          el
+            .shadowRoot!.querySelector(`[data-section="${id}"] ${part}`)!
+            .getBoundingClientRect().left
+        )
+      );
+    for (const width of ['1100px', '700px']) {
+      el.style.width = width;
+      expect(starts('delivery'), width).to.deep.equal(starts('compliance'));
+    }
     el.style.width = '358px';
     const sentence = el.shadowRoot!.querySelector('.manage .sentence')!;
     expect(sentence.textContent).to.contain('No merges or closed issues');

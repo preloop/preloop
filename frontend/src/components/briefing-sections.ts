@@ -245,7 +245,8 @@ export class BriefingSections extends LitElement {
       ul.rows > li + li {
         border-top: 1px solid var(--console-hairline);
       }
-      button.head {
+      button.head,
+      .manage .cells {
         display: grid;
         grid-template-columns:
           1.25rem minmax(6.5rem, 8rem) minmax(7rem, 10rem) 6.5rem
@@ -263,13 +264,16 @@ export class BriefingSections extends LitElement {
         background: none;
         border: 0;
         border-radius: var(--sl-border-radius-large);
+      }
+      button.head {
         cursor: pointer;
       }
       .line {
         display: flex;
         align-items: center;
       }
-      .line button.head {
+      .line button.head,
+      .manage .cells {
         flex: 1 1 0;
         min-inline-size: 0;
         padding-inline-end: var(--sl-spacing-medium);
@@ -277,7 +281,7 @@ export class BriefingSections extends LitElement {
       .line sl-button {
         flex: none;
       }
-      .line:hover {
+      .line:not(.manage):hover {
         background: var(--console-hover-tint);
         border-radius: var(--sl-border-radius-large);
       }
@@ -352,17 +356,9 @@ export class BriefingSections extends LitElement {
       .body.roomy {
         padding-block: var(--sl-spacing-small) var(--sl-spacing-large);
       }
-      .manage {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0 var(--sl-spacing-medium);
-        align-items: center;
-        padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
-        min-height: 3.25rem;
-        box-sizing: border-box;
-      }
       .manage a {
-        margin-inline-start: auto;
+        flex: none;
+        margin-inline-end: var(--sl-spacing-large);
         color: var(--console-link-color);
         font-size: var(--console-text-body);
         text-decoration: underline;
@@ -371,9 +367,6 @@ export class BriefingSections extends LitElement {
         color: var(--console-meta-color);
       }
       @media (max-width: 767px), (pointer: coarse) {
-        .manage {
-          padding-inline: var(--sl-spacing-medium);
-        }
         .manage a,
         .row-error button {
           display: inline-flex;
@@ -462,7 +455,8 @@ export class BriefingSections extends LitElement {
       }
       /* Medium: headline and trend stay together, the sentence wraps. */
       @container (max-width: 52rem) {
-        button.head {
+        button.head,
+        .manage .cells {
           grid-template-columns:
             1.25rem minmax(6rem, 8rem) minmax(0, 1fr)
             6.5rem;
@@ -481,22 +475,13 @@ export class BriefingSections extends LitElement {
       }
       /* Narrow: name, number and trend above the sentence. */
       @container (max-width: 30rem) {
-        .manage {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) auto;
-          row-gap: var(--sl-spacing-2x-small);
-        }
-        .manage sl-icon {
-          display: none;
-        }
-        .manage .sentence {
-          grid-column: 1;
-        }
         .manage a {
-          grid-column: 2;
-          grid-row: 1 / 3;
+          grid-area: 1 / 2;
+          align-self: center;
+          margin-inline: var(--sl-spacing-small) var(--sl-spacing-medium);
         }
-        button.head {
+        button.head,
+        .manage .cells {
           grid-template-columns: max-content minmax(0, 1fr) 4.5rem;
           column-gap: var(--sl-spacing-x-small);
           padding-inline: var(--sl-spacing-medium);
@@ -513,7 +498,8 @@ export class BriefingSections extends LitElement {
           grid-template-columns: minmax(0, 1fr) auto;
           align-items: start;
         }
-        .line button.head {
+        .line button.head,
+        .manage .cells {
           padding-inline-end: 0;
         }
         .line .chevron {
@@ -631,7 +617,7 @@ export class BriefingSections extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (this.focusSection) {
       const header = this.renderRoot.querySelector<HTMLElement>(
-        `[data-section="${this.focusSection}"] :is(.head, .manage a, .row-error button)`
+        `[data-section="${this.focusSection}"] :is(button.head, .manage a, .row-error button)`
       );
       if (header) {
         this.focusSection = undefined;
@@ -1016,10 +1002,16 @@ export class BriefingSections extends LitElement {
       status !== 'error'
     )
       return html`<li data-section="delivery">
-        <div class="manage">
-          <sl-icon name="send" aria-hidden="true"></sl-icon>
-          <span class="name">Delivery</span>
-          <span class="sentence">${text.sentence}</span>
+        <div class="line manage">
+          <div class="cells">
+            <span class="icon"
+              ><sl-icon name="send" aria-hidden="true"></sl-icon
+            ></span>
+            <span class="name">Delivery</span>
+            <span class="figure"></span>
+            <span></span>
+            <span class="sentence">${text.sentence}</span>
+          </div>
           <a href="/console/delivery">Manage delivery</a>
         </div>
       </li>`;
