@@ -16,7 +16,9 @@ import {
   requestName,
   resultChip,
 } from './gateway-console';
+import { BRIEFING_RANGES } from '../../console-briefing-api';
 import type { TrafficRequest } from '../../spend-api';
+import { rollingRange } from '../../utils/briefing-format';
 import { forgetPriceGapTargets } from '../../components/price-gap-fix';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 
@@ -555,6 +557,14 @@ describe('gateway-console', () => {
       model: 'm',
     });
     expect(readTrafficFilters('?range=bogus').range).to.equal('24h');
+  });
+
+  it('knows every period of Home, so its links keep the period', () => {
+    for (const range of BRIEFING_RANGES)
+      expect(
+        readTrafficFilters(`?range=${rollingRange(range)}`).range,
+        range
+      ).to.equal(rollingRange(range));
   });
 
   it('names the price gap in the side card with its fix and Spend', async () => {
