@@ -17,10 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   emphasis. The text is sanitised: HTML in it is not run, and images are links.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
-  adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,
-  accept the offer and restart sessions. The approval route's timeout decides
-  how long it waits, and an unanswered prompt goes back to the terminal.
-  `preloop agents status` shows whether it works. While the hook is installed
+  adds a `PermissionRequest` hook. On an existing setup, run
+  `preloop agents approvals enable "Claude Code"` and restart sessions. It adds
+  the hook only, and works with native approvals off. To leave the prompts in
+  the terminal, use **Claude Code's own prompts** next to **Native tool
+  approvals** on the agent, or the account default. The approval route's
+  timeout decides how long it waits, and an unanswered prompt goes back to the
+  terminal. `preloop agents status` shows whether it works. While the hook is installed
   Claude Code ignores
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
   leaves the hook out.
@@ -72,7 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Home says what its flow and model counts leave out. The cost per output is
   known again when one call failed before it used a token, and Classic no longer
   says "No budget set" when it could not read the budgets.
-
+- `preloop update`: adding missing approval hooks or Claude Code's own prompts
+  no longer runs a complete onboarding. The agent keeps its key, model and MCP
+  servers. OpenCode, Pi and DeepSeek still go through onboarding.
 - New console, **Inbox** and **Home**: a held call says who wants to do what,
   then the main arguments, the rule and the deadline, each once. Approve and
   Deny are on the row. Calls that look destructive open first, and Deny always
@@ -84,6 +89,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, approval page: an approved call says that it ran, and when, as
   soon as the audit log has it. Agent and rule have the same names as in the
   Inbox.
+- Late approvals: when the agent already has the answer `pending_approval`, the
+  approval page, Inbox, Home, Slack and the first-hour plan say that the call
+  runs when the agent asks again. Until then an approved call reads **Approved,
+  not run yet**, and the console changes by itself when it has run.
 - New console, **Rules**: the same rule on many tools is one row that opens to
   its tools. Edit, turn on or off, or delete it for one tool or for all.
 - New console, **Tools**: a server whose tools were never scanned says **Rules
@@ -125,7 +134,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: **Add** has one entry for agents, then asks which agent you mean.
 - New console, **Add an agent**: tools that do not say whether they change
   anything can be chosen. Every call to them waits for approval.
-
 - New console: rows, groups, filters, banners, menus and tabs open, close and
   switch with one short motion. A page change fades once. Nothing moves on a
   first load, on a live update or with reduced motion.
@@ -219,6 +227,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bar says when live updates have been away for more than a few seconds.
 - Home offers a request that arrives while others already wait. Before, only the
   count changed.
+- New console, a live session: the message box no longer covers the newest turn.
+  The conversation ends above it at every window size, also while the box grows or
+  a phone keyboard is open. **Approve** on a held request stays in view above it.
+  The end of the **Requests** view stays above it too.
+- New console: after a gap in live updates, grouped Runners and Flows, the Home
+  requests card, an approval and older pages of a case are read again, also when a
+  load was under way.
 - Budgets: when the account settings refuse a change, the entries stay in the
   form with the reason. Before, the whole page was replaced and they were lost.
 - Models > Providers: the **Filters** button on a phone counts **Without a price**.
@@ -240,6 +255,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account menu no longer goes missing after Home loads.
 - **Your plan** counts the steps an account has already done, also when it has
   several servers or flows and none was chosen for the plan.
+- Built-in Preloop agent: its model and tool calls work again. They were refused
+  with 401 because the check of the agent's own key could not see the private
+  conversation the key belongs to. Other people still cannot read it.
+- Hosted OpenCode conversations without a repository, such as the built-in
+  Preloop agent, no longer mark a finished answer as failed. The answer, or its
+  error, is now read from the OpenCode server.
+- Built-in Preloop agent: approving a held change no longer ends in an error
+  after the change was made. Approving the same request again returns the same
+  receipt and changes nothing. A flow can be named in any letter case, and when
+  two flows have the same name the agent changes neither.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
 - New console: reloading an agent on its **Cost** tab stays on **Cost**.
@@ -456,6 +481,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `preloop runner rename <name>` changes it, restarting an installed service.
   `runner fg` without `--name` now keeps the saved name instead of resetting
   it to the hostname.
+- Helm: `gateway.databaseUrlSecret` lets the gateway Deployment read
+  `DATABASE_URL` from its own Secret. Migration and init jobs keep
+  `database.urlFromSecret`.
+
+### Security
+
+- Helm nginx returns 404 for common scanner paths such as `/.env`, `/.git`,
+  and `/wp-admin` instead of the console single-page app.
 
 ## [1.1.0-rc.13] - 2026-12-09
 

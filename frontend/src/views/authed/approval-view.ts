@@ -64,7 +64,13 @@ import {
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
+  CALL_END,
+  CALL_RUNNING,
   callerStoppedWaiting,
+  callRunsWhenAsked,
+  NOT_RUN_YET,
+  NOT_RUN_YET_LABEL,
+  RUNS_WHEN_ASKED,
   formatNextWaitingLabel,
   isExpiringSoon,
   awaitsMyDecision,
@@ -135,14 +141,6 @@ export interface ApprovalTimelineEntry {
   actor_email?: string | null;
   timestamp: string;
 }
-
-/** How the audit log says an approved call ended. */
-const CALL_END: Record<string, string> = {
-  executed: 'The call ran.',
-  upstream_error: 'The call ran. The server returned an error.',
-  failed: 'The call was let through and failed.',
-  cancelled: 'The call was cancelled by its caller.',
-};
 
 @customElement('approval-view')
 export class ApprovalView extends AuthedElement {
@@ -1038,6 +1036,7 @@ export class ApprovalView extends AuthedElement {
         ...this.approvalRequest,
         status: message.status,
         execution_notice: message.execution_notice,
+        awaiting_poll: message.awaiting_poll,
         timeout_decision: message.timeout_decision,
         timeout_approval_notice: message.timeout_approval_notice,
         auto_approved_reason:
@@ -1048,6 +1047,8 @@ export class ApprovalView extends AuthedElement {
       };
 
       if (!this.isLive) this.heldContent = null;
+      // The call was handed back, started or ended: its result is new.
+      if (message.type === 'approval_updated') this.caseVersion++;
 
       // Report the change the way the rest of the console reports results,
       // unless this page took the decision: submitDecision already said so and
@@ -1060,7 +1061,13 @@ export class ApprovalView extends AuthedElement {
         return;
       }
       if (message.type === 'approval_approved') {
-        showToast('This request was approved.', 'success');
+        showToast(
+          this.decidedMessage(
+            this.approvalRequest,
+            'This request was approved.'
+          ),
+          'success'
+        );
       } else if (message.type === 'approval_declined') {
         showToast('This request was denied.', 'neutral');
       } else if (message.type === 'approval_expired') {
@@ -1379,6 +1386,7 @@ export class ApprovalView extends AuthedElement {
           status: updated.status,
           rule_draft_eligible: updated.rule_draft_eligible,
           execution_notice: updated.execution_notice,
+          awaiting_poll: updated.awaiting_poll,
           timeout_decision: updated.timeout_decision,
           timeout_approval_notice: updated.timeout_approval_notice,
           auto_approved_reason: updated.auto_approved_reason,
@@ -1393,7 +1401,7 @@ export class ApprovalView extends AuthedElement {
         showToast(
           action === 'decline' && updated.status === 'pending'
             ? pendingDeclineMessage(updated)
-            : successMessage,
+            : this.decidedMessage(updated, successMessage),
           action === 'approve' ? 'success' : 'neutral'
         );
         this.comment = '';
@@ -1460,7 +1468,7 @@ export class ApprovalView extends AuthedElement {
       showToast(
         action === 'decline' && updated.status === 'pending'
           ? pendingDeclineMessage(updated)
-          : successMessage,
+          : this.decidedMessage(updated, successMessage),
         action === 'approve' ? 'success' : 'neutral'
       );
       // The standing rule is written only after the decision landed: a
@@ -1485,6 +1493,13 @@ export class ApprovalView extends AuthedElement {
       if (generation === this.requestGeneration && requestId === this.requestId)
         this.submitting = false;
     }
+  }
+
+  /** An approval is not a run: say so while the call still waits. */
+  private decidedMessage(updated: ApprovalRequest, usual: string): string {
+    return updated.status === 'approved' && callRunsWhenAsked(updated)
+      ? `Approved. ${NOT_RUN_YET}`
+      : usual;
   }
 
   /** Re-read a rejected decision without discarding comments or form answers. */
@@ -2000,7 +2015,11 @@ export class ApprovalView extends AuthedElement {
           ? 'Auto-approved'
           : isNewConsole() && approvedButDidNotRun(request)
             ? 'Approved, did not run'
-            : approvalStatusLabel(request.status);
+            : isNewConsole() &&
+                request.status === 'approved' &&
+                callRunsWhenAsked(request)
+              ? NOT_RUN_YET_LABEL
+              : approvalStatusLabel(request.status);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     // A caller that stopped waiting has no countdown on any surface (#2818).
@@ -2524,11 +2543,14 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     `;
   }
 
+  /** Counts live changes that leave the status as it was. */
+  private caseVersion = 0;
+
   /** New console: read the case beside the request; reuse a cached answer. */
   private loadCase(force = false): void {
     const request = this.approvalRequest;
     if (!isNewConsole() || this.publicOnly || !request) return;
-    const key = `${request.id}:${request.status}:${request.my_decision ?? ''}`;
+    const key = `${request.id}:${request.status}:${request.my_decision ?? ''}:${this.caseVersion}`;
     if (!force && key === this.caseKey) return;
     if (this.caseKey && key !== this.caseKey) invalidateCase('approval');
     this.caseKey = key;
@@ -2590,17 +2612,43 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       case 'approved':
         return {
           label: displayStatus,
-          tone: approvedButDidNotRun(request)
-            ? 'warn'
-            : request.auto_approved_reason
-              ? ''
-              : 'ok',
+          tone:
+            approvedButDidNotRun(request) || callRunsWhenAsked(request)
+              ? 'warn'
+              : request.auto_approved_reason
+                ? ''
+                : 'ok',
         };
       case 'declined':
         return { label: 'Denied', tone: 'bad' };
       default:
         return { label: displayStatus, tone: '' };
     }
+  }
+
+  /**
+   * What became of a call whose agent does not wait on the line. The same
+   * line says first that it has not run, and then how it ended.
+   */
+  private caseNote(
+    request: ApprovalRequest,
+    data: ApprovalCase | null
+  ): string {
+    if (callRunsWhenAsked(request))
+      return request.status === 'approved'
+        ? `Approved. ${NOT_RUN_YET}`
+        : RUNS_WHEN_ASKED;
+    if (
+      request.status !== 'approved' ||
+      request.rule_context?.mcp_execution !== 'poll' ||
+      this.isQuestion
+    )
+      return '';
+    const receipt = data?.receipt;
+    if (receipt?.state === 'running') return CALL_RUNNING;
+    return receipt?.state === 'received'
+      ? (CALL_END[receipt.status ?? ''] ?? '')
+      : '';
   }
 
   /** Who asked, with the name the Inbox shows for the same request. */
@@ -2714,16 +2762,22 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
               <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
           : receipt?.state === 'received'
-            ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
-            : receipt?.state === 'not_run'
-              ? approvedButDidNotRun(request)
-                ? 'The call did not run. The agent had stopped waiting.'
-                : 'The call did not run.'
-              : receipt?.state === 'missing'
-                ? data?.record.can_open
-                  ? 'Cannot tell yet. No result was recorded for this call.'
-                  : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
-                : html`<span class="stroke"></span>`;
+            ? (receipt.summary ??
+              CALL_END[receipt.status ?? ''] ??
+              `The tool reported ${receipt.status}.`)
+            : receipt?.state === 'awaiting_poll'
+              ? 'Not run yet. It runs when the agent asks again.'
+              : receipt?.state === 'running'
+                ? CALL_RUNNING
+                : receipt?.state === 'not_run'
+                  ? approvedButDidNotRun(request)
+                    ? 'The call did not run. The agent had stopped waiting.'
+                    : 'The call did not run.'
+                  : receipt?.state === 'missing'
+                    ? data?.record.can_open
+                      ? 'Cannot tell yet. No result was recorded for this call.'
+                      : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                    : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
@@ -2754,7 +2808,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               : request.status === 'pending'
                 ? html`<div class="meta">
                     Approving lets ${who} run this call
-                    once${signIn ? ` with ${signIn}` : ''}.
+                    once${signIn ? ` with ${signIn}` : ''}${callRunsWhenAsked(request) ? ', when it asks again' : ''}.
                   </div>`
                 : nothing
           }`,
@@ -2765,10 +2819,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         body: result,
         tone:
           receipt?.state === 'received'
-            ? receipt.ran_at && receipt.status !== 'executed'
+            ? receipt.status !== 'executed' &&
+              (receipt.ran_at || (receipt.status ?? '') in CALL_END)
               ? 'warn'
               : 'ok'
-            : receipt?.state === 'missing'
+            : receipt?.state === 'missing' || receipt?.state === 'awaiting_poll'
               ? 'warn'
               : undefined,
       },
@@ -2957,6 +3012,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       heading=${heading}
       chip=${chip.label}
       chipTone=${chip.tone}
+      note=${this.caseNote(request, data)}
       .facts=${facts}
       .steps=${this.caseSteps(request, data, parts.countdown)}
       .links=${data?.links ?? []}

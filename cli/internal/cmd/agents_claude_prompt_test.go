@@ -476,9 +476,13 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 		body string
 		want []string
 	}{
-		"on":             {`{"enforced":true,"route_name":"Team","route_id":"r1","timeout_seconds":300}`, []string{"approvals: on", "Team, timeout 5 min", "only in Preloop", "edit_workflow=r1", "43200"}},
+		"on":             {`{"enforced":true,"route_name":"Team","route_id":"r1","timeout_seconds":300}`, []string{"Asked in Preloop", "Team, timeout 5 min", "only in Preloop", "edit_workflow=r1", "43200"}},
 		"long":           {`{"enforced":true,"workflow_name":"Team","workflow_id":"r1","timeout_seconds":43200}`, []string{"Team, timeout 12 h"}},
-		"off":            {`{"enforced":false,"route_name":"Team"}`, []string{"approvals: off", "/console/agents/agent-1?tab=tools"}},
+		"old server off": {`{"enforced":false,"route_name":"Team"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
+		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
+		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
+		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
+		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},
 		"no route":       {`{"enforced":true}`, []string{"no approval route"}},
 		"unknown answer": {`{}`, []string{"could not be checked"}},
 	} {
@@ -535,8 +539,8 @@ func TestUpdateOffersClaudePromptHook(t *testing.T) {
 			if !reflect.DeepEqual(got.missing, []string{claudePromptsCapability}) || got.selection.level() != level || !*got.selection.Approvals {
 				t.Fatalf("offer=%+v", got)
 			}
-			if command := claudePromptInstallCommand(agent, updateTestInstance); !strings.Contains(command, "--level "+level) {
-				t.Errorf("command=%q", command)
+			if got.command() != approvalsEnableCommand(agent) {
+				t.Errorf("command=%q", got.command())
 			}
 			if err := setOnboardingCapabilityDeclined(agent, claudePromptsCapability, true); err != nil {
 				t.Fatal(err)

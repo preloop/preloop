@@ -88,6 +88,8 @@ export class WorkCase extends LitElement {
   @property({ attribute: false }) facts: string[] = [];
   /** Why it failed or stopped. The chain that says so is further down. */
   @property() cause = '';
+  /** What the state means for the person, under the heading at every width. */
+  @property() note = '';
   @property({ attribute: false }) steps: CaseStep[] = [];
   @property({ attribute: false }) links: CaseLink[] = [];
   @property({ attribute: false }) record?: CaseRecord;
@@ -215,6 +217,11 @@ export class WorkCase extends LitElement {
       }
       .cause.bad {
         color: var(--sl-color-danger-700);
+      }
+      .note {
+        margin: var(--sl-spacing-x-small) 0 0;
+        font-size: var(--console-text-body);
+        overflow-wrap: anywhere;
       }
       .actions {
         display: flex;
@@ -808,6 +815,7 @@ export class WorkCase extends LitElement {
               ${this.facts.map((fact) => html`<span>· ${fact}</span>`)}
             </div>
             ${this.cause ? html`<p class="cause page-below ${this.chipTone}" data-testid="case-cause">${this.cause}</p>` : nothing}
+            ${this.note ? html`<p class="note page-below" role="status" data-testid="case-note">${this.note}</p>` : nothing}
           </div>
           ${below ? nothing : actions}
         </header>

@@ -317,6 +317,26 @@ describe('ConsolePager', () => {
       ]);
     });
 
+    it('reads again every time it is asked', async () => {
+      let state = 'one';
+      const page = sinon.spy(async () => ({
+        items: [{ id: 'a', state }],
+        nextCursor: null,
+      }));
+      const count = sinon.stub().resolves({ matched: 1, total: 1 });
+      const pager = new ConsolePager<Row>(
+        cache,
+        query,
+        { page, count },
+        () => {}
+      );
+      await pager.refresh();
+      for (state of ['two', 'three', 'four']) {
+        await pager.revalidate();
+        expect(pager.rows.map((row) => row.state)).to.deep.equal([state]);
+      }
+    });
+
     it('re-reads the rows without the count, and the count when asked', async () => {
       const page = pages('one', 'two', 'three');
       const count = sinon.stub().resolves({ matched: 1, total: 1 });

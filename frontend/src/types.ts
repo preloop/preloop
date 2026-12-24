@@ -1328,7 +1328,14 @@ export interface SubjectGovernanceConfig {
    * (ask) calls instead of asking a human; absent/null means "enforce".
    */
   native_tool_approvals?: 'enforce' | 'off' | null;
+  /**
+   * Where prompts Claude Code raises itself are answered. Independent of
+   * native_tool_approvals; null inherits the account default.
+   */
+  claude_code_prompts?: ClaudeCodePrompts | null;
 }
+
+export type ClaudeCodePrompts = 'ask' | 'terminal';
 
 export interface SubjectGovernanceResponse {
   subject_type: string;
@@ -1357,6 +1364,8 @@ export interface AccountGovernanceDefaults {
   prefix_builtin_tools?: boolean;
   justification_mode?: 'off' | 'optional' | 'required';
   native_tool_approvals?: 'enforce' | 'off' | null;
+  /** Null means "ask". */
+  claude_code_prompts?: ClaudeCodePrompts | null;
   approval_workflow_id?: string | null;
 }
 
@@ -3124,6 +3133,11 @@ export interface ApprovalRequest {
    * `request_approval` builtin). Surfaces must omit the explanation rather
    * than guess at one.
    */
+  /**
+   * The agent already has the answer "pending", so an approved call runs only
+   * when the agent asks again. False once it has run or cannot run any more.
+   */
+  awaiting_poll?: boolean;
   execution_notice?: string | null;
   /** Token responses omit arguments and report draft eligibility separately. */
   rule_draft_eligible?: boolean;

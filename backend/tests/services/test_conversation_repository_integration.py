@@ -365,14 +365,6 @@ def test_idle_stop_and_two_resumes_produce_answers(
             )
             started = time.monotonic()
             result = driver.main()
-            if not with_repository and turn == 1 and result == 1:
-                # The pinned attach client can exit without forwarding any
-                # completion events for a session in a non-Git directory.
-                # Keep this neighbouring transport limitation visible.
-                assert len(primary_requests) == 1
-                assert thread.state == "failed"
-                assert crud.messages(db_session, thread.id)[0].status == "failed"
-                pytest.xfail("OpenCode 1.18.29 attach omits non-Git completion events")
             assert result == 0
             assert thread.turns == turn
             assert thread.stop_reason == "idle_timeout"

@@ -1247,6 +1247,28 @@ def test_a_request_says_that_its_caller_stopped_waiting(
     assert ran["evidence"]["did_not_run"] is False
 
 
+def test_a_request_says_that_it_runs_when_its_agent_asks_again(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A polling agent has not given up, so this is not a call that did not run."""
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    held = request(db_session, test_user, flow, rule_context={"mcp_execution": "poll"})
+
+    def facts(state: str) -> tuple[bool, bool, bool]:
+        db_session.flush()
+        found = page(db_session, test_user, state=state)[0]["evidence"]
+        return found["awaiting_poll"], found["caller_stopped"], found["did_not_run"]
+
+    assert facts("waiting") == (True, False, False)
+    held.status, held.resolved_at = "approved", utcnow()
+    held.responses = [{"user_id": str(test_user.id), "decision": "approved"}]
+    assert facts("decided") == (True, False, False)
+    before = page(db_session, test_user, state="decided")[0]["revision"]
+    held.tool_result = {"text": "done"}
+    assert facts("decided") == (False, False, False)
+    assert page(db_session, test_user, state="decided")[0]["revision"] != before
+
+
 def test_an_answered_question_is_never_a_call_that_did_not_run(
     db_session: Session, test_user: models.User
 ) -> None:

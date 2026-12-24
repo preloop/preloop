@@ -85,7 +85,10 @@ export class CursorChain<T extends { id?: string; key?: string }> {
    */
   revalidate(): Promise<void> {
     return (this.waiting ??= (async () => {
-      while (this.loading && !this.lifetime.signal.aborted) await this.inflight;
+      // Wait at least once: clearing `waiting` before it is set would keep it
+      // for good, and nothing would be read after the first time.
+      do await this.inflight;
+      while (this.loading && !this.lifetime.signal.aborted);
       this.waiting = undefined;
       await this.load(this.pages || 1);
     })());

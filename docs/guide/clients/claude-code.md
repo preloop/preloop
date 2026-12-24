@@ -336,7 +336,8 @@ shows in the terminal, so read the command.
 | Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
 | Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
 | Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
-| Native approvals off | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |
+| Native approvals off, on the agent or for the account | Still asked in Preloop. Other calls are approved automatically, as before. |
+| **Claude Code's own prompts** set to **Leave in the terminal** | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |
 | No approval route | Not asked in Preloop. Claude Code asks in the terminal. |
 | `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
 
@@ -351,6 +352,22 @@ never applied. If your rules also required an approval for the call before
 Claude Code raised its prompt, you are asked twice, because the first approval
 did not cover Claude Code's own warning.
 
+**Switch it off centrally.** Native approvals do not decide about these
+prompts. They have their own setting, **Claude Code's own prompts**, below
+**Native tool approvals** on the agent's Tools & governance tab (**Rules** in
+the New UI):
+
+- **Ask in Preloop**: a person is asked on the agent's approval route.
+- **Leave in the terminal**: only Claude Code asks.
+- **Default**: the account's choice. Without one, Preloop asks,
+  because the hook is there only when somebody installed it.
+
+An administrator can set the account default with
+`PUT /api/v1/account/governance-defaults` and
+`{"claude_code_prompts": "terminal"}`. An agent's own choice wins over it.
+Changing either needs permission to manage policies. On one machine, use the
+opt-out below.
+
 Questions (`AskUserQuestion`) and plan approval are not forwarded by this hook.
 
 **How long it waits.** The approval route of the agent decides; the hook sets
@@ -361,18 +378,26 @@ applies to every approval on that route. A proxy in front of Preloop can end
 the wait earlier; the bundled Helm chart allows 24 hours.
 
 **Check it.** `preloop agents status "Claude Code"` says whether the hook is
-installed, whether native approvals are on, and which route and timeout apply.
+installed, whether the prompts are asked in Preloop, which setting decides,
+and which route and timeout apply.
 
-**Already onboarded?** Run `preloop update` and accept the offer to add these
-prompts. It keeps your setup level. `preloop agents status "Claude Code"` also
-prints the exact command. Then restart running Claude Code sessions.
+**Already onboarded?** Add only this hook:
+
+```bash
+preloop agents approvals enable "Claude Code"
+```
+
+The command asks nothing and changes nothing else: the agent keeps its key,
+model, MCP servers and console control. The offer in `preloop update` does the
+same. Then restart running Claude Code sessions to use the hook.
 
 !!! warning "Turns off a Claude Code override"
     Claude Code ignores `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`
     while any `PermissionRequest` hook is installed, so the prompts it had
     silenced come back. To keep the override and these prompts in the terminal
-    only, onboard with `--no-claude-prompts`. The choice is remembered until
-    you pass `--no-claude-prompts=false`. Other approvals keep working.
+    only, run `preloop agents approvals enable "Claude Code" --no-claude-prompts`,
+    or onboard with `--no-claude-prompts`. The choice is remembered until you
+    run the command without the flag. Other approvals keep working.
 
 Settings delivered through a Claude organization contain only the `PreToolUse`
 hook.

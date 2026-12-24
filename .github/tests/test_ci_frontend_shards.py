@@ -76,3 +76,18 @@ def test_frontend_bounds_browser_sessions_even_for_fast_files() -> None:
     assert len(groups) == 3
     assert max(len(group["files"]) for group in groups) <= MAX_SESSIONS_PER_SHARD
     assert sorted(file for group in groups for file in group["files"]) == sorted(files)
+
+
+def test_checks_job_with_the_csp_sweep_never_uses_private_runners() -> None:
+    """The sweep runs past the job's time limit on most private AWS runners."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    frontend = jobs["test-frontend"]
+    sweep = next(
+        step for step in frontend["steps"] if step.get("name") == "CSP violation sweep"
+    )
+    assert sweep["if"] == "matrix.kind == 'checks'"
+    assert frontend["runs-on"].startswith(
+        "${{ matrix.kind == 'checks' && 'ubuntu-24.04' || (fromJSON("
+    )
+    # Browser legs still follow the routes picked for the first attempt.
+    assert "needs.pick-runner.outputs.routes" in frontend["runs-on"]
