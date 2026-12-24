@@ -444,13 +444,63 @@ describe('add-agent', () => {
     await check(el, `[data-tool="${OTHER}/purge_cache"]`);
     expect(primary(el).disabled).to.equal(false);
     handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
-      json(review({ read_only: false }));
+      json(
+        review({
+          read_only: false,
+          providers: [
+            {
+              server_id: OTHER,
+              server_name: 'Tickets',
+              mode: 'shared',
+              auth_type: 'bearer',
+            },
+          ],
+          workflow: {
+            id: FLOW,
+            name: 'Support approvals',
+            reviewers: 'Jane Doe',
+            channel: 'Inbox',
+            timeout: 300,
+            unanswered: 'deny',
+            required: 1,
+            ready: true,
+          },
+        })
+      );
     primary(el).click();
     await waitUntil(() => sent('POST', '/with-access/preview').length);
     const body = sent('POST', '/with-access/preview')[0].body!;
     expect(body.reads).to.deep.equal([]);
     expect(body.writes).to.deep.equal([`${OTHER}/purge_cache`]);
     expect(body.workflow_id).to.equal(FLOW);
+    // No read was chosen, so none can finish the setup: an approved call does.
+    await waitUntil(() => $(el, '[data-review-sentence]'));
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-created]'));
+    const words = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(words).to.contain('wait for its first approved call');
+    expect(words).not.to.contain('Only a real read');
+  });
+
+  it('starts with the default workflow when there are several', async () => {
+    handlers['GET /api/v1/console/rules/directory'] = () =>
+      json({
+        items: [
+          { id: OTHER, name: 'Finance approvals' },
+          { id: FLOW, name: 'Support approvals', default: true },
+        ],
+      });
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-allow-writes]'));
+    await check(el, '[data-allow-writes]');
+    const select = $(el, 'select[name="workflow"]') as HTMLSelectElement;
+    await waitUntil(() => select.options.length > 1);
+    expect(select.selectedOptions[0].textContent!.trim()).to.equal(
+      'Support approvals'
+    );
   });
 
   it('needs a workflow before writes can continue', async () => {

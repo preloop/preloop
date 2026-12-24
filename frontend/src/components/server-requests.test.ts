@@ -330,6 +330,31 @@ describe('Asking for a server', () => {
     expect(el.shadowRoot!.textContent).to.contain('You no longer ask for');
   });
 
+  it('brings only fresh answers to Home', async () => {
+    const day = 86_400_000;
+    const ago = (days: number) =>
+      new Date(Date.now() - days * day).toISOString();
+    own = [
+      ASKED,
+      {
+        ...ASKED,
+        id: 'ask-2',
+        name: 'Docs',
+        state: 'connected',
+        server_id: 'srv',
+        updated_at: ago(1),
+      },
+      { ...ASKED, id: 'ask-3', state: 'declined', updated_at: ago(5) },
+    ];
+    const el = await fixture(html`<server-asks news></server-asks>`);
+    await waitUntil(() => find(el, 'li'));
+    expect(
+      [...el.shadowRoot!.querySelectorAll('li')].map(
+        (row) => row.dataset.request
+      )
+    ).to.eql(['ask-2']);
+  });
+
   const row = (more: object = {}, evidence: object = {}): InboxRow =>
     ({
       id: 'server-request:ask-1',

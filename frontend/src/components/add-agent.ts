@@ -590,17 +590,21 @@ export class AddAgent extends LitElement {
   private async loadWorkflows(): Promise<void> {
     this.workflowsFailed = false;
     try {
-      const page = await request<{ items: Workflow[] }>(
-        '/console/rules/directory?kind=workflows&limit=50'
-      );
+      const page = await request<{
+        items: (Workflow & { default?: boolean })[];
+      }>('/console/rules/directory?kind=workflows&limit=50');
       if (!this.live) return;
       this.workflows = page.items.map((item) => ({
         id: item.id,
         name: item.name,
       }));
-      // One destination is not a choice.
-      if (!this.workflowId && this.workflows.length === 1)
-        this.workflowId = this.workflows[0].id;
+      // One destination is not a choice, and the account's default is a safe one.
+      if (!this.workflowId)
+        this.workflowId =
+          (
+            page.items.find((item) => item.default) ??
+            (page.items.length === 1 ? page.items[0] : undefined)
+          )?.id ?? '';
     } catch {
       if (this.live) this.workflowsFailed = true;
     }
@@ -1789,7 +1793,7 @@ export class AddAgent extends LitElement {
         arrivals.some((call) => call.result === 'held')
           ? html`<p class="note" data-held>
               This call arrived as ${agent} and is held for approval. Setup
-              completes on the first read that runs.
+              completes on the first ${this.proof} that runs.
             </p>`
           : nothing
       }
@@ -1901,8 +1905,8 @@ export class AddAgent extends LitElement {
           ? html`<div class="line checked">
               <small
                 >${this.checkFailed ? 'Could not check. ' : ''}${this.checkedAt ? `Checked ${this.checkedAt}. ` : ''}A
-                preview never counts. Only a real read on this key completes
-                setup.</small
+                preview never counts. Only a real ${this.proof} on this key
+                completes setup.</small
               >
               <sl-button
                 size="small"
@@ -2011,13 +2015,23 @@ export class AddAgent extends LitElement {
     return this.phase !== 'creating';
   }
 
+  /**
+   * What completes setup: the first read that runs. An agent with held tools
+   * only has no read, so its first approved call counts instead.
+   */
+  private get proof(): string {
+    return this.allowWrites && this.writes.size && !this.reads.size
+      ? 'approved call'
+      : 'read';
+  }
+
   render(): unknown {
     if (!this.live) return nothing;
     const verify = this.step === 3;
     const busy = this.phase === 'creating' || this.phase === 'checking';
     const state =
       this.step === 3
-        ? 'Connect this agent, then wait for its first read.'
+        ? `Connect this agent, then wait for its first ${this.proof}.`
         : 'Set the limits before connecting this agent.';
     return html`<sl-dialog
       open

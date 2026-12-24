@@ -393,6 +393,7 @@ def agent_entries(
         and (access.manage_agents or access.manage_own_agents)
     ):
         return []
+    from preloop.models.crud import agent_access
     from preloop.models.crud.console_inbox import GROUP_LIMIT, PRIORITY, InboxEntry
     from preloop.models.crud.managed_agent_enrollment import (
         crud_managed_agent_enrollment as enrollments,
@@ -461,6 +462,9 @@ def agent_entries(
         if access.view_sessions
         else {}
     )
+    own_key = agent_access.key_agents(
+        db, user.account_id, [agent.id for agent in visible]
+    )
     entries = []
     for agent in visible:
         aid = str(agent.id)
@@ -471,6 +475,8 @@ def agent_entries(
             session_source_type=agent.session_source_type,
             gateway_traffic_verified=row is not None and str(row.id) in verified,
         )
+        if state == "incomplete" and agent.id in own_key:
+            state = "own_key"
         _, _, live, checked = _managed_agent_live_validation_state(summary)
         session = sessions.get(agent.id)
         failed = session.failed if session else 0

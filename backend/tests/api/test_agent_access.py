@@ -195,6 +195,19 @@ def _payload(client: TestClient, draft: dict[str, Any]) -> dict[str, Any]:
     return dict(draft, revision=response.json()["revision"])
 
 
+def test_a_new_key_agent_is_not_a_failure_in_the_inbox(
+    client: TestClient, draft: dict[str, Any]
+) -> None:
+    """Nothing has to be set up on a machine for an agent with its own key."""
+    created = client.post(ROOT, json=_payload(client, draft))
+    assert created.status_code == 200
+    page = client.get("/api/v1/console/inbox")
+    assert page.status_code == 200
+    assert "agent:" + created.json()["agent_id"] not in [
+        row["id"] for row in page.json()["items"]
+    ]
+
+
 def test_lost_response_and_first_use(
     client: TestClient,
     draft: dict[str, Any],

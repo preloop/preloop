@@ -1,5 +1,5 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
@@ -10,11 +10,16 @@ import {
 } from '../utils/server-requests';
 
 /** An answer stays on the page this long; the Inbox keeps it after that. */
-const SHOWN_MS = 14 * 86_400_000;
+const DAY_MS = 86_400_000;
+const SHOWN_MS = 14 * DAY_MS;
+/** Home only brings news: a new answer, for a few days. */
+const NEWS_MS = 3 * DAY_MS;
 
 /** The servers this person asked for, each with its answer. */
 @customElement('server-asks')
 export class ServerAsks extends LitElement {
+  /** Only the fresh answers, for Home. */
+  @property({ type: Boolean }) news = false;
   @state() private rows: ServerRequest[] = [];
   @state() private busy = '';
   @state() private message = '';
@@ -87,11 +92,11 @@ export class ServerAsks extends LitElement {
     try {
       const rows = await ownServerRequests(signal);
       if (signal.aborted) return;
-      const since = Date.now() - SHOWN_MS;
+      const since = Date.now() - (this.news ? NEWS_MS : SHOWN_MS);
       this.rows = rows.filter(
         (row) =>
-          row.state === 'pending' ||
-          (row.state !== 'withdrawn' &&
+          (row.state === 'pending' && !this.news) ||
+          (!['pending', 'withdrawn'].includes(row.state) &&
             !(Date.parse(utc(row.updated_at)) < since))
       );
     } catch {

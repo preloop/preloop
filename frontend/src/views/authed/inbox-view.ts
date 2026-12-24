@@ -283,6 +283,15 @@ function rowMeta(row: InboxRow): unknown {
       status?: string;
       comment?: string | null;
     };
+    const asked = row.evidence as { server_request?: boolean; state?: string };
+    if (asked.server_request)
+      return asked.state === 'connected'
+        ? html`<sl-badge class="chip" variant="success" pill
+            >Connected</sl-badge
+          >`
+        : html`<sl-badge class="chip" variant="neutral" pill
+            >Declined</sl-badge
+          >`;
     const question = row.kind === 'questions';
     const answer = question && status === 'approved' ? comment?.trim() : '';
     return html`${

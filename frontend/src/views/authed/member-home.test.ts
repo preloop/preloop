@@ -1,5 +1,7 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import sinon from 'sinon';
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import type { ConsolePlan, PlanStep } from '../../console-plan-api';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { missingSignIns, type MemberHome } from './member-home';
@@ -125,6 +127,37 @@ describe('Member Home', () => {
       ></member-home>`
     );
     expect(view.shadowRoot!.querySelector('plan-card')).to.exist;
+  });
+
+  it('offers to ask for a server only to someone who cannot connect one', async () => {
+    const empty = plan([step('connect', 'todo')]);
+    empty.personal!.samples = [];
+    const open = async (permissions: string[]) => {
+      setConsoleSession({
+        enabled: true,
+        permissions,
+        cache: new ConsoleReadCache({
+          account: 'account',
+          person: 'person',
+          effectivePerson: 'person',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+      const view = await fixture<MemberHome>(
+        html`<member-home .plan=${empty}></member-home>`
+      );
+      return view.shadowRoot!.querySelector(
+        '.allows a[href="/console/tools?dialog=ask"]'
+      );
+    };
+    try {
+      expect(await open(['view_mcp_servers'])).to.exist;
+      expect(await open(['view_mcp_servers', 'create_mcp_servers'])).to.be.null;
+      expect(await open([])).to.be.null;
+    } finally {
+      setConsoleSession(null);
+    }
   });
 
   it('lists only providers still missing a sign-in', () => {
