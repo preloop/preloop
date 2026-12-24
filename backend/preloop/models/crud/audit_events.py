@@ -20,7 +20,7 @@ from sqlalchemy import (
     tuple_,
     union_all,
 )
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import aggregate_order_by, array_agg
 from sqlalchemy.orm import Session, aliased
 
@@ -919,3 +919,61 @@ def last_check(db: Session, account_id: UUID) -> models.AuditLog | None:
         .order_by(Log.timestamp.desc(), Log.id.desc())
         .limit(1)
     )
+
+
+#: Audit rows that keep what a call was asked to do, the fullest first.
+ARGUMENT_ACTIONS = (
+    "tool_call",
+    "policy_require_approval",
+    "policy_deny",
+    "policy_allow",
+)
+
+
+def call_arguments(
+    db: Session,
+    account_id: UUID,
+    session_id: str,
+    call_ids: set[str],
+    *,
+    start: datetime,
+    end: datetime,
+) -> dict[str, tuple[UUID, dict[str, Any]]]:
+    """Find what the audit log kept of a session's calls, in one read.
+
+    Args:
+        db: Database session.
+        account_id: Account whose audit rows are read.
+        session_id: Runtime session that made the calls.
+        call_ids: The ids the timeline and the audit log share for a call.
+        start: Earliest event to read.
+        end: Latest event to read.
+
+    Returns:
+        Per call id, the audit event and its stored arguments. A call whose
+        arguments were not audited is left out.
+    """
+    if not call_ids:
+        return {}
+    call = func.coalesce(_text("call_id"), _text("correlation_id"))
+    kept = func.coalesce(
+        Log.details.op("->", return_type=JSONB)(literal_column("'tool_args'")),
+        Log.details.op("->", return_type=JSONB)(literal_column("'arguments'")),
+    )
+    found: dict[str, tuple[int, UUID, dict[str, Any]]] = {}
+    for id_, action, key, arguments in db.execute(
+        select(Log.id, Log.action, call, kept).where(
+            Log.account_id == account_id,
+            _text("runtime_session_id") == session_id,
+            Log.timestamp >= start.astimezone(UTC).replace(tzinfo=None),
+            Log.timestamp <= end.astimezone(UTC).replace(tzinfo=None),
+            Log.action.in_(ARGUMENT_ACTIONS),
+            call.in_(call_ids),
+        )
+    ):
+        if not isinstance(arguments, dict) or not arguments:
+            continue
+        rank = ARGUMENT_ACTIONS.index(action)
+        if key not in found or rank < found[key][0]:
+            found[key] = (rank, id_, arguments)
+    return {key: (id_, arguments) for key, (_, id_, arguments) in found.items()}

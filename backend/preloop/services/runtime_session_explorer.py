@@ -947,6 +947,7 @@ class RuntimeSessionExplorerService:
         after: Optional[str] = None,
         around: Optional[str] = None,
         page_by_turn: bool = False,
+        arguments_for: Optional[models.User] = None,
     ) -> RuntimeSessionActivityListResponse:
         history_window = resolve_history_window(self.db, account=account)
         summary_row = crud_runtime_session.get_account_session_summary(
@@ -1021,6 +1022,12 @@ class RuntimeSessionExplorerService:
                 for item in items
                 if self._normalize_timestamp(item.timestamp) >= cutoff
             ]
+        if arguments_for is not None:
+            from preloop.services.evidence_selection import attach_arguments
+
+            attach_arguments(
+                self.db, arguments_for, account.id, runtime_session_id, items
+            )
         if not can_view_cost:
             for item in items:
                 item.estimated_cost = None

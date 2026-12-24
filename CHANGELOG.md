@@ -246,6 +246,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the agent wrote it, and the count is right. Two identical lines are both kept.
   Stopping a run no longer stores its log a second time.
 
+- New console, a session's **Live** tab: a tool call shows its command, file or
+  other arguments to people who may view the audit log, masked as they are
+  there, with a link to the audit event. Everyone else reads why they are not
+  shown. A native call is linked from now on; older ones say that the audit log
+  has no values for them.
+
 - New console, **Audit log**: calls, rule decisions and model requests of an
   enrolled agent name the agent instead of "System", with its owner and key.
   Model requests show tokens, and the cost to people who may see it. Rule

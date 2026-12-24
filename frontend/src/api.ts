@@ -4247,12 +4247,15 @@ export async function getAccountRuntimeSessionActivityTimeline(
     around?: string | null;
     before?: string | null;
     after?: string | null;
+    /** Ask for what each call did, from the audit log. */
+    arguments?: boolean;
   } = {}
 ): Promise<RuntimeSessionActivityListResponse> {
   const query = new URLSearchParams({
     limit: String(options.limit ?? SESSION_ACTIVITY_TURNS),
     page_by_turn: 'true',
   });
+  if (options.arguments) query.set('arguments', 'true');
   if (options.around) query.set('around', options.around);
   if (options.before) query.set('before', options.before);
   if (options.after) query.set('after', options.after);

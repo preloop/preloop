@@ -413,6 +413,77 @@ describe('session-live-transcript', () => {
     expect(text(el)).not.to.contain('Not decided yet');
   });
 
+  it('shows what each call did, or why that cannot be shown', async () => {
+    const call = (activity_id: string, change: object) => ({
+      activity_id,
+      activity_type: 'tool_call',
+      tool_name: 'Bash',
+      summary: null,
+      timestamp: '2026-01-05T10:00:00Z',
+      metadata: { arguments_summary: { command: 10 } },
+      ...change,
+    });
+    const asked: string[] = [];
+    respond = (url) => {
+      if (url.pathname.endsWith('/activity')) {
+        asked.push(url.searchParams.get('arguments') ?? '');
+        return json({
+          items: [
+            call('a', {
+              arguments: { command: 'make check\nmake lint', timeout: 5 },
+              arguments_state: 'recorded',
+              audit_event_id: 'event-1',
+            }),
+            call('b', { arguments_state: 'withheld' }),
+            call('c', { arguments_state: 'absent' }),
+            call('d', {
+              arguments: { command: 'long…' },
+              arguments_state: 'cut',
+              audit_event_id: 'event-4',
+            }),
+            call('e', {
+              arguments_state: 'names_only',
+              audit_event_id: 'event-5',
+            }),
+          ],
+        });
+      }
+      return url.pathname.endsWith('/gateway-events')
+        ? json({ logs: [] })
+        : json(
+            page([
+              turn(1, {
+                tools: ['a', 'b', 'c', 'd', 'e'].map((id) => ({
+                  id,
+                  name: 'Bash',
+                  decision: 'allowed',
+                })),
+                tool_count: 5,
+              }),
+            ])
+          );
+    };
+    const el = await mount();
+    await waitUntil(() => text(el).includes('make check'));
+    const calls = [...el.shadowRoot!.querySelectorAll('.tool')];
+    const said = calls.map((c) => c.textContent!.replace(/\s+/g, ' '));
+    expect(asked).to.deep.equal(['true']);
+    expect(calls[0].querySelector('summary code')!.textContent).to.equal(
+      'make check make lint'
+    );
+    expect(calls[0].querySelector('pre')!.textContent).to.equal(
+      'make check\nmake lint'
+    );
+    expect(calls[0].querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/audit?event=event-1'
+    );
+    expect(said[1]).to.contain('You need permission to view the audit log');
+    expect(said[2]).to.contain('The audit log has no values for this call.');
+    expect(said[3]).to.contain('Shown in part.');
+    expect(said[4]).to.contain('A rule keeps only the names');
+    expect(text(el)).not.to.contain('not kept in this record');
+  });
+
   it('reads one bounded window and shows facts and decisions', async () => {
     respond = () =>
       json(

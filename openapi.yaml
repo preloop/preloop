@@ -11509,6 +11509,17 @@ paths:
             page.
           title: Operator Note Id
         description: Include this delivered note even beyond the recent activity page.
+      - name: arguments
+        in: query
+        required: false
+        schema:
+          type: boolean
+          description: Show what each tool call was asked to do, from the audit log.
+            Readers who may not view the audit log are told so instead.
+          default: false
+          title: Arguments
+        description: Show what each tool call was asked to do, from the audit log.
+          Readers who may not view the audit log are told so instead.
       responses:
         '200':
           description: Successful Response
@@ -105792,6 +105803,33 @@ components:
           additionalProperties: true
           type: object
           title: Metadata
+        arguments:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Arguments
+          description: What a tool call was asked to do, as the audit log shows it.
+            Only with `arguments=true`, for readers who may view the audit log.
+        arguments_state:
+          anyOf:
+          - type: string
+            enum:
+            - recorded
+            - cut
+            - names_only
+            - withheld
+            - absent
+          - type: 'null'
+          title: Arguments State
+          description: 'Why `arguments` is or is not set: recorded in full, cut to
+            a preview, reduced to names by a rule, withheld because the reader may
+            not view the audit log, or absent from the audit log.'
+        audit_event_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Audit Event Id
       type: object
       required:
       - activity_type
