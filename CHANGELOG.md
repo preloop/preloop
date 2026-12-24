@@ -276,6 +276,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ones, with one age on each item.
 - **Onboard**, **Open failed runs** and the other links on Home open the same
   rows and period the number counted, with the runs already on show.
+  **Spend > Gateway** can show **1 year** for this.
 - Home activity says how each held call ended (approved, denied or still
   waiting) instead of calling all of them blocked. A call approved after its
   caller gave up is no longer counted as an error.
