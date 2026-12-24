@@ -228,7 +228,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inbox: a failure leaves once a later run of the same schedule, manual flow or
   retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
-  with **Details** to open it. A run has one **Cancel run**.
+  with **Details** to open it. A running run has one **Stop**.
 - An approval request says when the agent stopped waiting, before you decide. An
   approval that came too late now reads **Approved, did not run** in the message,
   the Decided list and the case. In the setup plan a decision counts only if it
