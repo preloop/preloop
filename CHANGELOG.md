@@ -77,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: a button at the top left hides and shows the navigation from
   768 px up, so a page can use the full width. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
+- New console: a person's page and **Delivery** no longer jump while they load.
 - New console: people who may not read the audit log no longer see **Audit log**
   in the menu. The entry is named **Records** or **Artifacts**, the page they can
   open.

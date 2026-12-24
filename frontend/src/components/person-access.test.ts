@@ -160,7 +160,7 @@ describe('person-access role and membership work', () => {
     const page = await fixture(
       html`<person-access memberId="m"></person-access>`
     );
-    await waitUntil(() => more(page).length);
+    await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
     const links = more(page);
     for (const a of links) expect(a.href).to.not.contain('classic');
     expect(links.map((a) => a.textContent)).to.not.include('Member details');
@@ -168,6 +168,34 @@ describe('person-access role and membership work', () => {
     links.find((a) => a.textContent === 'Change role')!.click();
     await waitUntil(() => page.shadowRoot!.querySelector('role-assign-dialog'));
     expect(location.pathname).to.equal('/console/people/m');
+  });
+
+  it('has its actions line before the person arrives', async () => {
+    stub();
+    const reply = window.fetch as sinon.SinonStub;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    reply
+      .withArgs(sinon.match(/\/person-access\//))
+      .callsFake(() => held.then(() => json(member())));
+    const page = await fixture(
+      html`<person-access memberId="m"></person-access>`
+    );
+    const height = () =>
+      page
+        .shadowRoot!.querySelector('console-route-skeleton')!
+        .shadowRoot!.querySelector<HTMLElement>('.page-top')!.offsetHeight;
+    await waitUntil(() => more(page).length);
+    expect(more(page).map((link) => link.textContent)).to.deep.equal([
+      'Teams',
+      'Roles',
+      'Agent connections',
+      'All rules',
+    ]);
+    const before = height();
+    release();
+    await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
+    expect(height()).to.equal(before);
   });
 
   it('names the member by email, username and member since', async () => {
@@ -197,7 +225,7 @@ describe('person-access role and membership work', () => {
     const page = await fixture(
       html`<person-access memberId="m"></person-access>`
     );
-    await waitUntil(() => more(page).length);
+    await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
     expect(page.shadowRoot!.querySelector('.identity')).to.equal(null);
   });
 
@@ -223,7 +251,7 @@ describe('person-access role and membership work', () => {
     const page = await fixture(
       html`<person-access memberId="m"></person-access>`
     );
-    await waitUntil(() => more(page).length);
+    await waitUntil(() => page.shadowRoot!.querySelector('.facts'));
     const labels = more(page).map((a) => a.textContent);
     expect(labels).to.include('Reactivate membership');
     expect(labels).to.not.include('Deactivate');

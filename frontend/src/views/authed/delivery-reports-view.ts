@@ -863,7 +863,11 @@ class DeliveryWeeks extends DeliveryPage<DeliveryReportRow, ScheduleStatus> {
         </button>
       </p>`;
     const a = this.live?.per_pull_request;
-    if (!a) return html`<p aria-busy="true">Loading cost per pull request…</p>`;
+    // Without a report there is mostly no cost either: no line that leaves.
+    if (!a)
+      return week
+        ? html`<p aria-busy="true">Loading cost per pull request…</p>`
+        : nothing;
     if (!a.of) return nothing;
     return html`<section class="record-panel">
       <h2>

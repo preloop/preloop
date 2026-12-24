@@ -102,6 +102,13 @@ export const reportStyles = [
     .reports aside {
       gap: var(--sl-spacing-small);
     }
+    /* On a phone it stands below the list and would slide up when a long
+       placeholder becomes a short answer. */
+    @media (max-width: 767px) {
+      .reports aside.waiting {
+        display: none;
+      }
+    }
     .reports aside button {
       width: fit-content;
     }
@@ -531,7 +538,7 @@ export abstract class ReportsPage<T extends { id: string }, D> {
           ${top}
           <div class="record-grid">
             <div>${content}</div>
-            ${aside === nothing ? nothing : html`<aside>${aside}</aside>`}
+            ${aside === nothing ? nothing : html`<aside class=${this.list?.pager && !this.list.pager.ready && !this.list.pager.pageFailed ? 'waiting' : ''}>${aside}</aside>`}
           </div>
         </div>
       </div>

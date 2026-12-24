@@ -144,6 +144,36 @@ describe('Reports in the new frame', () => {
         root.querySelector('[data-report-flow]')?.getAttribute('href') ?? null
       ).to.equal('flow' in extra ? '/console/flows/flow-1' : null);
     });
+  for (const width of [390, 1440])
+    it(`shows the account card in place at ${width} px, not on its way up`, async () => {
+      await setViewport({ width, height: 844 });
+      let answer!: (body: unknown) => void;
+      const body = new Promise((resolve) => (answer = resolve));
+      setup([
+        { path: path + '/page', method: 'POST', body: () => body },
+        {
+          path: path + '/count',
+          method: 'POST',
+          body: { matched: 0, total: 0 },
+        },
+        { path: path + '/schedules', body: schedules },
+      ]);
+      const el = await fixture(
+        html`<delivery-reports-view></delivery-reports-view>`
+      );
+      const root = el.shadowRoot!;
+      const shown = () =>
+        !!root.querySelector('aside') &&
+        getComputedStyle(root.querySelector('aside')!).display !== 'none';
+      await waitUntil(() => root.querySelector('console-windowed-list'));
+      expect(shown()).to.equal(width > 767);
+      answer({ items: [] });
+      await waitUntil(() =>
+        root.textContent?.includes('A weekly report brings')
+      );
+      expect(shown()).to.equal(true);
+      expect(root.textContent).not.to.contain('Loading cost');
+    });
   it('says the pitch once when no week and no schedule exist', async () => {
     setup([
       { path: path + '/page', method: 'POST', body: { items: [] } },
