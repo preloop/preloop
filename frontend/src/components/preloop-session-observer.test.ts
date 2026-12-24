@@ -1294,12 +1294,11 @@ describe('PreloopSessionObserver', () => {
     )) as PreloopSessionObserver;
     await el.updateComplete;
     const panel = el.shadowRoot!.querySelector('.observer') as HTMLElement;
-    expect(panel.getAttribute('style')).to.contain(
-      'height: max(560px, calc(100dvh - 120px))'
-    );
-    expect(panel.getBoundingClientRect().height).to.be.at.most(
-      Math.max(560, window.innerHeight - 120) + 1
-    );
+    const height = () => panel.getBoundingClientRect().height;
+    expect(height()).to.be.closeTo(Math.max(560, window.innerHeight - 120), 1);
+    // A page with a message box under the panel leaves it less room.
+    el.style.setProperty('--session-room', '300px');
+    expect(height()).to.be.closeTo(300, 1);
 
     const embedded = (await fixture(
       html`<preloop-session-observer

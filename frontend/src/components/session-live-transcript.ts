@@ -239,8 +239,9 @@ export class SessionLiveTranscript extends LitElement {
         padding: 0 4px;
       }
       .scroller {
-        max-height: calc(100dvh - var(--session-chrome, 360px));
-        min-height: 240px;
+        /* ConversationRoom measures what the page leaves above its box. */
+        max-height: var(--session-room, calc(100dvh - 360px));
+        min-height: min(240px, var(--session-room, 240px));
         overflow-y: auto;
         overscroll-behavior: contain;
         position: relative;
@@ -413,6 +414,16 @@ export class SessionLiveTranscript extends LitElement {
     )
       void this.load();
     else if (changed.has('ended')) this.poll();
+  }
+
+  /** Whether the transcript stays at its newest turn. */
+  get following(): boolean {
+    return this.follow.following;
+  }
+
+  /** The box that scrolls, for the page that gives it its height. */
+  get box(): HTMLElement | null {
+    return this.scroller;
   }
 
   private get scroller(): HTMLElement | null {
