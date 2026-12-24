@@ -435,11 +435,32 @@ def test_slack_composite_visibility(
             assert ("Example member" in str(modal)) is visible
             assert message["text"].count("Example member") == 2 * int(visible)
     assert request_row.managed_agent_name.endswith("Example member")
-    mismatched, _ = slack_approvals.approval_message(
-        request_row, uuid4(), [], requester="Another member"
-    )
-    assert "Example member" not in str(mismatched)
-    assert "Another member" in mismatched["text"]
+
+
+@pytest.mark.parametrize(
+    ("recorded", "current"),
+    [
+        ("Previous name", "Updated name"),
+        ("Example member", "Example   member"),
+        ("m" * 140, "m" * 160),
+    ],
+)
+def test_private_requester_is_authorized_by_identity(
+    request_row: models.ApprovalRequest, recorded: str, current: str
+) -> None:
+    """Profile edits and MCP display limits do not change who can see a label."""
+    request_row.rule_context = {}
+    request_row.tool_args = {}
+    request_row.managed_agent_name = f"Example client, signed in as {recorded}"
+    for requester in (current, None):
+        message, _ = slack_approvals.approval_message(
+            request_row, uuid4(), [], requester=requester
+        )
+        expected = request_row.managed_agent_name if requester else "Example client"
+        assert message["text"].splitlines()[1] == f"Asked by {expected}"
+        assert current not in str(message)
+        if not requester:
+            assert recorded not in str(message)
 
 
 @pytest.mark.asyncio
@@ -531,7 +552,7 @@ def test_private_delivery_resolves_each_recipient(
     label = "Example client, signed in as Example member"
     request_row.managed_agent_name = label
     monkeypatch.setattr(request_row, "requester_user_id", owner.id, raising=False)
-    monkeypatch.setattr(request_row, "requester_name", "Example member", raising=False)
+    monkeypatch.setattr(request_row, "requester_name", "Updated name", raising=False)
     monkeypatch.setattr(crud_approval_request, "get", Mock(return_value=request_row))
     monkeypatch.setattr(
         crud_user, "get_by_ids", Mock(return_value=[owner, viewer, restricted])

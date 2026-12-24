@@ -104,7 +104,7 @@ def call_blocks(
     # Only a separate, authorized requester may add another name.
     agent = facts.get("Agent") or "API key " + facts.get("API key", "")
     if requester and (
-        agent == requester or agent.endswith(", signed in as " + requester)
+        agent == requester or ", signed in as " in facts.get("Agent", "")
     ):
         requester = None
     who = "Asked by " + (" · ".join(filter(None, [requester, agent])))

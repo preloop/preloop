@@ -81,15 +81,11 @@ def visible_requester(
 
 
 def notification_caller(name: str | None, requester: str | None = None) -> str | None:
-    """Keep the client, disclosing a signed-in name only to a matching recipient."""
-    if not name:
+    """Keep the recorded member only when requester visibility was granted."""
+    # The current display name can differ from the bounded OAuth label.
+    if not name or requester:
         return name
-    client, separator, member = name.partition(", signed in as ")
-    return (
-        name
-        if not separator or (requester and member == requester)
-        else client or "Unidentified agent"
-    )
+    return name.partition(", signed in as ")[0] or "Unidentified agent"
 
 
 def notification_callers(
