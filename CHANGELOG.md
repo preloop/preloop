@@ -45,6 +45,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: one wording for what use cost, on Agents, Sessions, Spend and
+  Home. Use that a subscription covers says **Covered by subscription** with its
+  value at list price where there is one, instead of $0.00. **Spend** also shows
+  requests and tokens on its first page.
+- New console: names in the agent, session, flow and device lists use the free
+  width and wrap. A very long name loses its middle, not its end.
+- New console, **Rules**: your own rules come first, by server. Tools that only
+  have an approval route are one counted line that opens. Each row says what a
+  call really gets: a route alone does not hold a native tool, and a tool that
+  is off is refused.
+- **Approval routes**: routes that Preloop makes to ask an owner one question are
+  one counted line, and no longer appear where you choose a route.
+  `GET /approval-routes` returns them with `include_generated=true`.
+- Home says what its flow and model counts leave out. The cost per output is
+  known again when one call failed before it used a token, and Classic no longer
+  says "No budget set" when it could not read the budgets.
+
 - New console, **Inbox** and **Home**: a held call says who wants to do what,
   then the main arguments, the rule and the deadline, each once. Approve and
   Deny are on the row. Calls that look destructive open first, and Deny always

@@ -315,14 +315,14 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       } else this.summaryFailed = true;
     }
   }
-  /** Managed agents are the set Home counts; discovered ones only show here. */
+  /** Onboarded agents are the set Home counts; discovered ones only show here. */
   protected includes(): string {
     const counts = this.directory?.totals as unknown as Options | undefined;
     if (!counts || counts.managed === undefined) return '';
     const found = (this.directory?.totals?.total ?? 0) - counts.managed;
     return found
-      ? ` · ${counts.managed.toLocaleString()} managed, ${found.toLocaleString()} discovered`
-      : ' · all managed';
+      ? ` · ${counts.managed.toLocaleString()} onboarded, ${found.toLocaleString()} discovered`
+      : ' · all onboarded';
   }
   private review(): unknown {
     const s = this.summary,
