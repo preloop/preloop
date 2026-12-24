@@ -162,7 +162,12 @@ REQUEST_APPROVAL_TOOL: Dict[str, Any] = {
             },
             "approval_workflow": {
                 "type": "string",
-                "description": "Optional name of the approval workflow to use",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
+                "type": "string",
+                "description": "Optional name of the approval route to use",
             },
             "items": QUESTION_ITEMS_SCHEMA,
             "input_schema": QUESTION_INPUT_SCHEMA_SCHEMA,
@@ -257,8 +262,13 @@ ASK_USER_TOOL: Dict[str, Any] = {
             },
             "approval_workflow": {
                 "type": "string",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
+                "type": "string",
                 "description": (
-                    "Optional name of the approval workflow to route the question to"
+                    "Optional name of the approval route for this question"
                 ),
             },
             "timeout_seconds": {
@@ -282,7 +292,7 @@ PERMISSION_PROMPT_TOOL: Dict[str, Any] = {
     "description": (
         "Claude Code --permission-prompt-tool adapter. Decides whether a "
         "native tool call may proceed by routing it through Preloop's "
-        "approval workflows, and returns Claude's required behavior schema "
+        "approval routes, and returns Claude's required behavior schema "
         'as a JSON string: {"behavior": "allow", "updatedInput": {...}} '
         'or {"behavior": "deny", "message": "..."}. A deny message '
         "starting with PRELOOP_APPROVAL_PENDING means the human has not "

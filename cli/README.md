@@ -332,11 +332,18 @@ as skipped. Without `--agent-id`, the account's onboarded agent matching
 ### Approvals
 
 ```bash
-preloop approvals list                 # List all approvals
+preloop approval-routes list           # List approval routes
+preloop approval-routes list -f json   # Includes both field spellings
 preloop approvals pending              # List pending approvals
 preloop approvals approve <id>         # Approve a request
 preloop approvals deny <id>            # Deny a request
 ```
+
+Use `preloop approval-routes list` for routing configuration. The deprecated
+`preloop approval-workflows list` and `preloop approvals list` still work and
+print a warning on stderr. JSON and YAML include both field names during
+the transition and return an empty array when there are no routes. Use
+`preloop approvals` for pending requests and decisions.
 
 ### Needs you (human items)
 
@@ -902,7 +909,7 @@ A shorter budget can deny before a longer workflow completes. Host-enforced
 limits and proxy timeouts can still cut a request short. OpenCode plugin
 onboarding retains its separate account-workflow timeout configuration.
 
-**Repository context.** When the hook event's cwd is inside a git work tree, the hook resolves the toplevel, the `origin` remote, and the path of cwd relative to the toplevel, within 500 ms, and sends that as `repository`. A timeout or any git error omits the field. No `origin` remote is recorded as `no_remote`. A directory outside a work tree records nothing. The value is an observation of the hook cwd, not of tool arguments, and it does not change policy evaluation. Linked worktrees report the worktree toplevel. Only `origin` is read. Strings are bounded to 512 bytes, and the remote is normalized to `host/owner/repo` with credentials removed. See [Tool configuration and approval workflow](../docs/architecture/approvals.md).
+**Repository context.** When the hook event's cwd is inside a git work tree, the hook resolves the toplevel, the `origin` remote, and the path of cwd relative to the toplevel, within 500 ms, and sends that as `repository`. A timeout or any git error omits the field. No `origin` remote is recorded as `no_remote`. A directory outside a work tree records nothing. The value is an observation of the hook cwd, not of tool arguments, and it does not change policy evaluation. Linked worktrees report the worktree toplevel. Only `origin` is read. Strings are bounded to 512 bytes, and the remote is normalized to `host/owner/repo` with credentials removed. See [Tool configuration and approval route](../docs/architecture/approvals.md).
 
 Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`;
 Cursor uses `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`, with

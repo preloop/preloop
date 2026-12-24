@@ -161,7 +161,7 @@ describe('Rollout plan · Controls · Rules preset', () => {
       if (path.endsWith('/auth/users/me')) return Response.json(profile);
       if (path.endsWith('/mcp-servers')) return Response.json([target]);
       if (path.endsWith('/tools/summary')) return Response.json(tools);
-      if (path.endsWith('/approval-workflows')) {
+      if (path.endsWith('/approval-routes')) {
         await delay;
         return Response.json(workflows);
       }
@@ -206,7 +206,7 @@ describe('Rollout plan · Controls · Rules preset', () => {
         button(root, 'Reload tools')
     );
   }
-  it('keeps selection inert and shows the complete strict split with the workflow warning', async () => {
+  it('keeps selection inert and shows the complete strict split with the route warning', async () => {
     await pick();
     expect(!!root.querySelector('server-rule-suggestions')).to.equal(false);
     expect(posts).to.be.empty;
@@ -324,7 +324,7 @@ describe('Rollout plan · Controls · Rules preset', () => {
     expect(posts).to.be.empty;
   });
 
-  it('requires a new review if the workflow or a hint changes', async () => {
+  it('requires a new review if the route or a hint changes', async () => {
     await pick();
     workflows = [{ id: 'review', name: 'Review queue', is_default: true }];
     button(root, 'Apply preset')!.click();

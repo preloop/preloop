@@ -853,14 +853,11 @@ def pending_answers_text(
 
 def resolve_question_workflow(
     account_id: Any, approval_workflow: Optional[str]
-) -> tuple[Optional[str], Optional[str], dict[str, Any]]:
-    """The workflow a question routes to, and the account's ``meta_data``.
-
-    One database session for both reads, as ``ask_user`` always used.
+) -> tuple[str | None, str | None, str | None, dict[str, Any]]:
+    """Resolve the route and read the account flags in the same session.
 
     Returns:
-        ``(workflow_id, None, meta)``, or ``(None, error_text, meta)`` with
-        the exact text ``ask_user`` has always returned.
+        Route ID, stored route name, error message and account metadata.
     """
     from preloop.models.crud import crud_account, crud_approval_workflow
     from preloop.models.db.session import get_db_session
@@ -877,24 +874,26 @@ def resolve_question_workflow(
             if not workflow:
                 return (
                     None,
+                    None,
                     (
-                        f"Error: Approval workflow '{approval_workflow}' not "
+                        f"Error: Approval route '{approval_workflow}' not "
                         "found for your account"
                     ),
                     meta,
                 )
-            return str(workflow.id), None, meta
+            return str(workflow.id), workflow.name, None, meta
         default_workflow = crud_approval_workflow.get_default(db, account_id=account_id)
         if not default_workflow:
             return (
                 None,
+                None,
                 (
-                    "Error: No default approval workflow found for your account. "
-                    "Please create an approval workflow first."
+                    "Error: No default approval route found for your account. "
+                    "Please create an approval route first."
                 ),
                 meta,
             )
-        return str(default_workflow.id), None, meta
+        return str(default_workflow.id), default_workflow.name, None, meta
     finally:
         db.close()
 
@@ -1144,8 +1143,8 @@ async def evaluate_filing_policy(
     user_id = _text(identity.user_id)
     correlation_id = str(uuid.uuid4())
     no_workflow = (
-        f"Tool '{tool}' requires approval but no approval workflow is "
-        "configured for this account. Configure an approval workflow (or "
+        f"Tool '{tool}' requires approval but no approval route is "
+        "configured for this account. Configure an approval route (or "
         "mark one as default) and retry."
     )
     try:

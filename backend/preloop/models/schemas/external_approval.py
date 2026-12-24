@@ -31,13 +31,17 @@ def validate_scope_approval_config(value: dict | None) -> dict | None:
     """Validate the per-server opt-in without touching credentials."""
     from uuid import UUID
 
+    from preloop.route_fields import normalize_fields
+
+    if value:
+        value = normalize_fields(value, {"approval_workflow"})
     if value and value.get("on_insufficient_scope") is not None:
         if value["on_insufficient_scope"] != "request_approval":
             raise ValueError("on_insufficient_scope must be request_approval")
         try:
             UUID(str(value.get("approval_workflow", "")))
         except ValueError:
-            raise ValueError("approval_workflow must be a workflow UUID") from None
+            raise ValueError("approval_route must be an approval route UUID") from None
     return value
 
 

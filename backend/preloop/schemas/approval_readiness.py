@@ -2,8 +2,10 @@
 
 from pydantic import BaseModel, Field
 
+from preloop.route_fields import RouteFields
 
-class ApprovalReadiness(BaseModel):
+
+class ApprovalReadiness(RouteFields):
     """Configured human route, independent of enforcement or notification delivery."""
 
     enforced: bool = True
@@ -13,6 +15,8 @@ class ApprovalReadiness(BaseModel):
     deciders: list[str] = Field(default_factory=list)
     destinations: list[str] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+    issue_codes: list[str] = Field(default_factory=list)
+
     timeout_seconds: int | None = None
     ai_fallback: str | None = None
     external: bool = False
@@ -23,6 +27,11 @@ class ApprovalReadiness(BaseModel):
             "to decide whether to install the ask_user bridge."
         ),
     )
+
+    def report(self, code: str, message: str) -> None:
+        """Keep stable identifiers in the same order as display messages."""
+        self.issue_codes.append(code)
+        self.issues.append(message)
 
 
 class HumanItemsSettings(BaseModel):

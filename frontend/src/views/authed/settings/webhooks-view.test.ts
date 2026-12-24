@@ -354,13 +354,13 @@ describe('WebhooksView', () => {
     });
   }
 
-  it('offers no edit controls on an approval workflow endpoint', async () => {
+  it('offers no edit controls on an approval route endpoint', async () => {
     stubFetch({ endpoints: [SHIM_ENDPOINT] });
     const element = await mount();
 
     const rowText = element.shadowRoot?.textContent ?? '';
     expect(rowText).to.contain('https://chat.example.com/…vals');
-    expect(rowText).to.contain('Managed by an approval workflow');
+    expect(rowText).to.contain('Managed by an approval route');
     // Listed so a failing legacy webhook is visible, but not editable here.
     expect(
       element.shadowRoot?.querySelectorAll('sl-button.danger-action')

@@ -51,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   price, models at $0, price overrides and **Apply to past usage**. **Breakdowns**
   and **Imports and reconciliation** are pages under Spend instead of a second
   page below the chart. Old links open the matching page.
+- Renamed approval workflows to approval routes. The intentional observable
+  change is human-readable text in errors, hook reasons, diagnostics, CLI
+  output and MCP results (`Route used:`). Match `error_code`, `reason_code`,
+  `issue_codes` or the structured MCP `route` instead of matching prose.
+  The old API routes, field names, policy keys, permission and CLI spellings
+  remain deprecated aliases. REST and CLI machine output include both names.
+  Policy exports use the new names. Untouched seeded defaults become
+  `Default Approval Route`. The old name resolves only to the account default.
 
 - New console: an approval page shows the whole held call next to the decision,
   and an agent's question opens as its form. **Deny** asks for confirmation.
@@ -87,6 +95,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving the first rule on a tool from the rule editor no longer fails with
+  "Field required".
 - New console, Audit log: a call made with an agent's own credential names that
   agent instead of "System". Searching for an agent finds its allowed, held,
   denied, failed and refused calls, and the export holds the same events.

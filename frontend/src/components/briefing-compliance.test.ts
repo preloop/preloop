@@ -87,7 +87,7 @@ describe('Home Compliance body', () => {
     expect(line('over-hard-budget')).to.contain('1 agent over hard budget');
     expect(line('over-soft-budget')).to.contain('2 agents over soft budget');
     expect(line('redactions')).to.contain('4 records redacted');
-    expect(line('policy-blocks')).to.contain('1 policy block');
+    expect(line('policy-blocks')).to.contain('1 rule block');
     expect(
       [...root.querySelectorAll('h3')].map((h) => h.textContent)
     ).to.deep.equal(['Now', 'In 7d']);

@@ -253,7 +253,7 @@ export class ApprovalRuleContextBlock extends LitElement {
         ${
           context.source === 'model_io_rule'
             ? html`<a class="rule-link" href=${consoleHref('/console/policies')}
-                >Review this rule in Policies</a
+                >Review this rule in Rules</a
               >`
             : context.tool_configuration_id
               ? html`<a class="rule-link" href=${this.toolsHref}

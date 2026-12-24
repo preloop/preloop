@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import {
   LitElement,
   css,
@@ -339,7 +340,9 @@ function sentence(text: string): string {
 export function reviewerPhrase(result: EffectiveAccess): string {
   if (result.outcome !== 'approval_required') return 'No one would be asked.';
   const name = result.approval_route?.workflow_name;
-  return name ? `${name} would be asked.` : 'The reviewer is not known yet.';
+  return name
+    ? `${approvalRouteLabel(name)} would be asked.`
+    : 'The reviewer is not known yet.';
 }
 
 /**

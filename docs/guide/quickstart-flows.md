@@ -2,7 +2,7 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
 
-Build an event-driven workflow that uses your protected tools with an AI agent.
+Build an event-driven Flow that uses your protected tools with an AI agent.
 
 !!! note "Prerequisites"
     Complete [Part 1: Safety Layer](quickstart.md) first to set up your account, policies, and protected tools.
@@ -10,7 +10,7 @@ Build an event-driven workflow that uses your protected tools with an AI agent.
 !!! success "What You'll Accomplish"
     - Configure an AI model for your flows
     - Create an automated payment processing flow
-    - Trigger the flow and see the approval workflow in action
+    - Trigger the flow and see the approval route in action
     - Learn how to trigger flows via webhooks
 
 ---
@@ -74,7 +74,7 @@ When triggered (manually or via webhook), the flow will:
      Contract ID: {{trigger_event.payload.contract_id}}
 
      Use the pay tool to send the payment. The tool is configured with
-     an approval workflow. Small amounts are auto-approved. Larger amounts
+     an approval route. Small amounts are auto-approved. Larger amounts
      require human approval.
 
      After payment completes, report the status. Do not retry if declined.
@@ -93,7 +93,7 @@ When triggered (manually or via webhook), the flow will:
 
 ## Step 3: Test Your Flow (2 minutes)
 
-Now let's trigger your flow and see the approval workflow in action!
+Now let's trigger your flow and see the approval route in action!
 
 **Trigger the Flow:**
 
@@ -108,7 +108,7 @@ Now let's trigger your flow and see the approval workflow in action!
 5. Click **Run now**
 
 ![Test Flow](../assets/screenshots/quickstart/flow-test-run-dialog.png)
-*Running the flow with sample payment data, which triggers the approval workflow*
+*Running the flow with sample payment data, which triggers the approval route*
 
 **Watch the Execution:**
 
@@ -116,13 +116,13 @@ You'll be redirected to the execution page where you can see the AI agent workin
 
 1. The agent will read your prompt
 2. It will attempt to call the `pay` tool with amount=$150
-3. **Because of the rules you set on `pay` in Part 1**, the Support workflow gets an approval request
+3. **Because of the rules you set on `pay` in Part 1**, the Support route gets an approval request
 
 ![Flow execution started](../assets/screenshots/quickstart/flow-execution-started.png)
 *Flow execution in progress: the AI agent is processing the request*
 
 ![Flow waiting for approval](../assets/screenshots/quickstart/flow-execution-waiting-approval.png)
-*The run is waiting for the Support workflow to approve the payment*
+*The run is waiting for the Support route to approve the payment*
 
 **Approve the Payment:**
 
@@ -172,7 +172,7 @@ curl -X POST 'YOUR_WEBHOOK_URL' \
   }'
 ```
 
-This one needs the CFO workflow's approval. Anything above $1,000 is denied by the last rule.
+This one needs the CFO route's approval. Anything above $1,000 is denied by the last rule.
 
 ---
 
@@ -181,7 +181,7 @@ This one needs the CFO workflow's approval. Anything above $1,000 is denied by t
 You've just:
 
 - **Set up the Safety Layer**: protected a risky tool with policies (Part 1)
-- **Built an automated workflow**: created a flow with an AI agent
+- **Built an automation**: created a flow with an AI agent
 - **Tested end-to-end**: triggered the flow, got approval request, watched it execute
 - **Learned webhook triggers**: you can now trigger flows from external services
 
@@ -193,13 +193,13 @@ You've just:
 
 Go deeper on how flows are created, triggered, and executed:
 
-- **Creating Flows**: build reusable AI-driven workflows
+- **Creating Flows**: build reusable Flows
 - **Flow Triggers**: understand webhooks and other trigger types
 - **Flow Execution**: inspect status, history, and outcomes
 
 [Creating Flows →](flows/creating-flows.md) | [Flow Triggers →](flows/flow-triggers.md) | [Flow Execution →](flows/flow-execution.md)
 
-**Advanced Approval Workflows:**
+**Advanced Approval Routes:**
 
 Make approval smarter with conditional logic:
 

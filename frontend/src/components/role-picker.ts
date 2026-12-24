@@ -2,6 +2,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { canonicalPermission } from '../permissions';
 import type { Role } from '../types';
 import {
   roleLabel,
@@ -15,15 +16,15 @@ import {
 export const permissionGroups: Record<string, Record<string, string>> = {
   Tools: { execute_tools: 'Use tools', view_tools: 'View tools' },
   Approvals: {
-    manage_approval_workflows: 'Change approval workflows',
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
+    manage_approval_routes: 'Manage approval routes',
   },
   Rules: {
-    manage_tools: 'Manage tools (writes also require Change policies)',
+    manage_tools: 'Manage tools (writes also require Change rules)',
     propose_rule_changes: 'Propose rule changes',
-    manage_policies: 'Change policies',
-    view_policies: 'View policies',
+    manage_policies: 'Change rules',
+    view_policies: 'View rules',
   },
   'Servers and tool sets': {
     create_mcp_servers: 'Create servers',
@@ -95,12 +96,14 @@ export function groupPermissions(
   }[]
 ): Map<string, PermissionChoice[]> {
   const groups = new Map<string, PermissionChoice[]>();
-  for (const p of permissions) {
+  for (const permission of permissions) {
+    const p = { ...permission, name: canonicalPermission(permission.name) };
     const entry = Object.entries(permissionGroups).find(([, labels]) =>
       Object.prototype.hasOwnProperty.call(labels, p.name)
     );
     const title = entry?.[0] ?? roleLabel(p.category);
     const choices = groups.get(title) ?? [];
+    if (choices.some((choice) => choice.name === p.name)) continue;
     choices.push({
       name: p.name,
       label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
@@ -141,7 +144,8 @@ const highlights = [
 export function permissionNames(role: Role): string[] {
   return (role.permissions || [])
     .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
-    .filter((name): name is string => Boolean(name));
+    .filter((name): name is string => Boolean(name))
+    .map(canonicalPermission);
 }
 
 /** One plain sentence naming a role's most consequential grants. */

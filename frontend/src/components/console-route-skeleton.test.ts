@@ -238,16 +238,16 @@ describe('delayed Tools and Flow modules', () => {
     ['/console/tools/native?tab=mcp', 'Native tools', 'Native tools', 'Tool'],
     ['/console/tools?tab=native', 'Native tools', 'Native tools', 'Tool'],
     [
-      '/console/rules/approval-workflows',
-      'Approval workflows',
-      'Approval workflows',
-      'Workflow',
+      '/console/inbox/approval-routes',
+      'Approval routes',
+      'Approval routes',
+      'Route',
     ],
     [
       '/console/tools?edit_workflow=example',
-      'Approval workflows',
-      'Approval workflows',
-      'Workflow',
+      'Approval routes',
+      'Approval routes',
+      'Route',
     ],
   ]) {
     it('reserves the selected directory at ' + address, async () => {

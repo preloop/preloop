@@ -1066,7 +1066,7 @@ describe('ConsoleShell', () => {
       return el;
     }
 
-    it('hides the Policies link when the flag is off', async () => {
+    it('hides the Rules link when the flag is off', async () => {
       stubShell();
       const el = await mountShell();
 
@@ -1074,7 +1074,7 @@ describe('ConsoleShell', () => {
         .exist;
     });
 
-    it('shows the Policies link when policies_console is on', async () => {
+    it('shows the Rules link when policies_console is on', async () => {
       stubShell({ policiesConsole: true });
       const el = await mountShell();
 
@@ -1082,10 +1082,10 @@ describe('ConsoleShell', () => {
         'a[href="/console/policies"]'
       );
       expect(policiesLink).to.exist;
-      expect(policiesLink?.textContent).to.contain('Policies');
+      expect(policiesLink?.textContent).to.contain('Rules');
     });
 
-    it('shows the Policies link to an instance admin with the flag off', async () => {
+    it('shows the Rules link to an instance admin with the flag off', async () => {
       stubShell({ isSuperuser: true });
       const el = await mountShell();
 
@@ -1268,7 +1268,7 @@ describe('ConsoleShell', () => {
       'Flows',
       'Models',
       'Tools',
-      'Policies',
+      'Rules',
       'Trackers',
       'Cost',
       'Audit',
@@ -2111,6 +2111,20 @@ describe('ConsoleShell', () => {
         el.shadowRoot!.querySelectorAll('a.sidebar-link.active')
       ).to.have.length(1);
     });
+
+    for (const grant of ['view_approvals', 'view_tools', 'view_policies']) {
+      it('checks approval routes independently of ' + grant, async () => {
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        withPermissions([grant]);
+        const el = await loaded();
+        const denied = el.shadowRoot!.querySelector('permission-denied');
+        if (grant === 'view_approvals') expect(denied).to.be.null;
+        else
+          expect(denied?.getAttribute('required-permission')).to.equal(
+            'view_approvals'
+          );
+      });
+    }
 
     it('gates a single approval on the same permission as the list', async () => {
       window.history.replaceState({}, '', '/console/approval/req-123');

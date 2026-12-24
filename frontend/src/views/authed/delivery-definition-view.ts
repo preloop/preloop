@@ -51,7 +51,7 @@ const hints: Record<Kind, string> = {
   artifact:
     'Count each published session file of this type once. File contents stay private.',
   approval:
-    'Count each request once when a person approves it on this workflow. Automatic decisions, bypasses and answers to questions are excluded.',
+    'Count each request once when a person approves it on this route. Automatic decisions, bypasses and answers to questions are excluded.',
 };
 
 function matches(a: Rule, b: Rule): boolean {

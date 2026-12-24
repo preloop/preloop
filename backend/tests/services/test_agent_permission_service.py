@@ -163,7 +163,7 @@ async def test_resolve_workflow_falls_back_when_agent_pin_missing() -> None:
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
     )
@@ -258,7 +258,7 @@ async def test_request_agent_permission_disabled_records_auto_approval() -> None
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -333,7 +333,7 @@ async def test_request_agent_permission_disabled_allows_when_recording_fails() -
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -391,7 +391,7 @@ async def test_request_agent_permission_enforced_propagates_recording_failure() 
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -458,7 +458,7 @@ async def test_request_agent_permission_absent_setting_runs_approval_path() -> N
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -976,7 +976,7 @@ async def test_request_agent_permission_require_approval_rule_uses_rule_workflow
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -1090,7 +1090,7 @@ async def test_request_agent_permission_no_rule_match_keeps_legacy_approval_path
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -1147,7 +1147,7 @@ async def test_request_agent_permission_keeps_repository_marker_in_tool_args() -
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -1322,7 +1322,7 @@ async def test_request_agent_permission_require_approval_rule_recording_failure_
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -1840,7 +1840,7 @@ async def test_native_hook_records_legacy_workflow_as_the_allow_that_took_effect
     )
     assert (
         row["details"]["rule_description"]
-        == "Tool has approval workflow configured (legacy mode)"
+        == "Tool has approval route configured (legacy mode)"
     )
 
 
@@ -2432,7 +2432,7 @@ async def test_request_agent_permission_stamps_server_tool_origin(
     default_workflow = models.ApprovalWorkflow(
         id=uuid.uuid4(),
         account_id=account_id,
-        name="Default Approval Workflow",
+        name="Default Approval Route",
         approval_type=DEFAULT_APPROVAL_TYPE,
         is_default=True,
         timeout_seconds=300,
@@ -2654,7 +2654,7 @@ async def test_no_workflow_releases_to_the_host_prompt_without_creating_one() ->
     )
 
     assert decision == "release"
-    assert "No approval workflow" in reason
+    assert "No approval route" in reason
     assert request_id is None
     assert timed_out is False
     db.add.assert_not_called()

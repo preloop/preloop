@@ -59,7 +59,7 @@ describe('Approval readiness', () => {
     expect(el.shadowRoot!.textContent?.trim()).to.equal('');
     expect(fetch.called).to.equal(false);
   });
-  it('shows a rule’s workflow even with account-wide native approvals turned off', async () => {
+  it('shows a rule’s route even with account-wide native approvals turned off', async () => {
     localStorage.setItem('accessToken', 'test-token');
     sinon.stub(window, 'fetch').resolves(
       new Response(

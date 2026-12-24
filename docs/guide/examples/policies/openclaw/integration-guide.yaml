@@ -29,11 +29,11 @@ metadata:
   # Setup guide: docs/guide/integrations/openclaw.md
 
 # ============================================================================
-# APPROVAL POLICIES
+# APPROVAL ROUTES
 # Define reusable approval configurations
 # ============================================================================
 
-approval_workflows:
+approval_routes:
   - name: "quick-approval"
     timeout_seconds: 180  # 3 minutes
     approvals_required: 1
@@ -45,7 +45,7 @@ approval_workflows:
   - name: "security-approval"
     timeout_seconds: 600  # 10 minutes
     approvals_required: 1
-    escalation_workflow: "standard-approval"
+    escalation_route: "standard-approval"
 
 # ============================================================================
 # SHELL COMMAND SAFETY (exec tool)
@@ -55,7 +55,7 @@ approval_workflows:
 tools:
   - name: "exec"
     source: mcp
-    approval_workflow: "standard-approval"
+    approval_route: "standard-approval"
 
     conditions:
       # ========================================
@@ -148,7 +148,7 @@ tools:
 
   - name: "browser_navigate"
     source: mcp
-    approval_workflow: "security-approval"
+    approval_route: "security-approval"
 
     conditions:
       # Financial services
@@ -189,7 +189,7 @@ tools:
 
   - name: "browser_type"
     source: mcp
-    approval_workflow: "security-approval"
+    approval_route: "security-approval"
 
     conditions:
       - expression: "args.selector.contains('password') || args.selector.contains('credit') || args.selector.contains('ssn')"
@@ -199,7 +199,7 @@ tools:
 
   - name: "browser_click"
     source: mcp
-    approval_workflow: "standard-approval"
+    approval_route: "standard-approval"
 
     conditions:
       - expression: "args.selector.contains('pay') || args.selector.contains('purchase') || args.selector.contains('confirm')"
@@ -214,7 +214,7 @@ tools:
 
   - name: "write_file"
     source: mcp
-    approval_workflow: "security-approval"
+    approval_route: "security-approval"
 
     conditions:
       # System directories - deny
@@ -255,7 +255,7 @@ tools:
 
   - name: "create_file"
     source: mcp
-    approval_workflow: "security-approval"
+    approval_route: "security-approval"
 
     conditions:
       - expression: "args.path.endsWith('.env') || args.path.contains('secret') || args.path.endsWith('.key') || args.path.endsWith('.pem')"

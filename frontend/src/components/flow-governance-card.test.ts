@@ -59,7 +59,7 @@ describe('flow-governance-card', () => {
           return json(current);
         }
         if (url.includes('/api/v1/features')) return json({ features: {} });
-        if (url.includes('approval-workflows'))
+        if (url.includes('approval-routes'))
           return json([
             { id: 'wf-1', name: 'Security review', is_default: true },
           ]);

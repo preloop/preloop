@@ -52,7 +52,7 @@ const found: InboxRow = {
   evidence: { count: 1 },
 };
 
-describe('Pending policy reviews in the new Inbox', () => {
+describe('Pending rule reviews in the new Inbox', () => {
   let cache: ConsoleReadCache;
   let answer: () => Promise<Response> | Response;
   let rows: InboxRow[];
@@ -228,8 +228,8 @@ describe('Pending policy reviews in the new Inbox', () => {
     );
     await waitUntil(() => link(host) && link(view));
     expect(inboxBadge(cache)).to.include({ waiting: 51, partial: true });
-    expect(text(host)).to.match(/at least 50 policy reviews/i);
-    expect(text(view)).to.match(/at least 50 policy reviews/i);
+    expect(text(host)).to.match(/at least 50 rule reviews/i);
+    expect(text(view)).to.match(/at least 50 rule reviews/i);
     const all = view.shadowRoot!.querySelector('a[href="/console/rules"]');
     expect(all).to.exist;
     next(view)!.click();
@@ -272,9 +272,7 @@ describe('Pending policy reviews in the new Inbox', () => {
     rows = [routed];
     answer = () => new Response(null, { status: 503 });
     const host = await home();
-    await waitUntil(() =>
-      text(host).includes('Could not check policy reviews')
-    );
+    await waitUntil(() => text(host).includes('Could not check rule reviews'));
     expect(text(host)).to.include(routed.title);
     answer = () => Response.json([]);
     host

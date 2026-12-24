@@ -4998,7 +4998,7 @@ export class DashboardView extends AuthedElement {
 
   /**
    * Some tool asks a person first: an enabled require-approval rule or an
-   * approval workflow, the Tools page's own test. `has_approval_condition`
+   * approval route, the Tools page's own test. `has_approval_condition`
    * is not it: it marks any conditional rule, allow and deny included.
    */
   private get hasToolApproval(): boolean {

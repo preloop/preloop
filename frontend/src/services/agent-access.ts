@@ -124,7 +124,7 @@ const WORDS: Record<number, string> = {
   403: 'You no longer have permission to do this. An account admin can review your access.',
   404: 'This agent, selection or connection is no longer available.',
   409: 'Access changed since you reviewed it. Review the selection again.',
-  422: 'Check the owner, tools, sign-ins and workflow.',
+  422: 'Check the owner, tools, sign-ins and approval route.',
 };
 
 /** The server's refusal for a caller that is not a browser sign-in. */

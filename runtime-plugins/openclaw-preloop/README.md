@@ -187,7 +187,7 @@ that is an explicit CLI start, not host registration.
 
 ### Wait budgets
 
-The default budget covers approval workflows up to 24 hours, including a
+The default budget covers approval routes up to 24 hours, including a
 workflow selected by a central rule. It is a maximum wait, not a new workflow
 timeout: a five-minute workflow still expires after five minutes. Set
 `tool_approval_timeout_seconds` lower only if it covers every workflow this

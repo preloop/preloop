@@ -289,7 +289,7 @@ class TestValidateOutputDefaults:
 
         assert result == VALID_POLICY_YAML.strip()
         messages = mock_litellm.completion.call_args.kwargs["messages"]
-        assert "defaults.default_approval_workflow" in messages[-1]["content"]
+        assert "defaults.default_approval_route" in messages[-1]["content"]
 
 
 @pytest.fixture(params=["_build_system_prompt", "_build_audit_system_prompt"])
@@ -307,7 +307,7 @@ class TestPromptDefaultsGuidance:
         # protects=prompt documents enforced defaults; fails_when=guidance hides
         # deny or approval workflow requirement; no_claim=no model provider call.
         assert "defaults.unknown_tools" in system_prompt
-        assert "default_approval_workflow" in system_prompt
+        assert "default_approval_route" in system_prompt
         assert "backward-compatible default" in system_prompt
 
     def test_yaml_examples_pass_apply(self, system_prompt: str) -> None:
@@ -1595,7 +1595,7 @@ def test_inventory_draft_honors_context_option(include: bool) -> None:
     result = service.finish_prompt(plan, service.run_prompt(plan))
     draft = yaml.safe_load(result["yaml"])
     assert ("bash" in {t["name"] for t in draft["tools"]}) is include
-    assert bool(draft.get("approval_workflows")) is include
+    assert bool(draft.get("approval_routes")) is include
     assert result["unchanged_elsewhere"] is include
     assert {m["tool"]: m["action"] for m in result["tool_matches"]} == {
         "list_cases": "allow",
@@ -1658,7 +1658,7 @@ def test_explicit_write_grants(prompt: str) -> None:
         "Allow writes for review moderation",
         "Allow writes to consent forms",
         "Allow writes to authorization records",
-        "Allow writes to the approval workflow",
+        "Allow writes to the approval route",
         "Allow writes to permission mappings",
         "Allow writes without needing approval",
         "Allow writes without prior approval",
@@ -1776,12 +1776,12 @@ def test_scoped_workflow_stays_on_the_generated_condition(destination: str) -> N
             scope_tool_name="delete_view",
         )
         if destination == "Missing":
-            with pytest.raises(PolicyGenerationError, match="workflow"):
+            with pytest.raises(PolicyGenerationError, match="Unknown approval route"):
                 service.run_prompt(plan)
             return
         result = service.finish_prompt(plan, service.run_prompt(plan))
     [tool] = yaml.safe_load(result["yaml"])["tools"]
-    assert tool["approval_workflow"] == "Original"
-    assert tool["conditions"][0]["approval_workflow"] == destination
+    assert tool["approval_route"] == "Original"
+    assert tool["conditions"][0]["approval_route"] == destination
     assert result["changes"][0]["rules"][0]["approval_workflow"] == destination
     assert "delete" in result["tool_matches"][0]["allow_warning"]

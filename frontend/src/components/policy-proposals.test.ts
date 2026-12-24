@@ -14,7 +14,7 @@ import { ConfirmDialog, resetConfirmDialogForTests } from './confirm-dialog';
 import type { PolicyProposals } from './policy-proposals';
 import './policy-proposals';
 
-describe('Policy proposals', () => {
+describe('Rule proposals', () => {
   beforeEach(() => localStorage.setItem('accessToken', 'synthetic'));
   afterEach(() => {
     invalidateUserProfileCache();

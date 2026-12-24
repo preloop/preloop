@@ -1,6 +1,10 @@
 import { canReviewToolRule } from '../utils/rule-authority';
 import { css, html, nothing } from 'lit';
-import { consolePanel, toolsSetup } from '../console-route-aliases';
+import {
+  approvalRouteTabs,
+  consolePanel,
+  toolsSetup,
+} from '../console-route-aliases';
 import { pressConsoleLink } from '../console-transition';
 import { hasPermission, type UserPermissions } from '../permissions';
 import type { ConsoleColumn } from './console-windowed-list';
@@ -432,12 +436,12 @@ export const directoryColumns: Record<
     { label: 'State' },
     { label: 'Applies to', sort: 'source', wrap: true },
     { label: 'Outcome', sort: 'action' },
-    { label: 'Workflow' },
+    { label: 'Route' },
     { label: 'Order per tool', sort: 'order', numeric: true },
     { label: 'Last match' },
   ],
   workflows: [
-    { label: 'Workflow', sort: 'name' },
+    { label: 'Route', sort: 'name' },
     { label: 'State', sort: 'state' },
     { label: 'Who decides', sort: 'reviewers' },
     { label: 'Where', sort: 'channel' },
@@ -449,7 +453,7 @@ export const directoryColumns: Record<
     { label: 'Mode', sort: 'state' },
     { label: 'Agent kind' },
     { label: 'Rule' },
-    { label: 'Workflow' },
+    { label: 'Route' },
   ],
   sets: [
     { label: 'Tool set', sort: 'name' },
@@ -461,7 +465,7 @@ export const directoryColumns: Record<
 };
 export const panels = {
   defaults: [
-    'Policy defaults',
+    'Rule defaults',
     'Choose what happens when no rule matches an MCP tool call.',
     'Review changes',
   ],
@@ -486,7 +490,7 @@ export const panels = {
     'Add access rule',
   ],
   governance: [
-    'AI usage policy',
+    'AI usage rules',
     'See what the next review will check.',
     'Save guidance',
   ],
@@ -532,22 +536,21 @@ function moveRulesFocus(event: KeyboardEvent): void {
 export function rulesTabs(
   heading: string,
   permissions: UserPermissions,
-  policies = true
+  routes = false
 ): unknown {
-  const workflowPage = '/console/rules/approval-workflows';
-  const root = '/console/rules';
-  return html`<nav aria-label="Rules" @keydown=${moveRulesFocus}>
-    ${[
-      ['Rules', '/console/rules'],
-      ['Approval workflows', workflowPage],
-      ['Sensitive data', root + '/sensitive-data'],
-      ['Policy file', root + '/policy-file'],
-    ].map(([label, href]) =>
-      (
-        href === workflowPage
-          ? hasPermission(permissions, 'view_approvals')
-          : policies && hasPermission(permissions, 'view_policies')
-      )
+  const links = routes
+    ? approvalRouteTabs
+    : [
+        { label: 'Rules', href: '/console/rules' },
+        { label: 'Sensitive data', href: '/console/rules/sensitive-data' },
+        { label: 'Policy file', href: '/console/rules/policy-file' },
+      ];
+  return html`<nav
+    aria-label=${routes ? 'Inbox' : 'Rules'}
+    @keydown=${moveRulesFocus}
+  >
+    ${links.map(({ label, href }) =>
+      hasPermission(permissions, routes ? 'view_approvals' : 'view_policies')
         ? html`<a
             href=${href}
             @pointerdown=${pressConsoleLink}
@@ -574,7 +577,7 @@ export const ruleDirectoryLayout = css`
   .bar .fine {
     width: 10rem;
   }
-  :is(tool-directory-list, console-windowed-list)[label='Approval workflows'] {
+  :is(tool-directory-list, console-windowed-list)[label='Approval routes'] {
     --console-columns: minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, 1.7fr)
       minmax(0, 1.35fr) minmax(0, 1.65fr) 6rem 5rem;
   }
@@ -866,9 +869,9 @@ export function toolsRoute(
       }
     : workflows
       ? {
-          heading: 'Approval workflows',
+          heading: 'Approval routes',
           state: 'Choose where held calls go and how long they wait.',
-          action: can('manage_approval_workflows') && 'Create workflow',
+          action: can('manage_approval_routes') && 'Create route',
           columns: directoryColumns.workflows,
         }
       : sets
@@ -930,7 +933,7 @@ export function toolsRoute(
             ${action ? html`<sl-button size="small" disabled variant="primary">${action}</sl-button>` : nothing}
           </div>
         </header>
-        ${server ? serverTabs(params, server, detail, can('view_agents')) : workflows ? rulesTabs(heading, permissions) : tabs(sets || native ? heading : 'Servers')}
+        ${server ? serverTabs(params, server, detail, can('view_agents')) : workflows ? rulesTabs(heading, permissions, true) : tabs(sets || native ? heading : 'Servers')}
         ${servers ? html`<div class="links"><a href="/console/tools?editor=advanced">What you can call</a></div>` : nothing}
         ${native && can('view_policies') ? html`<div class="default" aria-hidden="true"></div>` : nothing}
         ${rules && !action ? html`<small>Read only. An account admin can review your access.</small>` : nothing}

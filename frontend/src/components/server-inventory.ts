@@ -1375,10 +1375,7 @@ export class ServerInventory extends LitElement {
             unavailable: 'Unavailable',
           })[v] || v,
       ],
-      mcp_workflow: [
-        'Workflow',
-        (v) => flows[v] || 'Workflow ' + v.slice(0, 8),
-      ],
+      mcp_workflow: ['Route', (v) => flows[v] || 'Route ' + v.slice(0, 8)],
     };
     return Object.entries(many).map(([key, values]) => ({
       key,
@@ -1415,7 +1412,8 @@ export class ServerInventory extends LitElement {
           w.name,
         ]);
       } catch {
-        this.message = 'Could not load workflows. Reopen filters to retry.';
+        this.message =
+          'Could not load approval routes. Reopen filters to retry.';
       }
   }
   private toolbar(): unknown {

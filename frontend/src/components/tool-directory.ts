@@ -537,7 +537,7 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       }
       :host([label='Rules']) .details > div:nth-of-type(4),
       :host([label='Rules']) .details > strong,
-      :host([label='Approval workflows']) .details > strong {
+      :host([label='Approval routes']) .details > strong {
         display: block;
         max-width: 100%;
       }
@@ -552,7 +552,7 @@ export class ToolDirectoryList extends ConsoleWindowedList {
         :host(
             :is(
               [label='Rules'],
-              [label='Approval workflows'],
+              [label='Approval routes'],
               [label='Native tools']
             )
           )
@@ -562,7 +562,7 @@ export class ToolDirectoryList extends ConsoleWindowedList {
         :host([label='Rules']) .fact:nth-child(2) {
           width: auto;
         }
-        :host(:is([label='Rules'], [label='Approval workflows'])) .name a {
+        :host(:is([label='Rules'], [label='Approval routes'])) .name a {
           display: -webkit-box;
           -webkit-box-orient: vertical;
           -webkit-line-clamp: 2;

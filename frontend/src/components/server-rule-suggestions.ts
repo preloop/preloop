@@ -1,3 +1,4 @@
+import { approvalRouteSentence } from '../utils/approval-route-label';
 import type { EditorSession } from '../utils/editor-session';
 import { toolMatchStyles, toolMatchPreview } from './tool-match-preview';
 import './code-rule-presets';
@@ -686,7 +687,7 @@ export class ServerRuleSuggestions extends LitElement {
                 ?checked=${rule.ticked}
                 @sl-change=${(e: Event) =>
                   this._toggle(rule.id, (e.target as HTMLInputElement).checked)}
-                >${rule.sentence}</sl-checkbox
+                >${approvalRouteSentence(rule.sentence)}</sl-checkbox
               >
             </li>
           `

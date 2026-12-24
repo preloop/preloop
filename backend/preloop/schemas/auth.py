@@ -219,7 +219,7 @@ class AuthUserResponse(BaseModel):
         ...,
         description=(
             "The caller's user id. Clients compare it against an approval "
-            "workflow's approver_user_ids to tell whether a pending approval "
+            "route's approver_user_ids to tell whether a pending approval "
             "is waiting for this person."
         ),
     )
@@ -253,7 +253,7 @@ class AuthUserResponse(BaseModel):
         ...,
         description=(
             "Ids of the teams the caller belongs to inside account_id. "
-            "Clients intersect these with an approval workflow's "
+            "Clients intersect these with an approval route's "
             "approver_team_ids to tell whether a pending approval is waiting "
             "for this person. Empty when the user is in no team."
         ),

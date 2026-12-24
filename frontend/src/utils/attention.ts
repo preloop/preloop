@@ -466,8 +466,8 @@ export const ATTENTION_KIND_META: Record<
     sectionHref: '/console/attention',
   },
   policy: {
-    label: 'Policy notice',
-    plural: 'Policy notices',
+    label: 'Rule notice',
+    plural: 'Rule notices',
     icon: 'bell',
     sectionHref: '/console/policies',
   },
@@ -1903,7 +1903,7 @@ export function deriveAttentionItems(inputs: AttentionInputs): AttentionResult {
       id: `approval:policy:${proposal.id}`,
       kind: 'approval',
       severity: 'warning',
-      title: 'Policy change',
+      title: 'Rule change',
       detail: proposal.summary.loosens
         ? 'May loosen access'
         : 'Review proposed rules',

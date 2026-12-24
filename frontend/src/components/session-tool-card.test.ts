@@ -226,7 +226,7 @@ describe('session-tool-card native policy decision (#2561)', () => {
       /\s+/g,
       ' '
     );
-    expect(summary).to.contain('Bash · Policy decision: Allowed · 21ms');
+    expect(summary).to.contain('Bash · Rule decision: Allowed · 21ms');
     expect(summary).not.to.contain('unknown');
     expect(summary).not.to.contain('0.0s');
   });

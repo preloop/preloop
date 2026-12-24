@@ -283,7 +283,7 @@ def test_workflow_rights_checked_on_reviewed_upload(client: TestClient) -> None:
     files = {"file": ("policy.yaml", DRAFT + "approval_workflows:\n  - name: Review\n")}
     preview = client.post(POLICY + "/review", files=files)
     assert preview.status_code == 200, preview.text
-    assert "manage_approval_workflows" in preview.json()["requires"]
+    assert "manage_approval_routes" in preview.json()["requires"]
     with patch(
         "preloop.api.endpoints.policies._require_timeout_workflow_permission",
         side_effect=HTTPException(403, "Denied"),

@@ -86,10 +86,10 @@ const cases: [string, string, string, string | null, string?][] = [
   ['policies', 'rules', 'policies-view', 'rules', 'Rules'],
   [
     'tools?tab=workflows&edit_workflow=w',
-    'rules/approval-workflows?edit_workflow=w',
+    'inbox/approval-routes?edit_workflow=w',
     'tools-view',
-    'rules',
-    'Approval workflows',
+    'inbox',
+    'Approval routes',
   ],
   [
     'policies?tab=files',
@@ -468,6 +468,24 @@ describe('console placement', () => {
     expect(router.location!.search + router.location!.hash).to.equal(
       '?tab=sso#signin'
     );
+  });
+
+  it('redirects old route bookmarks with edit state and fragment in both frames', async () => {
+    for (const enabled of [false, true]) {
+      setNewConsoleForTest(enabled);
+      for (const path of ['rules/approval-workflows', 'tools']) {
+        await router.render(
+          '/console/' + path + '?tab=workflows&edit_workflow=w#row'
+        );
+        expect(router.location!.pathname).to.equal(
+          '/console/inbox/approval-routes'
+        );
+        expect(router.location!.search + router.location!.hash).to.equal(
+          '?tab=workflows&edit_workflow=w#row'
+        );
+        expect(outlet.querySelector('tools-view')).to.exist;
+      }
+    }
   });
 
   it('uses the same registry for real links, including encoded ids and workflow edit state', () => {

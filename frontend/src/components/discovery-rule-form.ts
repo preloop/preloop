@@ -391,7 +391,7 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
                   </summary>
                   ${this.options('agent_kinds', r.agent_kinds)}${this.options('extension_kinds', Object.keys(kinds))}
                   <label class="line"
-                    ><span>Approval workflow</span
+                    ><span>Approval route</span
                     ><select
                       @change=${(e: Event) => this.change({ workflow_id: (e.target as HTMLSelectElement).value || null })}
                     >
@@ -403,9 +403,9 @@ export class DiscoveryRuleForm extends DiscoveryRead<Rule> {
                     </select></label
                   >
                   <small
-                    >Simple workflows with one decision and no required reason
-                    can route reviews to people who manage agents. Account
-                    admins cover an unavailable route.</small
+                    >Simple routes with one decision and no required reason can
+                    route reviews to people who manage agents. Account admins
+                    cover an unavailable route.</small
                   >
                 </details>
                 ${d.enabled ? html`<label class="line"><span>Include existing undecided items ${p ? '(' + p.backlog + ')' : ''}</span><input type="checkbox" .checked=${d.include_backlog} @change=${(e: Event) => this.change({ include_backlog: (e.target as HTMLInputElement).checked })} /></label>` : nothing}

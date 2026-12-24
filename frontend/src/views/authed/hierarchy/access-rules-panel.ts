@@ -750,7 +750,7 @@ ${JSON.stringify(ruleDefinition(rule), null, 2)}</pre>
           subjects unless an independent require-permit gate is active. RBAC,
           ancestor requirements and forbids still cap access.
         </p>
-        ${!this.canManage ? html`<p>Read-only: policy management permission is required to edit.</p>` : nothing}
+        ${!this.canManage ? html`<p>Read-only: permission to manage rules is required to edit.</p>` : nothing}
         ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
         ${this.directoryError ? html`<p class="muted">${this.directoryError}</p>` : nothing}
         <div class="table-scroll">

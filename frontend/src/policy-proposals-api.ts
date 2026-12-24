@@ -56,11 +56,11 @@ export async function policyProposalPage(
     isCurrent,
   });
   if ([401, 403, 404].includes(response.status)) throw new SectionRefused();
-  if (!response.ok) throw new Error('Could not check policy reviews.');
+  if (!response.ok) throw new Error('Could not check rule reviews.');
   const page: unknown = await response.json();
   options.signal?.throwIfAborted();
   if (!isCurrent()) throw new SectionRefused();
-  if (!Array.isArray(page)) throw new Error('Invalid policy review page.');
+  if (!Array.isArray(page)) throw new Error('Invalid rule review page.');
   const ids = new Set<string>();
   const pending = page.filter((row) => {
     if (

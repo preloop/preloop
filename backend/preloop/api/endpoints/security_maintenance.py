@@ -255,7 +255,7 @@ def approve_item(
     db: Session = Depends(get_db_session),
     current_user: models.User = Depends(get_current_active_user),
 ) -> dict[str, Any]:
-    """Record a human approval through the platform approval workflow."""
+    """Record a human approval through the platform approval route."""
 
     ensure_permission_in_oss(db, current_user, "decide_approvals")
 

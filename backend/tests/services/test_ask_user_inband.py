@@ -10,6 +10,7 @@ Covers:
   instead of losing it (the ``_approved_comment_var`` carry-over).
 """
 
+import json
 import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -303,7 +304,7 @@ class TestAskUserToolBehaviour:
         return tool.fn
 
     def _workflow_patches(self):
-        workflow = SimpleNamespace(id=uuid.uuid4())
+        workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
         return [
             patch(
                 "preloop.services.dynamic_fastmcp_http.get_current_user_context",
@@ -319,7 +320,7 @@ class TestAskUserToolBehaviour:
             ),
         ]
 
-    async def test_pending_approval_payload_passes_through_untouched(self):
+    async def test_pending_approval_payload_preserves_links(self) -> None:
         """Async workflows: the agent must receive the deep-link payload."""
         fn = await self._ask_user_fn()
         pending = (
@@ -338,7 +339,8 @@ class TestAskUserToolBehaviour:
             ),
         ):
             result = await fn(question="Ship it?")
-        assert result == pending
+        assert result.structured_content == {**json.loads(pending), "route": "Review"}
+        assert json.loads(result.content[0].text) == result.structured_content
 
     async def test_declined_still_reports_no_answer(self):
         fn = await self._ask_user_fn()
@@ -368,7 +370,7 @@ class TestAskUserToolBehaviour:
             ),
         ):
             result = await fn(question="Favourite colour?")
-        assert result == "User answered: blue"
+        assert result.content[0].text == "User answered: blue\nRoute used: Review"
 
 
 @pytest.mark.asyncio
@@ -386,7 +388,7 @@ class TestAskUserApprovalAuditTrailer:
         return tool.fn
 
     def _workflow_patches(self):
-        workflow = SimpleNamespace(id=uuid.uuid4())
+        workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
         return [
             patch(
                 "preloop.services.dynamic_fastmcp_http.get_current_user_context",
@@ -428,6 +430,7 @@ class TestAskUserApprovalAuditTrailer:
         ):
             self._set_meta()
             result = await fn(question="Waive which findings?")
+        result = result.content[0].text
         assert result.startswith("User answered: accept: CVE-2023-38545\n")
         assert "approval_id: 11111111-2222-3333-4444-555555555555" in result
         assert "answered_by: a-user-id" in result
@@ -481,10 +484,10 @@ class TestAskUserApprovalAuditTrailer:
             self._set_meta()
             first = await fn(question="Favourite colour?")
             second = await fn(question="Favourite colour?")
-        assert "approval_id" in first
-        assert second == "User answered: blue"
+        assert "approval_id" in first.content[0].text
+        assert second.content[0].text == "User answered: blue\nRoute used: Review"
 
-    async def test_no_meta_keeps_legacy_format(self):
+    async def test_no_meta_keeps_answer_and_adds_route(self) -> None:
         fn = await self._ask_user_fn()
         p1, p2, p3 = self._workflow_patches()
         with (
@@ -497,7 +500,7 @@ class TestAskUserApprovalAuditTrailer:
             ),
         ):
             result = await fn(question="Favourite colour?")
-        assert result == "User answered: blue"
+        assert result.content[0].text == "User answered: blue\nRoute used: Review"
 
     async def test_stale_meta_from_prior_approval_is_not_reused(self):
         """REGRESSION (review): `require_approval` gates every approval-required
@@ -592,7 +595,7 @@ class TestApprovedAskUserReplayRegression:
 
         mcp = initialize_mcp_with_tools()
         tool = await mcp.get_tool("ask_user")
-        workflow = SimpleNamespace(id=uuid.uuid4())
+        workflow = SimpleNamespace(id=uuid.uuid4(), name="Review")
 
         bypass_token = _bypass_approval_var.set(True)
         comment_token = _approved_comment_var.set("Option B")
@@ -615,7 +618,7 @@ class TestApprovedAskUserReplayRegression:
         finally:
             _bypass_approval_var.reset(bypass_token)
             _approved_comment_var.reset(comment_token)
-        assert result == "User answered: Option B"
+        assert result.content[0].text == "User answered: Option B\nRoute used: Review"
 
 
 @pytest.mark.asyncio

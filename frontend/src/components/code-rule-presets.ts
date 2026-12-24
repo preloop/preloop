@@ -291,10 +291,10 @@ export class CodeRulePresets extends LitElement {
       <p>
         ${
           !this.workflow
-            ? 'No default workflow. Check approval routing before adding a preset.'
+            ? 'No default route. Check approval routing before adding a preset.'
             : hasPermission(this.session.permissions, 'view_approvals')
-              ? 'Default approval workflow · ' + this.workflow
-              : 'Uses the default approval workflow.'
+              ? 'Default approval route · ' + this.workflow
+              : 'Uses the default approval route.'
         }
       </p>
       ${this.choices()}

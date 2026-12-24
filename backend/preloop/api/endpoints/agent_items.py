@@ -263,7 +263,7 @@ async def file_item(
     except (human_items.HumanItemError, QuestionSchemaError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    workflow_id, error, _meta = await run_db_off_loop(
+    workflow_id, _route_name, error, _meta = await run_db_off_loop(
         lambda: human_items.resolve_question_workflow(
             identity.account_id, payload.approval_workflow
         )
@@ -421,7 +421,7 @@ async def terminal_answer(
     """Answer from the terminal dialog; first answer wins.
 
     Accepted only when the item allows terminal answers (an ``ask_user``
-    item, one-approval workflow, account switch on), the token matches and
+    item, one-approval route, account switch on), the token matches and
     the item is still pending. Decided under the row lock with
     ``answered_via="terminal"`` and marked unverified. Deliberately skips
     the requester-credential rule and step-up; ``ApprovalService.

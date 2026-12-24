@@ -113,7 +113,7 @@ describe('attention summary', () => {
 // #2822: approvals come from the header's live list, other kinds from the
 // snapshot, so the bell matches the sidebar's Approvals badge.
 describe('withLiveApprovalCount', () => {
-  it('keeps policy reviews when live tool approvals arrive and clear', () => {
+  it('keeps rule reviews when live tool approvals arrive and clear', () => {
     const { items } = deriveAttentionItems({
       policyProposals: [
         {

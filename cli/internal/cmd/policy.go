@@ -144,7 +144,7 @@ The same resolution applies with --dry-run.
 
 A tool entry in the file replaces that tool's whole configuration. Before
 applying, the server diff is checked: when the file would remove a tool's
-approval workflow or existing conditions, each removal is printed. On a
+approval route or existing conditions, each removal is printed. On a
 terminal, apply then asks for confirmation. Without a terminal it stops
 without changing anything unless --yes (or PRELOOP_CONFIRM=1) is given.
 
@@ -163,7 +163,7 @@ var policyDiffCmd = &cobra.Command{
 	Long: `Compare a local policy file with the version currently on the server.
 
 This shows what would change if you applied the local policy. A tool entry
-replaces that tool's whole configuration, so an approval workflow or
+replaces that tool's whole configuration, so an approval route or
 condition the file does not repeat is removed; each such removal is
 listed under "Removals".
 Variable references are resolved locally as with apply. Use --no-resolve-env
@@ -250,7 +250,7 @@ func init() {
 	policyApplyCmd.Flags().Bool("no-resolve-env", false, "upload variable references literally without local resolution")
 	policyApplyCmd.Flags().Bool("prune", false, "remove account-wide tool configurations and their rules omitted from the policy")
 	policyApplyCmd.Flags().BoolP("recursive", "r", false, "recursively apply policies from directory")
-	policyApplyCmd.Flags().BoolP("yes", "y", false, "apply without asking when the policy removes a tool's approval workflow or conditions")
+	policyApplyCmd.Flags().BoolP("yes", "y", false, "apply without asking when the policy removes a tool's approval route or conditions")
 	policyDiffCmd.Flags().Bool("no-resolve-env", false, "compare variable references literally without local resolution")
 
 	// Flags for export
@@ -637,7 +637,7 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 	fmt.Printf("✓ Policy applied successfully\n")
 	fmt.Printf("  Policy: %s\n", result.PolicyName)
 	fmt.Printf("  MCP servers: %d created, %d updated\n", result.MCPServersCreated, result.MCPServersUpdated)
-	fmt.Printf("  Approval workflows: %d created, %d updated\n", result.PoliciesCreated, result.PoliciesUpdated)
+	fmt.Printf("  Approval routes: %d created, %d updated\n", result.PoliciesCreated, result.PoliciesUpdated)
 	fmt.Printf("  Tools: %d created, %d updated", result.ToolsCreated, result.ToolsUpdated)
 	if result.ToolsRemoved > 0 {
 		fmt.Printf(", %d removed", result.ToolsRemoved)

@@ -53,8 +53,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Step 1: Create Your Account',
       'Step 2: Add an MCP Server',
-      'Step 3: Create Approval Workflows & Access Rules',
-      'Create Approval Workflows',
+      'Step 3: Create Approval Routes & Access Rules',
+      'Create Approval Routes',
       'Configure Layered Access Rules',
       'Step 4: Connect Claude Code',
       'Create an API Key',
@@ -88,7 +88,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Need Help?',
     ],
     excerpt:
-      'Build an event-driven workflow that uses your protected tools with an AI agent.',
+      'Build an event-driven Flow that uses your protected tools with an AI agent.',
   },
   {
     title: 'Creating your account',
@@ -145,13 +145,13 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Home',
     url: 'https://docs.preloop.ai/guide/getting-started/test-workflow/',
     headings: [
-      'Test 1: Basic Approval Workflow',
+      'Test 1: Basic Approval Route',
       'Goal',
       'Setup',
       'Execute Test',
       'Verify Audit Trail',
       'Result',
-      'Test 2: Decline Workflow',
+      'Test 2: Decline Route',
       'Goal',
       'Execute Test',
       'Result',
@@ -540,9 +540,9 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'The Core Model',
       'What The Safety Layer Adds',
-      'Access Rules vs Approval Workflows',
+      'Access Rules vs Approval Routes',
       'Access Rules',
-      'Approval Workflows',
+      'Approval Routes',
       'Blocking And Async Approval',
       'Blocking Approval',
       'Async Approval',
@@ -648,13 +648,14 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     section: 'Core concepts',
     url: 'https://docs.preloop.ai/guide/concepts/policy-as-code/',
     headings: [
+      'Approval route names',
       'Overview',
       'Policy Schema',
       'Schema Reference',
       'version (required)',
       'metadata (required)',
       'mcpservers',
-      'approvalworkflows',
+      'approvalroutes',
       'tools',
       'defaults',
       'Unlisted tools',
@@ -806,7 +807,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Destructive shell preset',
     ],
     excerpt:
-      'On the Tools page, open the Workflows menu, choose Edit on a workflow, and set If nobody answers in time. Decline is the default. An unanswered request expires and the tool call stops. Approve gives approvers until the…',
+      'Open Inbox → Approval routes (Classic: Audit → Approvals → Approval routes), choose Edit on a route, and set If nobody answers in time. Decline is the default. An unanswered request expires and the tool call stops.…',
   },
   {
     title: 'Per-tool justification',
@@ -886,10 +887,10 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Decisions on an external service',
     ],
     excerpt:
-      'Approval workflows can post to a Slack channel, send a webhook, or notify individual approvers. See Which to use for shared Slack posts and private bot messages.',
+      'Approval routes can post to a Slack channel, send a webhook, or notify individual approvers. See Which to use for shared Slack posts and private bot messages.',
   },
   {
-    title: 'Teams in approval workflows',
+    title: 'Teams in approval routes',
     section: 'Governance and approvals',
     url: 'https://docs.preloop.ai/guide/approvals/teams/',
     headings: [
@@ -900,7 +901,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Team Members',
       'Team Roles',
       'Invitations',
-      'Using Teams In Approval Workflows',
+      'Using Teams In Approval Routes',
       'Example: Single Team Approver',
       'Example: Team Plus Quorum',
       'Example: Mixed Approvers',
@@ -908,8 +909,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Notifications: User-Level, Not Team-Level',
       'Good Patterns',
       'Pattern 1: Functional Approver Group',
-      'Pattern 2: Group Permissions Plus Workflow Routing',
-      'Pattern 3: Multiple Teams, One Workflow',
+      'Pattern 2: Group Permissions Plus Route Routing',
+      'Pattern 3: Multiple Teams, One Route',
       'Related Pages',
     ],
     excerpt:
@@ -946,7 +947,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'estimatecompliance',
     ],
     excerpt:
-      "Call Preloop's built-in MCP tools from any connected agent, and gate them with access rules and approval workflows. This page is the argument reference for every built-in tool.",
+      "Call Preloop's built-in MCP tools from any connected agent, and gate them with access rules and approval routes. This page is the argument reference for every built-in tool.",
   },
   {
     title: 'External MCP tools',
@@ -979,7 +980,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Choose who a rule applies to',
     ],
     excerpt:
-      'Add external MCP servers to Preloop and wrap their tools with approval workflows.',
+      'Add external MCP servers to Preloop and wrap their tools with approval routes.',
   },
   {
     title: 'Upstream connection modes',
@@ -1033,7 +1034,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Review and decide',
     ],
     excerpt:
-      'A policy assistant can investigate calls, test rules and submit a diff for review. A person with permission to manage policies applies or declines the change in the console. No CLI is required.',
+      'A policy assistant can investigate calls, test rules and submit a diff for review. A person with permission to manage rules applies or declines the change in the console. No CLI is required.',
   },
   {
     title: 'Connect a custom agent',
@@ -1472,7 +1473,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Delivery, retries and dead letters',
       'Restricted CI completion',
       'GitHub repositorydispatch delivery',
-      'Approval workflow webhooks',
+      'Approval route webhooks',
       'Settings',
       'External approval hand-off',
     ],
@@ -1886,7 +1887,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Pattern 3: Payment Processing with Approval',
     ],
     excerpt:
-      'Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval workflows enforced on every prelooped tool call.',
+      'Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval routes enforced on every prelooped tool call.',
   },
   {
     title: 'Flow triggers',
@@ -2117,7 +2118,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       "So where does a child's question go?",
       'Evidence, and what is missing from it',
       'The three decisions',
-      "1. Does a child inherit the parent's resolved approval workflow and requesting subject?",
+      "1. Does a child inherit the parent's resolved approval route and requesting subject?",
       '2. Should the approval request record the parent and root execution ids?',
       "3. Is the child's approval window bounded by the parent's remaining child wait?",
       "What the parent's completion record says",
@@ -2810,7 +2811,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Link your account and send a test',
       'Which to use',
       'Post to a Slack channel',
-      'Use a standard workflow and send private messages',
+      'Use a standard route and send private messages',
       'Talk to a flow',
       'Troubleshooting',
       'Outgoing webhook only',
@@ -3127,7 +3128,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Creating a Team',
       'Managing Members',
       'Assigning Team Roles',
-      'Using Teams in Approval Workflows',
+      'Using Teams in Approval Routes',
     ],
     excerpt:
       'Create teams and assign members in Preloop (open source), where any user of the account can manage them. Preloop Cloud and Preloop Enterprise also support inherited team roles, permission checks and team-based approval…',

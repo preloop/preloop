@@ -29,7 +29,7 @@ AI Agent → Preloop Proxy → Your MCP Servers
 When an agent calls a tool:
 
 1. **Preloop receives the tool call**: the tool name, arguments, and metadata
-2. **Policy evaluation**: Preloop checks access rules and approval workflows
+2. **Policy evaluation**: Preloop checks access rules and approval routes
 3. **If allowed**, the call is forwarded to your actual MCP server
 4. **If approval required**, the call is held until a human approves or denies
 5. **If denied**, the agent receives an access denied response
@@ -55,7 +55,7 @@ When an agent calls a tool:
 - **Approval requests**: Pending, approved, and denied requests with approver comments
 - **Audit trail**: Complete history of all tool calls and approvals for compliance
 - **User accounts**: Email, hashed passwords, notification preferences
-- **Configuration**: MCP server connections, access rules, approval workflows
+- **Configuration**: MCP server connections, access rules, approval routes
 
 ### Data Retention
 

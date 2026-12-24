@@ -174,7 +174,7 @@ tools:
         assert result.is_valid is True
         assert policy is not None
         assert len(result.warnings) > 0
-        assert "account default workflow" in result.warnings[0]
+        assert "account default route" in result.warnings[0]
 
 
 class TestExportPolicy:
@@ -363,7 +363,7 @@ class TestPolicyApplierDefaults:
         # protects=approve-once requires a resolvable workflow;
         # fails_when=missing workflow accepted; no_claim=dry-run validation.
         assert any(
-            "default_approval_workflow" in error for error in applier._result.errors
+            "default_approval_route" in error for error in applier._result.errors
         )
         assert "BaseModel.__init__" not in applier._result.errors[0]
 
@@ -546,9 +546,7 @@ tools:
         assert stored is not None and stored.close_on_decline is expected
         exported = export_current_policy(db_session, account, include_mcp_servers=False)
         document = yaml.safe_load(export_policy_to_yaml(exported))
-        rule = next(
-            row for row in document["approval_workflows"] if row["name"] == name
-        )
+        rule = next(row for row in document["approval_routes"] if row["name"] == name)
         assert rule["close_on_decline"] is expected
 
     @pytest.mark.parametrize(("stored", "expected"), [(5, 30), (604800, 86400)])

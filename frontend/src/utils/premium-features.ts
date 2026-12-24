@@ -19,7 +19,7 @@ export const PREMIUM_FEATURE_LABELS: Record<string, string> = {
   value_reviews: 'value reviews',
   rbac: 'role-based access control',
   enterprise_sso: 'single sign-on',
-  team_approvals: 'team approval workflows',
+  team_approvals: 'team approval routes',
   reconciliation: 'provider billing reconciliation',
   // The three gates a person reaches by doing something: setting a price,
   // running an analysis on a built-in model, asking for older data. Without

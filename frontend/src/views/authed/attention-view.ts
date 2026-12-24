@@ -1047,9 +1047,10 @@ export class AttentionView extends AuthedElement {
   /**
    * `approval` -> `approvals`, `pricing` -> `pricing`,
    * `spend` -> `spend-outliers` (an id cannot hold a space).
-   * "Policy notices" has a space, which is not valid in an id selector.
    */
   private sectionId(kind: AttentionKind): string {
+    // Keep the existing section anchor when the display label changes.
+    if (kind === 'policy') return 'policy-notices';
     return ATTENTION_KIND_META[kind].plural.toLowerCase().replace(/\s+/g, '-');
   }
 
@@ -2891,7 +2892,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
         }
         <div slot="description">
           Everything waiting on you or degraded right now: approvals, agents,
-          flows, models, budgets, spend outliers, and policy notices.
+          flows, models, budgets, spend outliers, and rule notices.
           ${
             this.lastUpdatedAt
               ? html`<span class="updated-at"

@@ -2,7 +2,7 @@
 
 Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Add external MCP servers to Preloop and wrap their tools with approval workflows.
+Add external MCP servers to Preloop and wrap their tools with approval routes.
 
 ---
 
@@ -43,7 +43,7 @@ Preloop uses **access rules**: ordered rules that evaluate to **deny**, **allow*
 tools:
   - name: deploy_to_production
     source: my-deploy-server
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     conditions:
       - expression: 'args.environment == "production"'
         action: require_approval
@@ -59,7 +59,7 @@ tools:
 tools:
   - name: drop_table
     source: db-mcp-server
-    approval_workflow: "db-approval"
+    approval_route: "db-approval"
     conditions:
       - expression: 'args.database.startsWith("prod_")'
         action: require_approval
@@ -78,7 +78,7 @@ tools:
 tools:
   - name: process_refund
     source: payment-mcp-server
-    approval_workflow: "finance-approval"
+    approval_route: "finance-approval"
     conditions:
       - expression: "args.amount > 1000"
         action: require_approval
@@ -132,7 +132,7 @@ Choose **Write rules for multiple tools** when you want suggestions.
 Expand **Run without approval** and **Need approval** to review the tool names
 before choosing **Apply preset**. Only an explicit `readOnlyHint: true` gets
 an allow rule. False or missing hints require approval. Check that you trust
-the provider's annotations and have a default approval workflow.
+the provider's annotations and have a default approval route.
 
 The preset saves rules for the enabled tools shown. Review the split again
 when the server adds tools or changes its annotations.
@@ -331,7 +331,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 - **Action**: `deny`, `allow`, or `require_approval`
 - **Condition**: A [CEL expression](../approvals/cel-expressions.md) that matches on the tool's arguments (e.g., `args.amount > 1000`)
 - **Priority**: Rules with a lower priority value are evaluated first
-- **Approval workflow**: For `require_approval` rules, which workflow to use (human or AI-driven)
+- **Approval route**: For `require_approval` rules, which route to use (human or AI-driven)
 - **Description**: Human-readable explanation of the rule
 
 !!! tip "Rule Evaluation"
@@ -345,7 +345,7 @@ Once tools are discovered, you control access using **access rules**. Each rule 
 4. Choose **Conditions** to build a condition or **Expression** to enter
    an expression such as `args.amount > 500`.
 5. Choose whether to allow, deny or require approval. For approval, select
-   a workflow or create one with human approvers or an AI reviewer where available.
+   a route or create one with human approvers or an AI reviewer where available.
 6. Select **Check rule**, add a description and choose **Save rule**.
 7. To change rule priority, drag the reorder handle or focus it and press
    **Alt + Up** or **Alt + Down**.
@@ -361,16 +361,16 @@ can select MCP tools. Member rules also apply to native calls by agents
 acting for that member. The member follows the signed-in account user
 across clients and agents. **Test as** changes only the preview.
 
-A **Tool default** row means the tool has a pinned approval workflow and no
+A **Tool default** row means the tool has a pinned approval route and no
 stored rule. Choose **Add member rule** or **Propose rule** to start a
 caller exception. The default stays in place for other callers.
 
-If you can view tools and policies but cannot edit tool rules directly,
+If you can view tools and rules but cannot edit tool rules directly,
 choose **A specific member → Me** and **Propose change**. A different
 account owner must approve this personal proposal. With **Propose rule
 changes**, you can propose rules for other members, agents and clients.
-A different policy manager reviews proposals on that path. **Change
-policies** alone lets you edit model policies. Direct tool edits also
+A different rule manager reviews proposals on that path. **Change
+rules** alone lets you edit model rules. Direct tool edits also
 require **Manage tools**.
 
 In **Describe a change**, phrases such as “Allow search for my user only”
@@ -384,18 +384,18 @@ registration needs its own rule.
 Choose **Allow**, **Ask** or **Deny**. Verify the **Only** label in
 **Check**. Caller rules run in order before general rules. A miss continues
 to the general rules. A matching **Allow** skips general **Ask** rules and
-the tool’s default workflow for that caller only. A matching general
+the tool’s default route for that caller only. A matching general
 **Deny** still blocks the call, even after an earlier general **Ask**.
 A scoped rule cannot grant access outside the caller’s tool sets.
 
-For **Ask**, choose a workflow or select **Who decides? → The member this
+For **Ask**, choose a route or select **Who decides? → The member this
 rule applies to**. The member needs permission to view and decide requests.
 Their Inbox and personal notification settings handle those requests.
 They can decide their own calls but cannot approve their own rule proposal.
 
 Choose an **Approval behavior**.
 
-- **Use workflow defaults** keeps the existing approval settings.
+- **Use route defaults** keeps the existing approval settings.
 - **Ask on every call** ignores saved session and always grants and prevents
   saving a new grant from the request.
 - **Ask, never from unattended runs** denies Preloop flows and executions
@@ -413,7 +413,7 @@ metadata:
   name: "Payment Protection"
   description: "Access rules for payment tools"
 
-approval_workflows:
+approval_routes:
   - name: "finance-human"
     timeout_seconds: 600
     approvals_required: 1
@@ -428,7 +428,7 @@ approval_workflows:
 tools:
   - name: "pay"
     source: example-mcp.preloop.ai/mcp
-    approval_workflow: "finance-human"
+    approval_route: "finance-human"
     conditions:
       # Rule 1 (highest priority): Block payments to internal accounts
       - expression: 'args.recipient.endsWith("@internal.acme.com")'
@@ -453,7 +453,7 @@ tools:
 
 When no rule matches an MCP call, `defaults.unknown_tools` chooses `allow`
 (the backward-compatible default), `deny`, or `require_approval`. Approval
-requires a resolvable `defaults.default_approval_workflow`. Rules use the exposed
+requires a resolvable `defaults.default_approval_route`. Rules use the exposed
 name and selected server, including any prefix; a colliding name on another
 server cannot authorize this call. See [Unlisted tools](../concepts/policy-as-code.md#unlisted-tools).
 
@@ -474,7 +474,7 @@ curl -X POST https://preloop.ai/api/v1/tool-configurations/{config_id}/access-ru
     "action": "require_approval",
     "condition_type": "cel",
     "condition_expression": "args.amount > 1000",
-    "approval_workflow_id": "your_workflow_id",
+    "approval_route_id": "your_workflow_id",
     "priority": 100,
     "description": "Large payments need approval"
   }'
@@ -617,7 +617,7 @@ preloop mcp-servers update newer --tool-prefix crm   # read_scope becomes crm_re
 preloop mcp-servers update newer --tool-prefix ""    # clear it
 ```
 
-Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval workflows to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
+Agents call the published name, such as `crm_read_scope`. Preloop binds the tool configuration, rules, and approval routes to the server ID and upstream name (`read_scope`). Adding, editing, or clearing a prefix keeps these settings. Update any agent prompts that mention the previous published name.
 
 A prefix accepts up to 32 lowercase letters, digits, or underscores. The published tool name must be at most 128 characters from `A-Z a-z 0-9 _ - .`. The console shows a warning for invalid names. After a successful rescan, Tools and Policies also identify rules whose upstream tool is missing. If the upstream introduces a replacement under a new name, review its behavior before assigning rules to it.
 
@@ -651,7 +651,7 @@ How a filter works:
 tools:
   - name: deploy_to_production
     source: deploy-server
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     conditions:
       - expression: 'args.environment == "production"'
         action: require_approval
@@ -674,7 +674,7 @@ tools:
 tools:
   - name: drop_table
     source: db-server
-    approval_workflow: "db-critical"
+    approval_route: "db-critical"
     conditions:
       - expression: 'args.database.startsWith("prod_")'
         action: require_approval
@@ -704,7 +704,7 @@ tools:
 tools:
   - name: modify_firewall
     source: infra-server
-    approval_workflow: "security-review"
+    approval_route: "security-review"
     conditions:
       - expression: "true"
         action: require_approval
@@ -718,7 +718,7 @@ tools:
 **Access rules strategy, tiered by amount with AI + human approval:**
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "finance-ai"
     approval_type: ai_driven
     ai_model: gpt-5.4
@@ -733,7 +733,7 @@ approval_workflows:
 tools:
   - name: process_payment
     source: payment-server
-    approval_workflow: "finance-human"
+    approval_route: "finance-human"
     conditions:
       # High-value: 2 human approvers
       - expression: "args.amount > 10000"
@@ -759,7 +759,7 @@ tools:
 tools:
   - name: write_file
     source: fs-server
-    approval_workflow: "file-approval"
+    approval_route: "file-approval"
     conditions:
       # Block credentials
       - expression: 'args.path.endsWith(".env") || args.path.endsWith(".pem")'
@@ -776,7 +776,7 @@ tools:
 
   - name: delete_file
     source: fs-server
-    approval_workflow: "file-approval"
+    approval_route: "file-approval"
     conditions:
       - expression: "true"
         action: require_approval
@@ -887,13 +887,13 @@ Status: active
 Name: Deploy (Staging)
 URL: https://deploy-staging.acme.com
 Status: active
-# Tools use AI-driven approval workflow
+# Tools use AI-driven approval route
 
 # Production: human approval, 2 reviewers
 Name: Deploy (Prod)
 URL: https://deploy-prod.acme.com
 Status: active
-# Tools use human approval workflow with approvals_required: 2
+# Tools use human approval route with approvals_required: 2
 ```
 
 ### Pattern 2: Layered Rules
@@ -904,7 +904,7 @@ Combine deny, allow, and require_approval rules on a single tool. CEL string mat
 tools:
   - name: query_database
     source: db-server
-    approval_workflow: "db-review"
+    approval_route: "db-review"
     conditions:
       # Always block DROP/DELETE
       - expression: 'args.query.contains("DROP") || args.query.contains("DELETE")'

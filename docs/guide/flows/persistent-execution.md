@@ -136,7 +136,7 @@ goes through the Preloop PreToolUse hook installed by
 `preloop agents onboard "Claude Code" --approvals`, so a call that escalates
 to a human waits for an approver and fails when the approval expires.
 
-Give the flow an approval policy so the calls it needs are approved for that
+Give the flow an approval rule so the calls it needs are approved for that
 run only:
 
 ```json
@@ -178,7 +178,7 @@ How the grant is scoped:
   native session that presents the execution id. Interactive sessions are
   not affected.
 * A covered call is still recorded as an approval request, resolved as
-  auto-approved by the flow's approval policy, so the audit trail shows it.
+  auto-approved by the flow's auto-approval rule, so the audit trail shows it.
 * Not covered, so it takes the normal approval path: file paths outside
   `paths`; a Bash call whose working directory is outside `paths`; a Bash
   command with any word that does not start with a listed prefix; a command
@@ -188,7 +188,7 @@ How the grant is scoped:
   every `git remote` subcommand except `show` and `get-url`; network tools
   such as `curl`, `wget`, `ssh` and `gh`, publishing commands, and `sudo`,
   even when quoted. Deny rules and require-approval rules in your approval
-  policies still win.
+  rules still win.
 
 What the checks do not cover, so scope the policy accordingly:
 

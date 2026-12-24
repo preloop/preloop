@@ -112,7 +112,7 @@ try {
       path.endsWith('/readiness')
     )
       data = readiness;
-    else if (path.endsWith('/approval-workflows')) data = [workflow];
+    else if (path.endsWith('/approval-routes')) data = [workflow];
     else if (path.endsWith('/tools/registry'))
       data = [
         {

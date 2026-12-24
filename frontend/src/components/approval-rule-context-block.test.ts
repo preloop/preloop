@@ -206,7 +206,7 @@ describe('ApprovalRuleContextBlock', () => {
     const text = element.shadowRoot?.textContent || '';
     expect(text).to.contain('Rule id: approve-flagged');
     expect(text).to.contain('Content moderation flagged this request');
-    expect(text).to.contain('Review this rule in Policies');
+    expect(text).to.contain('Review this rule in Rules');
     const link = element.shadowRoot?.querySelector('.rule-link');
     expect(link?.getAttribute('href')).to.equal('/console/policies');
   });

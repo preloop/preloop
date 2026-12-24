@@ -675,7 +675,7 @@ describe('AuditView', () => {
       it(`explains missing policy access before opening the editor in ${frame}`, async () => {
         const root = await expand(modern, grants);
         expect(root.querySelector('a[href*="from_activity"]')).to.be.null;
-        expect(root.textContent).to.include('permission to manage policies');
+        expect(root.textContent).to.include('permission to manage rules');
       });
 
       it(`explains missing workflow access for direct writers in ${frame}`, async () => {
@@ -794,7 +794,7 @@ describe('AuditView', () => {
     expect(state?.getAttribute('kind')).to.equal('empty');
     expect(state?.getAttribute('heading')).to.equal('No audit events yet');
     expect(state?.getAttribute('message')).to.contain(
-      'Governed tool calls, approvals, and policy decisions are recorded here'
+      'Governed tool calls, approvals, and rule decisions are recorded here'
     );
     expect(content).to.not.contain('matching your filters');
 
@@ -1326,7 +1326,7 @@ describe('AuditView', () => {
     await element.updateComplete;
 
     const expanded = element.shadowRoot?.textContent || '';
-    expect(expanded).to.contain('Policy: require approval');
+    expect(expanded).to.contain('Rule: require approval');
     expect(expanded).to.contain('Default Rule');
     expect(expanded).to.contain('Approval requested for pay');
     expect(expanded).to.contain('Notified via Email');
@@ -1600,7 +1600,7 @@ describe('AuditView', () => {
       expect(group, 'the linked group renders').to.exist;
       expect(group.classList.contains('linked')).to.equal(true);
       expect((group.textContent || '').replace(/\s+/g, ' ')).to.contain(
-        'Policy: Allow'
+        'Rule: Allow'
       );
       // Nothing else is opened on the operator's behalf.
       expect((element as any)._expandedGroups.size).to.equal(1);
@@ -1973,7 +1973,7 @@ describe('AuditView', () => {
         old_value: { name: 'v2' },
       },
     });
-    expect(label).to.equal('Policy version deleted: v2');
+    expect(label).to.equal('Policy file version deleted: v2');
     element.remove();
   });
 
@@ -2109,7 +2109,7 @@ describe('AuditView', () => {
         element.shadowRoot?.querySelectorAll('.primary-label') || []
       ).map((el) => (el.textContent || '').trim());
       expect(labels).to.deep.equal([
-        'Blocked by policy: delete_repo',
+        'Blocked by rule: delete_repo',
         'Approval required: delete_repo',
       ]);
 
@@ -2799,7 +2799,7 @@ describe('AuditView', () => {
     const details = {
       tool_name: 'Bash',
       decision: 'allow',
-      rule_description: 'Tool has approval workflow configured (legacy mode)',
+      rule_description: 'Tool has approval route configured (legacy mode)',
       evaluated_decision: 'require_approval',
       not_applied_reason: 'legacy_tool_approval_not_applied_to_native_checks',
     };
@@ -2847,7 +2847,7 @@ describe('AuditView', () => {
     await element.updateComplete;
 
     expect((element as any)._getPrimaryLabel(primary)).to.equal(
-      'Allowed by policy: Bash'
+      'Allowed by rule: Bash'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2858,7 +2858,7 @@ describe('AuditView', () => {
         details,
       })
     ).to.equal(
-      'Policy: Allow — evaluated as approval required; the tool approval workflow is not applied to native checks'
+      'Rule: Allow — evaluated as approval required; the tool approval route is not applied to native checks'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2872,7 +2872,7 @@ describe('AuditView', () => {
         },
       })
     ).to.equal(
-      'Policy: Allow — evaluated as approval required; the rule is not for native agent tools'
+      'Rule: Allow — evaluated as approval required; the rule is not for native agent tools'
     );
     expect(
       (element as any)._getSubEventLabel({
@@ -2882,20 +2882,20 @@ describe('AuditView', () => {
         timestamp: primary.timestamp,
         details: { rule_description: 'Force-push needs a human' },
       })
-    ).to.equal('Policy: require approval — Force-push needs a human');
+    ).to.equal('Rule: require approval — Force-push needs a human');
 
     (element.shadowRoot!.querySelector('.primary-row') as HTMLElement).click();
     await element.updateComplete;
     const text = (element.shadowRoot!.textContent || '').replace(/\s+/g, ' ');
     expect(text).to.contain(
-      'Policy: Allow — evaluated as approval required; the tool approval workflow is not applied to native checks'
+      'Rule: Allow — evaluated as approval required; the tool approval route is not applied to native checks'
     );
     expect(text).to.contain(
-      'The check allowed the command (evaluated as approval required; the tool approval workflow is not applied to native checks).'
+      'The check allowed the command (evaluated as approval required; the tool approval route is not applied to native checks).'
     );
     expect(text).to.contain('Evaluated decision');
     expect(text).to.contain(
-      'The tool approval workflow is not applied to native checks'
+      'The tool approval route is not applied to native checks'
     );
     expect(text).to.not.contain('required approval');
 
@@ -2914,7 +2914,7 @@ describe('AuditView', () => {
       /\s+/g,
       ' '
     );
-    expect(standalone).to.contain('Allowed by policy: Bash');
+    expect(standalone).to.contain('Allowed by rule: Bash');
     expect(standalone).to.contain('Evaluated decision');
     expect(standalone).to.not.contain('The check allowed the command');
 

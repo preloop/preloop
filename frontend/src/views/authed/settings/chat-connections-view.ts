@@ -1191,7 +1191,7 @@ export class ChatConnectionsView extends LitElement {
                 </p>
                 <p>
                   Link your own account to use your existing permissions. Slack
-                  workflows can send approval requests to a channel, to
+                  approval routes can send approval requests to a channel, to
                   approvers’ DMs, or both.
                   <a
                     href=${consoleHref('/console/settings/notification-preferences')}

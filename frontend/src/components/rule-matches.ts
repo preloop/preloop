@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { LitElement, html, nothing, css, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -40,8 +41,8 @@ export interface Destination {
 export function workflowUsage(count: number | null): string {
   if (count == null) return 'Rule count unavailable.';
   return count === 1
-    ? '1 rule uses this workflow.'
-    : count.toLocaleString() + ' rules use this workflow.';
+    ? '1 rule uses this route.'
+    : count.toLocaleString() + ' rules use this route.';
 }
 
 export interface Tool {
@@ -183,7 +184,7 @@ export function effect(result: Result): unknown {
           : statusBadge('Cannot tell yet');
   return html`<div>
     ${badge} ${result.reason}
-    ${result.workflow ? html`<small>${result.workflow.name} · ${routeText(result.workflow)}</small>` : nothing}
+    ${result.workflow ? html`<small>${approvalRouteLabel(result.workflow.name)} · ${routeText(result.workflow)}</small>` : nothing}
     ${
       result.credential
         ? html`<small
@@ -491,6 +492,8 @@ export class RulePicker extends LitElement {
       .slice(this.offset, this.offset + 50)
       .filter((r) => r.id !== this.omit);
     const keyOf = (row: Tool): string => (this.byName ? row.name : row.id);
+    const label = (name: string) =>
+      this.kind === 'workflows' ? approvalRouteLabel(name) : name;
     const selected = rows?.find((r) => keyOf(r) === this.selected);
     return html`<div>
       <label
@@ -507,8 +510,8 @@ export class RulePicker extends LitElement {
           <option value="" ?selected=${!this.selected}>
             ${this.placeholder}
           </option>
-          ${this.selected && !selected ? html`<option selected value=${this.selected}>${(this.byName ? this.selected : this.selectedName) || 'Current selection'}</option>` : nothing}
-          ${rows?.map((r) => html`<option value=${keyOf(r)} ?selected=${this.selected === keyOf(r)} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${this.kind === 'tools' ? toolLabel(r) : r.name}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
+          ${this.selected && !selected ? html`<option selected value=${this.selected}>${label((this.byName ? this.selected : this.selectedName) || 'Current selection')}</option>` : nothing}
+          ${rows?.map((r) => html`<option value=${keyOf(r)} ?selected=${this.selected === keyOf(r)} ?disabled=${r.unavailable || r.ready === false}>${this.kind === 'tools' ? r.source_name + ' · ' : ''}${this.kind === 'tools' ? toolLabel(r) : label(r.name)}${r.ready === false ? ' · Needs setup' : ''}</option>`)}
         </select></label
       >
       ${p?.pageFailed ? html`<p role="alert">Could not load choices. <button @click=${() => p.retry()}>Retry</button></p>` : nothing}
@@ -548,7 +551,7 @@ export class RulePicker extends LitElement {
             </div>`
           : nothing
       }
-      ${this.kind === 'workflows' && this.selected ? html`<small>${selected ? routeText(selected) : p?.loading ? 'Checking routing…' : 'Review the selected workflow.'}</small>` : nothing}
+      ${this.kind === 'workflows' && this.selected ? html`<small>${selected ? routeText(selected) : p?.loading ? 'Checking routing…' : 'Review the selected route.'}</small>` : nothing}
     </div>`;
   }
 }

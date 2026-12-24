@@ -33,14 +33,14 @@ def _warnings(action: str, workflow: str | None = None) -> list[str]:
 @pytest.mark.parametrize("action", ["deny", "allow"])
 def test_no_warning_without_require_approval(action: str) -> None:
     """A deny-only or allow-only tool needs no approval workflow."""
-    assert not any("approval_workflow" in w for w in _warnings(action))
+    assert not any("approval_route" in w for w in _warnings(action))
 
 
 def test_warning_for_require_approval_without_workflow() -> None:
     """A require_approval condition without a workflow is still reported."""
     warnings = _warnings("require_approval")
     assert any(
-        "Bash" in w and "require_approval" in w and "approval_workflow" in w
+        "Bash" in w and "require_approval" in w and "approval_route" in w
         for w in warnings
     )
 
@@ -48,5 +48,5 @@ def test_warning_for_require_approval_without_workflow() -> None:
 def test_no_warning_when_workflow_set() -> None:
     """A require_approval condition with a workflow is fine."""
     assert not any(
-        "no approval_workflow" in w for w in _warnings("require_approval", "review")
+        "no approval_route" in w for w in _warnings("require_approval", "review")
     )

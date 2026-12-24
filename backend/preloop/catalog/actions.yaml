@@ -854,11 +854,11 @@ actions:
   body_fields: [previous, ordered]
 
 - id: workflow.create
-  title: Create workflow
-  phrases: [create workflow, add an approval workflow]
-  permission: manage_approval_workflows
-  requires: [manage_approval_workflows]
-  sources: [approval-workflows, write-rule]
+  title: Create approval route
+  phrases: [create route, add an approval route, create workflow, add an approval workflow]
+  permission: manage_approval_routes
+  requires: [manage_approval_routes]
+  sources: [approval-routes, approval-workflows, write-rule]
   inputs:
     type: object
     properties:
@@ -882,17 +882,17 @@ actions:
     what_this_allows: true
   held_for_agent: true
   addable: true
-  apply: POST /api/v1/approval-workflows
+  apply: POST /api/v1/approval-routes
   status: existing
-  operation_id: create_approval_workflow_api_v1_approval_workflows_post
+  operation_id: create_approval_route_api_v1_approval_routes_post
   body_fields: [name, approver_user_ids, approver_team_ids, approvals_required, timeout_seconds]
 
 - id: workflow.edit
-  title: Edit workflow
-  phrases: [edit workflow, change who approves]
-  permission: manage_approval_workflows
-  requires: [manage_approval_workflows]
-  sources: [approval-workflows, roles, rule-editor]
+  title: Edit approval route
+  phrases: [edit route, edit workflow, change who approves]
+  permission: manage_approval_routes
+  requires: [manage_approval_routes]
+  sources: [approval-routes, approval-workflows, roles, rule-editor]
   inputs:
     type: object
     properties:
@@ -917,9 +917,9 @@ actions:
     what_this_allows: true
   held_for_agent: true
   addable: false
-  apply: PUT /api/v1/approval-workflows/{workflow_id}
+  apply: PUT /api/v1/approval-routes/{workflow_id}
   status: existing
-  operation_id: update_approval_workflow_api_v1_approval_workflows__workflow_id__put
+  operation_id: update_approval_route_api_v1_approval_routes__route_id__put
   body_fields: [name, approver_user_ids, approver_team_ids, approvals_required, timeout_seconds]
 
 - id: policy.apply

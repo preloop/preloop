@@ -23,7 +23,7 @@ Guide: [docs/guide/integrations/trigger-dev.md](../../docs/guide/integrations/tr
 1. Configure a model in Preloop and enable gateway routing for it.
 2. Register a custom agent and mint its credential (the guide has the two
    `curl` calls). Copy the `agt_...` token.
-3. Make sure the account's approval workflow notifies someone (the account
+3. Make sure the account's approval route notifies someone (the account
    owner by default).
 
 ## 2. Configure
@@ -63,5 +63,5 @@ trigger `governed-support-agent` with:
 
 - The approval call fails closed: a network error, an HTTP error, a malformed
   reply or an expired approval is a deny, and the tool tells the model the refund did not happen.
-- Keep `maxDuration` in `trigger.config.ts` above the approval workflow
+- Keep `maxDuration` in `trigger.config.ts` above the approval route
   timeout (300 seconds by default).

@@ -60,7 +60,7 @@ export function checkTarget(
  * Compliance, expanded: what needs attention now (discovered agents waiting
  * for onboarding, agents outside a required runner, unapproved extensions,
  * agents over budget), then what happened in the period (redactions and
- * policy blocks). Clear checks are named; unmeasured, partial and failed
+ * rule blocks). Clear checks are named; unmeasured, partial and failed
  * checks say so and are never counted as clean.
  */
 @customElement('briefing-compliance')

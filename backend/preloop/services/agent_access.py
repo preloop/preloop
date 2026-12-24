@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid5
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import ConfigDict, Field, StrictInt, model_validator
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -16,11 +16,12 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.models.crud.access_request import digest
+from preloop.route_fields import RouteFields
 from preloop.services import console_rules, effective_access as access
 from preloop.services.member_scope import can_manage_any_agent
 
 
-class Selection(BaseModel):
+class Selection(RouteFields):
     """The public choices to review. A service secret is never a draft field."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -39,7 +40,7 @@ class Selection(BaseModel):
         if not self.display_name.isprintable() or len(set(tools)) != len(tools):
             raise ValueError("Choose a printable name and distinct tools.")
         if bool(self.writes) != bool(self.workflow_id):
-            raise ValueError("Choose a workflow only for selected writes.")
+            raise ValueError("Choose a route only for selected writes.")
         for value in tools:
             server, name = access.parse_tool_id(value)
             if (
@@ -162,7 +163,7 @@ def review(
         if route["unanswered"] != "Refuse" or any(
             w.timeout_decision != "decline" for w in flows
         ):
-            raise ValueError("Choose a workflow that refuses unanswered calls.")
+            raise ValueError("Choose a route that refuses unanswered calls.")
     name = draft.display_name[:75] + (
         " · Reviewed writes" if writes else " · Read only"
     )

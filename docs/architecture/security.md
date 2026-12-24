@@ -334,7 +334,7 @@ rather than erase machine markers and turn a CI key into an owner key.
 **Plugin System:**
 - Extensible plugin architecture for adding custom functionality
 - Plugins can provide services, API routes, middleware, and dependencies
-- Built-in plugins: Argument-based condition evaluator for approval workflows
+- Built-in plugins: Argument-based condition evaluator for approval routes
 - Plugin discovery via module paths or file system paths
 - Lifecycle hooks: `on_startup()` and `on_shutdown()`
 

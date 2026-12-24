@@ -66,10 +66,10 @@ export function rulesMore(
       ${actions}
       ${actions !== nothing ? html`<sl-divider></sl-divider>` : nothing}
       ${capabilities?.has('abac_rules') ? html`<sl-menu-item value="/console/rules/access-rules">Access rules</sl-menu-item>` : nothing}
-      ${capabilities?.has('governance_review') ? html`<sl-menu-item value="/console/rules/governance">AI usage policy</sl-menu-item>` : nothing}
+      ${capabilities?.has('governance_review') ? html`<sl-menu-item value="/console/rules/governance">AI usage rules</sl-menu-item>` : nothing}
       <sl-menu-item value="/console/rules/tools-seen">Tools seen</sl-menu-item>
       <sl-menu-item value="/console/rules?defaults=1"
-        >Policy defaults</sl-menu-item
+        >Rule defaults</sl-menu-item
       >
       <sl-menu-item value="/console/rules?editor=advanced"
         >Model rules and server coverage</sl-menu-item

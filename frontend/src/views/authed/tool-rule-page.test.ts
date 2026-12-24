@@ -101,9 +101,7 @@ describe('Shared rule page', () => {
         },
       ],
       'mcp-servers': [{ id: 'payments' }, { id: 'other' }],
-      'approval-workflows': [
-        { id: 'finance', name: 'Finance', is_default: true },
-      ],
+      'approval-routes': [{ id: 'finance', name: 'Finance', is_default: true }],
       'account/governance-defaults': { defaults: {}, mcp_default: 'deny' },
       'approval-requests/call': approval,
       'policies/evaluate': {
@@ -319,22 +317,20 @@ describe('Shared rule page', () => {
             'view_tools',
             'manage_policies',
             'view_approvals',
-            ...(allowed ? ['manage_approval_workflows'] : []),
+            ...(allowed ? ['manage_approval_routes'] : []),
           ],
         };
         const page = await mount(url + '&rule=review&step=decision');
         const root = page.shadowRoot!;
         expect(root.textContent).to.contain('Who decides?');
-        expect(root.textContent!.includes('Create workflow')).to.equal(allowed);
-        const link = root.querySelector('a[href*="workflows"]');
+        expect(root.textContent!.includes('Create route')).to.equal(allowed);
+        const link = root.querySelector('a[href*="approval-routes"]');
         if (!allowed) {
           expect(link).to.be.null;
           return;
         }
         expect(link?.getAttribute('href')).to.equal(
-          modern
-            ? '/console/rules/approval-workflows?tab=workflows&edit_workflow=finance'
-            : '/console/tools?tab=workflows&edit_workflow=finance'
+          '/console/inbox/approval-routes?edit_workflow=finance'
         );
       });
     }
@@ -770,7 +766,7 @@ describe('Shared rule page', () => {
         .getCalls()
         .some(
           (c) =>
-            /\/(tools|approval-workflows|mcp-servers|proposals)$/.test(
+            /\/(tools|approval-routes|mcp-servers|proposals)$/.test(
               c.args[0]
             ) && !c.args[1]?.method
         )
@@ -790,7 +786,7 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal([]);
     expect(page.shadowRoot!.textContent).to.contain('changed');
   });
-  it('preserves direct model editing for a policy manager without tool management', async () => {
+  it('preserves direct model editing for a rule manager without tool management', async () => {
     reader(['manage_policies']);
     overrides['policies/model-io-rules'] = { rules: [textRule] };
     const page = await mount('model=review-response&step=check');
@@ -890,7 +886,7 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal(['policies/proposals']);
   });
   it('keeps inspection, account and workflow writes out of a tool manager proposal', async () => {
-    reader(['manage_tools', 'manage_approval_workflows', 'view_approvals']);
+    reader(['manage_tools', 'manage_approval_routes', 'view_approvals']);
     overrides.tools = [{ ...tool, free_form_code: true }];
     const page = await mount(url);
     const root = page.shadowRoot!;
@@ -899,7 +895,7 @@ describe('Shared rule page', () => {
     enter(page, url + '&step=decision');
     await waitUntil(() => !!root.querySelector('button.allow'));
     expect(root.querySelector('approval-intent-setting')).to.be.null;
-    expect(root.textContent).not.to.include('Create workflow');
+    expect(root.textContent).not.to.include('Create route');
     expect(writes()).to.deep.equal([]);
   });
   for (const drift of [
@@ -930,7 +926,7 @@ describe('Shared rule page', () => {
           { ...tool, access_rules: [first, second], destructive_hint: true },
         ];
       } else if (drift === 'workflow') {
-        overrides['approval-workflows'] = [{ id: 'another', name: 'Finance' }];
+        overrides['approval-routes'] = [{ id: 'another', name: 'Finance' }];
       } else {
         const rules =
           drift === 'reorder'
@@ -1102,7 +1098,7 @@ describe('Shared rule page', () => {
     click(page, 'Propose change');
     await waitUntil(() => go.called);
     expect(writes()).to.deep.equal([]);
-    expect(page.shadowRoot!.textContent).to.contain('workflow');
+    expect(page.shadowRoot!.textContent).to.contain('route');
   });
 
   for (const enabled of [false, true]) {
@@ -1483,7 +1479,7 @@ describe('Shared rule page', () => {
           full_name: 'Jane Doe',
         });
         overrides['scoped-rules/review'] = { revision: 'reviewed' };
-        overrides['approval-workflows'] = [];
+        overrides['approval-routes'] = [];
         const query = url + '&caller=me';
         const page = await mount(query + '&step=decision');
         const root = page.shadowRoot!;
@@ -1602,7 +1598,7 @@ describe('Shared rule page', () => {
         click(page, 'Propose change');
         await settled(page);
         expect(writes()).to.deep.equal(['policies/proposals']);
-        expect(root.textContent).to.contain('different policy manager');
+        expect(root.textContent).to.contain('different rule manager');
         expect(proposalBody().scoped_rule).to.deep.include({
           [kind + '_id']: 'target',
           ids: ['builtin/search'],
@@ -2002,7 +1998,7 @@ describe('Shared rule page', () => {
         await settled(page);
         expect(root.textContent).to.include('Pending review');
         expect(root.textContent).to.include('proposal-one');
-        expect(root.textContent).to.include('The live policy is unchanged');
+        expect(root.textContent).to.include('The live rules are unchanged');
         expect(go.called).to.be.false;
         expect(proposalBody()).to.include({
           op: 'add',

@@ -122,10 +122,10 @@ def preview(
         and not eligible(db, user, "view_approvals")
         and (not rule or rule.workflow_id != draft.workflow_id)
     ):
-        raise ValueError("Choose a visible workflow")
+        raise ValueError("Choose a visible route")
     named = reviewers(db, account, draft.workflow_id)
     if draft.enabled and draft.workflow_id and not named:
-        raise ValueError("Choose a workflow with eligible reviewers")
+        raise ValueError("Choose a route with eligible reviewers")
     policy = extension_enforcement_policy.get(
         db, account_id=account, agent_kind="claude_code"
     )

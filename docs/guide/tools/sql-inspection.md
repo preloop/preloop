@@ -19,7 +19,7 @@ text locally. It never sends a test query to the database.
   multiple tools**.
 
 Expand **Example calls** to compare the outcomes without running a query or
-saving rules. Check the approval workflow before adding a preset.
+saving rules. Check the approval route before adding a preset.
 
 | Preset | Which reads run automatically? |
 | --- | --- |
@@ -34,9 +34,9 @@ For example, both presets allow `SELECT count(*) FROM orders` and hold
 
 Choose **Add** on one preset to save its approval rule and allow rule
 immediately, in that order. In New, the draft stays open. Cancelling it
-doesn't undo the preset. The workflow picker applies to the separate draft.
+doesn't undo the preset. The route picker applies to the separate draft.
 Existing higher-priority rules still match first. Check for an earlier
-rule covering every call, and configure a tool or account approval workflow.
+rule covering every call, and configure a tool or account approval route.
 When switching presets, replace the previous pair so its allow rule cannot
 decide the call first.
 
