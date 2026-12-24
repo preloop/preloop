@@ -140,6 +140,10 @@ export class AccountSwitcher extends LitElement {
       padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
       font-weight: 600;
     }
+    .search .menu-heading {
+      padding: var(--sl-spacing-2x-small) var(--sl-spacing-x-small)
+        var(--sl-spacing-x-small);
+    }
     .kind {
       display: block;
       font-size: var(--sl-font-size-x-small);
@@ -475,6 +479,10 @@ export class AccountSwitcher extends LitElement {
     const shown = membershipTree(this.memberships, lastUsedAccounts(), (m) =>
       this.matchesSearch(m)
     );
+    const heading = html`<div class="menu-heading" role="presentation">
+      Account and scope
+    </div>`;
+    const searchable = this.memberships.length > SEARCH_THRESHOLD;
     return html`<sl-dropdown
         distance="8"
         placement="bottom-start"
@@ -493,8 +501,9 @@ export class AccountSwitcher extends LitElement {
           <span class="trigger-name">${name}</span>
         </sl-button>
         ${
-          this.memberships.length > SEARCH_THRESHOLD
+          searchable
             ? html`<div class="search">
+                ${heading}
                 <sl-input
                   aria-label="Find an account"
                   size="small"
@@ -510,7 +519,7 @@ export class AccountSwitcher extends LitElement {
             : nothing
         }
         <sl-menu aria-label="Account and scope">
-          <div class="menu-heading" role="presentation">Account and scope</div>
+          ${searchable ? nothing : heading}
           ${shown.map((row) => this.treeItem(row))}
           ${
             this.query.trim() && shown.length === 0

@@ -186,6 +186,13 @@ describe('account and scope (new frame)', () => {
       '[data-testid="account-search"]'
     ) as any;
     expect(search, 'search box').to.exist;
+    const headings = el.shadowRoot!.querySelectorAll('.menu-heading');
+    expect(headings).to.have.length(1);
+    expect(
+      headings[0].compareDocumentPosition(search) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      'heading above the search'
+    ).to.be.above(0);
     search.value = 'root › team 3';
     search.dispatchEvent(new Event('sl-input'));
     await el.updateComplete;
