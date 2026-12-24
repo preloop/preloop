@@ -361,6 +361,20 @@ async def _stamp_item_poll(request_id: Any) -> None:
         logger.debug("Item poll stamp unavailable: %s", type(exc).__name__)
 
 
+def _ends_with_caller(tool_name: str, arguments: dict) -> bool:
+    """Whether a held call can no longer run once its caller hung up.
+
+    Not so for a question, whose answer the agent may collect later, nor for
+    a frozen publication, where the decision itself lets a later write through.
+    """
+    if tool_name == "ask_user":
+        return False
+    return not (
+        tool_name == "request_approval"
+        and arguments.get("action") == "isolated_publication"
+    )
+
+
 async def require_approval(
     tool_name: str,
     tool_source: str,
@@ -1620,7 +1634,7 @@ async def require_approval(
                 return await approved_result(fresh=True)
 
             except asyncio.CancelledError:
-                if tool_source == "mcp" and not registry_request_id:
+                if not registry_request_id and _ends_with_caller(tool_name, arguments):
                     import anyio
                     from preloop.models.crud.approval_request import mark_caller_stopped
 
