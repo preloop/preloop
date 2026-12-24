@@ -170,11 +170,13 @@ def rule_index(
     limit: int = Query(50, ge=1, le=50),
     grouped: bool = False,
     copies_of: UUID | None = None,
+    defaults: bool | None = None,
 ) -> dict[str, Any]:
     """Read one filtered page or its independent count.
 
     ``grouped`` shows the identical rules of several tools as one row, and
-    ``copies_of`` lists them for one such row.
+    ``copies_of`` lists them for one such row. ``defaults`` false leaves out
+    the routes set on a tool without any rule and counts them, true lists them.
     """
     if route is not None and workflow is not None and route != workflow:
         raise HTTPException(422, "Conflicting approval route filters")
@@ -200,6 +202,7 @@ def rule_index(
             routing=approvals,
             grouped=grouped,
             copies_of=copies_of,
+            defaults=defaults,
         )
     except ValueError as exc:
         raise HTTPException(422, "Check the rule order and page.") from exc
@@ -249,8 +252,12 @@ def rule_directory(
     limit: int = Query(50, ge=1, le=50),
     states: str = Query("", max_length=256),
     sources: str = Query("", max_length=4096),
+    generated: bool = False,
 ) -> dict[str, Any]:
     """Page the destination, native catalog or tool selector without private data.
+
+    Routes made for one owner question each are left out and counted.
+    ``generated`` lists those instead. One asked for by id always answers.
 
     ``states`` and ``sources`` are comma-separated alternatives kept from
     multi-select bookmarks: a row matches any listed value of one filter and
@@ -259,6 +266,7 @@ def rule_directory(
     user = current_user
     account = account_for(db, user)
     items: list[dict[str, Any]] = []
+    folded = 0
     if kind == "workflows":
         require(db, user, "view_approvals")
         routing = rules.Routing(db, user, account)
@@ -267,6 +275,10 @@ def rule_directory(
             for w in routing.flows.values()
         ]
         _show_usage(db, user, routing, items)
+        made = {str(route) for route in store.generated_routes(db, account.id)}
+        if scope not in made:
+            folded = len(made)
+            items = [item for item in items if (item["id"] in made) == generated]
     elif kind == "members":
         require(db, user, "manage_tools")
         require(db, user, "view_users")
@@ -391,7 +403,7 @@ def rule_directory(
 
     items = [item for item in items if matches(item)]
     if count:
-        return dict(total=total, matched=len(items))
+        return dict(total=total, matched=len(items), generated=folded)
     try:
         return rules.page(
             items,

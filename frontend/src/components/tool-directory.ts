@@ -81,6 +81,10 @@ export interface Totals extends ConsoleCount {
   tools?: number;
   /** Rows shown for the matches, when identical items share a row. */
   rows?: number;
+  /** Matching tools with a route and no rule, left out of the list. */
+  defaults?: number;
+  /** Routes made for one owner question each, left out of the list. */
+  generated?: number;
   rules_available?: boolean;
   can_manage?: boolean;
 }

@@ -1213,6 +1213,167 @@ def test_tool_default_index(
     assert editor.get(ROOT + "/index?action=deny").json()["items"] == []
 
 
+def test_index_says_what_the_evaluator_does(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The effect of a row is the decision a call to its tool really gets."""
+    from preloop.services.agent_permission_service import (
+        _honour_native_policy_decision,
+    )
+    from preloop.services.policy_evaluator import evaluate_policy
+
+    account = test_user.account_id
+    pin = workflow(db_session, test_user, users=[test_user.id])
+    # tool, source, tool on, rule action (None: route only), rule on, effect
+    cases: list[tuple[str, str, bool, str | None, bool, tuple[str, str | None]]] = [
+        ("route", "builtin", True, None, False, ("held", "tool_route")),
+        ("native_route", "agent", True, None, False, ("none", "native_route")),
+        ("blocked", "agent", False, None, False, ("refused", "tool_off")),
+        ("rule_off", "builtin", True, "deny", False, ("held", "tool_route")),
+        ("native_off", "agent", True, "deny", False, ("none", "native_route")),
+        ("rule_on", "builtin", True, "allow", True, ("allowed", None)),
+        ("native_rule", "agent", True, "require_approval", True, ("held", None)),
+        ("blocked_rule", "builtin", False, "allow", True, ("refused", "tool_off")),
+    ]
+    for name, source, tool_on, action, rule_on, _ in cases:
+        config = models.ToolConfiguration(
+            account_id=account,
+            tool_source=source,
+            tool_name=name,
+            approval_workflow_id=pin.id,
+            is_enabled=tool_on,
+        )
+        db_session.add(config)
+        db_session.flush()
+        if action:
+            db_session.add(
+                models.ToolAccessRule(
+                    account_id=account,
+                    tool_configuration_id=config.id,
+                    description=name,
+                    action=action,
+                    is_enabled=rule_on,
+                )
+            )
+    db_session.commit()
+    rows = {r["tool_name"]: r for r in editor.get(ROOT + "/index").json()["items"]}
+    words = {"require_approval": "held", "deny": "refused", "allow": "allowed"}
+    for name, source, tool_on, _, _, effect in cases:
+        row = rows[name]
+        assert (row["effect"], row["effect_reason"]) == effect, name
+        assert not {"tool_enabled", "pinned", "tool_has_rules"} & set(row)
+        if not tool_on:
+            continue  # Refused before any rule is read.
+        decision = evaluate_policy(
+            db_session, name, {}, account, tool_source=source, record=False
+        )
+        if source == "agent" and not _honour_native_policy_decision(decision):
+            assert effect[0] == "none", name
+        else:
+            assert words[decision.action] == effect[0], name
+
+
+def test_routes_without_a_rule_are_counted_apart(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The rules people wrote come first, by server; the rest is one count."""
+    pin = workflow(db_session, test_user, users=[test_user.id])
+    for source, tool, rule in [
+        ("builtin", "search", "Zebra"),
+        ("agent", "Bash", "Yak"),
+        ("builtin", "archive", "Aardvark"),
+        ("agent", "Read", None),
+        ("agent", "Glob", None),
+    ]:
+        config = models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source=source,
+            tool_name=tool,
+            approval_workflow_id=pin.id,
+        )
+        db_session.add(config)
+        db_session.flush()
+        if rule:
+            db_session.add(
+                models.ToolAccessRule(
+                    account_id=test_user.account_id,
+                    tool_configuration_id=config.id,
+                    description=rule,
+                    action="deny",
+                )
+            )
+    db_session.commit()
+
+    def index(**params: Any) -> dict[str, Any]:
+        return editor.get(ROOT + "/index", params=params).json()
+
+    own = {"defaults": False, "sort": "source", "limit": 1}
+    names, cursor = [], None
+    while True:
+        page = index(**own, **({"cursor": cursor} if cursor else {}))
+        names += [row["name"] for row in page["items"]]
+        cursor = page["nextCursor"]
+        if not cursor:
+            break
+    assert names == ["Yak", "Aardvark", "Zebra"]
+    assert index(defaults=False, count=True) == {
+        "total": 3,
+        "matched": 3,
+        "defaults": 2,
+    }
+    # The count follows the filters, so a search never hides a match.
+    assert index(defaults=False, count=True, q="Rea") == {
+        "total": 3,
+        "matched": 0,
+        "defaults": 1,
+    }
+    assert {r["name"] for r in index(defaults=True)["items"]} == {"Read", "Glob"}
+    assert len(index()["items"]) == 5
+
+
+def test_consent_routes_stay_out_of_the_list_and_the_pickers(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A route made for one question is counted, and listed only when asked."""
+    own = workflow(db_session, test_user, users=[test_user.id])
+    made, used, renamed = [
+        workflow(db_session, test_user, users=[test_user.id]) for _ in range(3)
+    ]
+    for route in (made, used):
+        route.name = f"Owner consent {uuid4()}"
+    renamed.name = "Owner consent for the release"
+    db_session.add(
+        models.ToolConfiguration(
+            account_id=test_user.account_id,
+            tool_source="builtin",
+            tool_name="search",
+            approval_workflow_id=used.id,
+        )
+    )
+    db_session.commit()
+    path = ROOT + "/directory?kind=workflows"
+
+    def ids(query: str = "") -> set[str]:
+        return {row["id"] for row in editor.get(path + query).json()["items"]}
+
+    listed = ids()
+    assert {str(own.id), str(used.id), str(renamed.id)} <= listed
+    assert str(made.id) not in listed
+    count = editor.get(path + "&count=true").json()
+    assert count == {"total": len(listed), "matched": len(listed), "generated": 1}
+    assert ids("&generated=true") == {str(made.id)}
+    assert ids(f"&scope={made.id}") == {str(made.id)}
+
+    def routes(query: str = "") -> set[str]:
+        response = editor.get("/api/v1/approval-routes" + query)
+        rows = response.json()
+        assert response.headers["X-Total-Count"] == str(len(rows))
+        return {row["id"] for row in rows}
+
+    assert routes() == listed
+    assert routes("?include_generated=true") == listed | {str(made.id)}
+
+
 def test_effective_workflow_index(
     editor: TestClient, db_session: Session, test_user: models.User
 ) -> None:

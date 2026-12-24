@@ -4,12 +4,23 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, cast, func, or_, select, true, update
-from sqlalchemy.orm import Session
+from sqlalchemy import (
+    String,
+    and_,
+    case,
+    cast,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+    update,
+)
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.models.crud import access_request, console_inbox, tool_inventory
-from preloop.models.crud.approval_workflow import MEMBER_RULE
+from preloop.models.crud.approval_workflow import MEMBER_RULE, generated_consent_route
 from preloop.models.crud.owner_consent import visible_approval
 from preloop.models.crud.tool_configuration import get_or_create_tool_configuration_sync
 
@@ -65,6 +76,16 @@ def _visible_rules(
             ),
         ).label("copy_key"),
     ]
+    if include_pins:
+        live = aliased(r)
+        fields += [
+            c.is_enabled.label("tool_enabled"),
+            c.approval_workflow_id.is_not(None).label("pinned"),
+            select(live.id)
+            .where(live.tool_configuration_id == c.id, live.is_enabled)
+            .exists()
+            .label("tool_has_rules"),
+        ]
     query = (
         select(*fields)
         .select_from(c)
@@ -138,6 +159,26 @@ def workflow_usage(db: Session, user: models.User) -> dict[str, tuple[int, list[
     return usage
 
 
+def _effect(row: dict[str, Any]) -> tuple[str, str | None]:
+    """Say what a call meets because of this row, as the evaluators decide it.
+
+    A tool that is off is refused before any rule. A route on a tool without
+    an enabled rule holds every call, but native permission checks ignore it.
+    """
+    if not row["tool_enabled"]:
+        return "refused", "tool_off"
+    held_by_route = row["pinned"] and not row["tool_has_rules"]
+    if row["tool_default"] or not row["is_enabled"]:
+        if not held_by_route:
+            return "none", None
+        if row["tool_source"] == "agent":
+            return "none", "native_route"
+        return "held", "tool_route"
+    return {"require_approval": "held", "deny": "refused"}.get(
+        row["action"], "allowed"
+    ), None
+
+
 def rule_index(
     db: Session,
     user: models.User,
@@ -156,8 +197,12 @@ def rule_index(
     routing: bool = False,
     grouped: bool = False,
     copies_of: UUID | None = None,
+    defaults: bool | None = None,
 ) -> dict[str, Any]:
     """Seek in the authorized rules, counting against the same filters.
+
+    ``defaults`` keeps only the routes set on a tool without any rule, or
+    leaves them out. The count then says how many were left out.
 
     ``grouped`` answers one row for the identical rules of several tools, with
     ``copies`` and ``copies_on``. ``copies_of`` lists those rules one by one.
@@ -217,9 +262,15 @@ def rule_index(
                 )
             )
         )
+    left_out = [*filters, r.id.is_(None)]
+    if defaults is not None:
+        filters.append(r.id.is_(None) if defaults else r.id.is_not(None))
     filtered = query.where(*filters)
     if count:
-        total = db.scalar(select(func.count()).select_from(query.subquery()))
+        every = query
+        if defaults is not None:
+            every = every.where(r.id.is_(None) if defaults else r.id.is_not(None))
+        total = db.scalar(select(func.count()).select_from(every.subquery()))
         matches = filtered.subquery()
         result = {
             "total": total,
@@ -230,6 +281,10 @@ def rule_index(
         if grouped:
             result["rows"] = db.scalar(
                 select(func.count(matches.c.copy_key.distinct()))
+            )
+        if defaults is False:
+            result["defaults"] = db.scalar(
+                select(func.count()).select_from(query.where(*left_out).subquery())
             )
         return result
     rows = filtered.subquery()
@@ -268,7 +323,13 @@ def rule_index(
         limit=limit,
         columns={
             "name": func.lower(func.left(rows.c.name, 240), type_=String),
-            "source": rows.c.source,
+            # The rules of one server stay together, by name.
+            "source": func.concat(
+                func.lower(rows.c.source),
+                literal("\x1f"),
+                func.lower(func.left(rows.c.name, 240)),
+                type_=String,
+            ),
             "order": rows.c.priority,
             "action": rows.c.action,
             "tool": func.lower(rows.c.tool_name, type_=String),
@@ -296,7 +357,11 @@ def rule_index(
         for row in result["items"]:
             row["case"] = latest.get(row["copy_key"] if grouped else str(row["id"]))
     for row in result["items"]:
-        del row["copy_key"]
+        # Several tools can meet different ends; their own rows say which.
+        if row.get("copies", 1) == 1:
+            row["effect"], row["effect_reason"] = _effect(row)
+        for key in ("copy_key", "tool_enabled", "pinned", "tool_has_rules"):
+            del row[key]
     return result
 
 
@@ -363,6 +428,16 @@ def workflows(
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     return list(db.scalars(query))
+
+
+def generated_routes(db: Session, account_id: UUID) -> set[UUID]:
+    """Routes made for one owner question each, which nobody chose."""
+    w = models.ApprovalWorkflow
+    return set(
+        db.scalars(
+            select(w.id).where(w.account_id == account_id, generated_consent_route())
+        )
+    )
 
 
 def dependencies(db: Session, account_id: UUID) -> dict[UUID, list[str]]:

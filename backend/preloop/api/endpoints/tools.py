@@ -1898,10 +1898,15 @@ def list_approval_workflows(
     account: Account = Depends(get_account_for_user),
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
+    include_generated: bool = Query(
+        False,
+        description="Also list the routes Preloop made for one owner question each.",
+    ),
 ) -> List[ApprovalWorkflowResponse]:
     """List all approval routes for the current user's account.
 
-    The endpoint returns every approval route without pagination. The
+    The endpoint returns every approval route without pagination. Routes that
+    Preloop made to ask an owner one question are left out unless asked for. The
     ``X-Total-Count`` header carries how many.
 
     Args:
@@ -1909,12 +1914,16 @@ def list_approval_workflows(
         account: Current user's account (from dependency)
         current_user: Authenticated user.
         db: Database session
+        include_generated: Also list routes made for one owner question each.
 
     Returns:
         List of approval routes
     """
     policies = crud_approval_workflow.get_multi_by_account(
-        db, account_id=str(account.id), limit=None
+        db,
+        account_id=str(account.id),
+        limit=None,
+        include_generated=include_generated,
     )
     response.headers["X-Total-Count"] = str(len(policies))
 

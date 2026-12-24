@@ -78,6 +78,7 @@ import './write-rule';
 import './approval-workflow-dialog';
 
 type Kind = 'rules' | 'workflows' | 'native';
+type Effect = 'held' | 'refused' | 'allowed' | 'none';
 interface Entry extends Tool, Destination {
   tool_name: string;
   tool_source?: string;
@@ -98,6 +99,9 @@ interface Entry extends Tool, Destination {
   /** Tools with this same rule, and on how many of them it is on. */
   copies?: number;
   copies_on?: number;
+  /** What a call really meets because of this row. Absent for several tools. */
+  effect?: Effect;
+  effect_reason?: 'tool_off' | 'tool_route' | 'native_route' | null;
   mode: string;
   rule?: string;
   rule_id?: string;
@@ -140,6 +144,41 @@ const result = (action: Action): string =>
     : action === 'deny'
       ? 'Refused'
       : 'Allowed';
+
+const effects: Record<Effect, string> = {
+  held: 'Held',
+  refused: 'Refused',
+  allowed: 'Allowed',
+  none: 'No effect',
+};
+const reasons = {
+  tool_off: ['tool is off', 'The tool is off, so every call is refused.'],
+  tool_route: [
+    "by the tool's route",
+    'No rule of this tool is on, so its own approval route holds every call.',
+  ],
+  native_route: [
+    'route only',
+    'A route alone does not hold a native tool. Only a rule, or the agent asking, does.',
+  ],
+};
+/** The outcome a call gets, not only the one that was written down. */
+const outcome = (row: Entry): unknown => {
+  const wanted = result(row.action);
+  if (!row.effect) return wanted;
+  const text = effects[row.effect];
+  const [note, title] = row.effect_reason
+    ? reasons[row.effect_reason]
+    : row.is_enabled
+      ? ['', '']
+      : [
+          wanted.toLowerCase() + ' when on',
+          'This rule is off. When it is on: ' + wanted + '.',
+        ];
+  return note
+    ? html`<span title=${title}>${text}<small>${note}</small></span>`
+    : text;
+};
 
 interface RuleFocus {
   selector?: string;
@@ -187,14 +226,15 @@ export async function warmRules(session: ConsoleSession): Promise<void> {
       scope: '',
       action: '',
       workflow: '',
-      sort: 'name',
+      sort: 'source',
       grouped: 'true',
+      defaults: 'false',
     });
 }
 
 const copyColumns: ConsoleColumn[] = [
   { label: 'Tool' },
-  { label: 'State' },
+  { label: 'State', wrap: true },
   { label: 'Server' },
   { label: 'Order', numeric: true },
   { label: 'Last matched' },
@@ -247,6 +287,25 @@ export class RuleDirectory extends LitElement {
     css`
       .surface h2 {
         margin: 0;
+      }
+      .made {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
+        padding: var(--sl-spacing-2x-small) var(--sl-spacing-medium);
+        background: var(--console-surface);
+        border-radius: var(--sl-border-radius-large);
+        color: var(--console-meta-color);
+      }
+      .made button {
+        font: inherit;
+        color: var(--console-link-color);
+        background: none;
+        border: none;
+        cursor: pointer;
+        min-height: var(--target);
+        padding: 0;
       }
       .count sl-skeleton {
         width: 100%;
@@ -460,7 +519,8 @@ export class RuleDirectory extends LitElement {
         scope: p.get('tool') || '',
         action: p.get('outcome') || '',
         workflow: this.can('view_approvals') ? p.get('workflow') || '' : '',
-        sort: p.get('sort') || 'name',
+        sort: p.get('sort') || this.firstSort,
+        ...this.folded(p),
       };
       if (this.native) {
         // Repeated values of old bookmarks match any of them.
@@ -584,6 +644,54 @@ export class RuleDirectory extends LitElement {
       }
     );
   }
+  /** Rules start by server; every other list starts by name. */
+  private get firstSort(): string {
+    return this.kind === 'rules' ? 'source' : 'name';
+  }
+  /** Rows nobody wrote are counted in one line, unless the address opens them. */
+  private folded(p: URLSearchParams): Record<string, string> {
+    if (this.native) return {};
+    const open = p.get('made') === '1';
+    if (this.workflows) return { generated: open ? 'true' : '' };
+    return { defaults: open ? 'true' : p.get('tool') ? '' : 'false' };
+  }
+  private get madeOpen(): boolean {
+    return [this.filters.defaults, this.filters.generated].includes('true');
+  }
+  private showMade(open: boolean): void {
+    const url = new URL(location.href);
+    if (open) url.searchParams.set('made', '1');
+    else url.searchParams.delete('made');
+    history.replaceState(history.state, '', url);
+    if (this.kind === 'rules') this.filterAddress = url.href;
+    this.filters = { ...this.filters, ...this.folded(url.searchParams) };
+    this.refresh();
+    void this.updateComplete.then(() =>
+      this.renderRoot
+        .querySelector<HTMLElement>('.made button')
+        ?.focus({ preventScroll: true })
+    );
+  }
+  /** The one row that stands for everything Preloop made by itself. */
+  private made(): unknown {
+    const count = this.list?.totals;
+    const open = this.madeOpen;
+    const n = (this.workflows ? count?.generated : count?.defaults) ?? 0;
+    if (this.native || (!open && !n)) return nothing;
+    const text = open
+      ? this.workflows
+        ? 'Routes Preloop made to ask an owner one question.'
+        : 'Tools with an approval route and no rule.'
+      : this.workflows
+        ? `${n.toLocaleString()} ${n === 1 ? 'route' : 'routes'} made by Preloop to ask an owner one question`
+        : `${n.toLocaleString()} ${n === 1 ? 'tool has' : 'tools have'} an approval route and no rule`;
+    return html`<div class="made">
+      <span>${text}</span>
+      <button type="button" @click=${() => this.showMade(!open)}>
+        ${open ? (this.workflows ? 'Back to your routes' : 'Back to your rules') : 'Show'}
+      </button>
+    </div>`;
+  }
   private updateFilter(key: string, value: string): void {
     clearTimeout(this.timer);
     const url = new URL(location.href);
@@ -616,6 +724,7 @@ export class RuleDirectory extends LitElement {
         'tool',
         'workflow',
         'outcome',
+        'made',
         'sort',
       ])
         url.searchParams.delete(k);
@@ -633,7 +742,13 @@ export class RuleDirectory extends LitElement {
           [key]: value,
           ...(plural[key] ? { [plural[key]]: '' } : {}),
         }
-      : { sort: 'name' };
+      : {
+          sort: this.firstSort,
+          ...this.folded(new URLSearchParams()),
+        };
+    // One tool or rule asked for by name shows whatever it has.
+    if (this.kind === 'rules' && key === 'scope')
+      this.filters.defaults = value ? '' : 'false';
     if (['q', 'workflow', 'scope'].includes(key))
       this.timer = window.setTimeout(() => this.refresh(), 200);
     else this.refresh();
@@ -1041,7 +1156,16 @@ export class RuleDirectory extends LitElement {
         name: row.tool_name,
         source: row.tool_source ?? row.source,
       }),
-      facts: [one.facts[0], row.source, one.facts[4], one.facts[5]],
+      facts: [
+        row.effect_reason
+          ? html`${one.facts[0]}<small title=${reasons[row.effect_reason][1]}
+                >${reasons[row.effect_reason][0]}</small
+              >`
+          : one.facts[0],
+        row.source,
+        one.facts[4],
+        one.facts[5],
+      ],
       compactSummary: undefined,
     };
   };
@@ -1134,7 +1258,7 @@ export class RuleDirectory extends LitElement {
     return {
       id: row.id,
       name: row.tool_default
-        ? label + ' · Tool default (route only)'
+        ? label
         : row.name === row.tool_name
           ? label
           : row.name,
@@ -1157,12 +1281,14 @@ export class RuleDirectory extends LitElement {
             }
           : undefined,
       facts: [
-        statusBadge(
-          row.is_enabled ? 'On' : 'Off',
-          row.is_enabled ? 'success' : 'neutral'
-        ),
+        row.tool_default
+          ? statusBadge(row.is_enabled ? 'Tool on' : 'Tool off', 'neutral')
+          : statusBadge(
+              row.is_enabled ? 'On' : 'Off',
+              row.is_enabled ? 'success' : 'neutral'
+            ),
         html`<span class="rule-tool">${label}</span> (${source})`,
-        result(row.action),
+        outcome(row),
         this.workflowFact(row),
         row.tool_default ? '—' : row.priority + 1,
         row.case && this.can('view_approvals')
@@ -1173,9 +1299,8 @@ export class RuleDirectory extends LitElement {
             >`
           : '—',
       ],
-      compactSummary: row.tool_default
-        ? ' · Require approval'
-        : ` · ${result(row.action)} · Order ${row.priority + 1} for this tool`,
+      compactSummary: html` ·
+      ${outcome(row)}${row.tool_default ? nothing : ` · Order ${row.priority + 1} for this tool`}`,
       actions:
         row.tool_default || this.proposing
           ? html`<sl-button
@@ -1547,7 +1672,8 @@ export class RuleDirectory extends LitElement {
       ></sl-input>`;
     const advanced = this.extra || this.phoneFilters;
     const active = Object.entries(f).filter(
-      ([key, value]) => value && key !== 'q' && key !== 'sort'
+      ([key, value]) =>
+        value && !['q', 'sort', 'defaults', 'generated'].includes(key)
     ).length;
     return html`<div class="bar page-bar" ?data-expanded=${this.phoneFilters}>
         ${text('q', 'Search ' + this.heading.toLowerCase())}
@@ -1616,7 +1742,7 @@ export class RuleDirectory extends LitElement {
             aria-label="Sort by"
             class="phone"
             size="small"
-            .value=${f.sort || 'name'}
+            .value=${f.sort || this.firstSort}
             @sl-change=${(event: Event) => this.updateFilter('sort', (event.target as HTMLSelectElement).value)}
           >
             ${columns[this.kind]
@@ -1791,7 +1917,7 @@ export class RuleDirectory extends LitElement {
             </p>`
           : nothing
       }
-      ${this.toolbar()}
+      ${this.toolbar()} ${this.madeOpen ? this.made() : nothing}
       ${
         this.list
           ? keyed(
@@ -1820,7 +1946,7 @@ export class RuleDirectory extends LitElement {
             )
           : nothing
       }
-      ${this.dialogs()}
+      ${this.madeOpen ? nothing : this.made()} ${this.dialogs()}
     </main>`;
   }
 }

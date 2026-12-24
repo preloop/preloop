@@ -21,6 +21,23 @@ MEMBER_RULE = "member_rule"
 MEMBER_LABEL = "The member this rule applies to"
 
 
+#: A route made for one question to an owner carries this name and its own id.
+CONSENT_ROUTE = "Owner consent "
+
+
+def generated_consent_route() -> Any:
+    """Match a one-question route that no tool or rule has picked up since."""
+    flow = models.ApprovalWorkflow
+    return and_(
+        flow.name.op("~")(f"^{CONSENT_ROUTE}[0-9a-f-]{{36}}$"),
+        flow.is_default.is_not(True),
+        *(
+            ~select(user.id).where(user.approval_workflow_id == flow.id).exists()
+            for user in (models.ToolConfiguration, models.ToolAccessRule)
+        ),
+    )
+
+
 def workflow_label(workflow: models.ApprovalWorkflow) -> str:
     """Return a readable destination in request details and previews."""
     return (
@@ -155,6 +172,8 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         account_id: str,
         skip: int = 0,
         limit: Optional[int] = 100,
+        *,
+        include_generated: bool = True,
     ) -> List[models.ApprovalWorkflow]:
         """Retrieve approval workflows for a specific account.
 
@@ -163,20 +182,19 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             account_id: The ID of the account.
             skip: Number of records to skip.
             limit: Maximum number of records to return; ``None`` returns all.
+            include_generated: Also return the routes made for one owner
+                question each.
 
         Returns:
             List of approval workflow objects.
         """
-        return (
-            db.query(self.model)
-            .filter(
-                self.model.account_id == account_id,
-                self.model.workflow_type != MEMBER_RULE,
-            )
-            .offset(skip)
-            .limit(limit)
-            .all()
+        query = db.query(self.model).filter(
+            self.model.account_id == account_id,
+            self.model.workflow_type != MEMBER_RULE,
         )
+        if not include_generated:
+            query = query.filter(~generated_consent_route())
+        return query.offset(skip).limit(limit).all()
 
     def get_names_by_account(self, db: Session, account_id: str) -> Set[str]:
         """Return the names of every approval workflow in an account.

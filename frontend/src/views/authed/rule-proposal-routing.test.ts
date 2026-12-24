@@ -270,7 +270,7 @@ describe('Exact rule proposal routing', () => {
           tool_default: true,
         } as Parameters<(typeof directory)['row']>[0]);
         const params = new URL(row.href, location.origin).searchParams;
-        expect(row.name).to.contain('route only');
+        expect(row.name).to.equal(tool.name);
         expect(params.has('rule')).to.be.false;
         expect(params.get('caller')).to.equal('member');
         expect(params.get('intent')).to.equal(direct ? null : 'propose');
