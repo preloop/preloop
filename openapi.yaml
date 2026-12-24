@@ -59256,6 +59256,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id005
           - type: string
@@ -59446,6 +59452,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id006
           - type: string
@@ -111648,6 +111660,7 @@ components:
             enum:
             - code_writes
             - code_no_delete
+            - treat_as_read
           - type: 'null'
           title: Preset
       type: object

@@ -427,6 +427,51 @@ describe('add-agent', () => {
     expect($(el, '[data-workflow]')!.textContent).to.contain('Ready');
   });
 
+  it('treats an unmarked tool as a read only when the person says so', async () => {
+    handlers['GET /api/v1/tools'] = () =>
+      json(TOOLS.filter((tool) => tool.upstream_name === 'purge_cache'));
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    const trust = `[data-list="trusted"] [data-tool="${OTHER}/purge_cache"]`;
+    const hold = `[data-list="writes"] [data-tool="${OTHER}/purge_cache"]`;
+    await waitUntil(() => $(el, trust));
+    const choice = $(el, '[data-treat-as-read]') as HTMLDetailsElement;
+    // Nothing is chosen for the person, and the choice says what it does.
+    expect(choice.open).to.equal(false);
+    expect(($(el, trust) as HTMLInputElement).checked).to.equal(false);
+    expect(choice.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'its calls run without approval'
+    );
+    await check(el, hold);
+    await check(el, trust);
+    expect(($(el, hold) as HTMLInputElement).checked).to.equal(false);
+    expect(primary(el).disabled).to.equal(false);
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(
+        review({
+          providers: [
+            {
+              server_id: OTHER,
+              server_name: 'Tickets',
+              mode: 'shared',
+              auth_type: 'bearer',
+            },
+          ],
+        })
+      );
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-review-trusted]'));
+    const body = sent('POST', '/with-access/preview').pop()!.body!;
+    expect(body.treat_as_read).to.deep.equal([`${OTHER}/purge_cache`]);
+    expect(body.reads).to.deep.equal([]);
+    expect(body.writes).to.deep.equal([]);
+    expect($(el, '[data-review-sentence]')!.textContent).to.contain(
+      'Only the 1 named read'
+    );
+  });
+
   it('is never a dead end when a server marks none of its tools', async () => {
     handlers['GET /api/v1/tools'] = () =>
       json(TOOLS.filter((tool) => tool.upstream_name === 'purge_cache'));

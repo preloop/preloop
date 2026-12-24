@@ -168,6 +168,8 @@ export class AddAgent extends LitElement {
   @state() private query = '';
   @state() private reads = new Set<string>();
   @state() private writes = new Set<string>();
+  /** Tools their server does not mark, which this person treats as reads. */
+  @state() private trusted = new Set<string>();
   @state() private allowWrites = false;
   @state() private workflows: Workflow[] = [];
   @state() private workflowId = '';
@@ -622,6 +624,7 @@ export class AddAgent extends LitElement {
       expires_in_days: this.expires,
       reads: [...this.reads],
       writes,
+      ...(this.trusted.size ? { treat_as_read: [...this.trusted] } : {}),
       ...(writes.length ? { workflow_id: this.workflowId } : {}),
     };
   }
@@ -638,9 +641,15 @@ export class AddAgent extends LitElement {
   }
 
   private get toolsReady(): boolean {
-    if (this.reads.size > 50 || this.writes.size > 50) return false;
-    if (!this.allowWrites) return this.reads.size > 0;
-    return this.writes.size > 0 && !!this.workflowId;
+    if ([this.reads, this.writes, this.trusted].some((set) => set.size > 50))
+      return false;
+    if (!this.allowWrites || !this.writes.size) return this.readCount > 0;
+    return !!this.workflowId;
+  }
+
+  /** Tools that run without approval: marked reads and those treated as one. */
+  private get readCount(): number {
+    return this.reads.size + this.trusted.size;
   }
 
   private get servicesReady(): boolean {
@@ -672,7 +681,9 @@ export class AddAgent extends LitElement {
   private matchesSelection(review: AgentAccessReview): boolean {
     const draft = this.selection();
     const servers = new Set(
-      [...draft.reads, ...draft.writes].map((route) => route.split('/')[0])
+      [...draft.reads, ...draft.writes, ...(draft.treat_as_read ?? [])].map(
+        (route) => route.split('/')[0]
+      )
     );
     const services = new Set(review.service_server_ids);
     if (services.size !== review.service_server_ids.length) return false;
@@ -1186,11 +1197,22 @@ export class AddAgent extends LitElement {
     );
   }
 
-  private toggle(set: 'reads' | 'writes', id: string, on: boolean): void {
+  private toggle(
+    set: 'reads' | 'writes' | 'trusted',
+    id: string,
+    on: boolean
+  ): void {
     const next = new Set(this[set]);
     if (on) next.add(id);
     else next.delete(id);
     this[set] = next;
+    // A tool runs without approval or waits for it, never both.
+    const other = set === 'trusted' ? 'writes' : 'trusted';
+    if (on && set !== 'reads' && this[other].has(id)) {
+      const left = new Set(this[other]);
+      left.delete(id);
+      this[other] = left;
+    }
     this.review = null;
   }
 
@@ -1301,7 +1323,7 @@ export class AddAgent extends LitElement {
   }
 
   private renderToolRows(
-    kind: 'reads' | 'writes',
+    kind: 'reads' | 'writes' | 'trusted',
     rows: SelectableTool[]
   ): unknown {
     const matched = rows.filter((tool) => this.matchesQuery(tool));
@@ -1348,7 +1370,8 @@ export class AddAgent extends LitElement {
     // A server that does not say what a tool does cannot vouch for it, so the
     // call waits for a decision like any other change.
     const writes = this.tools.filter((tool) => tool.read_only !== true);
-    const unmarked = writes.filter((tool) => tool.read_only === null).length;
+    const unhinted = writes.filter((tool) => tool.read_only === null);
+    const unmarked = unhinted.length;
     if (!this.tools.length)
       return html`<p>
         Create a restricted selection to use with a dedicated key. No server
@@ -1430,8 +1453,8 @@ export class AddAgent extends LitElement {
                       ${plural(unmarked, 'tool')} here
                       ${unmarked === 1 ? 'does' : 'do'} not say whether
                       ${unmarked === 1 ? 'it changes' : 'they change'} anything,
-                      so every call waits for approval. You can write a rule
-                      later to let calls you trust run.
+                      so every call waits for approval. If you know that one
+                      only reads, choose it under Treat as read below.
                     </p>`
                   : nothing
               }
@@ -1492,6 +1515,23 @@ export class AddAgent extends LitElement {
             </p>`
           : nothing
       }
+      ${
+        unmarked
+          ? html`<details data-treat-as-read ?open=${this.trusted.size > 0}>
+              <summary>
+                Treat as read · ${plural(unmarked, 'tool')} not marked
+              </summary>
+              <p class="meta">
+                The server does not say whether
+                ${unmarked === 1 ? 'this tool changes' : 'these tools change'}
+                anything. Choose one here only if you know that it just reads:
+                its calls run without approval. This ends if the server later
+                marks it as a change.
+              </p>
+              ${this.renderToolRows('trusted', unhinted)}
+            </details>`
+          : nothing
+      }
       <p class="meta">
         Tools you do not choose, and Preloop’s own tools, stay out. Other limits
         on the owner still apply.
@@ -1515,10 +1555,21 @@ export class AddAgent extends LitElement {
       </p>`;
     const name = this.name.trim();
     const writes = this.allowWrites ? this.writes.size : 0;
+    const reads = this.readCount;
     const sentence = writes
-      ? `${this.reads.size ? `${name} can run ${plural(this.reads.size, 'named read')}. ` : ''}${plural(writes, 'chosen tool')} ${writes === 1 ? 'waits' : 'wait'} for approval on every call. Every other tool is refused.`
-      : `Only the ${plural(this.reads.size, 'named read')} will be available to ${name}.`;
+      ? `${reads ? `${name} can run ${plural(reads, 'named read')}. ` : ''}${plural(writes, 'chosen tool')} ${writes === 1 ? 'waits' : 'wait'} for approval on every call. Every other tool is refused.`
+      : `Only the ${plural(reads, 'named read')} will be available to ${name}.`;
+    const trusted = this.tools.filter((tool) => this.trusted.has(tool.id));
     return html`<p data-review-sentence>${sentence}</p>
+      ${
+        trusted.length
+          ? html`<p class="meta" data-review-trusted>
+              You treat ${trusted.map((tool) => tool.name).join(', ')} as
+              ${trusted.length === 1 ? 'a read' : 'reads'}. The server does not
+              say so.
+            </p>`
+          : nothing
+      }
       <div class="line">
         <span>Tool selection</span
         ><span class="meta">${review.selection_name}</span>
@@ -1647,9 +1698,9 @@ export class AddAgent extends LitElement {
       review.workflow?.name ??
       '';
     return html`<details class="all-tools" data-all-tools>
-      <summary>All ${plural(this.reads.size + writes.length, 'tool')}</summary>
+      <summary>All ${plural(this.readCount + writes.length, 'tool')}</summary>
       <ul>
-        ${[...this.reads].map(
+        ${[...this.reads, ...this.trusted].map(
           (id) =>
             html`<li data-tool=${id}>
               <code>${label(id)}</code><span class="chip success">Allowed</span>
@@ -2023,7 +2074,7 @@ export class AddAgent extends LitElement {
    * only has no read, so its first approved call counts instead.
    */
   private get proof(): string {
-    return this.allowWrites && this.writes.size && !this.reads.size
+    return this.allowWrites && this.writes.size && !this.readCount
       ? 'approved call'
       : 'read';
   }
