@@ -1445,3 +1445,60 @@ def test_private_review_leaves_operator_notes_pending(client: TestClient) -> Non
     assert response.json()["decision"] == "deny"
     decide.assert_awaited_once()
     claim.assert_not_called()
+
+
+def test_claude_codes_own_prompt_defers_notes_and_is_not_a_second_call(
+    client: TestClient,
+) -> None:
+    """PreToolUse recorded the call, and this event has no field for a note."""
+    from preloop.services.agent_permission_service import APPROVALS_OFF_RELEASE_REASON
+
+    token = _issue_opencode_runtime_token(client)
+    outcomes = {
+        "PreToolUse": ("allow", "", None, False),
+        "PermissionRequest": ("allow", "", None, False),
+    }
+    for event, outcome in outcomes.items():
+        with (
+            patch(
+                "preloop.api.endpoints.agent_permission.request_agent_permission",
+                AsyncMock(return_value=outcome),
+            ),
+            patch(
+                "preloop.api.endpoints.agent_permission._claim_operator_note",
+                return_value=None,
+            ) as claim,
+            patch(
+                "preloop.api.endpoints.agent_permission._record_native_tool_call"
+            ) as record,
+        ):
+            response = _post_permission_check(
+                client,
+                token,
+                {
+                    "source": "claude_code",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "ls"},
+                    "hook_event_name": event,
+                },
+            )
+        assert response.status_code == 200, response.text
+        first = event == "PreToolUse"
+        assert claim.call_args.kwargs["defer_delivery"] is not first
+        assert record.called is first
+
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=("release", APPROVALS_OFF_RELEASE_REASON, None, False)),
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "claude_code",
+                "tool_name": "Bash",
+                "hook_event_name": "PermissionRequest",
+            },
+        )
+    assert response.json()["native_hook_released"] is True
+    assert response.json()["reason_code"] == "native_approvals_off"

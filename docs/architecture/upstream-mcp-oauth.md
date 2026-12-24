@@ -24,15 +24,21 @@ sign-in saves it for tool calls. Discovery never follows cross-origin redirects.
 
 An explicit `resource_metadata` challenge selects the metadata location.
 Otherwise Preloop tries the path-specific `/.well-known/oauth-protected-resource`
-location, then the origin location. The advertised resource must correspond to
-the final metadata URL and cover the MCP endpoint on the same origin at a
-complete path boundary. For example, root metadata can identify
-`https://api.example.com` for the transport `https://api.example.com/mcp`.
-An empty path and `/` are equivalent at the origin. Accepting a parent resource
-from a challenge is a compatibility exception to the exact request URL match
-in RFC 9728 section 3.3. A resource with a query requires the same query on
-both the transport and metadata URLs. Both authorization and token requests
-use the advertised spelling. MCP calls keep the transport path and query.
+location, then the origin location. Either location can advertise the exact
+MCP endpoint. For example, root metadata can identify
+`https://api.example.com/mcp` for that transport. The normalized scheme,
+host and port must match, as must the path and query. A trailing slash on
+a non-root path matters. The metadata URL can omit the transport query.
+If it includes a query, it must match the transport query.
+
+For compatibility, the final metadata URL can also identify the origin or
+a parent resource covering the endpoint at a complete path boundary.
+Root metadata can therefore identify `https://api.example.com` for the
+same transport. An empty path and `/` are equivalent at the origin. A
+parent audience with a query requires that query on both the transport and
+metadata URLs. Parent matching is an exception to the exact request URL
+match in RFC 9728 section 3.3. Authorization and token requests use the
+advertised spelling. MCP calls keep the transport path and query.
 
 Preloop resolves the selected `authorization_servers` issuer through RFC 8414
 or OIDC metadata, whose issuer must match exactly. Several advertised issuers

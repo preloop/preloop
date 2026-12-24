@@ -911,7 +911,12 @@ onboarding retains its separate account-workflow timeout configuration.
 
 **Repository context.** When the hook event's cwd is inside a git work tree, the hook resolves the toplevel, the `origin` remote, and the path of cwd relative to the toplevel, within 500 ms, and sends that as `repository`. A timeout or any git error omits the field. No `origin` remote is recorded as `no_remote`. A directory outside a work tree records nothing. The value is an observation of the hook cwd, not of tool arguments, and it does not change policy evaluation. Linked worktrees report the worktree toplevel. Only `origin` is read. Strings are bounded to 512 bytes, and the remote is normalized to `host/owner/repo` with credentials removed. See [Tool configuration and approval route](../docs/architecture/approvals.md).
 
-Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`;
+Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`,
+and `PermissionRequest` for the prompts it raises itself in any permission mode.
+That second hook waits as long as the approval route allows, never takes an
+allow rule as an answer, and returns no decision when nobody answers.
+`--no-claude-prompts` leaves it out; `agents status` shows whether it works. See
+[Claude Code](../docs/guide/clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook).
 Cursor uses `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`, with
 deduplication only while the corresponding dedicated hook is installed. Cursor
 invocations of Claude's third-party hook remain separate: onboard Cursor itself

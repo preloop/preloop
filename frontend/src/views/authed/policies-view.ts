@@ -4369,7 +4369,7 @@ defaults:
 
       <div class="column-layout extra-wide">
         <div class="main-column">
-          ${this._canManagePolicies ? keyed(currentConsoleSession()?.cache, html`<policy-proposals @policy-applied=${() => this.loadData()}></policy-proposals>`) : nothing}
+          ${this._canReadPolicies ? keyed(currentConsoleSession()?.cache, keyed(this._canManagePolicies, html`<policy-proposals .mine=${!this._canManagePolicies} @policy-applied=${() => this.loadData()}></policy-proposals>`)) : nothing}
           ${
             this._error
               ? html`

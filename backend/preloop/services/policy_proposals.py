@@ -25,21 +25,42 @@ from preloop.services.policy_changes import (
 from preloop.services.policy_replay import replay
 
 
-def display(row: models.PolicyProposal) -> dict[str, Any]:
+def display(
+    row: models.PolicyProposal, *, summary_only: bool = False
+) -> dict[str, Any]:
     """Project only the review, never the stored import or session identifier."""
-    return dict(
+    result = dict(
         id=str(row.id),
         kind="policy_change",
         status=row.status,
-        proposer=row.proposer,
-        decided_by=str(row.decided_by) if row.decided_by else None,
         expires_at=row.expires_at.isoformat(),
         console_url=f"{(settings.preloop_url or '').rstrip('/')}/console/policies?proposal={row.id}",
+    )
+    if summary_only:
+        # The submitter can identify the request without seeing review evidence,
+        # previous rule values or replayed calls.
+        return dict(
+            **result,
+            summary=row.review["summary"],
+            targets=[change["path"] for change in row.review["diff"]["changes"]],
+            submitted_at=row.created_at.replace(tzinfo=UTC).isoformat(),
+        )
+    return dict(
+        **result,
+        proposer=row.proposer,
+        decided_by=str(row.decided_by) if row.decided_by else None,
         **row.review,
     )
 
 
-def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) -> Any:
+def manage(
+    db: Session,
+    caller: UserContext,
+    name: str,
+    args: dict[str, Any],
+    *,
+    administrator: bool,
+) -> Any:
     """Bind history to the user and authenticated machine, never caller input."""
     account = UUID(caller.account_id)
     actor = UUID(str(caller.user_id))
@@ -56,13 +77,22 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
         if (value := getattr(caller, key, None))
     }
     author = digest(proposer)
+    # A credential can see the member's console submissions, never submissions
+    # from a different credential. Simulation stays strictly credential-bound.
+    console = digest({"user_id": str(actor), "source": "console"})
+    authors = (author, console)
+
+    def history(row: models.PolicyProposal) -> dict[str, Any]:
+        """Keep detailed machine reviews available only to their original admin."""
+        return display(row, summary_only=not administrator or row.author != author)
+
     if name == "list_policy_proposals":
         return [
-            display(row)
+            history(row)
             for row in queue.page(
                 db,
                 account,
-                author=author,
+                authors=authors,
                 offset=args.get("offset", 0),
                 limit=args.get("limit", 50),
             )
@@ -76,11 +106,16 @@ def manage(db: Session, caller: UserContext, name: str, args: dict[str, Any]) ->
         ):
             raise PolicyDraftError("Choose only one policy source")
         queue.expire(db, account)
-        row = queue.fetch(db, account, UUID(str(args["proposal_id"])), author=author)
+        row = queue.fetch(
+            db,
+            account,
+            UUID(str(args["proposal_id"])),
+            authors=authors if name == "get_policy_proposal" else (author,),
+        )
         if not row:
             raise ValueError("Proposal unavailable")
         if name == "get_policy_proposal":
-            return display(row)
+            return history(row)
         expected_base = row.base_digest
         args = {**args, "yaml": canonical(row.patch)}
     if name not in ("propose_policy_change", "simulate_policy"):

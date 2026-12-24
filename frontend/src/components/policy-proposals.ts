@@ -9,7 +9,7 @@ import { fetchWithAuth } from '../api';
 import {
   pendingPolicyProposals,
   policyProposalsEndpoint as endpoint,
-  type PolicyProposal as Proposal,
+  type PolicyProposal,
 } from '../policy-proposals-api';
 import {
   invalidateInboxPolicies,
@@ -31,6 +31,13 @@ import {
 import { confirmDialog, showToast } from './confirm-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 
+type Submission = Pick<
+  PolicyProposal,
+  'kind' | 'id' | 'expires_at' | 'status' | 'summary' | 'can_withdraw'
+> & { targets: string[]; submitted_at: string };
+type Proposal = PolicyProposal | Submission;
+type Decision = 'apply' | 'decline' | 'withdraw';
+
 const unavailable = 'This rule proposal is unavailable.';
 const denied =
   'You cannot review rule changes here. An account admin can check your access.';
@@ -39,7 +46,7 @@ const denied =
 export function policyReviews(
   cache: ConsoleReadCache,
   focusId: string | null,
-  allowed: boolean,
+  allowed: boolean | 'mine',
   onApplied?: () => void
 ): unknown {
   if (!allowed)
@@ -47,8 +54,9 @@ export function policyReviews(
   return keyed(
     cache,
     keyed(
-      focusId,
+      JSON.stringify([allowed, focusId]),
       html`<policy-proposals
+        .mine=${allowed === 'mine'}
         scoped
         .cache=${cache}
         .focusId=${focusId}
@@ -64,6 +72,7 @@ export class PolicyProposals extends LitElement {
   /** The attention inbox supplies one review and owns its refresh cycle. */
   @property({ attribute: false }) proposal?: Proposal;
   @property({ type: Boolean }) expanded = false;
+  @property({ type: Boolean }) mine = false;
   @state() private finalStatus = '';
   @property({ attribute: false }) cache?: ConsoleReadCache;
   @property({ attribute: false }) focusId = new URLSearchParams(
@@ -269,7 +278,11 @@ export class PolicyProposals extends LitElement {
       !this.identity ||
       this.identity !== getConsoleReaderIdentity() ||
       (this.cache && this.cache !== session?.cache) ||
-      (session && !hasPermission(session.permissions, 'manage_policies'))
+      (session &&
+        !hasPermission(
+          session.permissions,
+          this.mine ? 'view_policies' : 'manage_policies'
+        ))
     ) {
       this.reset();
       return false;
@@ -282,7 +295,8 @@ export class PolicyProposals extends LitElement {
     if (id !== null && !id.trim()) return [];
     const query =
       id === null ? 'offset=' + offset : 'proposal=' + encodeURIComponent(id);
-    const response = await fetchWithAuth(endpoint + '?' + query, {
+    const resource = this.mine ? endpoint + '/mine' : endpoint;
+    const response = await fetchWithAuth(resource + '?' + query, {
       signal,
       isCurrent: () => this.current(signal),
     });
@@ -296,7 +310,10 @@ export class PolicyProposals extends LitElement {
       throw new Error();
     }
     return page.filter(
-      (row) => row.kind === 'policy_change' && (id === null || row.id === id)
+      (row) =>
+        row.kind === 'policy_change' &&
+        (id === null || row.id === id) &&
+        (!this.mine || ('targets' in row && Array.isArray(row.targets)))
     );
   }
 
@@ -315,8 +332,11 @@ export class PolicyProposals extends LitElement {
           ? this.cache.read(
               {
                 resource: endpoint,
-                filters:
-                  this.focusId === null ? {} : { proposal: this.focusId },
+                filters: this.mine
+                  ? { mine: true, proposal: this.focusId ?? '' }
+                  : this.focusId === null
+                    ? {}
+                    : { proposal: this.focusId },
               },
               (request) => this.read(0, request),
               signal
@@ -392,7 +412,7 @@ export class PolicyProposals extends LitElement {
 
   private async decide(
     row: Proposal,
-    apply: boolean,
+    action: Decision,
     trigger: HTMLElement
   ): Promise<void> {
     const { signal } = this.lifetime;
@@ -401,16 +421,30 @@ export class PolicyProposals extends LitElement {
     // Keep the trigger focusable until the dialog has returned focus on Escape.
     const controller = new AbortController();
     this.confirming = { row, trigger, controller };
-    const label = apply ? 'Apply' : 'Decline';
+    const apply = action === 'apply';
+    const label = { apply: 'Apply', decline: 'Decline', withdraw: 'Withdraw' }[
+      action
+    ];
+    const outcome = {
+      apply: 'Applied',
+      decline: 'Declined',
+      withdraw: 'Withdrawn',
+    }[action];
     try {
       const confirmed = await confirmDialog({
         signal: controller.signal,
         consoleForm: !!this.cache,
         returnFocusOnCancel: trigger,
-        title: label + ' this rule change?',
-        message: apply
-          ? 'This will update the active rules.'
-          : 'The active rules will stay unchanged.',
+        title:
+          action === 'withdraw'
+            ? 'Withdraw this proposal?'
+            : label + ' this rule change?',
+        message:
+          action === 'withdraw'
+            ? 'Reviewers will be notified. Your active rules will stay unchanged.'
+            : apply
+              ? 'This will update the active rules.'
+              : 'The active rules will stay unchanged.',
         detail:
           apply && row.summary.loosens
             ? 'This change may loosen access.'
@@ -429,10 +463,7 @@ export class PolicyProposals extends LitElement {
       this.busy = row;
       this.cache?.invalidate(endpoint);
       const response = await fetchWithAuth(
-        endpoint +
-          '/' +
-          encodeURIComponent(row.id) +
-          (apply ? '/apply' : '/decline'),
+        endpoint + '/' + encodeURIComponent(row.id) + '/' + action,
         {
           method: 'POST',
           signal,
@@ -477,12 +508,9 @@ export class PolicyProposals extends LitElement {
         invalidateInboxPolicies(this.cache);
         void refreshInboxPolicies(this.cache);
       } else if (!this.proposal) void this.refreshClassicBell(signal);
-      showToast(
-        apply ? 'Rule change applied' : 'Rule change declined',
-        'success'
-      );
+      showToast('Rule change ' + outcome.toLowerCase(), 'success');
       if (this.proposal) {
-        this.finalStatus = apply ? 'Applied' : 'Declined';
+        this.finalStatus = outcome;
         this.dispatchEvent(new CustomEvent('policy-decided'));
       }
       if (apply) this.dispatchEvent(new CustomEvent('policy-applied'));
@@ -504,7 +532,7 @@ export class PolicyProposals extends LitElement {
   }
 
   private review(row: Proposal): unknown {
-    const { summary, simulation, checks } = row;
+    const { summary } = row;
     const status = this.finalStatus || row.status;
     const pending = this.activeDeadline(row, this.now) !== undefined;
     const timing = pending
@@ -513,6 +541,78 @@ export class PolicyProposals extends LitElement {
       : this.busy?.id === row.id
         ? 'Recording decision…'
         : 'Review expired';
+    return html`<details ?open=${this.expanded || row.id === this.focusId}>
+      <summary>
+        <strong
+          >${'targets' in row ? 'Your rule proposal' : 'Rule change'}</strong
+        >
+        ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
+        <span class="counts"
+          >${summary.added} ${summary.added === 1 ? 'rule' : 'rules'} added ·
+          ${summary.changed} changed · ${summary.removed} removed</span
+        >
+        <div class="meta">
+          ${'targets' in row ? 'Submitted ' + formatRelativeTime(row.submitted_at) : this.proposer(row)}
+          ·
+          ${status === 'pending' ? html`<span role="status" title=${row.expires_at}>${timing}</span>` : status}
+        </div>
+      </summary>
+      ${
+        'targets' in row
+          ? row.targets.map((target) => html`<p>${target}</p>`)
+          : this.evidence(row)
+      }
+      ${
+        pending && !('targets' in row) && row.own_proposal
+          ? html`<p>
+              You submitted this proposal. Another reviewer must decide it.
+            </p>`
+          : nothing
+      }
+      ${pending ? this.actions(row) : nothing}
+    </details>`;
+  }
+
+  private actions(row: Proposal): unknown {
+    const review = !this.mine && !('targets' in row) && !row.own_proposal;
+    if (!review && !row.can_withdraw) return nothing;
+    return html`<div class="actions">
+      ${
+        review
+          ? html`
+              <sl-button
+                variant="primary"
+                ?disabled=${this.disabled}
+                @click=${(event: Event) => this.decide(row, 'apply', event.currentTarget as HTMLElement)}
+                >Apply</sl-button
+              >
+              <sl-button
+                variant="danger"
+                outline
+                ?disabled=${this.disabled}
+                @click=${(event: Event) => this.decide(row, 'decline', event.currentTarget as HTMLElement)}
+                >Decline</sl-button
+              >
+            `
+          : nothing
+      }
+      ${
+        row.can_withdraw
+          ? html`
+              <sl-button
+                variant="danger"
+                outline
+                ?disabled=${this.disabled}
+                @click=${(event: Event) => this.decide(row, 'withdraw', event.currentTarget as HTMLElement)}
+                >Withdraw</sl-button
+              >
+            `
+          : nothing
+      }
+    </div>`;
+  }
+
+  private proposer(row: PolicyProposal): string {
     const principal = row.proposer.managed_agent_id
       ? 'Managed agent'
       : row.proposer.oauth_client_id
@@ -525,19 +625,12 @@ export class PolicyProposals extends LitElement {
       row.proposer.oauth_client_id ||
       row.proposer.api_key_id ||
       row.proposer.user_id;
-    return html`<details ?open=${this.expanded || row.id === this.focusId}>
-      <summary>
-        <strong>Rule change</strong>
-        ${summary.loosens ? html`<sl-badge class="chip" pill variant="warning">May loosen access</sl-badge>` : nothing}
-        <span class="counts"
-          >${summary.added} rules added · ${summary.changed} changed ·
-          ${summary.removed} removed</span
-        >
-        <div class="meta">
-          ${principal} ${identity?.slice(0, 8)} ·
-          ${status === 'pending' ? html`<span role="status" title=${row.expires_at}>${timing}</span>` : status}
-        </div>
-      </summary>
+    return principal + ' ' + (identity?.slice(0, 8) ?? '');
+  }
+
+  private evidence(row: PolicyProposal): unknown {
+    const { simulation, checks } = row;
+    return html`
       ${row.diff.changes.map(
         (change) =>
           html`<div class="diff">
@@ -563,30 +656,7 @@ export class PolicyProposals extends LitElement {
         ${simulation.compared} decisions would change ·
         ${simulation.sampled - simulation.compared} skipped
       </div>
-      ${
-        pending && row.own_proposal
-          ? html`<p>
-              You submitted this proposal. Another reviewer must decide it.
-            </p>`
-          : pending
-            ? html`<div class="actions">
-                <sl-button
-                  variant="primary"
-                  ?disabled=${this.disabled}
-                  @click=${(event: Event) => this.decide(row, true, event.currentTarget as HTMLElement)}
-                  >Apply</sl-button
-                >
-                <sl-button
-                  variant="danger"
-                  outline
-                  ?disabled=${this.disabled}
-                  @click=${(event: Event) => this.decide(row, false, event.currentTarget as HTMLElement)}
-                  >Decline</sl-button
-                >
-              </div>`
-            : nothing
-      }
-    </details>`;
+    `;
   }
 
   render(): unknown {

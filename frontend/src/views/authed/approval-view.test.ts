@@ -2242,6 +2242,31 @@ describe('ApprovalView', () => {
     expect(element.shadowRoot?.querySelector('.actions')).to.not.exist;
   });
 
+  it('says that Claude Code asks an expired prompt itself', async () => {
+    fetchStub = createFetchStub({
+      request: pendingRequest({
+        status: 'expired',
+        resolved_at: '2026-06-01T11:00:00Z',
+        rule_context: {
+          source: 'agent_permission_hook',
+          decision: 'require_approval',
+          asked_locally_on_expiry: true,
+        },
+      }),
+    });
+    const element = (await fixture(
+      html`<approval-view .requestId=${'req-1'}></approval-view>`
+    )) as ApprovalView;
+    await waitUntil(() => !(element as any).loading, 'still loading');
+    await element.updateComplete;
+
+    const banner = element.shadowRoot?.querySelector('.expired-banner');
+    expect(banner?.textContent).to.contain(
+      'The question went back to Claude Code in its terminal.'
+    );
+    expect(banner?.textContent).to.not.contain('no response');
+  });
+
   it('renders the workflow-history timeline', async () => {
     fetchStub = createFetchStub({ request: pendingRequest() });
     const element = (await fixture(

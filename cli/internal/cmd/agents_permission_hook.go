@@ -150,6 +150,9 @@ type permissionCheckResponse struct {
 	// ReviewURL is the console page of the extension behind an extension
 	// denial, which creates no approval request.
 	ReviewURL string `json:"review_url,omitempty"`
+	// ReasonCode marks an answer that is a setup problem rather than a rule or
+	// a person's decision, for example approval_unavailable.
+	ReasonCode string `json:"reason_code,omitempty"`
 }
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
@@ -212,6 +215,9 @@ type permissionHookCredential struct {
 	// `preloop agents onboard Cursor --store-transcript`; the hook command's
 	// own --store-transcript flag has the same effect.
 	StoreTranscript *bool `json:"store_transcript,omitempty"`
+	// NoClaudePrompts keeps Claude Code's own permission prompts in the
+	// terminal only (--no-claude-prompts). PreToolUse approvals are unaffected.
+	NoClaudePrompts bool `json:"no_claude_prompts,omitempty"`
 }
 
 // safeReadAutoAllowEnabled reports whether the built-in read-only command
@@ -254,7 +260,7 @@ func init() {
 	agentsPermissionHookCmd.Flags().String("tls-handshake-timeout", "", "per-attempt TLS duration (e.g. 15s), overriding the credential setting")
 	agentsPermissionHookCmd.Flags().String("credential-file", "", "use only this absolute path to a private permission_hook.json for this source")
 	agentsPermissionHookCmd.Flags().Bool("require-flow-credential", false, "require execution-scoped flow credentials and fail closed")
-	agentsPermissionHookCmd.Flags().String("hook-event", "", "Codex event: PreToolUse or PermissionRequest (default PermissionRequest)")
+	agentsPermissionHookCmd.Flags().String("hook-event", "", "event this handler is installed for: PreToolUse or PermissionRequest for Codex (default PermissionRequest), PermissionRequest for Claude Code's own prompts")
 	agentsPermissionHookCmd.Flags().Bool(
 		"fail-open",
 		false,
@@ -276,8 +282,11 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	}
 
 	hookEvent := mustFlagString(cmd, "hook-event")
-	if hookEvent != "" && (source != permissionSourceCodexCLI || (hookEvent != "PreToolUse" && hookEvent != "PermissionRequest")) {
-		return fmt.Errorf("--hook-event is only supported for Codex PreToolUse or PermissionRequest")
+	validHookEvent := hookEvent == "" ||
+		source == permissionSourceCodexCLI && (hookEvent == "PreToolUse" || hookEvent == "PermissionRequest") ||
+		source == permissionSourceClaudeCode && hookEvent == claudePromptHookEvent
+	if !validHookEvent {
+		return fmt.Errorf("--hook-event is only supported for Codex PreToolUse or PermissionRequest, and Claude Code PermissionRequest")
 	}
 	// Codex and Claude Code refresh their subscription logins on their own.
 	// Reconcile the local bundle with Preloop's copy before deciding. A sync
@@ -288,7 +297,8 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("credential-file") {
 		route, routeErr = pinnedPermissionRoute(mustFlagString(cmd, "credential-file"), source)
 		failOpen = false
-	} else {
+	} else if source != permissionSourceClaudeCode || hookEvent != claudePromptHookEvent {
+		// PreToolUse ran the sync for this call a moment ago.
 		subscriptionNotice = maybeSyncSubscriptionOAuthFromHook(source, false)
 	}
 	if routeErr == nil && cmd.Flags().Changed("tls-handshake-timeout") {
@@ -300,6 +310,12 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 		}
 	}
 	decide := func(raw []byte) hookDecision {
+		if isClaudePromptHook(source, hookEvent, raw) {
+			if routeErr != nil {
+				return noClaudePromptDecision("")
+			}
+			return route.resolveClaudePrompt(raw)
+		}
 		if routeErr != nil {
 			return failureDecision(source, false, routeErr.Error())
 		}
@@ -316,6 +332,7 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			decision.UpdatedInput = callerLineageInput(eventRaw)
 		}
 		event := hookEventNameForOperatorNotes(source, hookEvent, eventRaw)
+		claudePrompt := isClaudePromptHook(source, hookEvent, eventRaw)
 		if decision.ApprovalOutcome != nil {
 			data, err := json.Marshal(decision.ApprovalOutcome)
 			if err != nil {
@@ -323,8 +340,8 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			}
 			block := "Preloop approval outcome:\n" + string(data)
 			switch {
-			case source == permissionSourceCodexCLI && event == "PermissionRequest" && decision.Behavior == "deny":
-				// Codex reads PermissionRequest's message only on a denial.
+			case (source == permissionSourceCodexCLI || claudePrompt) && event == "PermissionRequest" && decision.Behavior == "deny":
+				// The host reads PermissionRequest's message only on a denial.
 				decision.Reason += "\n\n" + block
 			case source == permissionSourceClaudeCode, source == permissionSourceCodexCLI, source == permissionSourceCursor:
 				// Non-carrying events use the existing session spool. The
@@ -336,7 +353,9 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			decision = route.applyOperatorNoteDelivery(decision, source, event, eventRaw)
 		}
 		var writeErr error
-		if source == permissionSourceCodexCLI && hookEvent == "PreToolUse" {
+		if claudePrompt {
+			writeErr = writeClaudePromptDecision(cmd.OutOrStdout(), decision)
+		} else if source == permissionSourceCodexCLI && hookEvent == "PreToolUse" {
 			writeErr = writeCodexPreToolUseDecision(cmd.OutOrStdout(), decision)
 		} else {
 			writeErr = writeHookDecision(cmd.OutOrStdout(), source, decision)
@@ -348,6 +367,9 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 	}
 	raw, err := io.ReadAll(cmd.InOrStdin())
 	if err != nil {
+		if hookEvent == claudePromptHookEvent && source == permissionSourceClaudeCode {
+			return writeDecision(noClaudePromptDecision(""))
+		}
 		return writeDecision(failureDecision(source, false, "failed to read hook event from stdin"))
 	}
 	eventRaw = raw
@@ -602,9 +624,13 @@ func approvalWaitNotice(baseURL string, req permissionCheckRequest, deadline tim
 	if seconds < 1 {
 		seconds = 1
 	}
+	ending := fmt.Sprintf("it is denied if nobody answers within %s", approvalWaitDuration(seconds))
+	if req.Source == permissionSourceClaudeCode && req.HookEventName == claudePromptHookEvent {
+		ending = "if nobody answers in time, Claude Code asks in its terminal"
+	}
 	return fmt.Sprintf(
-		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s; it is denied if nobody answers within %s.",
-		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, approvalWaitDuration(seconds),
+		"Preloop: %s is waiting for approval. Approve or deny it at %s/console/approval/%s; %s.",
+		strings.TrimSpace(req.ToolName), strings.TrimRight(baseURL, "/"), req.ApprovalRequestID, ending,
 	)
 }
 
@@ -1203,6 +1229,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		"native_hook_released": &decoded.NativeHookReleased,
 		"review_url":           &decoded.ReviewURL,
 		"approval_outcome":     &decoded.ApprovalOutcome,
+		"reason_code":          &decoded.ReasonCode,
 	}
 	for name, destination := range destinations {
 		raw, present := fields[name]

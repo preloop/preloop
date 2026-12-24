@@ -943,6 +943,7 @@ class ApprovalService:
         # workflow and the deployment default, in that order, capped per
         # account. A caller that already resolved it passes timeout_seconds.
         from preloop.services.approval_window import (
+            asked_locally_on_expiry,
             can_approve_on_timeout,
             resolve_approval_window,
         )
@@ -1110,6 +1111,7 @@ class ApprovalService:
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
+            and not asked_locally_on_expiry(rule_context)
         )
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
@@ -1701,7 +1703,10 @@ class ApprovalService:
         self, approval_request: ApprovalRequest
     ) -> Optional[ApprovalRequest]:
         """Resolve an overdue request while holding the account and row locks."""
-        from preloop.services.approval_window import can_approve_on_timeout
+        from preloop.services.approval_window import (
+            can_approve_on_timeout,
+            expiry_detail,
+        )
 
         if (
             approval_request.expires_at
@@ -1738,17 +1743,21 @@ class ApprovalService:
                 "Approval request %s is past expiry; marking expired",
                 approval_request.id,
             )
+            overdue_detail = "Expired: no response within the approval window"
+            detail = expiry_detail(approval_request.rule_context, overdue_detail)
             # Timeline entry is flushed first so the status update's commit
             # below persists both atomically.
             await self._record_event(
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="expired",
-                detail="Expired: no response within the approval window",
+                detail=detail,
             )
             update = ApprovalRequestUpdate(
                 status="expired", resolved_at=datetime.utcnow()
             )
+            if detail != overdue_detail:
+                update.approver_comment = detail
             expired = await self.update_approval_request(
                 approval_request.id,
                 update,
@@ -3479,8 +3488,20 @@ class ApprovalService:
                 f"decision={ai_result.decision}, confidence={ai_result.confidence:.2f}"
             )
 
+            from preloop.services.approval_window import asked_locally_on_expiry
+
+            # A question the program also asks its own user is for a person.
+            # The AI review is kept as advice and never decides it.
+            person_only = asked_locally_on_expiry(rule_context)
+            fallback = (
+                "escalate" if person_only else approval_workflow.ai_fallback_behavior
+            )
+
             # Apply the decision based on confidence threshold
-            if ai_result.confidence >= approval_workflow.ai_confidence_threshold:
+            if (
+                not person_only
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            ):
                 if ai_result.decision == "approve":
                     # Auto-approve the request
                     logger.info(
@@ -3510,12 +3531,12 @@ class ApprovalService:
 
             # If uncertain or low confidence, apply fallback behavior
             logger.info(
-                f"AI uncertain or low confidence ({ai_result.confidence:.2f} < "
-                f"{approval_workflow.ai_confidence_threshold}), "
-                f"applying fallback: {approval_workflow.ai_fallback_behavior}"
+                f"AI review did not decide (confidence {ai_result.confidence:.2f}, "
+                f"threshold {approval_workflow.ai_confidence_threshold}, "
+                f"person only: {person_only}), applying fallback: {fallback}"
             )
 
-            if approval_workflow.ai_fallback_behavior == "approve":
+            if fallback == "approve":
                 return await self._auto_approve_request(
                     request_id=approval_request.id,
                     reason=f"Fallback approval (AI uncertain): {ai_result.reasoning}",
@@ -3523,7 +3544,7 @@ class ApprovalService:
                     ai_model=ai_result.model_used,
                     ai_confidence=ai_result.confidence,
                 )
-            elif approval_workflow.ai_fallback_behavior == "deny":
+            elif fallback == "deny":
                 return await self._auto_deny_request(
                     request_id=approval_request.id,
                     reason=f"Fallback denial (AI uncertain): {ai_result.reasoning}",
@@ -3625,6 +3646,9 @@ class ApprovalService:
                 approval_request.account_id, approval_request.expires_at
             ):
                 return approval_request
+        from preloop.services.approval_window import expiry_detail
+
+        detail = expiry_detail(approval_request.rule_context, detail)
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,

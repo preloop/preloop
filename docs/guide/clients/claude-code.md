@@ -318,6 +318,65 @@ approval from the [mobile apps](mobile-apps.md), watch, or web console.
 
 If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cli.md#if-approvals-cannot-reach-preloop).
 
+### Prompts Claude Code raises itself (PermissionRequest hook)
+
+Claude Code asks for confirmation on some calls even with
+`--dangerously-skip-permissions`, and even after the `PreToolUse` hook allowed
+them. Examples are removing files with a wildcard after a `cd`, and shell
+syntax its parser cannot read. Onboarding therefore also installs a
+`PermissionRequest` hook, which asks the same question in Preloop.
+
+The approval shows the agent, the session, the tool and the whole command, and
+says that Claude Code asked. Claude Code does not pass on the warning text it
+shows in the terminal, so read the command.
+
+| Situation | What happens |
+| --- | --- |
+| Main conversation | The terminal prompt and the approval are open together. The first answer wins. A terminal answer closes the approval. In bypass mode Claude Code blocks the call itself after its two minute countdown. |
+| Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
+| Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
+| Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
+| Native approvals off | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |
+| No approval route | Not asked in Preloop. Claude Code asks in the terminal. |
+| `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
+
+A person has to answer. An allow rule, a safe-read default, an earlier approval
+or a route that approves on timeout does not answer this prompt. On a route
+with AI review, the AI's view is added to the approval and a person is asked.
+When a time-boxed bypass approves it in Preloop, the terminal prompt still
+appears. An explicit deny rule does refuse the call.
+
+An answer covers one call: permission changes that Claude Code suggests are
+never applied. If your rules also required an approval for the call before
+Claude Code raised its prompt, you are asked twice, because the first approval
+did not cover Claude Code's own warning.
+
+Questions (`AskUserQuestion`) and plan approval are not forwarded by this hook.
+
+**How long it waits.** The approval route of the agent decides; the hook sets
+no limit of its own below 30 days. The default is 5 minutes. To answer
+background agents hours later, open **Approval routes** in the console and set
+the route's timeout, for example to `43200` seconds for 12 hours. The timeout
+applies to every approval on that route. A proxy in front of Preloop can end
+the wait earlier; the bundled Helm chart allows 24 hours.
+
+**Check it.** `preloop agents status "Claude Code"` says whether the hook is
+installed, whether native approvals are on, and which route and timeout apply.
+
+**Already onboarded?** Run `preloop update` and accept the offer to add these
+prompts. It keeps your setup level. `preloop agents status "Claude Code"` also
+prints the exact command. Then restart running Claude Code sessions.
+
+!!! warning "Turns off a Claude Code override"
+    Claude Code ignores `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1`
+    while any `PermissionRequest` hook is installed, so the prompts it had
+    silenced come back. To keep the override and these prompts in the terminal
+    only, onboard with `--no-claude-prompts`. The choice is remembered until
+    you pass `--no-claude-prompts=false`. Other approvals keep working.
+
+Settings delivered through a Claude organization contain only the `PreToolUse`
+hook.
+
 ---
 
 ## Using governed tools
@@ -351,8 +410,9 @@ require separate recovery destinations. Recover each one before retrying offboar
 alone cannot recover a refresh token that has rotated.
 
 The CLI prints the effective approval wait separately from the host hook
-timeout. Claude Code caps the host timeout at 600 seconds, leaving up to 570
-seconds for approval and 30 seconds for the hook to finish.
+timeout. The `PreToolUse` hook gets 600 seconds: up to 570 seconds for approval
+and 30 seconds for the hook to finish. The `PermissionRequest` hook follows the
+approval route's timeout instead.
 
 ---
 

@@ -104,7 +104,13 @@ async def _read(
     def read() -> Any:
         with get_session_factory()() as db:
             user = crud_user.get(db, id=caller.user_id, account_id=caller.account_id)
-            if not user or not user.is_active or not tool_sets.can_manage(db, user):
+            if not user or not user.is_active:
+                raise ToolError("An account administrator is required")
+            administrator = tool_sets.can_manage(db, user)
+            if not administrator and name not in (
+                "list_policy_proposals",
+                "get_policy_proposal",
+            ):
                 raise ToolError("An account administrator is required")
             config = get_tool_config_for_route(
                 db, account_id=caller.account_id, tool_source="builtin", tool_name=name
@@ -116,7 +122,9 @@ async def _read(
                 from preloop.services.policy_proposals import manage
 
                 try:
-                    return manage(db, caller, name, arguments)
+                    return manage(
+                        db, caller, name, arguments, administrator=administrator
+                    )
                 except PolicyDraftError as exc:
                     # FastMCP logs only the tool name at this severity. Keep
                     # the validation detail in the caller's tool result.

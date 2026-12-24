@@ -288,10 +288,13 @@ describe('Reviewed console rules', () => {
     expect(proposals()).to.equal(null);
   });
 
-  it('keeps the policy queue private from rule viewers', async () => {
+  it('loads only personal proposals for rule viewers', async () => {
     session.permissions = ['view_tools', 'view_policies'];
     const root = await mount();
-    expect(root.querySelector('policy-proposals')).to.equal(null);
+    expect(root.querySelector('policy-proposals')).to.exist;
+    await waitUntil(() =>
+      requests.some((u) => u.pathname.endsWith('/policies/proposals/mine'))
+    );
     expect(
       requests.some((u) => u.pathname.endsWith('/policies/proposals'))
     ).to.equal(false);

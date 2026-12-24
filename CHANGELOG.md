@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code: the prompts it still raises itself, also with
+  `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
+  adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,
+  accept the offer and restart sessions. The approval route's timeout decides
+  how long it waits, and an unanswered prompt goes back to the terminal.
+  `preloop agents status` shows whether it works. While the hook is installed
+  Claude Code ignores
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
+  leaves the hook out.
 - New console: a server's **Tools** tab says what happens when an agent calls
   each tool: Allowed, Needs approval, Blocked, or Depends with the rule's
   sentence. Tools are grouped by what the server says about them. Search and
@@ -24,14 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Connecting a server: each listed server shows who runs it, how to sign in, and
   its main tools marked as reads or changes. The list has 15 servers, search,
   categories and one sample server without sign-in, run by a third party.
-
 - New console: **All runs** lists every run in order with sortable columns.
   Home shows what agents are working on now. The Agents list has a column
   chooser with usage, cost and last activity.
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
-
 - Flow editors can inspect and edit publication checks and file patterns
   under **Publication policy** in the console or with `preloop flow verification`.
   Both editors detect changes made since the profile was opened.
