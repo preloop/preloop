@@ -166,6 +166,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Agent hooks: a permission check that the server answers with "busy, ask again"
+  (503 with `Retry-After`) is asked again, up to twice, inside the hook's own
+  time limit. Before, one busy answer denied the tool call. A check that stays
+  unanswered still denies, and no other error is repeated. Needs the new CLI.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,

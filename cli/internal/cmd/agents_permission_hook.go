@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1143,6 +1144,41 @@ func permissionTransportError(err error) error {
 	return original
 }
 
+// permissionCheckBusyRetries is how many times a check is sent again after the
+// server answered 503 with Retry-After. Without such an answer nothing is
+// retried, and after the last one the 503 is handled as before.
+const permissionCheckBusyRetries = 2
+
+// permissionCheckBusyWaitCap bounds the wait the server may ask for.
+const permissionCheckBusyWaitCap = 5 * time.Second
+
+// permissionCheckBusyWaitUnit is the unit of Retry-After; tests shorten it.
+var permissionCheckBusyWaitUnit = time.Second
+
+// permissionCheckBusyWait reports whether the server declared itself briefly
+// unable to decide, and how long to wait before asking again. Only a 503 that
+// carries Retry-After counts: the server sends it when it could not get to the
+// decision, never with a decision. Any other status, a 503 from a proxy
+// included, keeps its meaning.
+func permissionCheckBusyWait(resp *http.Response) (time.Duration, bool) {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	header := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if header == "" {
+		return 0, false
+	}
+	seconds, err := strconv.Atoi(header)
+	if err != nil || seconds < 1 {
+		seconds = 1
+	}
+	wait := time.Duration(seconds) * permissionCheckBusyWaitUnit
+	if limit := permissionCheckBusyWaitCap; wait > limit {
+		wait = limit
+	}
+	return wait, true
+}
+
 // callPermissionCheck POSTs the request to the permission-check endpoint with a
 // long timeout (the endpoint blocks for human approval). A dedicated client is
 // used because the shared api.Client enforces a short 30s timeout.
@@ -1179,6 +1215,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + permissionCheckPath
 	var resp *http.Response
+	busyRetries := 0
 	for attempt := 1; ; attempt++ {
 		var phase permissionAttempt
 		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
@@ -1198,7 +1235,16 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		if err != nil {
 			return permissionCheckResponse{}, fmt.Errorf("request failed: %w", err)
 		}
-		break
+		wait, busy := permissionCheckBusyWait(resp)
+		if !busy || busyRetries >= permissionCheckBusyRetries || time.Until(deadline) <= wait {
+			break
+		}
+		// The server answered that it could not look just now and when to ask
+		// again. Asking again is still its decision; giving up here would
+		// turn a pause of seconds into a denied tool call.
+		busyRetries++
+		_ = resp.Body.Close()
+		time.Sleep(wait)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
