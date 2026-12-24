@@ -1577,6 +1577,11 @@ describe('who pays for a turn', () => {
       access({ available: false, reason: 'no_access' })
     );
     expect(denied.body).to.contain('view and run flows');
+    const member = unavailableCopy(
+      access({ available: false, reason: 'admins_only' })
+    );
+    expect(member.title).to.contain('owners and admins');
+    expect(member.body).to.not.contain('not the reason');
   });
 
   it('no longer treats an allowance reason as a known state', () => {

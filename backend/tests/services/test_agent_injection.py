@@ -304,6 +304,8 @@ def test_private_owner_and_fallback(
         changes={"new_console": True},
     )
     assert not agent.rollout(rig.db, other)
+    # The owner uses the agent here, so the account is not what is missing.
+    assert agent.eligibility(rig.db, other)["reason"] == "admins_only"
     other_token = create_access_token({"sub": str(other.id)})
     for section in ("spend", "decisions"):
         result = rig.client.get(

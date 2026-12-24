@@ -171,18 +171,22 @@ def default_model(db: Session, user: models.User) -> tuple[models.AIModel | None
     return model, "ready"
 
 
+def account_included(account_id: UUID | str) -> bool:
+    """Whether the rollout covers this account's owners and administrators."""
+    cohort = os.getenv("PRELOOP_AGENT_ROLLOUT", "internal")
+    if cohort == "opt-in":
+        return str(account_id) in os.getenv("PRELOOP_AGENT_ACCOUNTS", "").split(",")
+    return cohort == "admins"
+
+
 def rollout(db: Session, user: models.User) -> bool:
     """Use explicit membership roles even in installations with permissive OSS defaults."""
     account = crud_account.get(db, id=user.account_id)
     if not account or not account.is_active or not user.is_active:
         return False
-    cohort = os.getenv("PRELOOP_AGENT_ROLLOUT", "internal")
-    if cohort == "internal":
+    if os.getenv("PRELOOP_AGENT_ROLLOUT", "internal") == "internal":
         return user.is_superuser is True
-    if cohort == "opt-in":
-        if str(account.id) not in os.getenv("PRELOOP_AGENT_ACCOUNTS", "").split(","):
-            return False
-    elif cohort != "admins":
+    if not account_included(account.id):
         return False
     return bool(
         user.is_superuser
@@ -298,7 +302,8 @@ def eligibility(
     elif not frame:
         reason = "old_console"
     elif not member:
-        reason = "rollout"
+        # Someone here may already use it, so do not say the account cannot.
+        reason = "admins_only" if account_included(user.account_id) else "rollout"
     elif stopped:
         reason = "emergency_stop"
     elif not enabled:

@@ -439,7 +439,7 @@ class AgentAccessAsk(BaseModel):
 def _refusal(db: Session, user: models.User) -> dict[str, Any]:
     """Only membership and role refusals can go to an administrator."""
     state = _visible(db, user)
-    if state["reason"] not in {"rollout", "no_access"}:
+    if state["reason"] not in {"rollout", "admins_only", "no_access"}:
         raise HTTPException(409, "Access changed. Check availability again.")
     state["revision"] = access_request.agent_revision(
         db, user, state["revision"], state["reason"]
