@@ -2563,12 +2563,22 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     }
   }
 
+  /** Who asked, with the name the Inbox shows for the same request. */
+  private asker(request: ApprovalRequest, data: ApprovalCase | null): string {
+    return approvalRequesterName(
+      data?.agent_name
+        ? { ...request, agent: { id: null, name: data.agent_name } }
+        : request,
+      'An agent'
+    );
+  }
+
   private caseSteps(
     request: ApprovalRequest,
     data: ApprovalCase | null,
     countdown: string | null = null
   ): CaseStep[] {
-    const who = approvalRequesterName(request);
+    const who = this.asker(request, data);
     const unknown = 'Cannot tell yet.';
     const person = data?.requester_hidden
       ? 'a member you cannot see'
@@ -2596,7 +2606,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               : nothing
           }`
         : data
-          ? unknown
+          ? data.routing.workflow
+            ? html`Held for approval by ${data.routing.workflow}. The rule was
+              not recorded.`
+            : unknown
           : html`<span class="stroke"></span>`;
     const routing = data?.routing;
     const approvers = routing
@@ -2672,7 +2685,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         id: 'rules',
         label: 'Rules evaluated',
         body: ruleText,
-        unavailable: rule?.source === 'missing',
+        unavailable: rule?.source === 'missing' && !data?.routing.workflow,
       },
       {
         id: 'approval',
@@ -2800,7 +2813,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
   ) {
     const data =
       this.caseData && this.caseData.id === request.id ? this.caseData : null;
-    const who = approvalRequesterName(request);
+    const who = this.asker(request, data);
     const isQuestion = this.isQuestion;
     const external = hasExternalDecision(request);
     const chip = this.caseChip(request, parts.displayStatus);

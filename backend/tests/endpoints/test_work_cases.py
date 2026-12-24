@@ -394,6 +394,48 @@ def test_receipt_obeys_the_account_authorizer(
         account_hooks.register_authorizer(previous)
 
 
+def test_case_and_inbox_name_the_same_asker_and_rule(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A request with only ids reads the same in the Inbox and in its case."""
+    flow = _flow(db_session, test_user)
+    run = _run(db_session, flow)
+    row = _request(
+        db_session,
+        test_user.account_id,
+        approvers=[test_user.id],
+        rule_context={"rule_description": "Large refunds wait for a person."},
+    )
+    row.execution_id = str(run.id)
+    db_session.flush()
+
+    items = client.get("/api/v1/console/inbox?limit=50").json()["items"]
+    listed = next(i for i in items if i["case_id"] == str(row.id))["evidence"]
+    path = f"/api/v1/cases/approval/{row.id}"
+    case = client.get(path).json()
+    assert listed["agent"] == case["agent_name"] == flow.name
+    assert listed["rule"] == case["rule"]["rule_name"]
+    assert case["rule"]["source"] == "current"
+
+    def refuse(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        return (
+            account_hooks.Decision("deny")
+            if action == "view_approvals"
+            else account_hooks.ALLOW
+        )
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(refuse)
+    try:
+        refused = client.get(path)
+    finally:
+        account_hooks.register_authorizer(previous)
+    assert refused.status_code == 403
+    assert flow.name not in refused.text and "Large refunds" not in refused.text
+
+
 def test_rule_draft_names_fields_without_values(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

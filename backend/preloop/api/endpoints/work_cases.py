@@ -44,6 +44,7 @@ from preloop.api.managed_credentials import (
 )
 from preloop.models import models
 from preloop.models.crud import access_request, crud_account, crud_work_case
+from preloop.models.crud.console_inbox import InboxAccess, request_askers, rule_text
 from preloop.models.crud.flow_execution import STOPPABLE_RUN_STATES
 from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMIT
 from preloop.models.db.session import get_db_session
@@ -403,14 +404,14 @@ def _rule_facts(row: Any) -> ApprovalRuleFacts:
     ):
         rule, source = evidence["rule"], "snapshot"
     elif isinstance(row.rule_context, dict) and (
-        row.rule_context.get("rule_name") or row.rule_context.get("explanation")
+        rule_text(row.rule_context) or row.rule_context.get("explanation")
     ):
         rule, source = row.rule_context, "current"
     else:
         return ApprovalRuleFacts(source="missing")
     return ApprovalRuleFacts(
         source=source,
-        rule_name=rule.get("rule_name"),
+        rule_name=rule.get("rule_name") or rule_text(row.rule_context),
         expression=rule.get("expression"),
         explanation=rule.get("explanation"),
         rule_id=str(rule["rule_id"]) if rule.get("rule_id") else None,
@@ -723,7 +724,17 @@ def read_approval_case(
         status=row.status,
         tool_name=row.tool_name,
         server_name=row.server_name,
-        agent_name=row.managed_agent_name,
+        # The same name as the Inbox row, also when the request stored only ids.
+        agent_name=(row.managed_agent_name or "").strip()
+        or request_askers(
+            db,
+            current_user,
+            InboxAccess(
+                view_agents=_may(db, current_user, "view_agents"),
+                view_flows=_may(db, current_user, "view_flows"),
+            ),
+            [row],
+        ).get(row.id),
         requester=None if requester_hidden else requester_name,
         requester_hidden=requester_hidden,
         sign_in=sign_in,

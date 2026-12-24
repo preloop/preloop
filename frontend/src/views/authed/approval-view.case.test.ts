@@ -699,6 +699,28 @@ describe('ApprovalView in the new console', () => {
     );
   });
 
+  it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({
+        agent_name: 'Example flow',
+        rule: {
+          source: 'missing',
+          rule_name: null,
+          expression: null,
+          explanation: null,
+          rule_id: null,
+        },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal('Example flow asked to run create_refund');
+    const words = text(frame.shadowRoot);
+    expect(words).to.include('Held for approval by Refund approvers.');
+    expect(words).to.include('The rule was not recorded.');
+    expect(words).not.to.include('AI agent');
+  });
+
   for (const [status, words] of [
     ['executed', 'The call ran.'],
     ['upstream_error', 'The server returned an error.'],

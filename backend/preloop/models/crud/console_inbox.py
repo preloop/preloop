@@ -537,7 +537,7 @@ def _requesters(
     }
 
 
-def _askers(
+def request_askers(
     db: Session,
     user: models.User,
     access: InboxAccess,
@@ -612,6 +612,16 @@ def _askers(
     return names
 
 
+def rule_text(context: dict[str, Any] | None) -> str | None:
+    """A rule in its author's words, else its name. The Inbox and the case use it."""
+    context = context or {}
+    return (
+        context.get("rule_description")
+        or context.get("description")
+        or context.get("rule_name")
+    )
+
+
 def _approval_vote(vote: dict[str, Any]) -> bool | None:
     """Read both current decision receipts and older boolean votes."""
     if vote.get("decision") in ("approved", "declined"):
@@ -677,9 +687,7 @@ def _approval_entry(
         "can_approve": can_approve,
         "high_risk": destructive or names_danger(row.tool_name, arguments),
         "reasoning": row.agent_reasoning,
-        "rule": rule_context.get("rule_description")
-        or rule_context.get("description")
-        or rule_context.get("rule_name"),
+        "rule": rule_text(rule_context),
         "rule_name": rule_context.get("rule_name"),
         "why": rule_context.get("explanation"),
         "compared": rule_context.get("matched_conditions")
@@ -1971,7 +1979,7 @@ def read_page(
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
-            askers = _askers(db, user, access, requests)
+            askers = request_askers(db, user, access, requests)
             sources = crud_approval_request.tool_sources(db, user.account_id, requests)
             destructive = crud_approval_request.marked_destructive(
                 db, user.account_id, requests
