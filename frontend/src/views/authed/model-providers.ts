@@ -1483,7 +1483,15 @@ export class ModelDirectory extends LitElement {
     return this.wrappingFact(label);
   }
   private toolbar(count?: ModelCount): unknown {
-    const set = ['health', 'provider', 'credential', 'gateway', 'default_only'];
+    const set = [
+      'health',
+      'provider',
+      'credential',
+      'gateway',
+      'default_only',
+      // Models show this one as a figure outside the filters.
+      ...(this.providers ? ['unpriced'] : []),
+    ];
     return html`<div class="bar filters page-bar">
         <input
           type="search"

@@ -1619,6 +1619,20 @@ describe('Scoped model directory and budgets', () => {
     });
   }
 
+  it('counts every set filter on the Filters button, also the one for prices', async () => {
+    at('/console/models/providers?unpriced=true&health=Failing');
+    const el = await fixture(html`<model-directory></model-directory>`);
+    await waitUntil(() => el.shadowRoot!.querySelector('page-filters'));
+    expect(el.shadowRoot!.querySelector('page-filters')!.active).to.equal(2);
+    // On Models the figure outside the button shows it.
+    at('/console/models?unpriced=true&health=Failing');
+    const models = await fixture(html`<model-directory></model-directory>`);
+    await waitUntil(() => models.shadowRoot!.querySelector('page-filters'));
+    expect(models.shadowRoot!.querySelector('page-filters')!.active).to.equal(
+      1
+    );
+  });
+
   it('expands one provider and checks the selected credential after replacement', async () => {
     at('/console/models/providers');
     const directory = await fixture(html`<model-directory></model-directory>`);

@@ -173,6 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   count changed.
 - Budgets: when the account settings refuse a change, the entries stay in the
   form with the reason. Before, the whole page was replaced and they were lost.
+- Models > Providers: the **Filters** button on a phone counts **Without a price**.
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
 - New console: reloading an agent on its **Cost** tab stays on **Cost**.
