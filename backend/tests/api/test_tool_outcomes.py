@@ -28,6 +28,7 @@ from preloop.models.crud import (
     tool_sets,
 )
 from preloop.plugins import account_hooks
+from preloop.route_fields import ROUTE_FIELDS
 from preloop.services import tool_outcomes
 from preloop.services.effective_access import preview_access
 from preloop.services.policy_evaluator import evaluate_policy
@@ -37,6 +38,8 @@ from preloop.services.subject_governance import set_subject_governance
 ROOT = "/api/v1/mcp-servers"
 INVENTORY = ROOT + "/inventory"
 MINE = "/api/v1/auth/users/me/servers"
+
+ROUTE_NAMES = {"approval_route_id", "approval_workflow_id"}
 
 #: Tool, server hint, saved rules as (action, condition, extra fields).
 TOOLS: list[tuple[str, dict[str, bool] | None, list[tuple[str, str | None, dict]]]] = [
@@ -468,6 +471,137 @@ def test_change_one_tool_and_undo(
             before["outcome_reason"],
         )
         assert client.post(base + "/undo", json=saved["undo"]).status_code == 409
+
+
+def assert_both_route_names(value: Any) -> int:
+    """Every old route field in a response has its new name beside it."""
+    if isinstance(value, list):
+        return sum(assert_both_route_names(item) for item in value)
+    if not isinstance(value, dict):
+        return 0
+    found = 0
+    for old in value.keys() & ROUTE_FIELDS.keys():
+        assert value.get(ROUTE_FIELDS[old], "missing") == value[old], old
+        found += 1
+    return found + sum(assert_both_route_names(item) for item in value.values())
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("approval_route_id",),
+        ("approval_workflow_id",),
+        ("approval_route_id", "approval_workflow_id"),
+    ],
+)
+def test_either_route_name_changes_undoes_and_proposes(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    shop: models.MCPServer,
+    monkeypatch: pytest.MonkeyPatch,
+    names: tuple[str, ...],
+) -> None:
+    """The chosen route is used, not the default, whichever name carries it."""
+    chosen = crud_approval_workflow.create(
+        db_session,
+        obj_in={
+            "name": "Night shift",
+            "approval_type": "standard",
+            "approver_user_ids": [str(test_user.id)],
+        },
+        account_id=str(test_user.account_id),
+    )
+    base = f"{ROOT}/{shop.id}/tool-outcomes"
+    rows = rows_of(client, shop)
+    route = dict.fromkeys(names, str(chosen.id))
+    body = {"outcome": "approval", "tools": [rows["archive"]["id"]], **route}
+    review = client.post(base + "/review", json=body)
+    assert review.status_code == 200, review.text
+    assert review.json()["route"] == "Night shift"
+    confirmed = {**body, "revision": review.json()["revision"]}
+
+    test_user._auth_session_digest = "synthetic"
+    monkeypatch.setattr(
+        "preloop.services.policy_proposal_delivery.notify", lambda *_: None
+    )
+    sent = client.post(base + "/propose", json=confirmed)
+    assert sent.status_code == 201, sent.text
+
+    saved = client.post(base + "/apply", json=confirmed)
+    assert saved.status_code == 200, saved.text
+    rule = crud_tool_access_rule.get(db_session, id=saved.json()["undo"]["rule_id"])
+    assert rule.approval_workflow_id == chosen.id
+
+    # Undo a later change with a receipt in the same spelling.
+    blocked = {"outcome": "blocked", "tools": body["tools"]}
+    revision = client.post(base + "/review", json=blocked).json()["revision"]
+    undo = client.post(base + "/apply", json={**blocked, "revision": revision}).json()[
+        "undo"
+    ]
+    assert undo["previous"]["approval_route_id"] == str(chosen.id)
+    assert undo["previous"]["approval_workflow_id"] == str(chosen.id)
+    previous = {k: v for k, v in undo["previous"].items() if k not in ROUTE_NAMES}
+    receipt = {**undo, "previous": {**previous, **route}}
+    undone = client.post(base + "/undo", json=receipt)
+    assert undone.status_code == 200, undone.text
+    db_session.expire_all()
+    rule = crud_tool_access_rule.get(db_session, id=undo["rule_id"])
+    assert (rule.action, rule.approval_workflow_id) == ("require_approval", chosen.id)
+
+
+def test_two_different_routes_are_refused(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    shop: models.MCPServer,
+) -> None:
+    """Conflicting names never pick one, and nothing is saved."""
+    test_user._auth_session_digest = "synthetic"
+    base = f"{ROOT}/{shop.id}/tool-outcomes"
+    rows = rows_of(client, shop)
+    before = rule_count(db_session)
+    for other in (str(uuid4()), None):
+        routes = {"approval_route_id": str(uuid4()), "approval_workflow_id": other}
+        body = {"outcome": "approval", "tools": [rows["archive"]["id"]], **routes}
+        receipt = {
+            "tool_id": rows["archive"]["id"],
+            "rule_id": str(uuid4()),
+            "outcome": "blocked",
+            "previous": {"action": "require_approval", **routes},
+        }
+        for step, data in (
+            ("review", body),
+            ("apply", {**body, "revision": "x"}),
+            ("propose", {**body, "revision": "x"}),
+            ("undo", receipt),
+        ):
+            refused = client.post(f"{base}/{step}", json=data)
+            assert refused.status_code == 422, step
+            assert refused.json()["error_code"] == "approval_route_conflict", step
+    assert rule_count(db_session) == before
+
+
+def test_responses_carry_both_route_names(
+    client: TestClient, shop: models.MCPServer
+) -> None:
+    """Tool lists, one tool with its rules, reviews, saves and My access."""
+    rows = rows_of(client, shop)
+    assert_both_route_names(list(rows.values()))
+    detail = client.get(f"{INVENTORY}/{rows['cancel']['id']}").json()
+    assert detail["access_rules"]
+    assert assert_both_route_names(detail) >= 2, "the tool and its rule"
+    base = f"{ROOT}/{shop.id}/tool-outcomes"
+    body = {"outcome": "allowed", "tools": [rows["cancel"]["id"]]}
+    review = client.post(base + "/review", json=body).json()
+    assert_both_route_names(review)
+    saved = client.post(
+        base + "/apply", json={**body, "revision": review["revision"]}
+    ).json()
+    assert assert_both_route_names(saved) == 1
+    assert_both_route_names(client.post(base + "/undo", json=saved["undo"]).json())
+    assert_both_route_names(client.get(MINE).json())
+    assert_both_route_names(client.get(f"{MINE}/{shop.id}/tools").json())
 
 
 def test_undo_never_overwrites_a_later_edit(

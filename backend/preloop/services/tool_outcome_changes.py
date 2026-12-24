@@ -21,6 +21,7 @@ from preloop.models.crud import (
     tool_inventory,
 )
 from preloop.models.crud.access_request import digest
+from preloop.route_fields import RouteFields
 from preloop.services.server_rule_suggestions import (
     DraftRule,
     ExpectedRule,
@@ -47,7 +48,7 @@ class ChangeConflictError(ValueError):
     """The rules are no longer the ones that were reviewed."""
 
 
-class OutcomeChange(BaseModel, extra="forbid"):
+class OutcomeChange(RouteFields, extra="forbid"):
     """Exactly one of named tools or one group, and what should happen."""
 
     outcome: Literal["allowed", "approval", "blocked"]
@@ -69,7 +70,7 @@ class ReviewedOutcomeChange(OutcomeChange):
     revision: str = Field(max_length=64)
 
 
-class PreviousRule(BaseModel, extra="forbid", from_attributes=True):
+class PreviousRule(RouteFields, extra="forbid", from_attributes=True):
     """The plain rule a tool had before a change."""
 
     action: Action
@@ -290,7 +291,7 @@ def apply(
                 rule_id=saved[0].id,
                 outcome=change.outcome,
                 previous=previous,
-            ).model_dump(mode="json")
+            ).model_dump(mode="json", by_alias=True)
     return found, undo
 
 
