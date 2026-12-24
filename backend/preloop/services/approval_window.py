@@ -64,6 +64,21 @@ HANDED_BACK_DETAIL = (
 )
 
 
+def asked_locally_on_expiry(rule_context: Any) -> bool:
+    """Whether the request was stored as a question its program also asks.
+
+    Args:
+        rule_context: The request's rule context, if any.
+
+    Returns:
+        True only when the server set the flag on this request.
+    """
+    return (
+        isinstance(rule_context, dict)
+        and rule_context.get(ASKED_LOCALLY_ON_EXPIRY) is True
+    )
+
+
 def expiry_detail(rule_context: Any, default: str) -> str:
     """Text for an expired request: handed back, or the given default.
 
@@ -74,7 +89,7 @@ def expiry_detail(rule_context: Any, default: str) -> str:
     Returns:
         The text shown to operators.
     """
-    if (rule_context or {}).get(ASKED_LOCALLY_ON_EXPIRY):
+    if asked_locally_on_expiry(rule_context):
         return HANDED_BACK_DETAIL
     return default
 

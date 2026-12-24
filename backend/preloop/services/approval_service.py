@@ -943,7 +943,7 @@ class ApprovalService:
         # workflow and the deployment default, in that order, capped per
         # account. A caller that already resolved it passes timeout_seconds.
         from preloop.services.approval_window import (
-            ASKED_LOCALLY_ON_EXPIRY,
+            asked_locally_on_expiry,
             can_approve_on_timeout,
             resolve_approval_window,
         )
@@ -1111,7 +1111,7 @@ class ApprovalService:
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
-            and not (rule_context or {}).get(ASKED_LOCALLY_ON_EXPIRY)
+            and not asked_locally_on_expiry(rule_context)
         )
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
