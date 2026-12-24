@@ -42,7 +42,9 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import (
+    APPROVALS_OFF_RELEASE_REASON,
     PermissionConfigTimeoutError,
+    is_claude_code_prompt,
     request_agent_permission,
 )
 from preloop.services.approval_outcome import ApprovalOutcome, read_approval_outcome
@@ -321,10 +323,13 @@ def _records_native_tool_call(payload: "AgentPermissionCheckRequest") -> bool:
     """Whether this check is the one record of its tool call.
 
     Codex asks twice for an escalated call: a PreToolUse rules check and then
-    a PermissionRequest. The first already recorded the call; the approval
-    the second raises is its own timeline item.
+    a PermissionRequest. So does Claude Code when it raises its own prompt.
+    The first already recorded the call; the approval the second raises is
+    its own timeline item.
     """
     source = (payload.source or "").strip()
+    if is_claude_code_prompt(source, payload.hook_event_name):
+        return False
     return not (
         source == "codex_cli" and payload.evaluation_phase == "permission_request"
     )
@@ -1407,10 +1412,11 @@ async def _agent_permission_check(
     if released:
         decision = "allow"
     # Claim after the decision, so a Cursor ask response is never called delivered.
-    # Copilot has no note carrier. Codex PermissionRequest and Cursor before*
+    # Copilot has no note carrier. PermissionRequest and Cursor before*
     # hooks defer until carrying output, or become terminal when the run ends.
     defer_note_delivery = (
         payload.source == "copilot_cli"
+        or is_claude_code_prompt(payload.source, payload.hook_event_name)
         or (
             payload.source == "codex_cli" and payload.evaluation_phase != "pre_tool_use"
         )
@@ -1484,7 +1490,9 @@ async def _agent_permission_check(
         ):
             outcome, decided_by = None, None
     reason_code = None
-    if released:
+    if released and reason == APPROVALS_OFF_RELEASE_REASON:
+        reason_code = "native_approvals_off"
+    elif released:
         reason_code = "approval_route_missing"
     elif reason == "Required approval route is unavailable":
         reason_code = "approval_unavailable"

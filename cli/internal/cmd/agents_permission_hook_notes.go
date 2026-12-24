@@ -77,7 +77,8 @@ type operatorNoteSpoolEntry struct {
 func hookEventCarriesOperatorNote(source, hookEvent, behavior string) bool {
 	switch source {
 	case permissionSourceClaudeCode:
-		return true
+		// PermissionRequest has no field that reaches the model on an allow.
+		return hookEvent != claudePromptHookEvent
 	case permissionSourceCodexCLI:
 		return strings.EqualFold(hookEvent, "PreToolUse")
 	case permissionSourceCursor:
@@ -92,10 +93,14 @@ func hookEventCarriesOperatorNote(source, hookEvent, behavior string) bool {
 
 // hookEventNameForOperatorNotes names the event this invocation is handling:
 // the installed handler's event for Codex, the event the payload declares for
-// Cursor (one command serves all three), and PreToolUse for Claude Code.
+// Cursor (one command serves all three), and PreToolUse for Claude Code unless
+// it is asking about its own prompt.
 func hookEventNameForOperatorNotes(source, hookEvent string, raw []byte) string {
 	switch source {
 	case permissionSourceClaudeCode:
+		if isClaudePromptHook(source, hookEvent, raw) {
+			return claudePromptHookEvent
+		}
 		return "PreToolUse"
 	case permissionSourceCodexCLI:
 		return firstNonEmptyString(hookEvent, "PermissionRequest")

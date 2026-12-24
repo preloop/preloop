@@ -469,6 +469,10 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 		if err := upsertNestedCommandHookWithStatus(configPath, "PreToolUse", "*", command, hostTimeoutSeconds, waitMessage); err != nil {
 			return err
 		}
+		// Claude Code's own prompts, which a PreToolUse allow does not answer.
+		if err := syncClaudePromptHook(agent, configPath, waitMessage); err != nil {
+			return err
+		}
 		// Typed slash commands never reach PreToolUse; UserPromptExpansion
 		// checks them before their body expands. A Claude Code that does not
 		// know the event ignores every hook in the file, so it is written only
@@ -748,7 +752,7 @@ func removeApprovalHooks(agent AgentConfig, out io.Writer) error {
 			return err
 		}
 		// settings.json holds unrelated user settings, so never delete the file.
-		for _, event := range []string{"PreToolUse", claudePromptExpansionEvent} {
+		for _, event := range []string{"PreToolUse", claudePromptHookEvent, claudePromptExpansionEvent} {
 			if err := removeNestedCommandHook(configPath, event, false); err != nil {
 				return err
 			}
@@ -1107,14 +1111,18 @@ func writePermissionHookCredential(
 		WorkspaceRoot:     workspaceRoot,
 		SafeReadAutoAllow: &safeReadAutoAllow,
 	}
-	// A credential refresh must preserve this profile's connection budget.
+	// A credential refresh must preserve this profile's connection budget and
+	// the operator's choice about Claude Code's own prompts.
+	var existing permissionHookCredential
 	if data, readErr := os.ReadFile(path); readErr == nil {
-		var existing permissionHookCredential
-		if json.Unmarshal(data, &existing) == nil && existing.Source == source &&
-			existing.TLSHandshakeTimeoutSeconds != nil && validTLSSeconds(*existing.TLSHandshakeTimeoutSeconds) {
+		if json.Unmarshal(data, &existing) != nil || existing.Source != source {
+			existing = permissionHookCredential{}
+		}
+		if existing.TLSHandshakeTimeoutSeconds != nil && validTLSSeconds(*existing.TLSHandshakeTimeoutSeconds) {
 			cred.TLSHandshakeTimeoutSeconds = existing.TLSHandshakeTimeoutSeconds
 		}
 	}
+	cred.NoClaudePrompts = source == permissionSourceClaudeCode && claudePromptsDisabled(existing.NoClaudePrompts)
 	data, err := json.MarshalIndent(cred, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to encode permission hook credential: %w", err)

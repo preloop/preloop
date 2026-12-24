@@ -1,7 +1,7 @@
 """Permission checks for onboarded agents' native tool calls.
 
 This is the shared backend seam behind ``POST /api/v1/agents/permission-check``.
-Onboarded agents (Claude Code via PreToolUse, Codex via PreToolUse and
+Onboarded agents (Claude Code and Codex via PreToolUse and
 PermissionRequest, OpenClaw/Hermes via their runtime plugins) call the
 endpoint before running a native/built-in tool. We reuse the existing
 :class:`ApprovalService` pipeline (create + notify mobile/watch + decide) and
@@ -40,6 +40,7 @@ from preloop.services.approval_readiness import (
     NATIVE_DELIVERY_WARNING,
     native_delivery_warning,
 )
+from preloop.services.approval_window import ASKED_LOCALLY_ON_EXPIRY
 from preloop.services.approval_workflow_service import (
     AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
     new_native_approval_workflow,
@@ -104,6 +105,24 @@ def is_read_only_native_tool(
         and hook_event_name != "beforeMCPExecution"
         and tool_name in READ_ONLY_NATIVE_TOOLS.get(source or "", ())
     )
+
+
+def is_claude_code_prompt(source: str | None, hook_event_name: str | None) -> bool:
+    """Whether Claude Code itself is about to ask a person about this call.
+
+    Its PermissionRequest hook runs after ``PreToolUse`` was satisfied, for
+    checks a hook allow does not answer (for example dangerous removals in
+    bypass mode). An allow rule, a remembered approval or switched-off
+    approvals already settled the first question and must not settle this one.
+
+    Args:
+        source: Originating agent adapter.
+        hook_event_name: Harness event that carried the call.
+
+    Returns:
+        True for Claude Code's own permission prompt.
+    """
+    return source == "claude_code" and hook_event_name == "PermissionRequest"
 
 
 def _managed_agent_governance_field(managed_agent_id: uuid.UUID, field: str):
@@ -290,6 +309,13 @@ NO_WORKFLOW_RELEASE_REASON = (
     "No approval route is configured in Preloop, so the agent's own "
     "permission prompt decides this call. Configure a route in Preloop "
     "Console > Approvals to route these requests to Preloop."
+)
+
+
+#: Shown when the operator switched approvals off and Claude Code still asks.
+APPROVALS_OFF_RELEASE_REASON = (
+    "Native tool approvals are switched off for this agent in Preloop, so "
+    "Claude Code's own permission prompt decides this call."
 )
 
 
@@ -717,7 +743,9 @@ async def request_agent_permission(
             parks the execution instead of holding the hook (see
             :mod:`preloop.services.native_flow_park`), and the decision is
             returned as ``"park"``, which callers must send as a deny.
-        hook_event_name: Harness event; Cursor MCP calls never get native read defaults.
+        hook_event_name: Harness event; Cursor MCP calls never get native read
+            defaults. ``PermissionRequest`` from Claude Code is its own prompt
+            (:func:`is_claude_code_prompt`): only a person or a deny answers it.
         tool_origin: Harness-observed MCP origin excludes native read defaults.
         evaluation_phase: ``pre_tool_use`` checks central native rules before
             the host permission decision, skipping no-rule automatic escalation.
@@ -728,7 +756,8 @@ async def request_agent_permission(
         ``decision`` is ``"allow"``, ``"deny"``, (only with
         ``flow_execution_id``) ``"park"``, or ``"release"`` when a host
         that can prompt (:data:`HOST_PROMPT_SOURCES`) escalated a call no
-        rule or flow governs and the account has no approval workflow: the
+        rule or flow governs and the account has no approval workflow, or
+        Claude Code's own prompt was forwarded while approvals are off: the
         host's own permission prompt decides it. ``request_id`` is set when
         an approval row was created, and ``timed_out`` is True only when the
         deny is the expiry of an unanswered approval rather than a human (or
@@ -739,6 +768,7 @@ async def request_agent_permission(
         PermissionConfigTimeoutError: The initial tool configuration read timed out.
     """
     decision = (client_decision or "").strip().lower()
+    claude_code_prompt = is_claude_code_prompt(source, hook_event_name)
     # Claude already marks its ordinary reads allow. An ask for a read means
     # an explicit local Ask rule matched; preserve that operator decision.
     native_read_default = is_read_only_native_tool(
@@ -825,7 +855,7 @@ async def request_agent_permission(
             action, reason, rule_wf_id, rule_ctx = rule_outcome
             if action == "deny":
                 return (action, reason, None, False)
-            if action == "allow":
+            if action == "allow" and not claude_code_prompt:
                 return (action, reason, None, False)
             if action == "require_approval":
                 matched_require = (reason, rule_wf_id, rule_ctx)
@@ -886,6 +916,8 @@ async def request_agent_permission(
                 db, account_id, managed_agent_id, flow_id=flow_id
             )
         )
+        if approvals_off and claude_code_prompt and matched_require is None:
+            return ("release", APPROVALS_OFF_RELEASE_REASON, None, False)
         if approvals_off:
             logger.info(
                 "Native tool approvals are disabled for managed agent %s / flow %s "
@@ -1000,6 +1032,35 @@ async def request_agent_permission(
                 config = existing or await resolve_tool_config(
                     db, account_id, tool_name, resolved.id
                 )
+                # A matching require_approval rule carries its own context.
+                # Otherwise the agent's hook escalated and no rule decided.
+                rule_context = (
+                    matched_require[2]
+                    if matched_require and matched_require[2] is not None
+                    else build_rule_context(
+                        source=SOURCE_AGENT_PERMISSION_HOOK,
+                        decision="require_approval",
+                        rule_name=(
+                            "Claude Code safety prompt"
+                            if claude_code_prompt
+                            else "Agent permission hook"
+                        ),
+                        explanation=(
+                            "Claude Code itself asked for confirmation. An allow "
+                            "rule or an earlier approval does not answer this."
+                            if claude_code_prompt
+                            else None
+                        ),
+                    )
+                )
+                if claude_code_prompt:
+                    # A remembered approval must not answer this question, and
+                    # an expired one is asked by Claude Code itself.
+                    rule_context = {
+                        **rule_context,
+                        "approval_behavior": "every_call",
+                        ASKED_LOCALLY_ON_EXPIRY: True,
+                    }
                 approval = await service.create_and_notify(
                     account_id=account_id,
                     tool_configuration_id=config.id,
@@ -1033,17 +1094,7 @@ async def request_agent_permission(
                         and not approvals_off
                         else None
                     ),
-                    # A matching require_approval rule carries its own context.
-                    # Otherwise the agent's hook escalated and no rule decided.
-                    rule_context=(
-                        matched_require[2]
-                        if matched_require and matched_require[2] is not None
-                        else build_rule_context(
-                            source=SOURCE_AGENT_PERMISSION_HOOK,
-                            decision="require_approval",
-                            rule_name="Agent permission hook",
-                        )
-                    ),
+                    rule_context=rule_context,
                 )
 
         except Exception:

@@ -197,12 +197,12 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'What gets written',
       'Step 3: Check configuration and gateway evidence',
       'Native tool approvals (PreToolUse hook)',
+      'Prompts Claude Code raises itself (PermissionRequest hook)',
       'Using governed tools',
       'Rollback and offboarding',
       'Deliver through Claude organization managed settings',
       'Invite one Claude seat',
       'Install the organization plugin',
-      'Headless runs, containers and read-only plugin directories',
     ],
     excerpt:
       "How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safety Layer with the preloop CLI.",

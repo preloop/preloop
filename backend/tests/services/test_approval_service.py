@@ -3340,6 +3340,65 @@ class TestAIDrivenApprovalFlow:
             # Should send human notifications using original policy
             mock_notify.assert_called_once_with(refreshed_request, ai_driven_policy)
 
+    @pytest.mark.parametrize(
+        ("decision", "confidence", "fallback"),
+        [
+            ("deny", 0.99, "escalate"),
+            ("approve", 0.99, "escalate"),
+            ("uncertain", 0.4, "deny"),
+            ("uncertain", 0.4, "approve"),
+        ],
+    )
+    async def test_ai_review_never_decides_claude_codes_own_prompt(
+        self,
+        approval_service,
+        mock_db,
+        ai_driven_policy,
+        decision,
+        confidence,
+        fallback,
+    ):
+        """Such a question stays pending for a person, with the AI's view on it."""
+        ai_driven_policy.ai_fallback_behavior = fallback
+        ai_driven_policy.escalation_workflow_id = None
+        pending = MagicMock(spec=ApprovalRequest, id=uuid.uuid4())
+        ai_service = AsyncMock()
+        ai_service.evaluate.return_value = self._mock_ai_result(
+            decision=decision, confidence=confidence, reasoning="My view"
+        )
+        mocks = {
+            "create_approval_request": AsyncMock(return_value=pending),
+            "update_approval_request": AsyncMock(return_value=pending),
+            "get_approval_request": AsyncMock(return_value=pending),
+            "send_notifications": AsyncMock(),
+            "_auto_approve_request": AsyncMock(),
+            "_auto_deny_request": AsyncMock(),
+        }
+        with (
+            patch.multiple(approval_service, **mocks),
+            patch(
+                "preloop.services.approval_service.get_ai_approval_service",
+                return_value=ai_service,
+            ),
+        ):
+            result = await approval_service.create_and_notify(
+                account_id="acct-1",
+                tool_configuration_id=uuid.uuid4(),
+                approval_workflow=ai_driven_policy,
+                tool_name="Bash",
+                tool_args={},
+                rule_context={
+                    "approval_behavior": "every_call",
+                    "asked_locally_on_expiry": True,
+                },
+            )
+        assert result is pending
+        mocks["_auto_approve_request"].assert_not_awaited()
+        mocks["_auto_deny_request"].assert_not_awaited()
+        mocks["send_notifications"].assert_awaited_once_with(pending, ai_driven_policy)
+        update = mocks["update_approval_request"].await_args.args[1]
+        assert "My view" in update.ai_reasoning
+
     async def test_escalation_with_escalation_workflow(
         self, approval_service, mock_db, ai_driven_policy
     ):

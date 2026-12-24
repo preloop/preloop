@@ -3150,6 +3150,8 @@ export type ApprovalRuleContextSource =
  */
 export interface ApprovalRuleContext {
   approval_behavior?: 'every_call' | 'attended_only';
+  /** The asking program puts the question to its own user when this expires. */
+  asked_locally_on_expiry?: boolean;
   upstream_identity?: {
     mode: string;
     credential_kind?: string;
