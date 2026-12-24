@@ -2,7 +2,7 @@
 
 Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Call Preloop's built-in MCP tools from any connected agent, and gate them with access rules and approval workflows. This page is the argument reference for every built-in tool.
+Call Preloop's built-in MCP tools from any connected agent, and gate them with access rules and approval routes. This page is the argument reference for every built-in tool.
 
 ---
 
@@ -15,7 +15,7 @@ Preloop provides two categories of built-in tools:
 
 All built-in tools return **strings**. Tracker tools return the result serialized as JSON; the "Returns" blocks below are illustrative examples of that JSON, not a separate schema.
 
-All built-in tools can be protected by the Safety Layer with access rules and approval workflows.
+All built-in tools can be protected by the Safety Layer with access rules and approval routes.
 
 ### Access Rules & Tool Configuration
 
@@ -45,7 +45,7 @@ Request approval for any action with custom context.
 - `context` (string, required) - Additional context about the situation
 - `reasoning` (string, required) - Explanation of why this operation is needed
 - `caller` (string, optional) - Name of the agent or flow requesting approval (auto-populated if not specified)
-- `approval_workflow` (string, optional) - Name of the approval workflow to use (defaults to the account default)
+- `approval_route` (string, optional) - Name of the approval route to use (defaults to the account default)
 
 **Returns:** a string describing the decision, e.g. `Approval granted for operation: ...` on approval, or `Approval denied: ...` with the reason.
 
@@ -94,16 +94,16 @@ Slack, email, console).
 - `allow_free_text` (boolean, optional, default `true`): let the user type a
   free-text answer
 - `context` (string, optional): extra context shown to the human
-- `approval_workflow` (string, optional): name of the approval workflow to
+- `approval_route` (string, optional): name of the approval route to
   route the question to (defaults to the account default)
 
 **Returns:** a string containing the user's answer, e.g. `User answered:
 production`, or `No answer provided.` if the human dismissed the question.
 
 Dismissing a question declines it; it never answers or approves it. When the
-workflow names several approvers, one person's dismissal is recorded as their
+route names several approvers, one person's dismissal is recorded as their
 decline vote: the question leaves that person's inbox and approvals queue, and
-stays open for the other approvers until the workflow's quorum resolves it.
+stays open for the other approvers until the route's quorum resolves it.
 
 **Example:**
 
@@ -311,7 +311,7 @@ issue = create_issue(
 **Recommended policy:**
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "tracker-writes"
     approvals_required: 1
     approver_users: [team_lead]
@@ -319,7 +319,7 @@ approval_workflows:
 tools:
   - name: create_issue
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: "true"
         action: require_approval
@@ -367,7 +367,7 @@ result = update_issue(
 tools:
   - name: update_issue
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: 'args.priority == "critical" || args.priority == "high"'
         action: require_approval
@@ -381,7 +381,7 @@ tools:
 tools:
   - name: update_issue
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: 'has(args.status) && args.status == "closed"'
         action: require_approval
@@ -395,7 +395,7 @@ tools:
 
 Search issues and comments across connected trackers using similarity or fulltext search. Read-only.
 
-> Compatibility note: The legacy name `search` is supported as a deprecated alias and will be removed in version 0.18.0. Existing access rules, approval policies, flow allow-lists, tool configurations, and `tool_enabled_overrides` written against `search` continue to match through the alias during the deprecation window. A tool configuration or override that disables either name disables both. A required justification on either name is required on both.
+> Compatibility note: The legacy name `search` is supported as a deprecated alias and will be removed in version 0.18.0. Existing access rules, approval rules, flow allow-lists, tool configurations, and `tool_enabled_overrides` written against `search` continue to match through the alias during the deprecation window. A tool configuration or override that disables either name disables both. A required justification on either name is required on both.
 
 **Arguments:**
 
@@ -577,7 +577,7 @@ Update a pull request's metadata, submit a review, and/or manage reactions.
 tools:
   - name: update_pull_request
     source: builtin
-    approval_workflow: "pr-review-gate"
+    approval_route: "pr-review-gate"
     conditions:
       - expression: 'has(args.review_action) && args.review_action == "approve"'
         action: require_approval
@@ -679,7 +679,7 @@ improvements = improve_compliance(issues=["PROJ-123"])
 tools:
   - name: get_issue
     source: builtin
-    approval_workflow: "sensitive-reads"
+    approval_route: "sensitive-reads"
     conditions:
       - expression: 'args.issue.startsWith("CONFIDENTIAL-")'
         action: require_approval
@@ -694,7 +694,7 @@ tools:
 **Strategy:** Preloop conditionally
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "tracker-writes"
     approvals_required: 1
     approver_users: [team_lead]
@@ -703,7 +703,7 @@ tools:
   # Always require approval for issue creation
   - name: create_issue
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: "true"
         action: require_approval
@@ -712,7 +712,7 @@ tools:
   # Only for high-priority or status changes
   - name: update_issue
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: 'args.priority == "critical" || args.priority == "high" || has(args.status)'
         action: require_approval
@@ -721,7 +721,7 @@ tools:
   # Gate agent PR approvals
   - name: update_pull_request
     source: builtin
-    approval_workflow: "tracker-writes"
+    approval_route: "tracker-writes"
     conditions:
       - expression: 'has(args.review_action) && args.review_action == "approve"'
         action: require_approval

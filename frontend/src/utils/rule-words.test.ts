@@ -146,7 +146,7 @@ describe('rule words', () => {
         hints: [REFUNDS],
       })
     ).to.equal(
-      'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.'
+      'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Route.'
     );
     expect(
       describeRuleSentence({

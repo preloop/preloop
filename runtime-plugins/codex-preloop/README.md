@@ -87,7 +87,7 @@ initialize, the sidecar uses the SDK.
   read or write either file.
 - **No remote turn without an active hook.** Codex runs a hook only after
   you trust it (`/hooks` in Codex). Headless Codex (`codex exec` and the
-  app-server) runs with approval policy `never` and skips an untrusted hook
+  app-server) runs with approval setting `never` and skips an untrusted hook
   without a warning. So before each remote turn the sidecar asks Codex
   (`hooks/list`) whether the Preloop `PreToolUse` hook is trusted and
   enabled for the turn's directory. If the hook is in `hooks.json` but not
@@ -102,7 +102,7 @@ initialize, the sidecar uses the SDK.
     the list is empty).
   - *Modes* are Codex sandbox modes: `read-only`, `workspace-write`, and
     `danger-full-access` only when `codex_allow_full_access` is true. The
-    approval policy is never changed.
+    approval setting is never changed.
   - `set_model` / `set_mode` apply from the next turn (a running turn keeps
     its settings) and emit `model_changed` / `mode_changed` progress events.
     A daemon thread gets them as `turn/start` overrides; an owned SDK thread

@@ -985,8 +985,8 @@ export class GovernancePolicyPanel extends LitElement {
       this._applySettings(await updateGovernanceReviewSettings(body));
       showToast(
         on
-          ? 'The AI usage policy review is on.'
-          : 'The AI usage policy review is off. No sessions are read and nothing is spent.',
+          ? 'The AI usage rules review is on.'
+          : 'The AI usage rules review is off. No sessions are read and nothing is spent.',
         'success'
       );
     } catch (error) {
@@ -1110,7 +1110,7 @@ export class GovernancePolicyPanel extends LitElement {
                     void this._toggleReview(
                       (event.target as HTMLInputElement).checked
                     )}
-                  >AI usage policy review</sl-switch
+                  >AI usage rules review</sl-switch
                 >
                 <div class="meta">
                   ${
@@ -1120,7 +1120,7 @@ export class GovernancePolicyPanel extends LitElement {
                         ? 'Off: the last review used up its analysis allowance.'
                         : settings.effective_reason ===
                             'explicit_analysis_opt_in_required'
-                          ? 'Off. Automatic analysis now requires an explicit opt-in. Turn this switch on to enable policy review; factual exception emails work without it.'
+                          ? 'Off. Automatic analysis now requires an explicit opt-in. Turn this switch on to enable rule review; factual exception emails work without it.'
                           : 'Off. No sessions are read, no review runs and nothing is spent.'
                   }
                 </div>
@@ -1340,7 +1340,7 @@ export class GovernancePolicyPanel extends LitElement {
                 </sl-button>
               </div>`
             : html`<div class="meta">
-                Ask someone who manages policies to turn it back on.
+                Ask someone who manages rules to turn it back on.
               </div>`
         }
       </sl-alert>
@@ -1355,7 +1355,7 @@ export class GovernancePolicyPanel extends LitElement {
     if (!blocks) return nothing;
     return html`<sl-alert variant="neutral" open class="legacy-blocks">
       <sl-icon slot="icon" name="info-circle"></sl-icon>
-      This policy still has ${blocks} hidden rule
+      This guidance still has ${blocks} hidden rule
       block${blocks === 1 ? '' : 's'} from the old format. You no longer need
       them: the review reads the text, and the numbers now live in What the
       review measures below.
@@ -1383,13 +1383,12 @@ export class GovernancePolicyPanel extends LitElement {
         ${
           this.session
             ? nothing
-            : html`<h3>AI usage policy</h3>
+            : html`<h3>AI usage rules</h3>
                 <div class="meta policy-intro">
-                  Write your policy in plain language, or paste the one you
-                  already have. Each week the review reads all of it and reports
-                  what your team's agent sessions did against it. It never
-                  blocks work. Rules you call a requirement are reported as
-                  violations, preferences as inefficiencies.
+                  Write your rules in plain language or paste existing rules.
+                  Each week the review checks your team's agent sessions against
+                  them. It reports unmet requirements as violations and missed
+                  preferences as inefficiencies. It never blocks work.
                 </div>`
         }
         ${this._renderLegacyNotice()}
@@ -1436,8 +1435,7 @@ export class GovernancePolicyPanel extends LitElement {
                   }
                 `
               : html`<span class="meta read-only-note"
-                  >Read only. Editing needs the manage policies
-                  permission.</span
+                  >Read only. Editing needs the manage rules permission.</span
                 >`
           }
         </div>
@@ -1445,7 +1443,7 @@ export class GovernancePolicyPanel extends LitElement {
           this._view === 'edit'
             ? html`<textarea
                 class="policy-source"
-                aria-label="AI usage policy"
+                aria-label="AI usage rules"
                 ?readonly=${!this.canManage || this._saving}
                 .value=${this._draft}
                 @input=${(event: Event) =>

@@ -324,6 +324,7 @@ def _changes_approval_configuration(request: Request | None) -> bool:
         "tool-configurations",
         "access-rules",
         "approval-workflows",
+        "approval-routes",
         "approval-bypasses",
         "teams",
         "roles",

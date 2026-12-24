@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
@@ -121,7 +122,7 @@ function discoverySnapshot({ server, workflow, tools }: Review): string {
 
 const changed =
   'Tool access changed. Review the current rules before applying.';
-const unavailable = 'Could not verify access, tools and approval workflows.';
+const unavailable = 'Could not verify access, tools and approval routes.';
 
 /** Only checked, selected rules from this server may reach the append endpoint. */
 function canSaveDraft(
@@ -297,7 +298,7 @@ export class ServerRuleReview {
           this.finish(true);
         else
           this.error = this.saved.discovery
-            ? 'The server accepted the preset. Reload tools to check the current rules and approval workflow.'
+            ? 'The server accepted the preset. Reload tools to check the current rules and approval route.'
             : 'Preset saved. Check the current rules before making another change.';
       } else this.review = review;
     } catch {
@@ -493,7 +494,9 @@ export class ServerRuleReview {
             >`;
     const { server, tools, workflow } = review;
     const warning = workflow
-      ? html`<p>Default approval workflow · ${workflow.name}</p>`
+      ? html`<p>
+          Default approval route · ${approvalRouteLabel(workflow.name)}
+        </p>`
       : approvalWarning([]);
     const preset =
       tools.length <= 5000 &&

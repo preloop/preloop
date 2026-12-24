@@ -4,7 +4,7 @@ import { consolePanel } from '../../console-route-aliases';
 import type { RouterLocation } from '../../router';
 import { isNewConsole } from '../../utils/console-preferences';
 
-// Approval workflows and Policy file live in different route components.
+// Approval routes and Policy file live in different route components.
 // Only the current scope may retain a draft across those tabs.
 export const drafts = new WeakMap<
   ConsoleReadCache,
@@ -29,7 +29,7 @@ export function staysInRules(next: RouterLocation): boolean {
 export function confirmDiscardYaml(): Promise<boolean> {
   return confirmDialog({
     title: 'Discard unsaved changes?',
-    message: 'Your policy YAML has unsaved changes.',
+    message: 'Your policy file has unsaved changes.',
     detail: 'Leave without saving these changes?',
     confirmLabel: 'Discard changes',
     variant: 'danger',

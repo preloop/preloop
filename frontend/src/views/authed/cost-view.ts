@@ -1680,7 +1680,7 @@ export class CostView extends AuthedElement {
         }),
       },
       {
-        label: 'budget policies',
+        label: 'budget rules',
         request: getBudgetPolicies().then((policies) => {
           if (generation !== this.loadGeneration) return;
           this.budgetPolicies = policies;

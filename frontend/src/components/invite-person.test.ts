@@ -171,7 +171,7 @@ function stubApi(
       return options.setsStatus
         ? json({ detail: 'Forbidden' }, options.setsStatus)
         : json(sets);
-    if (url.includes('/approval-workflows'))
+    if (url.includes('/approval-routes'))
       return json([{ id: 'wf-1', name: 'Support review' }]);
     return json({});
   });
@@ -259,7 +259,7 @@ describe('invite-person workflow selection', () => {
         root(el).querySelector(`input[value="${value}"]`)!;
       role('approver').click();
       await el.updateComplete;
-      expectSelection('', 'Choose a workflow');
+      expectSelection('', 'Choose a route');
       const select = root(el).querySelector('select')!;
       select.value = chosen.id;
       select.dispatchEvent(new Event('change'));
@@ -293,7 +293,7 @@ describe('invite-person workflow selection', () => {
     el['workflows'] = [first];
     await el.updateComplete;
     expect(select.value).to.equal('');
-    expect(select.selectedOptions[0]?.label).to.equal('Choose a workflow');
+    expect(select.selectedOptions[0]?.label).to.equal('Choose a route');
   });
 
   for (const missing of ['role', 'workflow']) {
@@ -804,7 +804,7 @@ describe('invite-person', () => {
     primary(el).click();
     await el.updateComplete;
     expect(root(el).textContent).to.contain(
-      'Choose the workflow this approver decides for.'
+      'Choose the route this approver decides for.'
     );
   });
 

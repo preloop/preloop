@@ -116,7 +116,7 @@ describe('ToolsView (approvals + conditions)', () => {
           });
         }
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([defaultPolicy, extraPolicy]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -1470,7 +1470,7 @@ describe('ToolsView (approvals + conditions)', () => {
   for (const [path, panel] of [
     ['agents/connections', 'clients'],
     ['tools/native', 'native'],
-    ['rules/approval-workflows?edit_workflow=policy-2', 'workflows'],
+    ['inbox/approval-routes?edit_workflow=policy-2', 'workflows'],
     ['tools?server=s%2F1', 'mcp'],
   ] as const) {
     it(`places the existing ${panel} panel at ${path}`, async () => {
@@ -1592,7 +1592,7 @@ describe('ToolsView (approvals + conditions)', () => {
       ].map((a) => a.getAttribute('href'));
       expect(hrefs).to.deep.equal([
         '/console/agents/connections',
-        '/console/rules/approval-workflows',
+        '/console/inbox/approval-routes',
       ]);
     } finally {
       resetConsolePreferencesForTest();
@@ -1709,12 +1709,12 @@ describe('ToolsView (approvals + conditions)', () => {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       await waitUntil(() => !el['loading']);
       el['_handleTabShow'](
-        new CustomEvent('sl-tab-show', { detail: { name: 'workflows' } })
+        new CustomEvent('sl-tab-show', { detail: { name: 'native' } })
       );
       setNewConsoleForTest(true);
       await el.updateComplete;
-      expect(el['activeTab']).to.equal('workflows');
-      expect(location.search).to.equal('?scope=all&tab=workflows');
+      expect(el['activeTab']).to.equal('native');
+      expect(location.search).to.equal('?scope=all&tab=native');
       expect(location.hash).to.equal('#section');
     } finally {
       localStorage.removeItem('preloop.tools.tab');
@@ -1723,7 +1723,7 @@ describe('ToolsView (approvals + conditions)', () => {
     }
   });
 
-  it('opens the workflow editor from an approval readiness fix link', async () => {
+  it('opens the route editor from an approval readiness fix link', async () => {
     const previous = location.href;
     history.replaceState({}, '', '/console/tools?tab=mcp&edit_workflow=new');
     try {
@@ -2375,7 +2375,7 @@ describe('ToolsView (approvals + conditions)', () => {
     ).to.equal('off');
   });
 
-  it('shows the resolved default workflow name in the workflow select', async () => {
+  it('shows the resolved default route name in the route select', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -2394,14 +2394,14 @@ describe('ToolsView (approvals + conditions)', () => {
     expect(options.map((option) => option.getAttribute('value'))).to.deep.equal(
       ['', 'policy-2']
     );
-    expect(options[0]?.textContent).to.include('Default workflow (Default)');
+    expect(options[0]?.textContent).to.include('Default route (Default)');
     expect(options[1]?.textContent).to.include('Security');
     for (const option of options) {
       expect(option.textContent).to.not.include('(account default)');
     }
   });
 
-  it('hides the workflow select and shows a notice when approvals are off', async () => {
+  it('hides the route select and shows a notice when approvals are off', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -2543,7 +2543,7 @@ describe('ToolsView (approvals + conditions)', () => {
     expect((element as any).error).to.equal(null);
   });
 
-  it('reverts the workflow select when saving fails', async () => {
+  it('reverts the route select when saving fails', async () => {
     localStorage.setItem('preloop.tools.tab', 'native');
     const element = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(
@@ -2753,7 +2753,7 @@ describe('ToolsView – tabs and toolbar', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify(workflows), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -3118,7 +3118,7 @@ describe('ToolsView – tabs and toolbar', () => {
       el.shadowRoot
         ?.querySelector('sl-select.workflow-filter')
         ?.getAttribute('label')
-    ).to.equal('Workflow');
+    ).to.equal('Route');
     toolbar.dispatchEvent(
       new CustomEvent('search-change', {
         detail: { value: 'alpha' },
@@ -3708,19 +3708,57 @@ describe('ToolsView – tabs and toolbar', () => {
     expect(el.shadowRoot?.querySelector('mcp-server-form')).to.exist;
   });
 
-  it('Approval workflows tab opens the workflow dialog for edit and for new', async () => {
-    const el = (await fixture(html`<tools-view></tools-view>`)) as ToolsView;
-    await waitUntil(() => !(el as any).loading, 'Still loading');
-    await el.updateComplete;
+  for (const permissions of [
+    ['view_approvals'],
+    ['view_approvals', 'view_policies'],
+  ]) {
+    it(
+      'loads Classic routes without Tools access for ' + permissions.join(', '),
+      async () => {
+        const previous = location.href;
+        history.replaceState({}, '', '/console/inbox/approval-routes');
+        fetchStub
+          .withArgs('/api/v1/auth/users/me')
+          .callsFake(async () => Response.json({ id: 'user-1', permissions }));
+        fetchStub
+          .withArgs('/api/v1/tools/summary')
+          .callsFake(async () => Response.json({}, { status: 403 }));
+        try {
+          const view = await fixture<ToolsView>(
+            html`<tools-view></tools-view>`
+          );
+          await waitUntil(() => !view['loading']);
+          await view.updateComplete;
+          const list = view.shadowRoot!.querySelector('.workflows-list');
+          expect(list?.textContent).to.contain('Security');
+          expect(list?.querySelector('[data-workflow-new]')).to.be.null;
+          expect(fetchStub.calledWith('/api/v1/tools/summary')).to.be.false;
+          expect(fetchStub.calledWith('/api/v1/mcp-servers')).to.be.false;
+        } finally {
+          history.replaceState({}, '', previous);
+        }
+      }
+    );
+  }
 
-    expect(
-      el.shadowRoot?.querySelector('sl-tab[panel="workflows"]')?.textContent
-    ).to.contain('Approval workflows');
-    expect(el.shadowRoot?.querySelector('.workflows-list')).to.be.null;
-    el.shadowRoot!.querySelector<HTMLElement>(
-      'sl-tab[panel="workflows"]'
-    )!.click();
-    await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+  it('links from Tools to the Classic approval route editor', async () => {
+    const tools = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+    await waitUntil(() => !tools['loading']);
+    const link = tools.shadowRoot!.querySelector(
+      'a[href="/console/inbox/approval-routes"]'
+    );
+    expect(link?.textContent?.trim()).to.equal('Approval routes');
+    expect(tools.shadowRoot!.querySelector('sl-tab[panel="workflows"]')).to.be
+      .null;
+    const previous = location.href;
+    history.replaceState({}, '', '/console/inbox/approval-routes');
+    let el: ToolsView;
+    try {
+      el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
+      await waitUntil(() => !!el.shadowRoot?.querySelector('.workflows-list'));
+    } finally {
+      history.replaceState({}, '', previous);
+    }
     const menu = el.shadowRoot?.querySelector('.workflows-list');
     expect(menu).to.exist;
     expect(menu?.querySelector('sl-button[data-workflow-delete]')).to.be.null;
@@ -4497,7 +4535,7 @@ describe('ToolsView – suggested rules', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -4804,7 +4842,7 @@ describe('ToolsView – suggested rules', () => {
     );
     // A concurrent page refresh can report an unrelated error after the scan.
     const reload = sinon.stub(el as any, 'loadData').callsFake(async () => {
-      (el as any).error = 'Approval workflows could not be loaded.';
+      (el as any).error = 'Approval routes could not be loaded.';
     });
     try {
       refresh.click();
@@ -5031,7 +5069,7 @@ describe('ToolsView – suggested rules', () => {
         for (const path of [
           'mcp-servers',
           'tools/summary',
-          'approval-workflows',
+          'approval-routes',
         ]) {
           expect(
             fetchStub.withArgs('/api/v1/' + path).firstCall.args[1].cache
@@ -5328,7 +5366,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = accessDialog(el)!;
     expect(dialog.textContent).to.contain('already has tool rules');
     expect(dialog.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Approval rules block calls until a default approval workflow is configured.'
+      'Approval rules block calls until a default approval route is configured.'
     );
     expect(accessButton(dialog, 'Apply preset')).to.exist;
   });
@@ -5592,7 +5630,7 @@ describe('ToolsView – suggested rules', () => {
       const text = dialog.shadowRoot?.textContent ?? '';
       expect(text).to.contain('example-policy.yaml');
       expect(text).to.contain('replaces');
-      expect(text).to.contain('Policies');
+      expect(text).to.contain('Rules');
       expect(uploadCalls()).to.have.length(0);
 
       confirmButton('confirm-dialog-confirm')!.click();
@@ -5683,9 +5721,7 @@ describe('ToolsView – suggested rules', () => {
             ) as HTMLElement
         ).click();
         await done;
-        expect(deleteCalls('/api/v1/approval-workflows/wf-1')).to.have.length(
-          0
-        );
+        expect(deleteCalls('/api/v1/approval-routes/wf-1')).to.have.length(0);
       } finally {
         nativeConfirm.restore();
       }
@@ -5708,7 +5744,7 @@ describe('ToolsView – suggested rules', () => {
       );
       expect(
         toast?.querySelector('[data-toast-action]')?.textContent
-      ).to.contain('Preview on Policies');
+      ).to.contain('Preview on Rules');
     });
   });
 
@@ -5761,7 +5797,7 @@ describe('ToolsView – suggested rules', () => {
         const dialog = await returnToPreset(el);
         let finish!: (response: Response) => void;
         fetchStub
-          .withArgs('/api/v1/approval-workflows')
+          .withArgs('/api/v1/approval-routes')
           .returns(new Promise<Response>((resolve) => (finish = resolve)));
         accessButton(dialog, 'Apply preset').click();
         await waitUntil(() => el['checkingPreset']);
@@ -5795,7 +5831,7 @@ describe('ToolsView – suggested rules', () => {
     reviewedInventory();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => !!presetItem(el));
-    const list = fetchStub.withArgs('/api/v1/approval-workflows');
+    const list = fetchStub.withArgs('/api/v1/approval-routes');
     let release!: (response: Response) => void;
     const calls = list.callCount;
     list
@@ -6018,7 +6054,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = await returnToPreset(el);
     let finish!: (response: Response) => void;
     fetchStub
-      .withArgs('/api/v1/approval-workflows')
+      .withArgs('/api/v1/approval-routes')
       .returns(new Promise<Response>((resolve) => (finish = resolve)));
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => el['checkingPreset']);
@@ -6035,14 +6071,14 @@ describe('ToolsView – suggested rules', () => {
     const dialog = await returnToPreset(el);
     fetchStub.resetHistory();
     fetchStub
-      .withArgs('/api/v1/approval-workflows')
+      .withArgs('/api/v1/approval-routes')
       .callsFake(async () =>
         Response.json([{ id: 'changed', is_default: true }])
       );
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => dialog.querySelector('[role=alert]'));
     expect(suggestionCalls()).to.be.empty;
-    for (const path of ['tools/summary', 'mcp-servers', 'approval-workflows']) {
+    for (const path of ['tools/summary', 'mcp-servers', 'approval-routes']) {
       const read = fetchStub
         .getCalls()
         .find(({ args }) => args[0] === '/api/v1/' + path);
@@ -6324,7 +6360,7 @@ describe('ToolsView – suggested rules', () => {
           ? 'upstream-connections?server_id=srv-1'
           : stage === 'renewal'
             ? 'auth/users/me'
-            : 'approval-workflows'
+            : 'approval-routes'
       );
       if (stage === 'opening') presetItem(el)!.click();
       else {
@@ -6345,7 +6381,7 @@ describe('ToolsView – suggested rules', () => {
         'auth/users/me',
         'tools/summary',
         'mcp-servers',
-        'approval-workflows',
+        'approval-routes',
       ]) {
         expect(
           fetchStub.withArgs('/api/v1/' + path).lastCall.args[1].cache,
@@ -6366,7 +6402,7 @@ describe('ToolsView – suggested rules', () => {
   }
 
   const failedReads = [
-    'approval-workflows',
+    'approval-routes',
     'tools/summary',
     'mcp-servers',
     'tool-sets/mine',
@@ -6456,7 +6492,7 @@ describe('ToolsView – suggested rules', () => {
         el.shadowRoot!.querySelector<HTMLElement>(
           '[data-testid=suggest-rules-dialog]'
         )!;
-      const pending = holdRead('approval-workflows');
+      const pending = holdRead('approval-routes');
       accessButton(dialog, 'Apply preset').click();
       await waitUntil(pending.started);
       servers[0].grant_revision = 'later';
@@ -6476,7 +6512,7 @@ describe('ToolsView – suggested rules', () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const dialog = await returnToPreset(el);
     const loads = sinon.spy(el as any, 'loadData');
-    const pending = holdRead('approval-workflows');
+    const pending = holdRead('approval-routes');
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(pending.started);
     const latest = holdRead('mcp-servers');
@@ -6528,7 +6564,7 @@ describe('ToolsView – suggested rules', () => {
     const check = holdRead('tools/summary');
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(check.started);
-    const recovery = holdRead('approval-workflows');
+    const recovery = holdRead('approval-routes');
     accessButton(dialog, 'Cancel').click();
     await waitUntil(recovery.started);
     const renewal = holdRead('mcp-servers');
@@ -6552,7 +6588,7 @@ describe('ToolsView – suggested rules', () => {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       const dialog = await returnToPreset(el);
       const loads = sinon.spy(el as any, 'loadData');
-      const check = holdRead('approval-workflows');
+      const check = holdRead('approval-routes');
       accessButton(dialog, 'Apply preset').click();
       await waitUntil(check.started);
       const recovery = holdRead('tools/summary');
@@ -6718,7 +6754,7 @@ describe('ToolsView – suggested rules', () => {
     servers[0].tool_count = tools.length;
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const dialog = await returnToPreset(el);
-    const workflows = fetchStub.withArgs('/api/v1/approval-workflows');
+    const workflows = fetchStub.withArgs('/api/v1/approval-routes');
     workflows
       .onCall(workflows.callCount)
       .resolves(new Response('{}', { status: 503 }));

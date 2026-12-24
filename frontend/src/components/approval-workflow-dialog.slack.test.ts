@@ -14,7 +14,7 @@ describe('approval-workflow-dialog Slack', () => {
       .stub(window, 'fetch')
       .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
-        if (url.endsWith('/approval-workflows/slack-test')) {
+        if (url.endsWith('/approval-routes/slack-test')) {
           posted = JSON.parse(String(init?.body));
           return new Response(
             JSON.stringify({
@@ -66,7 +66,7 @@ describe('approval-workflow-dialog Slack', () => {
       fetchStub
         .getCalls()
         .filter((call) =>
-          String(call.args[0]).endsWith('/approval-workflows/slack-test')
+          String(call.args[0]).endsWith('/approval-routes/slack-test')
         )
     ).to.have.length(1);
     expect(posted).to.deep.equal({

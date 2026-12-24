@@ -501,7 +501,7 @@ export class ResourcePolicyEditor extends LitElement {
           <a
             data-testid="add-resource-rule"
             href=${consoleHref(`/console/policies?tab=access-rules&resource_type=${encodeURIComponent(doc.resource_type)}&resource_id=${encodeURIComponent(doc.resource_id)}`)}
-            >${this.canManage ? 'Add rule in Policies → Access rules' : 'View Policies → Access rules'}</a
+            >${this.canManage ? 'Add rule in Rules → Access rules' : 'View Rules → Access rules'}</a
           >
         </p>
       </section>

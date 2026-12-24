@@ -2,10 +2,12 @@
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
+
+from preloop.route_fields import RouteFields
 
 
-class ToolSummaryResponse(BaseModel):
+class ToolSummaryResponse(RouteFields):
     """Tool metadata and policy state without its potentially large schema.
 
     Schema token estimates still describe the full tool definition served to
@@ -49,7 +51,7 @@ class ToolSummaryResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-class ToolRuleIndexRow(BaseModel):
+class ToolRuleIndexRow(RouteFields):
     """The policy state of one tool, for building the Policies rules list.
 
     Carries no description, schema or token estimate: the rules list and the

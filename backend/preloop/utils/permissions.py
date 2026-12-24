@@ -253,6 +253,9 @@ def require_permission(
 
     from preloop.models import crud
     from preloop.models.crud.ci_principal import CiAuthorizationContext
+    from preloop.models.crud.permission import canonical_permission
+
+    permission_name = canonical_permission(permission_name)
 
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         signature = inspect.signature(func)

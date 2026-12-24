@@ -17,6 +17,7 @@ from preloop.models.crud import (
 from preloop.models.crud.access_request import digest
 from preloop.models.crud.approval_workflow import member_route, member_route_id
 from preloop.models.crud.extension_approval import decode_cursor, encode_cursor
+from preloop.route_fields import RouteFields
 from preloop.services.agent_guard import secret_field
 from preloop.services.approval_window import (
     can_approve_on_timeout,
@@ -41,7 +42,7 @@ from preloop.tools.native_defs import NATIVE_TOOLS
 from preloop.utils.permissions import user_holds_permission
 
 
-class RuleChange(DraftToolRule):
+class RuleChange(DraftToolRule, RouteFields):
     """Reviewable tool selection. An id is always bound to a concrete source."""
 
     model_config = ConfigDict(extra="forbid")
@@ -333,7 +334,7 @@ class Routing:
         """A missing destination is never a reason to allow a held call."""
         flow = self.flows.get(workflow_id) if workflow_id else None
         if flow is None:
-            raise ValueError("Choose an approval workflow.")
+            raise ValueError("Choose an approval route.")
         route = self.describe(flow)
         if not route["ready"]:
             raise ValueError("Choose an available destination with eligible reviewers.")

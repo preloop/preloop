@@ -82,11 +82,11 @@ Notes:
 
 ### Native tool approvals (`before_tool_call`)
 
-MCP governance only sees tool calls that go through the MCP server. OpenClaw's *native* tools (shell exec, file writes) never do. The plugin closes that gap: its `before_tool_call` hook intercepts every native tool call and asks Preloop for a decision at `POST /api/v1/agents/permission-check`, which runs your approval workflows and blocks for up to ~300 seconds while you decide on web, mobile, or watch. `deny` blocks the tool with the reason; anything else lets it run.
+MCP governance only sees tool calls that go through the MCP server. OpenClaw's *native* tools (shell exec, file writes) never do. The plugin closes that gap: its `before_tool_call` hook intercepts every native tool call and asks Preloop for a decision at `POST /api/v1/agents/permission-check`, which runs your approval routes and blocks for up to ~300 seconds while you decide on web, mobile, or watch. `deny` blocks the tool with the reason; anything else lets it run.
 
 - **Fail-closed by default.** If Preloop is unreachable, the tool call is blocked. Set `tool_approval_fail_open: true` in the plugin config only if you accept ungoverned execution during outages. `tool_approval_enabled: false` disables the gate entirely.
 - **Local pre-filter.** The plugin honors OpenClaw's own `~/.openclaw/exec-approvals.json` first: locally denied commands are denied outright, locally allowed ones run untouched, only calls that *would have prompted you* round-trip to Preloop.
-- Per-subject control: the `native_tool_approvals: enforce | off` governance toggle, and a pinned approval workflow per agent (Console → the agent's governance settings).
+- Per-subject control: the `native_tool_approvals: enforce | off` governance toggle, and a pinned approval route per agent (Console → the agent's governance settings).
 
 Approval requests from this path show tool source `agent` and land in the same audit trail as MCP calls.
 
@@ -131,7 +131,7 @@ preloop policy list
 The canonical shape (see [Policy-as-Code](../concepts/policy-as-code.md) for the full schema):
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "shell-approval"
     timeout_seconds: 300
     approvals_required: 1
@@ -139,7 +139,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: mcp
-    approval_workflow: "shell-approval"
+    approval_route: "shell-approval"
     conditions:
       - expression: "args.command.contains('sudo ') || args.command.contains('rm -rf')"
         condition_type: "cel"

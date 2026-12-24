@@ -9,9 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.future import select
 
+
 from .. import models
 from ..schemas.tool_configuration import ApprovalWorkflowCreate, ApprovalWorkflowUpdate
 from .base import CRUDBase
+
+from preloop.route_fields import LEGACY_DEFAULT
 
 
 MEMBER_RULE = "member_rule"
@@ -114,7 +117,9 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             .where(
                 flow.account_id == account_id,
                 flow.workflow_type != MEMBER_RULE,
-                flow.name == name if name is not None else flow.is_default,
+                flow.is_default
+                if name in (None, LEGACY_DEFAULT)
+                else flow.name == name,
             )
             .limit(1)
         )
@@ -136,7 +141,9 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             db.query(self.model)
             .filter(
                 self.model.account_id == account_id,
-                self.model.name == name,
+                self.model.is_default
+                if name == LEGACY_DEFAULT
+                else self.model.name == name,
                 self.model.workflow_type != MEMBER_RULE,
             )
             .first()
@@ -178,14 +185,17 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
         ``get_multi_by_account`` caps results at its page size.
         """
         rows = (
-            db.query(self.model.name)
+            db.query(self.model.name, self.model.is_default)
             .filter(
                 self.model.account_id == account_id,
                 self.model.workflow_type != MEMBER_RULE,
             )
             .all()
         )
-        return {row[0] for row in rows}
+        names = {name for name, _ in rows if name != LEGACY_DEFAULT}
+        if any(default for _, default in rows):
+            names.add(LEGACY_DEFAULT)
+        return names
 
     def get_default(
         self, db: Session, account_id: str
@@ -372,9 +382,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                     str(account.primary_user_id) if account.primary_user_id else None
                 )
             if actor_id is None:
-                raise ValueError(
-                    "A human approval workflow requires an account approver"
-                )
+                raise ValueError("A human approval route requires an account approver")
             resolved["approver_user_ids"] = [str(actor_id)]
         self.validate_configuration_references(db, account_id=account_id, data=resolved)
         return resolved
@@ -481,7 +489,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
     ) -> None:
         """Only account members and workflows may receive approval routing."""
         if data.get("workflow_type") == MEMBER_RULE:
-            raise ValueError("Choose a supported workflow type.")
+            raise ValueError("Choose a supported approval route type.")
         destination = (data.get("channel_configs") or {}).get("slack_bot")
         if destination is not None:
             if not isinstance(destination, dict):
@@ -527,7 +535,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 raise ValueError("Approval recipients must belong to this account")
         escalation = data.get("escalation_workflow_id")
         if escalation and self.get(db, id=escalation, account_id=account_id) is None:
-            raise ValueError("Escalation workflow must belong to this account")
+            raise ValueError("Escalation route must belong to this account")
 
     def create(
         self,
@@ -556,7 +564,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             obj_data = obj_in.copy()
 
         if obj_data.get("workflow_type") == MEMBER_RULE:
-            raise ValueError("Choose a supported workflow type.")
+            raise ValueError("Choose a supported approval route type.")
 
         # Ensure account_id is set
         obj_data["account_id"] = account_id
@@ -711,7 +719,9 @@ async def reusable_workflow_async(
         flow.account_id == account_id, flow.workflow_type != MEMBER_RULE
     )
     if name is not None:
-        query = query.where(flow.name == name)
+        query = query.where(
+            flow.is_default if name == LEGACY_DEFAULT else flow.name == name
+        )
     if default_only:
         query = query.where(flow.is_default.is_(True))
     if pin is not None:

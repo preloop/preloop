@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import {
   approvalChoice,
@@ -521,7 +522,7 @@ export class WriteRule extends LitElement {
       !d.member_decides &&
       !d.workflow_id
     )
-      throw Error('Choose who will be asked.');
+      throw Error('Choose an approval route.');
     let samples: Record<string, unknown>[] = [{}];
     if (this.mode === 'gbp') samples = boundary(minorUnits(this.amount));
     else if (
@@ -1060,7 +1061,7 @@ export class WriteRule extends LitElement {
       ${
         d.action === 'require_approval'
           ? !hasPermission(this.session.permissions, 'view_approvals')
-            ? html`<p>You need approval access to choose a workflow.</p>`
+            ? html`<p>You need approval access to choose a route.</p>`
             : html`${approvalChoice(d.approval_behavior, (approval_behavior) => this.patch({ approval_behavior }))}
               ${
                 d.member_only
@@ -1069,7 +1070,7 @@ export class WriteRule extends LitElement {
                         @change=${(event: Event) => this.patch({ member_decides: value(event) === 'member', workflow_id: undefined })}
                       >
                         <option value="workflow" ?selected=${!d.member_decides}>
-                          An approval workflow
+                          An approval route
                         </option>
                         <option value="member" ?selected=${d.member_decides}>
                           ${memberDestination}
@@ -1086,18 +1087,18 @@ export class WriteRule extends LitElement {
                     >`
                   : html`<rule-picker
                         kind="workflows"
-                        label="Approval workflow"
-                        placeholder="Choose who will be asked"
+                        label=${d.member_only ? 'Approval route' : 'Who decides?'}
+                        placeholder="Choose an approval route"
                         .session=${this.session}
                         .selected=${d.workflow_id || ''}
                         @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
                       ></rule-picker>
                       <div class="links">
-                        ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create workflow</sl-button>` : nothing}<a
-                          href="/console/rules/approval-workflows"
+                        ${hasPermission(this.session.permissions, 'manage_approval_routes') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
+                          href="/console/inbox/approval-routes"
                           target="_blank"
                           rel="noopener"
-                          >Approval workflows</a
+                          >Approval routes</a
                         >
                       </div>`
               }`
@@ -1212,7 +1213,7 @@ export class WriteRule extends LitElement {
                 >
                 ${this.caller ? html`<small>${scopedPrecedence}</small>` : nothing}
                 ${this.data.member_decides && this.data.action === 'require_approval' ? html`<small>Decided by ${this.caller?.label === 'Me' ? review.route?.reviewers || 'you' : this.caller?.label}</small>` : nothing}
-                ${review.route ? html`<small>${review.route.name} · ${routeText(review.route)}</small>` : nothing}
+                ${review.route ? html`<small>${approvalRouteLabel(review.route.name)} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches
                   .draft=${this.data}
                   .review=${review}
@@ -1446,7 +1447,7 @@ export class WriteRule extends LitElement {
             </header>
             <div class="links">
               <a href=${this.back}>Back</a><a href="/console/rules">Rules</a>
-              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/rules/approval-workflows">Approval workflows</a>` : nothing}
+              ${hasPermission(this.session.permissions, 'view_approvals') ? html`<a href="/console/inbox/approval-routes">Approval routes</a>` : nothing}
             </div>
             ${content}
           </main>`

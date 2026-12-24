@@ -471,7 +471,7 @@ export class CiIdentitiesView extends LitElement {
           @input=${(event: Event) => (this.expires = (event.target as HTMLInputElement).value)}
       /></label>
       <p>
-        CI cannot administer identities, keys, projects, flows, policies or
+        CI cannot administer identities, keys, projects, flows, rules or
         runners. Other principals' executions, logs, artifacts and sessions are
         denied.
       </p>

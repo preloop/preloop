@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from preloop.models.models import ApprovalWorkflow, ApprovalRequest
+from preloop.models import models
 
 from preloop.services.approval_service import ApprovalService
 
@@ -30,7 +30,7 @@ def approval_service(mock_db):
 @pytest.fixture
 def sample_approval_workflow():
     """Create sample approval workflow with mobile_push channel."""
-    policy = MagicMock(spec=ApprovalWorkflow)
+    policy = MagicMock(spec=models.ApprovalWorkflow)
     policy.id = uuid.uuid4()
     policy.notification_channels = ["mobile_push"]
     policy.approver_user_ids = [uuid.uuid4(), uuid.uuid4()]
@@ -38,21 +38,20 @@ def sample_approval_workflow():
 
 
 @pytest.fixture
-def sample_approval_request():
-    """Create sample approval request."""
-    request = MagicMock(spec=ApprovalRequest)
-    request.id = uuid.uuid4()
-    request.account_id = "test_account"
-    request.tool_configuration_id = uuid.uuid4()
-    request.approval_workflow_id = uuid.uuid4()
-    request.tool_name = "create_issue"
-    request.tool_args = {"title": "Test Issue"}
-    request.agent_reasoning = "Need to create an issue"
-    request.status = "pending"
-    request.requested_at = datetime.utcnow()
-    request.expires_at = datetime.utcnow() + timedelta(minutes=5)
-    request.priority = "medium"
-    return request
+def sample_approval_request() -> models.ApprovalRequest:
+    """Use a request with no recorded caller or runtime session."""
+    return models.ApprovalRequest(
+        id=uuid.uuid4(),
+        account_id=uuid.uuid4(),
+        tool_configuration_id=uuid.uuid4(),
+        approval_workflow_id=uuid.uuid4(),
+        tool_name="create_issue",
+        tool_args={"title": "Test Issue"},
+        agent_reasoning="Need to create an issue",
+        status="pending",
+        requested_at=datetime.utcnow(),
+        expires_at=datetime.utcnow() + timedelta(minutes=5),
+    )
 
 
 @pytest.fixture
@@ -65,12 +64,12 @@ def mock_apns_service():
 
 async def test_ios_proxy_preserves_question_category(
     approval_service: ApprovalService,
-    sample_approval_workflow: ApprovalWorkflow,
+    sample_approval_workflow: models.ApprovalWorkflow,
 ) -> None:
     """Send the APNs category and exact choices through the self-hosted proxy."""
     user_id = sample_approval_workflow.approver_user_ids[0]
     options = ["Blue", "Dark green"]
-    question = ApprovalRequest(
+    question = models.ApprovalRequest(
         id=uuid.uuid4(),
         account_id=uuid.uuid4(),
         tool_name="ask_user",
@@ -101,6 +100,8 @@ async def test_ios_proxy_preserves_question_category(
     assert result["sent"] == 1
     proxy.assert_awaited_once()
     assert proxy.call_args.kwargs["category"] == "QUESTION_2_OPTIONS"
+    assert proxy.call_args.kwargs["title"] == "Agent question"
+    assert proxy.call_args.kwargs["data"]["title"] == "Agent question"
     assert proxy.call_args.kwargs["data"]["question_options"] == options
 
 
@@ -152,6 +153,12 @@ class TestSendPushNotification:
 
                 assert result["success"] is True
                 assert result["sent"] == 1
+                payload = mock_apns_service.send_notification.await_args.kwargs[
+                    "payload"
+                ]
+                assert payload["aps"]["alert"]["title"] == "New Approval Request"
+                assert payload["aps"]["alert"]["subtitle"] == "Create Issue"
+                assert "agent_name" not in payload["data"]
 
     async def test_send_push_notification_multiple_approvers(
         self,
@@ -196,7 +203,7 @@ class TestSendPushNotification:
         self, approval_service, sample_approval_request, mock_apns_service
     ):
         """Test handling when no approvers are configured."""
-        policy_no_approvers = MagicMock(spec=ApprovalWorkflow)
+        policy_no_approvers = MagicMock(spec=models.ApprovalWorkflow)
         policy_no_approvers.id = uuid.uuid4()
         policy_no_approvers.approver_user_ids = []
         policy_no_approvers.approver_team_ids = []
@@ -438,7 +445,7 @@ class TestSendPushNotification:
     ):
         """Test that push is always attempted (filtering happens based on user preferences)."""
         # Create policy - notification_channels no longer controls push behavior
-        policy = MagicMock(spec=ApprovalWorkflow)
+        policy = MagicMock(spec=models.ApprovalWorkflow)
         policy.id = uuid.uuid4()
         policy.notification_channels = ["email"]  # Doesn't affect push anymore
         policy.approval_type = "standard"

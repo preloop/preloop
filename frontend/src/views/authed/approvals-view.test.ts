@@ -486,7 +486,7 @@ describe('ApprovalsView', () => {
     expect(labels).to.deep.equal([
       'Native approvals off',
       'Time-boxed bypass',
-      'Policy rule',
+      'Rule',
       'AI decision',
       'Person',
       'Decision source unknown',
@@ -2130,6 +2130,13 @@ describe('ApprovalsView', () => {
         href: item.getAttribute('data-href'),
       }));
 
+      expect(
+        element
+          .shadowRoot!.querySelector(
+            'sl-button[href="/console/inbox/approval-routes"]'
+          )
+          ?.textContent?.trim()
+      ).to.equal('Approval routes');
       // Both tools items used to open /console/tools and land on whichever
       // tab was open last, so one of them always looked broken.
       expect(

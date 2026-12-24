@@ -23,7 +23,7 @@ Every condition on a tool has a `condition_type`, and this is the first thing to
 tools:
   - name: deploy
     source: mcp
-    approval_workflow: prod-review
+    approval_route: prod-review
     conditions:
       - expression: "args.environment == 'production'"
         action: require_approval        # simple evaluator handles this fine
@@ -45,7 +45,7 @@ version: "1.0"
 metadata:
   name: production-guard
 
-approval_workflows:
+approval_routes:
   - name: prod-review
     timeout_seconds: 600
     approvals_required: 1
@@ -54,7 +54,7 @@ approval_workflows:
 tools:
   - name: deploy
     source: mcp
-    approval_workflow: prod-review
+    approval_route: prod-review
     conditions:
       - expression: "args.environment == 'production'"
         action: require_approval
@@ -69,7 +69,7 @@ Each condition has three fields:
 | `condition_type` | `simple` (default), `cel` | Which evaluator runs the expression |
 
 !!! warning "The only variable is `args`"
-    Expressions are evaluated against the tool call's arguments, bound as `args`. There is no `user`, `tool`, `now()`, or `timestamp()`: conditions cannot reference the calling user, tool metadata, or the current time. If a decision depends on who is calling, use approval workflow routing and RBAC instead.
+    Expressions are evaluated against the tool call's arguments, bound as `args`. There is no `user`, `tool`, `now()`, or `timestamp()`: conditions cannot reference the calling user, tool metadata, or the current time. If a decision depends on who is calling, use approval routes and RBAC instead.
 
 ---
 
@@ -172,7 +172,7 @@ has(args.environment) && args.environment == "production"
 tools:
   - name: bash
     source: builtin
-    approval_workflow: ops-review
+    approval_route: ops-review
     conditions:
       - expression: "args.command.contains('rm -rf') || args.command.contains('DROP TABLE')"
         action: require_approval
@@ -181,10 +181,10 @@ tools:
 
 ### Tiered Payment Approval
 
-Route the same tool to different workflows by amount, put each tier in its own condition and workflow:
+To choose a different route for each amount, give each tier its own condition and route.
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: finance-single
     approvals_required: 1
     approver_teams: [finance]
@@ -195,7 +195,7 @@ approval_workflows:
 tools:
   - name: pay
     source: mcp
-    approval_workflow: finance-single
+    approval_route: finance-single
     conditions:
       - expression: "args.amount >= 1000"
         action: require_approval
@@ -209,7 +209,7 @@ For the higher tier, configure a second tool configuration (or edit the conditio
 tools:
   - name: drop_table
     source: mcp
-    approval_workflow: dba-review
+    approval_route: dba-review
     conditions:
       - expression: "args.database.startsWith('prod_')"
         action: require_approval
@@ -222,7 +222,7 @@ tools:
 tools:
   - name: send_email
     source: mcp
-    approval_workflow: marketing-review
+    approval_route: marketing-review
     conditions:
       - expression: "size(args.recipients) > 50"
         action: require_approval

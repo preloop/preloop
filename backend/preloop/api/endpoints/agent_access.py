@@ -26,6 +26,7 @@ from preloop.models.crud import (
 from preloop.models.crud.access_request import digest
 from preloop.models.db.session import get_db_session
 from preloop.plugins.account_hooks import VISIBLE_MANAGED_AGENT, filter_viewable
+from preloop.route_fields import RouteFields
 from preloop.schemas.session_reader import SessionRow
 from preloop.services import agent_access as setup, key_reveal
 from preloop.services.authentication_policy import require_account_step_up
@@ -297,7 +298,7 @@ class AgentProviderPlan(BaseModel):
     agent_key_header: str | None = None
 
 
-class AgentAccessReview(BaseModel):
+class AgentAccessReview(RouteFields):
     """Confirmation is always bound to the reviewed providers, routes and owner."""
 
     revision: str

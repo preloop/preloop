@@ -66,7 +66,7 @@ AI Agent → Preloop → [Policy check]  → Allow / Deny / Require Approval →
 - **Engineering** teams protect deployments, schema changes, and cloud operations.
 - **Platform and DevOps** teams enforce access rules without rewriting existing tools.
 - **Security and compliance** teams get auditability, runtime visibility, and human checkpoints for sensitive actions.
-- **Finance and operations** teams apply approval workflows, budgets, and spend attribution to payments, refunds, and business-critical AI activity.
+- **Finance and operations** teams apply approval routes, budgets, and spend attribution to payments, refunds, and business-critical AI activity.
 
 Preloop works with OpenClaw, OpenCode, Claude Code, Codex CLI, Gemini CLI, Hermes, Cursor, Cline, Windsurf, and other MCP-compatible agents or managed runtimes.
 

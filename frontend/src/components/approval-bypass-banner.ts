@@ -233,7 +233,7 @@ export class ApprovalBypassBanner extends LitElement {
           </div>
         </div>
         <div class="actions">
-          <a class="policies-link" href="/console/tools">Review policies</a>
+          <a class="policies-link" href="/console/tools">Review rules</a>
           <button
             @click=${this.handleRestore}
             ?disabled=${this.revoking}

@@ -458,11 +458,9 @@ describe('Governance findings clarity', () => {
     expect(ruleLabel('must.data_handling')).to.equal(
       'Data handling (requirement)'
     );
-    expect(ruleLabel('must.account.2')).to.equal('Your policy (requirement)');
-    expect(ruleLabel('policy_notice.no-secrets')).to.equal(
-      'Policy rule no-secrets'
-    );
-    expect(ruleLabel(null)).to.equal('Not a policy rule');
+    expect(ruleLabel('must.account.2')).to.equal('Your rules (requirement)');
+    expect(ruleLabel('policy_notice.no-secrets')).to.equal('Rule no-secrets');
+    expect(ruleLabel(null)).to.equal('No matching rule');
   });
 
   it('words first-seen findings without internal kind names', async () => {

@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 /**
  * Add an agent: a production identity with its own key and a small explicit
  * tool list, created in one server operation and verified by its first read.
@@ -1402,7 +1403,7 @@ export class AddAgent extends LitElement {
               <strong>Writes held for approval</strong>
               ${this.renderToolRows('writes', writes)}
               <label class="field"
-                >Approval workflow
+                >Approval route
                 <select
                   name="workflow"
                   @change=${(e: Event) => {
@@ -1411,7 +1412,7 @@ export class AddAgent extends LitElement {
                   }}
                 >
                   <option value="" ?selected=${!this.workflowId}>
-                    Choose a workflow
+                    Choose a route
                   </option>
                   ${this.workflows.map(
                     (flow) =>
@@ -1419,14 +1420,14 @@ export class AddAgent extends LitElement {
                         value=${flow.id}
                         ?selected=${flow.id === this.workflowId}
                       >
-                        ${flow.name}
+                        ${approvalRouteLabel(flow.name)}
                       </option>`
                   )}
                 </select>
                 ${
                   this.workflowsFailed
                     ? html`<small role="alert"
-                        >Could not load workflows.
+                        >Could not load approval routes.
                         <button
                           type="button"
                           class="link"
@@ -1437,9 +1438,9 @@ export class AddAgent extends LitElement {
                       >`
                     : !this.workflows.length
                       ? html`<small
-                          >No workflow yet. Keep read only or
-                          <a href="/console/rules/approval-workflows"
-                            >create a workflow</a
+                          >No route yet. Keep read only or
+                          <a href="/console/inbox/approval-routes"
+                            >create a route</a
                           >.</small
                         >`
                       : nothing
@@ -1541,7 +1542,7 @@ export class AddAgent extends LitElement {
       ${
         review.workflow
           ? html`<div class="line" data-workflow>
-              <span>${review.workflow.name}</span>
+              <span>${approvalRouteLabel(review.workflow.name)}</span>
               <span class="meta"
                 >${review.workflow.reviewers} ·
                 ${review.workflow.ready ? 'Ready' : 'Not ready'}</span

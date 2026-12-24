@@ -332,7 +332,7 @@ describe('AgentDetailView', () => {
         );
       }
 
-      if (url === '/api/v1/approval-workflows') {
+      if (url === '/api/v1/approval-routes') {
         return new Response(
           JSON.stringify([
             {
@@ -1419,7 +1419,7 @@ describe('AgentDetailView', () => {
     const catalogs = [
       '/api/v1/tools',
       '/api/v1/mcp-servers',
-      '/api/v1/approval-workflows',
+      '/api/v1/approval-routes',
       '/api/v1/agents/agent-1/governance',
       '/api/v1/ai-models',
     ];
@@ -1915,7 +1915,7 @@ describe('AgentDetailView', () => {
           [
             '/api/v1/tools',
             '/api/v1/mcp-servers',
-            '/api/v1/approval-workflows',
+            '/api/v1/approval-routes',
             '/api/v1/users',
           ].includes(call.args[0].toString())
         )
@@ -3839,7 +3839,7 @@ describe('AgentDetailView', () => {
     expect(refresh?.getAttribute('label')).to.equal('Refresh sessions');
   });
 
-  it('lets the user pick the approval workflow for native tool approvals', async () => {
+  it('lets the user pick the approval route for native tool approvals', async () => {
     const element = await fixture<AgentDetailView>(
       html`<agent-detail-view agentId="agent-1"></agent-detail-view>`
     );

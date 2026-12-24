@@ -1591,8 +1591,8 @@ export class ConsoleHeader extends LitElement {
     const titleMap: Record<string, string> = {
       team_member_added: 'Added to Team',
       team_member_removed: 'Removed from Team',
-      policy_assigned: 'Policy Assigned',
-      policy_unassigned: 'Policy Removed',
+      policy_assigned: 'Rule assigned',
+      policy_unassigned: 'Rule removed',
       role_changed: 'Role Updated',
     };
     return titleMap[messageType] || 'System Notification';
@@ -1918,7 +1918,7 @@ export class ConsoleHeader extends LitElement {
     if (next_expiry && !(Date.parse(next_expiry) > Date.now())) return unknown;
     const reviews = policyPreview(cache);
     const policy = reviews?.failed
-      ? 'Could not check policy reviews.'
+      ? 'Could not check rule reviews.'
       : reviews?.first
         ? policyReviewLabel(reviews) + ' waiting.'
         : '';

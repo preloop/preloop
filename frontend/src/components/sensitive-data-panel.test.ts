@@ -293,7 +293,7 @@ sensitive_data:
     );
     const el = await mount(HAND_WRITTEN);
     expect($(el, '[data-testid="sensitive-summary"]').textContent).to.contain(
-      'Email address matches are handled by the rule mask-mail in the policy YAML.'
+      'Email address matches are handled by the rule mask-mail in the policy file.'
     );
     const textarea = $<HTMLTextAreaElement>(el, '#sd-test-text');
     textarea.value = 'mail a@example.com';

@@ -238,7 +238,7 @@ export class BillingSubscriptionDetails extends LitElement {
                 to restore full detail sooner.`
               : quota.approaching_limit
                 ? html`You have used most of this month's analysis quota. Agents
-                  and policies are unaffected either way. Upgrade for a larger
+                  and rules are unaffected either way. Upgrade for a larger
                   quota.`
                 : html`Tokens we analyze from your own provider keys. Resets
                   ${parseUTCDate(quota.period_end).toLocaleDateString()}. Your

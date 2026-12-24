@@ -333,8 +333,8 @@ def slack_channels(
     connection = get_connection(db, connection_id, current_user)
     if not connection.enabled or connection.provider != "slack":
         raise HTTPException(404, "Slack connection unavailable")
-    ensure_permission_in_oss(db, current_user, "manage_approval_workflows")
-    if not has_permission(current_user, "manage_approval_workflows", db):
+    ensure_permission_in_oss(db, current_user, "manage_approval_routes")
+    if not has_permission(current_user, "manage_approval_routes", db):
         raise HTTPException(403, "Workflow management permission required")
     params = urlencode(
         {

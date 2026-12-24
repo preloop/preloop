@@ -5,13 +5,14 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from preloop.route_fields import RouteFields
 from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN
 
 Kind = Literal["skill", "command", "subagent", "mcp_server", "plugin", "hook", "agent"]
 SUPPORTED = {"skill", "command", "subagent", "mcp_server"}
 
 
-class DiscoveryRuleDraft(BaseModel):
+class DiscoveryRuleDraft(RouteFields):
     """No implicit backlog, installation changes or call holds."""
 
     model_config = ConfigDict(extra="forbid")

@@ -1,34 +1,49 @@
 """Tests for OAuth consent page endpoints (GET + POST /mcp/authorize/consent)."""
 
-import pytest
-from unittest.mock import MagicMock, patch
-from uuid import uuid4
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-
 from preloop.api.endpoints.oauth_consent import (
-    OAuthConsentRequest,
     _CLI_MANUAL_REDIRECT_URI,
+    OAuthConsentRequest,
     _render_template,
     _reviewed_destination,
     _validate_client_and_redirect,
     router,
 )
 
-
 # ---------------------------------------------------------------------------
 # App setup
 # ---------------------------------------------------------------------------
+
+
+@contextmanager
+def _mock_user_lookups() -> Iterator[MagicMock]:
+    """Keep the shared CRUD instance intact for services imported during login."""
+    from preloop.models.crud import crud_user
+
+    lookups = MagicMock(spec=crud_user)
+    with patch.multiple(
+        crud_user,
+        get_by_username=lookups.get_by_username,
+        list_by_email=lookups.list_by_email,
+        get_by_email=lookups.get_by_email,
+    ):
+        yield lookups
 
 
 @pytest.fixture(autouse=True)
 def canonical_identity_boundary(monkeypatch):
     """Protocol fixtures represent a verified, active canonical identity."""
     monkeypatch.setattr("preloop.models.crud.mfa.factor", lambda db, user_id: None)
-    from preloop.models.crud import crud_person, crud_account
+    from preloop.models.crud import crud_account, crud_person
 
     person = SimpleNamespace(
         id=uuid4(),
@@ -227,7 +242,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -256,6 +271,12 @@ class TestConsentPagePost:
 
         assert response.status_code == 302
         assert "code=auth_code_xyz" in response.headers["location"]
+
+        # A first login may import MFA while the lookup mocks are active.
+        from preloop.models.crud import crud_user
+        from preloop.services import mfa
+
+        assert mfa.crud_user is crud_user
         (observation,) = auth_observations
         assert observation.user_id == user.id and not observation.registration
         issued = mock_provider.create_authorization_code_for_user.call_args.kwargs
@@ -284,7 +305,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -324,7 +345,7 @@ class TestConsentPagePost:
 
         with (
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -362,7 +383,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
                 return_value="<html>error</html>",
@@ -397,7 +418,7 @@ class TestConsentPagePost:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=False),
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
@@ -439,7 +460,7 @@ class TestValidateClientAndRedirect:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._render_template",
@@ -474,7 +495,7 @@ class TestValidateClientAndRedirect:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch("preloop.api.auth.jwt.verify_password", return_value=True),
             patch(
                 "preloop.api.endpoints.oauth_consent._get_oauth_provider",
@@ -524,7 +545,7 @@ class TestSignInByASharedEmail:
                 return_value={"error": None, "client_name": "Test Client"},
             ),
             patch("preloop.api.endpoints.oauth_consent.get_db_session") as mock_gen,
-            patch("preloop.models.crud.crud_user") as mock_crud_user,
+            _mock_user_lookups() as mock_crud_user,
             patch(
                 "preloop.api.auth.jwt.verify_password",
                 side_effect=lambda _plain, hashed: hashed in password_ok,

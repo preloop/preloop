@@ -434,7 +434,7 @@ describe('inbox-decision', () => {
     release(json({}));
   });
 
-  it('requires a reason before deciding when the workflow asks for one', async () => {
+  it('requires a reason before deciding when the route asks for one', async () => {
     const el = await mount(row({ require_reason: true }));
     button(el, 'Deny').click();
     await el.updateComplete;

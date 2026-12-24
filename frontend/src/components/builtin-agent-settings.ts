@@ -102,7 +102,7 @@ const reasons: Record<string, string> = {
 };
 const groups: [string, RegExp][] = [
   ['People and access', /^(person|invitation|team|role|access|toolset)\./],
-  ['Rules and approval workflows', /^(rule|workflow|policy)\./],
+  ['Rules and approval routes', /^(rule|workflow|policy)\./],
   [
     'Credentials and connections',
     /^(credential|key|server|ci|tracker|chat|webhook)\./,
@@ -1028,7 +1028,7 @@ export class BuiltinAgentSettings extends LitElement {
         ${preview(this.sample, data.actions.find((a) => a.id === this.sample)?.title ?? 'Sample')}
       </details>
       <p>
-        Examples use your sign-in. Existing rules and approval workflows still
+        Examples use your sign-in. Existing rules and approval routes still
         apply.
       </p>
     </div>`;
@@ -1111,7 +1111,7 @@ export class BuiltinAgentSettings extends LitElement {
             >Agent changes to people, rules, credentials and limits need your
             OK</a
           >
-          <a href="/console/rules/approval-workflows">Approval workflows</a>
+          <a href="/console/inbox/approval-routes">Approval routes</a>
         </section>`;
       case 'cost':
         return html`<section class="links">
@@ -1394,7 +1394,7 @@ export class BuiltinAgentSettings extends LitElement {
                       ${rule ? 'This rule adds your confirmation to the approvals already required by your account.' : 'The agent uses your access. A model cannot decide an approval or change its own controls.'}
                     </p>
                     ${this.page === 'agent' ? (this.tab !== 'access' && data.can_manage ? html`<a href=${agentPath + '?tab=access'}>Agent settings</a>` : nothing) : data.can_view ? html`<a href=${agentPath}>Preloop agent</a>` : nothing}
-                    ${data.can_rules ? (!rule ? html`<a href=${rulePath}>Built-in rule</a>` : html`<a href="/console/rules/approval-workflows">Approval workflows</a>`) : nothing}
+                    ${data.can_rules ? (!rule ? html`<a href=${rulePath}>Built-in rule</a>` : html`<a href="/console/inbox/approval-routes">Approval routes</a>`) : nothing}
                     ${!sessions && data.can_sessions ? html`<a href="/console/agent">Preloop agent conversations</a>` : nothing}
                   </section>
                   ${!sessions ? html`<section>${this.examples(data)}</section>` : nothing}

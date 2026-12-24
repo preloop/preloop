@@ -47,8 +47,8 @@ from there rather than hard-coding it.
 
 Servers exposing the `fleet_coverage` capability also list `fleet.finding` in the
 catalogue and the console's event selector. Its production and delivery remain
-the fleet provider's responsibility. The workflow compatibility delivery path
-uses the configured default approval workflow's webhook; selecting the event on
+the fleet provider's responsibility. The route compatibility delivery path
+uses the configured default approval route's webhook; selecting the event on
 an account endpoint does not replace that provider's delivery configuration.
 Configure the extension rule's enabled state and attention, email, push and
 webhook channels in **Settings → Device fleet → Alert settings**. Saving this
@@ -108,7 +108,7 @@ account endpoint whose filter includes `fleet.finding` (or that has no filter)
 receives one event per transition: when a finding opens, when it resolves, and
 when it opens again later. The event id is derived from the finding, its
 `opened_at` and its state, so a retried evaluation does not send twice. The
-default approval workflow's webhook keeps receiving the same transitions in its
+default approval route's webhook keeps receiving the same transitions in its
 historical body (a `text` body for chat targets). The rule's webhook channel
 must be enabled for either route.
 
@@ -387,28 +387,30 @@ The payload stays far below GitHub's 10 top-level key and 64 KB limits; a
 delivery that would exceed them fails instead of being truncated. Setup is
 in [Completion by GitHub repository_dispatch](flows/restricted-ci.md#completion-by-github-repository_dispatch).
 
-## Approval workflow webhooks
+<a id="approval-workflow-webhooks"></a>
 
-An approval workflow sends its approval requests to a webhook configured in
+## Approval route webhooks
+
+An approval route sends its approval requests to a webhook configured in
 `channel_configs` (`webhook`, `slack` or `mattermost`, each with a `url`), or
 in the older `approval_config.webhook_url`. Either way the request goes
 through the outbox, so it is **signed and retried**, with the headers and
 signature described [above](#verifying-the-signature).
 
-The signing secret is generated when you create the workflow through the API
+The signing secret is generated when you create the route through the API
 and returned once, in `webhook_secret` on that response. Reads show only
-`webhook_secret_hint`. To get a new one (for a workflow created by policy
+`webhook_secret_hint`. To get a new one (for a route created by policy
 apply, or a secret you did not keep), rotate it:
 
 ```bash
-curl -X POST "https://preloop.example.com/api/v1/approval-workflows/$WORKFLOW_ID/webhook-secret/rotate" \
+curl -X POST "https://preloop.example.com/api/v1/approval-routes/$ROUTE_ID/webhook-secret/rotate" \
   -H "Authorization: Bearer $PRELOOP_API_KEY"
 ```
 
 The response carries the new `webhook_secret`; the next delivery is signed
 with it. You can also set `approval_config.webhook_secret` yourself to choose
 the secret. These endpoints appear in the console list read-only, so you can
-see one failing, and are edited by changing the approval workflow.
+see one failing, and are edited by changing the approval route.
 
 `webhook_posted_at` on the approval request is stamped when a receiver
 actually accepted the delivery, and a receiver that is down does not lose the
@@ -441,9 +443,9 @@ an unchecked destination.
 
 ## External approval hand-off
 
-An approval workflow can delegate its decision page to an external consent
+An approval route can delegate its decision page to an external consent
 service. This is opt-in: existing webhooks continue to behave as before. Set
-these keys in the workflow's `approval_config` through the workflow API:
+these keys in the route's `approval_config` through the route API:
 
 ```json
 {
@@ -453,13 +455,13 @@ these keys in the workflow's `approval_config` through the workflow API:
 }
 ```
 
-The same three settings are available directly on an `approval_workflows`
+The same three settings are available directly on an `approval_routes`
 entry in policy YAML. Configure the receiving endpoint with
 `channel_configs.webhook.url`. If `external_approval_hosts` is absent, only the
 host of that webhook URL is allowed. Entries are exact DNS hosts, without
 wildcards, schemes, paths or ports.
 
-The existing signed `approval.created` workflow delivery includes the machine
+The existing signed `approval.created` route delivery includes the machine
 callback URLs in `decision.approve_url` and `decision.decline_url`. The receiver
 may return a 2xx JSON response:
 
@@ -521,7 +523,7 @@ Use `grant_reference` on the audit list or grouped audit API to find a recorded
 grant. A redacted grant reference cannot be searched by its original value.
 Do not send proof documents, credentials or personal data in references.
 
-Approval comments for external-link workflows never appear in agent progress
+Approval comments for external-link routes never appear in agent progress
 messages or polling results. Decline comments keep their existing behavior
 unless `expose_comment_to_agent` is false. Calls held after an upstream scope
 refusal always return only the outcome and external reference on failure.

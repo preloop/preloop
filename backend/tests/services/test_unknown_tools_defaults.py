@@ -138,8 +138,8 @@ def test_validate_defaults(action: str) -> None:
         errors = invalid_default_settings(
             DefaultsDefinition(unknown_tools=action), set()
         )
-        assert errors and "default_approval_workflow" in errors[0]
-    assert "default_approval_workflow" in invalid_default_settings(defaults, set())[0]
+        assert errors and "default_approval_route" in errors[0]
+    assert "default_approval_route" in invalid_default_settings(defaults, set())[0]
 
 
 @pytest.mark.parametrize("raw", ["broken", {"unknown_tools": "invalid"}])
@@ -456,7 +456,7 @@ async def test_validate_upload_parity(
         with pytest.raises(HTTPException) as error:
             await policies.upload_policy(**kwargs)
         assert error.value.status_code == 400
-        assert "default_approval_workflow" in str(error.value.detail)
+        assert "default_approval_route" in str(error.value.detail)
 
 
 @pytest.mark.asyncio

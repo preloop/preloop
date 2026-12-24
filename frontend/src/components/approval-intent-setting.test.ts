@@ -10,7 +10,7 @@ import {
 import { ApprovalWorkflowDialog } from './approval-workflow-dialog';
 
 const reader = { id: 'member', account_id: 'account' };
-const workflow = ['view_policies', 'manage_approval_workflows'];
+const workflow = ['view_policies', 'manage_approval_routes'];
 const editor = [...workflow, 'manage_policies'];
 
 describe('Account justification access', () => {
@@ -56,7 +56,7 @@ describe('Account justification access', () => {
 
   for (const permissions of [workflow, ['view_policies'], editor, null]) {
     it(
-      'uses the workflow viewer’s policy access for ' +
+      'uses the route viewer’s policy access for ' +
         (permissions?.join(', ') ?? 'OSS'),
       async () => {
         const dialog = await fixture<ApprovalWorkflowDialog>(html`
@@ -71,7 +71,7 @@ describe('Account justification access', () => {
           permissions !== null && !permissions.includes('manage_policies');
         expect(select.disabled).to.equal(readonly);
         expect(select.helpText).to.include(
-          readonly ? 'manage policies' : 'immediately'
+          readonly ? 'manage rules' : 'immediately'
         );
         expect(select.helpText).to.include('Per-tool');
         expect(select.value).to.equal('optional');

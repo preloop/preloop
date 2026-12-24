@@ -22,7 +22,11 @@ const slack = {
 };
 
 describe('approval destinations', () => {
-  it('picks the named workflow, else the default', () => {
+  it('picks the named route, else the default', () => {
+    expect(
+      workflowForRule([slack, standard], 'Default Approval Workflow')
+    ).to.equal(standard);
+    expect(standard.name).to.equal('Default Approval Workflow');
     expect(workflowForRule([standard, slack], 'Finance')?.id).to.equal('wf-2');
     expect(workflowForRule([standard, slack], null)?.id).to.equal('wf-1');
     expect(workflowForRule([standard, slack], 'Gone')?.id).to.equal('wf-1');
@@ -40,7 +44,7 @@ describe('approval destinations', () => {
       'email',
     ]);
     expect(approvalDestinationSentence(standard)).to.equal(
-      'Approvals go to Default Approval Workflow: the console and email.'
+      'Approvals go to Default Approval Route: the console and email.'
     );
   });
 
@@ -48,7 +52,7 @@ describe('approval destinations', () => {
     expect(postsToSlack(standard)).to.be.false;
     expect(postsToSlack(slack)).to.be.true;
     expect(workflowEditHref(standard)).to.equal(
-      '/console/tools?edit_workflow=wf-1'
+      '/console/inbox/approval-routes?edit_workflow=wf-1'
     );
   });
 });

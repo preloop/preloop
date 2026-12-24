@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud.audit_chain import postgres_sqlstate
 
+from preloop.route_fields import DEFAULT_ROUTE, LEGACY_DEFAULT
 from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_defaults
 from preloop.services.policy.schema import (
     ApprovalWorkflowDefinition,
@@ -343,6 +344,9 @@ def load_policy_from_string(
                 PolicyValidationError(
                     path=f"$.{path}" if path else "$",
                     message=error["msg"],
+                    error_code=error["type"]
+                    if error["type"] == "approval_route_conflict"
+                    else "policy_invalid",
                 )
             )
         return None, PolicyValidationResult(
@@ -360,7 +364,7 @@ def load_policy_from_string(
             if requires_approval and not tool.approval_workflow:
                 warnings.append(
                     f"Tool '{tool.name}' has a 'require_approval' condition but no "
-                    "approval_workflow set. It uses the account default workflow; without one the call is blocked."
+                    "approval_route set. It uses the account default route; without one the call is blocked."
                 )
 
     if policy.model_io:
@@ -375,7 +379,7 @@ def load_policy_from_string(
             if has_require and not rule.approval_workflow:
                 warnings.append(
                     f"model_io rule '{rule.id}' has require_approval but no "
-                    "approval_workflow set."
+                    "approval_route set."
                 )
 
     # Add warnings for AI-driven policies with escalate behavior but no escalation_workflow
@@ -388,7 +392,7 @@ def load_policy_from_string(
             ):
                 warnings.append(
                     f"AI-driven policy '{ap.name}' has fallback_behavior='escalate' "
-                    "but no escalation_workflow specified. Requests will fail to escalate "
+                    "but no escalation_route specified. Requests will fail to escalate "
                     "when AI confidence is below threshold."
                 )
 
@@ -475,7 +479,7 @@ def export_policy_to_yaml(
 
     # Convert to dict, excluding None values for cleaner output
     # mode='json' ensures enums are serialized as their values, not Python objects
-    data = policy.model_dump(exclude_none=True, mode="json")
+    data = policy.model_dump(exclude_none=True, mode="json", context="policy_export")
 
     # Use safe_dump to avoid Python-specific YAML tags
     yaml_content = yaml.safe_dump(
@@ -528,7 +532,9 @@ def export_policy_to_json(policy: PolicyDocument, indent: int = 2) -> str:
     Returns:
         JSON string representation.
     """
-    return policy.model_dump_json(exclude_none=True, indent=indent)
+    return policy.model_dump_json(
+        exclude_none=True, indent=indent, context="policy_export"
+    )
 
 
 def compute_policy_diff(
@@ -827,7 +833,7 @@ class MissingWorkflowError:
     def to_message(self) -> str:
         """Format as a user-friendly error message."""
         return (
-            f"Tool '{self.tool_name}' references approval workflow '{self.workflow_name}' "
+            f"Tool '{self.tool_name}' references approval route '{self.workflow_name}' "
             f"which is not defined. {self.suggestion}"
         )
 
@@ -852,7 +858,7 @@ def invalid_default_settings(
         or defaults.require_approval_for_new_tools
     ) and not workflow:
         errors.append(
-            "defaults.default_approval_workflow is required when "
+            "defaults.default_approval_route is required when "
             "defaults.unknown_tools=require_approval or defaults.require_approval_for_new_tools=true"
         )
     if (
@@ -860,7 +866,7 @@ def invalid_default_settings(
         and available_workflows is not None
         and workflow not in available_workflows
     ):
-        errors.append(f"defaults.default_approval_workflow='{workflow}' does not exist")
+        errors.append(f"defaults.default_approval_route='{workflow}' does not exist")
     return errors
 
 
@@ -1233,7 +1239,7 @@ class PolicyApplier:
                         and condition.approval_workflow not in all_available_workflows
                     ):
                         errors.append(
-                            f"Unknown approval workflow '{condition.approval_workflow}'"
+                            f"Unknown approval route '{condition.approval_workflow}'"
                         )
                 # Check approval workflow references
                 if tool.approval_workflow:
@@ -1278,7 +1284,7 @@ class PolicyApplier:
                         )
                         errors.append(
                             f"model_io rule '{rule.id}' references approval "
-                            f"workflow '{rule.approval_workflow}' which is "
+                            f"route '{rule.approval_workflow}' which is "
                             f"not defined. {suggestion}"
                         )
 
@@ -1293,7 +1299,7 @@ class PolicyApplier:
                     )
                     errors.append(
                         f"sensitive_data rule '{sensitive_rule.id}' references "
-                        f"approval workflow '{sensitive_rule.approval_workflow}' "
+                        f"approval route '{sensitive_rule.approval_workflow}' "
                         f"which is not defined. {suggestion}"
                     )
 
@@ -1339,8 +1345,8 @@ class PolicyApplier:
                     workflow.escalation_workflow, all_available_workflows
                 )
                 errors.append(
-                    f"Approval workflow '{workflow.name}' references escalation "
-                    f"workflow '{workflow.escalation_workflow}' which is not "
+                    f"Approval route '{workflow.name}' references escalation "
+                    f"route '{workflow.escalation_workflow}' which is not "
                     f"defined. {suggestion}"
                 )
 
@@ -1460,14 +1466,14 @@ class PolicyApplier:
             A suggestion string for how to fix the issue.
         """
         if available_workflows:
-            available_list = ", ".join(sorted(available_workflows))
+            available_list = ", ".join(sorted(available_workflows - {LEGACY_DEFAULT}))
             return (
-                f"Either add the policy to your policy file under 'approval_workflows', "
+                f"Either add the route to your policy file under 'approval_routes', "
                 f"or configure it in the console first. "
-                f"Available policies: [{available_list}]"
+                f"Available approval routes: [{available_list}]"
             )
         return (
-            "Add the policy to your policy file under 'approval_workflows', "
+            "Add the route to your policy file under 'approval_routes', "
             "or configure it in the console first."
         )
 
@@ -1638,6 +1644,10 @@ class PolicyApplier:
             else uuid4()
             for item in policies
         }
+        if len(set(self._policy_map.values())) != len(self._policy_map):
+            raise ValueError(
+                "Multiple approval route definitions target the same default"
+            )
         self._resolved_workflows = {}
         for item in policies:
             existing = existing_by_name[item.name]
@@ -1658,6 +1668,12 @@ class PolicyApplier:
                     "ai_fallback_behavior",
                 )
             }
+            if item.name == LEGACY_DEFAULT:
+                if not item.is_default:
+                    raise ValueError(
+                        "The former seed name is reserved for the default route"
+                    )
+                data["name"] = existing.name if existing else DEFAULT_ROUTE
             external_options = {
                 key: getattr(item, key)
                 for key in (
@@ -1711,7 +1727,7 @@ class PolicyApplier:
                     )
                     if target is None:
                         raise ValueError(
-                            f"Unknown escalation workflow: {item.escalation_workflow}"
+                            f"Unknown escalation route: {item.escalation_workflow}"
                         )
                     escalation_id = target.id
             elif existing is not None:
@@ -1853,7 +1869,7 @@ class PolicyApplier:
                         approval_workflow_id = policy.id
                     else:
                         self._result.warnings.append(
-                            f"Approval workflow '{tool_def.approval_workflow}' not found "
+                            f"Approval route '{tool_def.approval_workflow}' not found "
                             f"for tool '{tool_def.name}'"
                         )
 
@@ -2042,7 +2058,7 @@ class PolicyApplier:
             self.db, account_id=self.account_id, name=name
         )
         if workflow is None:
-            raise ValueError(f"Unknown approval workflow '{name}'")
+            raise ValueError(f"Unknown approval route '{name}'")
         return workflow.id
 
     def _apply_defaults(

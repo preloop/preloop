@@ -383,7 +383,7 @@ describe('console-header in the new frame', () => {
     );
   });
 
-  it('keeps policy reviews apart from live tool counts in Review Inbox', async () => {
+  it('keeps rule reviews apart from live tool counts in Review Inbox', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',
       account: 'team',
@@ -425,16 +425,16 @@ describe('console-header in the new frame', () => {
       root.querySelector<HTMLElement>('[aria-keyshortcuts="Alt+I"]')!.click();
       const summary = () =>
         root.querySelector('sl-dialog[open] .no-items')?.textContent?.trim();
-      await waitUntil(() => summary() === '1 policy review waiting.');
+      await waitUntil(() => summary() === '1 rule review waiting.');
       waiting = 2;
       await readInboxCounts();
       await waitUntil(
-        () => summary() === '2 other items waiting. 1 policy review waiting.'
+        () => summary() === '2 other items waiting. 1 rule review waiting.'
       );
       expect(root.querySelector('.approval-item, policy-proposals')).to.be.null;
       cache.dispose();
       await header.updateComplete;
-      expect(summary()).not.to.include('policy review');
+      expect(summary()).not.to.include('rule review');
     } finally {
       setConsoleSession(null);
     }

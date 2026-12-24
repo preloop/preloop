@@ -9,7 +9,7 @@ const CAPABILITIES: Record<string, string> = {
   ai_optimization: 'Built-in model optimization',
   value_reviews: 'Value reviews',
   rbac: 'Role-based access control',
-  team_approvals: 'Team approval workflows',
+  team_approvals: 'Team approval routes',
   price_overrides: 'Model price overrides',
   reconciliation: 'Provider billing reconciliation',
 };

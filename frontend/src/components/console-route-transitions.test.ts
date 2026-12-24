@@ -312,7 +312,7 @@ function stubbedBody(url: string): unknown {
   }
   if (path.endsWith('/api/v1/cost/report-items')) {
     return {
-      title: 'Policy rule matches this week',
+      title: 'Rule matches this week',
       items: [],
       total: 0,
       notes: [],

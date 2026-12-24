@@ -2,7 +2,7 @@
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval workflows enforced on every prelooped tool call.
+Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab MR, a Jira ticket, or any HTTP webhook) with approval routes enforced on every prelooped tool call.
 
 ---
 
@@ -12,7 +12,7 @@ Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab M
 
 - **Triggers** on events (GitHub PR, GitLab MR, Jira ticket, webhook)
 - **Executes** AI agent tasks using configured tools
-- **Respects** approval workflows on prelooped tools
+- **Respects** approval routes on prelooped tools
 - **Logs** complete audit trail of all actions
 
 **Key Concepts:**
@@ -22,7 +22,7 @@ Create a flow that runs an AI agent when an event fires (a GitHub PR, a GitLab M
 - **AI Agent** - The agent runtime (harness) that executes the flow, for example Codex CLI, Gemini CLI or OpenCode
 - **AI Model** - The LLM powering the agent (for example GPT-5.4 or Claude Sonnet 4.7)
 - **Prompt Template** - Instructions for the agent (supports variable interpolation)
-- **Tools** - MCP (Model Context Protocol) tools the agent can use (respects approval workflows)
+- **Tools** - MCP (Model Context Protocol) tools the agent can use (respects approval routes)
 - **Execution** - Single run of a flow (triggered by an event)
 
 **Loop engineering and the software factory.** Two terms describe what flows are for. *Loop engineering* is the practice of designing the loop that drives an agent: what starts it, how its work is checked, when it retries and when it stops, instead of prompting it by hand. A flow is one such loop, with a trigger, a budget, a tool policy and a record of every call. A *software factory* is what you get when several loops are connected to your tracker and your CI, for example triage, implementation, review and release, with people signing off the work. The presets are ready-made loops to start from, for example [issue triage](issue-triage.md), [issue implementation](automated-issue-implementation.md) and [pull request review](pull-request-review.md).
@@ -479,7 +479,7 @@ Payment Method: {{trigger_event.payload.payment_method}}
 
 Your task:
 1. Use the pay tool to process the payment to the contractor
-2. The pay tool has approval workflow: amounts > $1000 require CFO approval
+2. The pay tool has a rule that sends amounts above $1,000 to the CFO approval route
 3. After payment completes, update the contract status using update_contract tool
 4. Send confirmation email to the customer
 ```
@@ -488,7 +488,7 @@ Your task:
 - Be specific about what tools to use
 - Include all relevant context from trigger event
 - Specify success/failure handling
-- Mention approval workflows if relevant
+- Mention approval routes if relevant
 - Keep it concise but complete
 
 ---
@@ -520,7 +520,7 @@ Select which MCP tools the agent can use during execution. Use **Search allowed 
 **Security Note:**
 - Only selected tools are available to the agent
 - Agent cannot use tools outside this list
-- Approval policies still apply to prelooped tools
+- Approval rules still apply to prelooped tools
 
 **Best Practice:**
 - Select only tools needed for this flow

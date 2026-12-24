@@ -539,7 +539,7 @@ prompt_template: |
   resolve_sbom_upstreams registry lookup (PHASE 2, osv_git source)
   and the platform's built-in ask_user. ask_user is the SOLE
   question channel on the allowlist: it is routed through the
-  platform approval workflow (which captures the approver's
+  platform approval route (which captures the approver's
   identity), not a write tool, and it exists here only so a human
   can put waivers on the record mid-run.
   Rules:
@@ -584,7 +584,7 @@ prompt_template: |
     reading a CRA waiver needs longer than the 300 second deployment
     default, and the tool argument is the first thing the platform
     consults when it resolves the window, ahead of the flow's
-    approval_window_seconds, the approval workflow and that default,
+    approval_window_seconds, the approval route and that default,
     so the window no longer depends on the flow row alone. The
     platform clamps the value to the deployment ceiling and the
     account cap, so naming it can only shorten the wait against
@@ -1359,7 +1359,7 @@ allowed_mcp_servers: []
 # The ONLY tools on this allowlist are two read-only platform builtins:
 # - ask_user: the question channel for interactive waiver collection
 #   (see the WAIVER COLLECTION rules in the prompt). Not a write tool:
-#   it routes a question through the platform approval workflow, which
+#   it routes a question through the platform approval route, which
 #   captures the approver's identity. Non-interactive runs never call
 #   it.
 # - resolve_sbom_upstreams: the Arduino/PlatformIO registry lookup the

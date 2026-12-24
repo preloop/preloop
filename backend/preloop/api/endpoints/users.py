@@ -19,6 +19,7 @@ from preloop.models.crud.identity_directory import (
 )
 from preloop.models.crud.person import IdentityConflictError, IdentityUnavailableError
 from preloop.models.db.session import get_db_session
+from preloop.route_fields import RouteFields
 from preloop.schemas.user import (
     AdminUserCreate,
     AdminUserResponse,
@@ -337,7 +338,7 @@ class MemberSignIn(BaseModel):
     last_login: datetime | None
 
 
-class PersonRow(BaseModel):
+class PersonRow(RouteFields):
     """One member or invitation on the People page.
 
     ``key`` is ``m:<member id>`` or ``i:<invitation id>`` and stays stable

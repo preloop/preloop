@@ -141,6 +141,7 @@ REPLAY_PARAMETERS: Dict[str, frozenset[str]] = {
             "items",
             "input_schema",
             "approval_workflow",
+            "approval_route",
             "timeout_seconds",
         }
     ),
@@ -151,6 +152,7 @@ REPLAY_PARAMETERS: Dict[str, frozenset[str]] = {
             "reasoning",
             "caller",
             "approval_workflow",
+            "approval_route",
             "timeout_seconds",
             "items",
             "input_schema",

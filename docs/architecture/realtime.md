@@ -28,7 +28,7 @@ Topics include `flow_executions`, `approvals`, `activity`, `runtime_sessions`,
 One socket per client keeps connection overhead low, and a new message type only
 needs a new topic.
 
-> **Preloop Cloud and Preloop Enterprise** add role-based access control (RBAC) and approval workflows with quorum, escalations and AI gates. Contact sales@preloop.ai for more information.
+> **Preloop Cloud and Preloop Enterprise** add role-based access control (RBAC) and approval routes with quorum, escalations and AI gates. Contact sales@preloop.ai for more information.
 
 ## Execution log persistence
 

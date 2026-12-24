@@ -47,7 +47,7 @@ function stubFetch(opts: StubOpts) {
       if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
         return json(opts.tools ?? []);
       }
-      if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+      if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
         return json(opts.workflows ?? []);
       }
       if (url.includes('/api/v1/features')) {
@@ -141,7 +141,7 @@ async function mount(opts: Partial<StubOpts> = {}) {
   return { element, calls, stub };
 }
 
-describe('Policies page repro', () => {
+describe('Rules page repro', () => {
   let stub: sinon.SinonStub | undefined;
 
   beforeEach(() => {

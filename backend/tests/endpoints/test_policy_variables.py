@@ -105,7 +105,8 @@ def test_upload_read_paths(
         assert exported.status_code == 200, exported.text
         assert_literal(exported.text)
         assert yaml.safe_load(exported.text)["defaults"] == {
-            **data["defaults"],
+            "default_approval_route": REFERENCES,
+            "unknown_tools": data["defaults"]["unknown_tools"],
             "require_approval_for_new_tools": False,
             "inherit_from_parent": True,
         }
@@ -154,7 +155,7 @@ def test_upload_read_paths(
     restored = client.get("/api/v1/policies/export", params={"format": "json"})
     assert restored.status_code == 200, restored.text
     assert_literal(restored.text)
-    assert restored.json()["defaults"]["default_approval_workflow"] == REFERENCES
+    assert restored.json()["defaults"]["default_approval_route"] == REFERENCES
     assert any("unresolved" in warning.lower() for warning in upload.json()["warnings"])
 
 
@@ -254,7 +255,7 @@ def test_defaults_reference_error(
     result = response.json().get("detail", response.json())
     assert result["errors"]
     assert result["warnings"]
-    assert "default_approval_workflow" in response.text
+    assert "default_approval_route" in response.text
     assert_literal(response.text)
 
 

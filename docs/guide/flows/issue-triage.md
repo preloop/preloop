@@ -115,7 +115,7 @@ must not be mixed with `description`, `status`, `priority`, `assignee`, `labels`
 reactions; such a call is rejected rather than half applied.
 
 The triage write requires the existing `edit_issues` permission and follows normal
-MCP availability and approval policies. Account, project, tracker and execution
+MCP availability and approval rules. Account, project, tracker and execution
 identity come from authenticated stored records. An execution created for triage
 can write only its bound issue, using the assessed revision and unchanged project
 policy and flow configuration. Broad `update_issue` metadata writes are rejected

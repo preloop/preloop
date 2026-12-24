@@ -1,13 +1,13 @@
 # Manage policy over remote MCP
 
 A policy assistant can investigate calls, test rules and submit a diff for review.
-A person with permission to manage policies applies or declines the change in
+A person with permission to manage rules applies or declines the change in
 the console. No CLI is required.
 
 ## Set up a dedicated policy assistant
 
 1. In **Tools**, enable only the management tools you need. All six start off
-   and have independent switches. The usual approval workflows and tool rules
+   and have independent switches. The usual approval routes and tool rules
    still apply to each call.
 2. Create a [tool set](tool-sets.md) named **Policy assistant**, with slug
    `policy-assistant`. Turn off **Include built-in tools** and add the selected
@@ -51,7 +51,7 @@ Use their correlation ID to follow a call through approval.
 ## Draft and simulate
 
 Start from an export or send operations like these to `simulate_policy`. Replace
-the names with tools, sets and workflows in your account.
+the names with tools, sets and routes in your account.
 
 ```json
 {
@@ -96,15 +96,15 @@ assignment. Review the diff even when the sample shows no changes.
 ## Review and decide
 
 Send the same draft to `propose_policy_change`. Open the returned link or find
-**Policy change** under **Approvals** or **Policies**. Review the current and
+**Rule change** under **Approvals** or **Rules**. Review the current and
 proposed values, schema checks, available examples and replay summary.
 **May loosen access** flags weaker actions, removals and changed conditions,
 including changes whose effect cannot be proven from the sample.
 
 Approval email and chat links lead back to the console. Only an interactive
 session with policy edit permission can apply or decline. Applying tool set
-changes also requires account management permission. Workflow changes require
-permission to manage approval workflows. If you lack either permission, the
+changes also requires account management permission. Route changes require
+permission to manage approval routes. If you lack either permission, the
 proposal stays pending for another reviewer. If an update is in progress,
 wait for it to finish and try again.
 

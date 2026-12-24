@@ -2019,7 +2019,7 @@ class TestMCPCallTool:
         mock_super.assert_not_called()
         assert isinstance(result, ToolResult)
         assert result.is_error
-        assert "approval workflow" in result.content[0].text.lower()
+        assert "approval route" in result.content[0].text.lower()
         assert "configure" in result.content[0].text.lower()
 
     async def test_call_tool_internal_name_reentry_skips_access_check(

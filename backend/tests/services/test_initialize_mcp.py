@@ -144,6 +144,14 @@ class TestInitializeMcpWithTools:
             assert tool.name == name
 
     @pytest.mark.asyncio
+    async def test_status_description_names_the_approval_route(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Expose current terminology to clients discovering the polling tool."""
+        tool = await mcp_server.get_tool("get_approval_status")
+        assert "approval route" in tool.description.lower()
+
+    @pytest.mark.asyncio
     async def test_unknown_tool_not_registered(self, mcp_server):
         assert await mcp_server.get_tool("definitely_not_a_tool") is None
 
@@ -1044,10 +1052,14 @@ class TestRegisteredToolBehaviour:
             )
         assert result.startswith("Error: publication_candidates")
 
-    async def test_async_pending_payload_passes_through_untouched(self, mcp_server):
+    async def test_async_pending_payload_keeps_links_and_route(
+        self, mcp_server: DynamicFastMCP
+    ) -> None:
+        """Both MCP outputs retain polling details alongside the route."""
         fn = await self._fn(mcp_server, "request_approval")
         workflow = MagicMock()
         workflow.id = uuid4()
+        workflow.name = "Review"
         pending = (
             '{"status": "pending_approval", "request_id": "abc", '
             '"approval_console_url": "https://p.example/console/approval/abc"}'
@@ -1074,7 +1086,9 @@ class TestRegisteredToolBehaviour:
             ),
         ):
             result = await fn(operation="deploy", context="prod", reasoning="needed")
-        assert result == pending
+        expected = {**json.loads(pending), "route": workflow.name}
+        assert result.structured_content == expected
+        assert json.loads(result.content[0].text) == expected
 
 
 @pytest.mark.asyncio

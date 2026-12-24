@@ -52,7 +52,7 @@ blocks; mixed image/file content with explicit markers is rejected. The gateway
 preserves validated markers through its OpenAI-compatible adapter and records
 the cache mode separately from provider usage. Cache hits are never guaranteed.
 
-Legacy AI-driven approval workflows configure their model separately from saved
+Legacy AI-driven approval routes configure their model separately from saved
 gateway models. Set `approval_config.provider` to `qwen` and provide
 `approval_config.api_endpoint` for a Singapore/workspace key, including when the
 model identifier belongs to a third-party family hosted by Alibaba.

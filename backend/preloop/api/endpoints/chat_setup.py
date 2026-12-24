@@ -469,7 +469,7 @@ def finish_setup(
     if payload.replace_slack_connection_id and provider != "slack":
         raise HTTPException(422, "Only Slack connections can be replaced during setup")
     can_move_workflows = bool(payload.replace_slack_connection_id) and has_permission(
-        user, "manage_approval_workflows", db
+        user, "manage_approval_routes", db
     )
     try:
         if existing:
@@ -609,13 +609,13 @@ def test_slack_delivery(
     workflow = crud_approval_workflow.get_default(db, str(user.account_id))
     if not workflow:
         raise HTTPException(
-            409, "Set a default human approval workflow to test its approvers"
+            409, "Set a default human approval route to test its approvers"
         )
     from preloop.services.external_approval import uses_external_link
 
     if uses_external_link(workflow):
         raise HTTPException(
-            409, "A native default approval workflow is required for a button test"
+            409, "A native default approval route is required for a button test"
         )
     from preloop.api.auth.approval_credentials import requester_fields
 
@@ -644,7 +644,7 @@ def test_slack_delivery(
         # The sample is still uncommitted. Closing the request session discards it.
         raise HTTPException(
             422,
-            "Your account is not an eligible approver of the default workflow. "
+            "Your account is not an eligible approver of the default route. "
             "Enter a Slack channel ID to test delivery to its approvers.",
         )
     row = crud_chat.receive(

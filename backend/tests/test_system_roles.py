@@ -63,7 +63,7 @@ def test_recommended_member_access() -> None:
             "manage_tools",
             "manage_account",
             "manage_policies",
-            "manage_approval_workflows",
+            "manage_approval_routes",
             "manage_mcp_servers",
             "create_mcp_servers",
             "edit_mcp_servers",
