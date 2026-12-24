@@ -38,6 +38,10 @@ else:  # Standalone copy inside the hosted container.
     )
 
 
+FINISHED = {"stop", "end_turn"}
+RESULT_WAIT_SECONDS = 10.0
+
+
 class OpenCodeRuntimeError(RuntimeError):
     """Driver-authored diagnostics only, never provider or transport output."""
 
@@ -115,6 +119,62 @@ class TurnText:
         return "\n".join(self.parts.values())
 
 
+def last_message_id(server_url: str, session_id: str) -> str:
+    """Mark where the session ends, so a turn is judged only by newer messages."""
+    messages = request(server_url + f"/session/{session_id}/message?limit=1") or []
+    return str(messages[-1]["info"]["id"]) if messages else ""
+
+
+def finished_turn(
+    server_url: str, session_id: str, previous: str
+) -> tuple[dict[str, str], bool]:
+    """Read the stored result of the turn that was submitted after ``previous``.
+
+    ``run --attach`` exits when the prompt call returns, without waiting for its
+    own event reader, so the last text and finish events never reach its output.
+    The server has already stored them.
+
+    Args:
+        server_url: The live OpenCode server.
+        session_id: The parent session. Child sessions have their own messages.
+        previous: Last message before the turn, empty for a new session.
+
+    Returns:
+        The reply's text parts by id, and whether the reply really finished. A
+        stored error, or no finished reply within the wait, is not finished.
+    """
+    deadline = time.monotonic() + RESULT_WAIT_SECONDS
+    parts: dict[str, str] = {}
+    while True:
+        try:
+            messages = request(server_url + f"/session/{session_id}/message") or []
+        except (OSError, ValueError):
+            messages = []
+        ids = [message["info"]["id"] for message in messages]
+        if not previous or previous in ids:
+            start = ids.index(previous) + 1 if previous else 0
+            replies = [
+                message
+                for message in messages[start:]
+                if message["info"].get("role") == "assistant"
+                and not message["info"].get("summary")
+            ]
+            parts = {
+                part["id"]: part["text"]
+                for message in replies
+                for part in message.get("parts") or []
+                if part.get("type") == "text" and part.get("text")
+            }
+            last = replies[-1]["info"] if replies else {}
+            if last.get("error"):
+                return parts, False
+            if last.get("finish") in FINISHED:
+                return parts, True
+        if time.monotonic() >= deadline:
+            return parts, False
+        time.sleep(0.25)
+
+
 def run_turn(
     server_url: str,
     model: str,
@@ -141,6 +201,7 @@ def run_turn(
         if events.get_nowait() is None:
             raise OpenCodeRuntimeError("OpenCode event stream disconnected")
     streamed = TurnText(session_id)
+    previous = last_message_id(server_url, session_id) if session_id else ""
     final_parts: dict[str, str] = {}
     with subprocess.Popen(
         command,
@@ -155,9 +216,7 @@ def run_turn(
         process.stdin.close()
         threading.Thread(target=drain, args=(process, lines), daemon=True).start()
         answer = ""
-        failed = False
         interrupted = False
-        completed = False
         last_poll = 0.0
         while True:
             while not events.empty():
@@ -207,19 +266,18 @@ def run_turn(
                 text = (event.get("part") or {}).get("text", "")
                 final_parts[(event.get("part") or {})["id"]] = text
                 print(text, flush=True)
-            elif kind == "error":
-                failed = True
-            elif kind == "step_finish" and (event.get("part") or {}).get("reason") in {
-                "stop",
-                "end_turn",
-            }:
-                completed = True
-                failed = False
         code = process.wait(timeout=30)
+    failed = False
+    if not interrupted:
+        completed = False
+        if session_id:
+            stored, completed = finished_turn(server_url, session_id, previous)
+            for part_id, text in stored.items():
+                if part_id not in final_parts:
+                    print(text, flush=True)
+            final_parts = stored or final_parts
+        failed = code != 0 or not completed
     answer = "\n".join(final_parts.values()) or streamed.text
-    failed = not interrupted and (
-        failed or code != 0 or not session_id or not completed
-    )
     control(
         {
             "turn": turn,

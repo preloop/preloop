@@ -439,25 +439,29 @@ export class RunnersView extends LitElement {
     };
   }
 
-  /** A catch-up that waits for the load under way. */
-  private missed = false;
+  /** A catch-up that arrived while the first read was still in flight. */
+  protected catchUpPending = false;
 
-  /**
-   * Runner states that changed while live updates were away. A page that
-   * shows other reads than `runners` overrides this.
-   */
+  /** Runner states that changed while live updates were away. */
   protected async catchUp(): Promise<void> {
-    // The load under way may be older than the gap: read after it.
-    this.missed = this.loading;
-    if (this.missed) return;
+    if (this.loading) {
+      this.catchUpPending = true;
+      return;
+    }
+    this.catchUpPending = false;
     try {
       const runners = await getRunners();
-      if (!this.isConnected) return;
-      if (this.loading) this.missed = true;
-      else this.runners = runners;
+      if (this.isConnected && !this.loading) this.runners = runners;
     } catch {
       // The rows on screen stay; the next event or visit corrects them.
     }
+  }
+
+  /** Run a catch-up that waited for the first read. */
+  protected flushCatchUp(): void {
+    if (!this.catchUpPending || !this.isConnected) return;
+    this.catchUpPending = false;
+    void this.catchUp();
   }
 
   disconnectedCallback() {
@@ -1036,7 +1040,7 @@ export class RunnersView extends LitElement {
         err instanceof Error ? err.message : 'Failed to load runners';
     } finally {
       this.loading = false;
-      if (this.missed && this.isConnected) void this.catchUp();
+      this.flushCatchUp();
     }
   }
 

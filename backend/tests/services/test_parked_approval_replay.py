@@ -141,6 +141,14 @@ async def test_parked_approval_replay(
 
     server = initialize_mcp_with_tools()
     tool = await server.get_tool("get_approval_status")
+    told: list[tuple[str, bool, str]] = []
+
+    async def announce(
+        _service: Any, row: models.ApprovalRequest, kind: str, extra: Any, **kw: Any
+    ) -> None:
+        """Keep what an open page would hear."""
+        assert (kind, kw) == ("updated", {"webhook": False})
+        told.append((row.status, row.awaiting_poll, extra["call_state"]))
 
     async def poll(context: UserContext) -> dict[str, Any]:
         """Poll the registered tool under the given credential."""
@@ -156,6 +164,11 @@ async def test_parked_approval_replay(
             side_effect=lambda: nullcontext(SyncApprovalSession(db)),
         ),
         patch("preloop.services.approval_service.enqueue_approval_audit"),
+        patch(
+            "preloop.services.approval_service.ApprovalService"
+            "._broadcast_approval_update",
+            announce,
+        ),
         patch.object(
             server, "call_registered_tool_without_policy", return_value="document"
         ) as replay,
@@ -181,10 +194,17 @@ async def test_parked_approval_replay(
         with patch.object(caller, "allowed_flow_tools", []):
             assert await poll(caller) == denied
         replay.assert_not_awaited()
+        assert told == []
+        assert request.awaiting_poll is True
 
         response = await poll(caller)
         assert response.get("tool_result") == {"text": "document"}, response
         assert (await poll(caller))["tool_result"] == {"text": "document"}
+        # The run is told once, when it starts and when it ends.
+        assert told == [
+            ("approved", False, "running"),
+            ("approved", False, "executed"),
+        ]
         assert await poll(unrelated) == denied
         replay.assert_awaited_once_with(
             f"account_{account_id.replace('-', '_')}_docs_read",

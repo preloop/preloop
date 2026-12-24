@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, lazyload, load_only
 from preloop.models import models
 from preloop.models.crud import tool_sets, upstream_connections
 from preloop.models.crud.approval_request import crud_approval_request
+from preloop.models.models.approval_request import CALL_NOT_RUN_YET
 from preloop.plugins import account_hooks
 
 DONE = "done"
@@ -374,6 +375,7 @@ def _decision(
                 func.coalesce(request.rule_context["caller_stopped_at"].astext, "")
                 != ""
             ).label("stopped"),
+            crud_approval_request.awaiting_poll().label("awaiting_poll"),
         )
         .where(*scope, request.status.in_(DECIDED), request.decided_by_ai.is_(False))
         .order_by(request.resolved_at.desc().nulls_last())
@@ -389,7 +391,9 @@ def _decision(
             if last.status == "declined"
             else "The last approved call did not run. Its agent had stopped waiting."
             if last.stopped
-            else "Approved. The call runs once its agent asks for the answer.",
+            else CALL_NOT_RUN_YET
+            if last.awaiting_poll
+            else "Approved. The call is running.",
             f"/console/approval/{last.id}",
         )
     return Step("decision", WAITING, "Waiting for a matching call.")
@@ -1542,6 +1546,7 @@ def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
             request.id,
             request.status,
             crud_approval_request.did_not_run().label("did_not_run"),
+            crud_approval_request.awaiting_poll().label("awaiting_poll"),
         )
         .where(
             request.account_id == user.account_id,
@@ -1564,6 +1569,8 @@ def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
     ]
     if row.did_not_run:
         status = "Approved, did not run"
+    elif row.awaiting_poll and row.status == "approved":
+        status = "Approved, not run yet"
     return {"href": f"/console/approval/{row.id}", "status": status}
 
 

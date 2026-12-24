@@ -10,11 +10,12 @@ import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
 export interface RuleEffect {
   caller: string | null;
+  caller_approves?: boolean;
   decision: string;
   recipient: string;
   cadence: string;
   condition?: string;
-  risk: 'unknown' | 'loosens' | 'tightens' | 'same';
+  risk: 'unknown' | 'loosens' | 'tightens' | 'reroutes' | 'same';
   groups: Array<{
     server: string;
     tools: string[];

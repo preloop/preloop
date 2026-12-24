@@ -185,42 +185,150 @@ def test_interactive_launcher_uses_live_driver_and_native_checkpoint() -> None:
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("reason", ["stop", "end_turn"])
-@pytest.mark.parametrize(
-    "tail", [[], [{"type": "step_finish", "part": {"reason": "tool-calls"}}]]
-)
-def test_recovered_error_publishes_completed_answer(
-    reason: str, tail: list[dict[str, Any]]
-) -> None:
-    """The last successful terminal step supersedes a recovered error."""
-    events = [
-        {"type": "error"},
-        {"type": "text", "part": {"id": "part-example", "text": "Recovered answer."}},
-        {"type": "step_finish", "part": {"reason": reason}},
-        *tail,
-    ]
+def message(
+    number: int, role: str = "assistant", text: str = "", **info: Any
+) -> dict[str, Any]:
+    """Build one stored message as the pinned server returns it."""
+    parts = [{"id": f"prt_{number}", "type": "text", "text": text}] if text else []
+    return {"info": {"id": f"msg_{number}", "role": role, **info}, "parts": parts}
+
+
+OLD = [
+    message(1, "user", "Hello"),
+    message(2, text="Earlier answer.", finish="stop"),
+]
+ASK = message(3, "user", "Continue")
+
+
+def submit(
+    monkeypatch: pytest.MonkeyPatch,
+    stored: list[list[dict[str, Any]]],
+    *,
+    events: list[dict[str, Any]] | None = None,
+    code: int = 0,
+    before: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Run one turn whose client prints ``events`` and then exits.
+
+    ``stored`` is what each read of the session messages returns. The last
+    entry repeats. Returns the published result and the number of reads.
+    """
     process = MagicMock()
     process.__enter__.return_value = process
     process.stdin = StringIO()
-    process.stdout = StringIO("".join(json.dumps(item) + "\n" for item in events))
-    process.wait.return_value = 0
+    printed = [{"type": "step_start", "part": {}}] if events is None else events
+    process.stdout = StringIO("".join(json.dumps(item) + "\n" for item in printed))
+    process.wait.return_value = code
+    clock = iter(range(1000))
+    reads = 0
+
+    def request(url: str, body: Any = None) -> list[dict[str, Any]]:
+        """Serve the session's messages."""
+        nonlocal reads
+        if url.endswith("/session/ses_example/message?limit=1"):
+            return (OLD if before is None else before)[-1:]
+        assert url.endswith("/session/ses_example/message")
+        reads += 1
+        return stored[min(reads, len(stored)) - 1]
+
+    monkeypatch.setattr(driver, "request", request)
+    monkeypatch.setattr(driver.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(driver.time, "monotonic", lambda: float(next(clock)))
     with (
         patch.object(driver.subprocess, "Popen", return_value=process),
         patch.object(driver, "control", return_value={"stop": False}) as control,
     ):
-        result = driver.run_turn(
-            "http://localhost:4096",
-            "synthetic",
-            "Continue",
-            2,
-            "ses_example",
-            queue.Queue(),
-        )
-    assert result == "ses_example"
-    assert control.call_args.args[0] == {
+        try:
+            driver.run_turn(
+                "http://localhost:4096",
+                "synthetic",
+                "Continue",
+                2,
+                "ses_example",
+                queue.Queue(),
+            )
+        except driver.OpenCodeRuntimeError:
+            assert control.call_args.args[0]["error"] is True
+    return control.call_args.args[0], reads
+
+
+@pytest.mark.parametrize("reason", ["stop", "end_turn"])
+@pytest.mark.parametrize("first_turn", [True, False])
+def test_reply_is_read_from_the_server_when_the_client_exits_early(
+    monkeypatch: pytest.MonkeyPatch, reason: str, first_turn: bool
+) -> None:
+    """The attached client drops its last events, but the turn did finish."""
+    before = [] if first_turn else OLD
+    stored = [
+        *before,
+        ASK,
+        message(4, finish="tool-calls"),
+        message(5, text="Amber", finish=reason),
+    ]
+    result, _ = submit(monkeypatch, [stored], before=before)
+    assert result == {
         "turn": 2,
-        "answer": "Recovered answer.",
+        "answer": "Amber",
         "finished": True,
         "error": False,
         "interrupted": False,
     }
+
+
+def test_recovered_error_publishes_completed_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stored finish supersedes an error the client printed on the way."""
+    events: list[dict[str, Any]] = [
+        {"type": "error"},
+        {"type": "text", "part": {"id": "prt_4", "text": "Recovered answer."}},
+    ]
+    stored = [*OLD, ASK, message(4, text="Recovered answer.", finish="stop")]
+    result, _ = submit(monkeypatch, [stored], events=events)
+    assert result["answer"] == "Recovered answer." and result["error"] is False
+
+
+def test_a_reply_that_is_stored_late_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A short delay on the server does not fail the turn."""
+    late = [*OLD, ASK, message(4, text="Am")]
+    done = [*OLD, ASK, message(4, text="Amber", finish="stop")]
+    result, reads = submit(monkeypatch, [[], late, done])
+    assert (result["answer"], result["error"], reads) == ("Amber", False, 3)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        [],
+        [message(4, text="Partial")],
+        [message(4, finish="tool-calls")],
+        [message(4, text="Partial", finish="length")],
+        [message(4, text="Summary", finish="stop", summary=True)],
+    ],
+)
+def test_an_unfinished_turn_fails_after_a_bounded_wait(
+    monkeypatch: pytest.MonkeyPatch, reply: list[dict[str, Any]]
+) -> None:
+    """An earlier finished answer never stands in for the current turn."""
+    result, reads = submit(monkeypatch, [[*OLD, ASK, *reply]])
+    assert result["error"] is True and result["finished"] is True
+    assert result["answer"] in {"", "Partial"}
+    assert 1 < reads <= driver.RESULT_WAIT_SECONDS + 1
+
+
+def test_a_stored_error_fails_the_turn_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider error is reported even if the client printed nothing."""
+    failed = message(4, text="Partial", finish="stop", error={"name": "APIError"})
+    result, reads = submit(monkeypatch, [[*OLD, ASK, failed]])
+    assert (result["error"], reads) == (True, 1)
+
+
+def test_a_failed_client_fails_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-zero exit is a failure whatever the server stored."""
+    stored = [*OLD, ASK, message(4, text="Amber", finish="stop")]
+    result, _ = submit(monkeypatch, [stored], code=1)
+    assert result["error"] is True

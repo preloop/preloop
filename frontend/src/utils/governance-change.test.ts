@@ -31,6 +31,23 @@ describe('Two people changing the same agent', () => {
     expect(merged.config.allowed_models).to.deep.equal(['a']);
     expect(merged.config.native_tool_approvals).to.equal('off');
   });
+  it('saves the choice for Claude Code’s own prompts beside another change', () => {
+    const kept = mergeGovernance(
+      config(),
+      config({ claude_code_prompts: 'terminal' }),
+      config({ allowed_models: ['a'] })
+    );
+    expect(kept.conflicts).to.deep.equal([]);
+    expect(kept.config.claude_code_prompts).to.equal('terminal');
+    expect(kept.config.allowed_models).to.deep.equal(['a']);
+    const both = mergeGovernance(
+      config(),
+      config({ claude_code_prompts: 'terminal' }),
+      config({ claude_code_prompts: 'ask' })
+    );
+    expect(both.conflicts).to.have.length(1);
+    expect(both.config.claude_code_prompts).to.equal('ask');
+  });
   it('keeps one person’s added model and the other’s removal', () => {
     const { config: merged, conflicts } = mergeGovernance(
       config(),
