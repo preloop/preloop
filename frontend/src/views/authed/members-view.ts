@@ -32,6 +32,8 @@ import {
 import '../../components/invite-person';
 import '../../components/invite-several';
 import '../../components/member-create-dialog';
+import { copyInvitationLink } from '../../components/invitation-link';
+import type { DirectDraft } from '../../components/invite-person';
 import '../../components/role-assign-dialog';
 import type { RoleSubject } from '../../components/role-assign-dialog';
 import { warmOnIntent } from '../../console-intent';
@@ -351,6 +353,10 @@ export class MembersView extends LitElement {
   );
   @state() private artifactGuide = false;
   @state() private creating = false;
+  /** What the invite dialog already asked, carried into the create form. */
+  @state() private directDraft: DirectDraft | null = null;
+  /** The server said it has no mail server; unknown reads as false. */
+  @state() private mailMissing = false;
   @state() private roleFor: RoleSubject | null = null;
   private returnFocus?: HTMLElement | null;
   @state() private initialEmail?: string;
@@ -433,12 +439,17 @@ export class MembersView extends LitElement {
       this.inviteDenied =
         (invite || several) && !!session?.enabled && !this.canInvite;
       this.invitingSeveral = several && this.allowed && this.canInvite;
-      if (this.allowed && hasPermission(session?.permissions, 'manage_users')) {
+      if (this.allowed) {
+        const manage = hasPermission(session?.permissions, 'manage_users');
         void getFeatures()
           .then(({ features }) => {
-            if (this.isConnected && this.session === session && this.allowed)
-              this.artifactGuide =
-                features?.rbac === true && features.user_management === true;
+            if (!this.isConnected || this.session !== session || !this.allowed)
+              return;
+            this.mailMissing = features?.email_delivery === false;
+            this.artifactGuide =
+              manage &&
+              features?.rbac === true &&
+              features.user_management === true;
           })
           .catch(() => {});
       }
@@ -631,10 +642,36 @@ export class MembersView extends LitElement {
       ?.focus();
   }
 
+  /** Copy the join link of a pending invitation on a server without email. */
+  private async copyLink(row: PersonRow): Promise<void> {
+    try {
+      const { url, copied } = await copyInvitationLink(row.personId);
+      if (copied)
+        showToast(
+          `Invitation link copied. Send it only to ${row.email}.`,
+          'success'
+        );
+      else
+        await confirmDialog({
+          title: 'Invitation link',
+          message: url,
+          detail: `Copy the link and send it only to ${row.email}.`,
+          confirmLabel: 'Done',
+        });
+    } catch (error) {
+      showToast(
+        error instanceof Error ? error.message : 'Could not get the link.',
+        'warning'
+      );
+      this.invalidate();
+    }
+  }
+
   private setDialog(name: 'create' | 'invite-several' | null): void {
     if (!name) void this.resumeDirectory();
     this.resumed = undefined;
     this.creating = name === 'create';
+    this.directDraft = null;
     this.invitingSeveral =
       name === 'invite-several' && this.allowed && this.canInvite;
     const url = new URL(location.href);
@@ -813,12 +850,18 @@ export class MembersView extends LitElement {
         }`;
     }
     if (row.state === 'pending' && invite)
-      return html`<button
-          type="button"
-          @click=${() => this.invitationAction(row, 'resend')}
-        >
-          Resend
-        </button>
+      return html`${
+          this.mailMissing
+            ? html`<button type="button" @click=${() => this.copyLink(row)}>
+                Copy invitation link
+              </button>`
+            : html`<button
+                type="button"
+                @click=${() => this.invitationAction(row, 'resend')}
+              >
+                Resend
+              </button>`
+        }
         <button
           type="button"
           class="destructive"
@@ -1121,6 +1164,7 @@ export class MembersView extends LitElement {
           e.preventDefault();
           this.closeInvite();
           this.setDialog('create');
+          this.directDraft = (e as CustomEvent<DirectDraft | null>).detail;
         }}
       ></invite-person>
       <invite-several
@@ -1142,6 +1186,7 @@ export class MembersView extends LitElement {
       ${
         this.creating
           ? html`<member-create-dialog
+              .draft=${this.directDraft}
               @member-created=${(e: CustomEvent<string>) => {
                 this.setDialog(null);
                 this.invalidate();

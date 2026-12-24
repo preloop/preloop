@@ -33,6 +33,9 @@ class AdminUserCreate(UserBase):
     oauth_id: Optional[str] = None
     external_id: Optional[str] = None
     is_active: bool = Field(default=True)
+    # The tools this person may reach. Neither set means what the account allows.
+    tool_set_id: Optional[UUID] = None
+    no_tools: bool = False
 
     @field_validator("username")
     @classmethod

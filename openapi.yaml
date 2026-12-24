@@ -54254,11 +54254,14 @@ paths:
       tags:
       - Users
       summary: Create User
-      description: "Create a new user in the current account.\n\nArgs:\n    user_data:\
+      description: "Create a new user in the current account.\n\nA pending invitation\
+        \ for the same address is settled: the person gets the\ntool set, teams and\
+        \ roles they were invited to, and it stops being pending.\n\nArgs:\n    user_data:\
         \ User creation data\n    current_user: Current authenticated user\n    db:\
         \ Database session\n\nReturns:\n    UserResponse: Created user data\n\nRaises:\n\
         \    HTTPException: If username or email already exists, or the account has\n\
-        \        no seat left on its plan (402)."
+        \        no seat left on its plan (402), the caller may not assign the\n \
+        \       tools (403), or a pending invitation carries other access (409)."
       operationId: create_user_api_v1_users_post
       security:
       - bearerAuth: []
@@ -55511,6 +55514,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvitationResendResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/invitations/{invitation_id}/link:
+    post:
+      tags:
+      - Invitations
+      summary: Show Invitation Link
+      description: "Show the join link of a pending invitation on a server without\
+        \ email.\n\nWhere email works the link proves the inbox, so it only travels\
+        \ by email.\nWithout email there is no other way to deliver it. The person\
+        \ asking must\nbe allowed to give the whole access the invitation carries,\
+        \ because they\ncould open the link themselves.\n\nArgs:\n    invitation_id:\
+        \ Invitation to share.\n    request: Current request; only a person in a browser\
+        \ may ask.\n    response: Marked as not cacheable.\n    current_user: Current\
+        \ authenticated user.\n    db: Database session.\n\nReturns:\n    The link\
+        \ and when it stops working.\n\nRaises:\n    HTTPException: 404 outside the\
+        \ account, 409 when email works or the\n        invitation is finished, 403\
+        \ without authority over its access."
+      operationId: show_invitation_link_api_v1_invitations__invitation_id__link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: invitation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Invitation Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationLink'
         '422':
           description: Validation Error
           content:
@@ -58929,6 +58979,16 @@ components:
           type: boolean
           title: Is Active
           default: true
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
       type: object
       required:
       - username
@@ -88902,6 +88962,22 @@ components:
       - token
       title: InvitationJoin
       description: Redeem an invitation without supplying new credentials.
+    InvitationLink:
+      properties:
+        url:
+          type: string
+          title: Url
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - url
+      - expires_at
+      title: InvitationLink
+      description: The join address of a pending invitation, for a server without
+        email.
     InvitationListResponse:
       properties:
         invitations:

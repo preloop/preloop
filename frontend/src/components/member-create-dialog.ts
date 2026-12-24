@@ -1,12 +1,19 @@
 import { LitElement, html, nothing } from 'lit';
-import { customElement, state } from 'lit/decorators.js';
+import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
-import { createUser } from '../api';
+import { createUser, fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { accessChanged } from '../services/people-access';
+import {
+  toolSetRequest,
+  type MemberAccess,
+  type ToolSet,
+} from '../services/tool-sets';
 import { accessStyles } from './access-request-dialog';
+import type { DirectDraft } from './invite-person';
 
 /** Name every missing required field, in form order. */
 export function missingFields(values: {
@@ -25,6 +32,9 @@ export function missingFields(values: {
  * Create a member account directly, with a password, for accounts that do
  * not invite by email. Same request and permission as the old members page;
  * the new account starts with the account default role.
+ *
+ * An address with a pending invitation keeps the access of that invitation,
+ * and the server settles it. Otherwise the form asks which tools they get.
  */
 @customElement('member-create-dialog')
 export class MemberCreateDialog extends LitElement {
@@ -35,6 +45,15 @@ export class MemberCreateDialog extends LitElement {
   @state() private password = '';
   @state() private error = '';
   @state() private busy = false;
+  /** What the invite dialog already asked. */
+  @property({ attribute: false }) draft: DirectDraft | null = null;
+  @state() private sets: ToolSet[] = [];
+  @state() private canAssign = false;
+  /** '' is everything the account allows, 'none' an explicit empty set. */
+  @state() private tools = '';
+  /** Access of the pending invitation for this address, null without one. */
+  @state() private invited: string | null = null;
+  private checked = '';
   private session = currentConsoleSession();
 
   protected async firstUpdated(): Promise<void> {
@@ -42,6 +61,58 @@ export class MemberCreateDialog extends LitElement {
     const dialog = this.renderRoot.querySelector('sl-dialog')!;
     await dialog.updateComplete;
     if (this.isConnected && !this.session?.cache.disposed) await dialog.show();
+  }
+
+  protected willUpdate(changed: Map<string, unknown>): void {
+    if (changed.has('draft') && this.draft) {
+      this.email = this.draft.email;
+      this.invited = this.draft.access ?? null;
+      this.checked = this.draft.access ? this.email.toLowerCase() : '';
+      if (!this.draft.access) void this.checkInvitation();
+    }
+  }
+
+  connectedCallback(): void {
+    super.connectedCallback();
+    void this.loadSets();
+  }
+
+  private async loadSets(): Promise<void> {
+    try {
+      const mine = await toolSetRequest<MemberAccess>('/mine', 'GET');
+      if (!mine?.can_manage) return;
+      const sets = await toolSetRequest<ToolSet[]>();
+      if (!this.isConnected || !Array.isArray(sets)) return;
+      // One agent's own selection refuses everyone else.
+      this.sets = sets.filter((set) => !set.private);
+      this.canAssign = true;
+    } catch {
+      // Without the choice the account rules decide, as the note says.
+    }
+  }
+
+  /** The server applies a pending invitation; say so before it does. */
+  private async checkInvitation(): Promise<void> {
+    const email = this.email.trim().toLowerCase();
+    if (email === this.checked || !email.includes('@')) return;
+    this.checked = email;
+    this.invited = null;
+    const query = new URLSearchParams({ q: email, state: 'pending' });
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/people?${query}&part=page`,
+        { passive: true }
+      );
+      if (!response.ok) return;
+      const { items } = await response.json();
+      const row = (
+        items as { email?: string | null; tool_set_name?: string | null }[]
+      ).find((item) => item.email?.toLowerCase() === email);
+      if (row && this.checked === email)
+        this.invited = row.tool_set_name || 'No tool set';
+    } catch {
+      // The new person's page shows the access that was applied.
+    }
   }
 
   private close(): void {
@@ -74,6 +145,11 @@ export class MemberCreateDialog extends LitElement {
         email: this.email.trim(),
         password: this.password,
         ...(this.fullName.trim() ? { full_name: this.fullName.trim() } : {}),
+        ...(this.invited !== null || !this.tools
+          ? {}
+          : this.tools === 'none'
+            ? { no_tools: true }
+            : { tool_set_id: this.tools }),
       });
       if (!this.isConnected || this.session.cache.disposed) return;
       accessChanged();
@@ -107,7 +183,44 @@ export class MemberCreateDialog extends LitElement {
         @input=${(e: Event) => {
           this[key] = (e.target as HTMLInputElement).value;
         }}
+        @change=${() => {
+          if (key === 'email') void this.checkInvitation();
+        }}
     /></label>`;
+  }
+
+  private renderAccess() {
+    if (this.invited !== null)
+      return html`<p data-testid="invited-access">
+        <strong>Access from their invitation:</strong> ${this.invited}. Creating
+        the account completes the pending invitation.
+      </p>`;
+    if (!this.canAssign)
+      return html`<p class="meta">
+        They get the tools this account allows its members.
+      </p>`;
+    return html`<label
+      >Tools
+      <select
+        name="tools"
+        @change=${(e: Event) => {
+          this.tools = (e.target as HTMLSelectElement).value;
+        }}
+      >
+        <option value="" .selected=${this.tools === ''}>
+          Everything the account allows
+        </option>
+        ${this.sets.map(
+          (set) =>
+            html`<option value=${set.id} .selected=${this.tools === set.id}>
+              ${set.name}
+            </option>`
+        )}
+        <option value="none" .selected=${this.tools === 'none'}>
+          No tools yet
+        </option>
+      </select></label
+    >`;
   }
 
   render() {
@@ -125,14 +238,14 @@ export class MemberCreateDialog extends LitElement {
         >Create a member account</span
       >
       <p class="meta">
-        For people who will sign in with a password. To let someone choose their
-        own, invite them by email instead.
+        For people who will sign in with a password you give them. To let
+        someone choose their own, invite them instead.
       </p>
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.field('Username', 'username')}
       ${this.field('Email', 'email', 'email')}
       ${this.field('Full name', 'fullName', 'text', false)}
-      ${this.field('Password', 'password', 'password')}
+      ${this.field('Password', 'password', 'password')} ${this.renderAccess()}
       <div slot="footer" class="line">
         <sl-button size="small" ?disabled=${this.busy} @click=${this.close}
           >Cancel</sl-button

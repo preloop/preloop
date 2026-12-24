@@ -15,6 +15,7 @@ import {
   getToolsSummary,
   resendInvitation,
 } from '../api';
+import './invitation-link';
 import './tool-sets-panel';
 import {
   InvitationSession,
@@ -80,6 +81,13 @@ function inviteRole(roles: Role[], choice: RoleChoice): Role | undefined {
     roles.filter((r) => r.id === role.id).length === 1
     ? role
     : undefined;
+}
+
+/** What was already chosen when the account is created directly instead. */
+export interface DirectDraft {
+  email: string;
+  /** Set once an invitation is pending: its access goes to the new person. */
+  access?: string;
 }
 
 export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -840,31 +848,55 @@ export class InvitePerson extends LitElement {
   }
 
   /**
-   * On a server without email the invitation cannot arrive. Point at the
-   * form that creates the member directly, for those who may use it.
+   * On a server without email the invitation cannot arrive. Say that a link
+   * comes at the end, and offer to create the member directly to those who may.
    */
   private renderDirect() {
-    if (
-      !this.mailMissing ||
-      !hasPermission(
-        currentConsoleSession()?.permissions ?? null,
-        'manage_users'
-      )
-    )
-      return nothing;
+    if (!this.mailMissing) return nothing;
+    const manage = hasPermission(
+      currentConsoleSession()?.permissions ?? null,
+      'manage_users'
+    );
+    const link = html`<a
+      href="/console/people?dialog=create"
+      @click=${(e: Event) => {
+        const detail: DirectDraft = {
+          email: this.email.trim(),
+          ...(this.sent ? { access: this.accessSummary } : {}),
+        };
+        const taken = !this.dispatchEvent(
+          new CustomEvent('invite-create-direct', { cancelable: true, detail })
+        );
+        if (taken) e.preventDefault();
+      }}
+      >create the account for them</a
+    >`;
+    if (this.sent)
+      return manage
+        ? html`<p data-testid="invite-direct">
+            Or ${link} and share a password. They keep the access you chose.
+          </p>`
+        : nothing;
     return html`<p data-testid="invite-direct">
-      This server cannot send email.
-      <a
-        href="/console/people?dialog=create"
-        @click=${(e: Event) => {
-          const taken = !this.dispatchEvent(
-            new CustomEvent('invite-create-direct', { cancelable: true })
-          );
-          if (taken) e.preventDefault();
-        }}
-        >Set up a user without email delivery</a
-      >
+      This server cannot send email. You get a link to share at the
+      end${manage ? html`, or ${link} now` : nothing}.
     </p>`;
+  }
+
+  /** The reviewed access in words: role, tool set, teams and route. */
+  private get accessSummary(): string {
+    return [
+      this.rolesEnforced ? ROLE_TITLE[this.roleChoice] : '',
+      this.setName,
+      ...this.teams
+        .filter((team) => this.teamIds.includes(team.id))
+        .map((team) => team.name),
+      this.roleChoice === 'approver'
+        ? (this.workflows.find((w) => w.id === this.workflowId)?.name ?? '')
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   private async resend(): Promise<void> {
@@ -1280,14 +1312,24 @@ export class InvitePerson extends LitElement {
         ${
           delivered
             ? 'The invitation email was sent.'
-            : `The email was not delivered: ${sent.email_error ?? 'unknown error'}.`
+            : this.mailMissing
+              ? 'This server cannot send email, so share the link yourself.'
+              : `The email was not delivered: ${(sent.email_error ?? 'unknown error').replace(/\.$/, '')}.`
         }
         Delivery is not access: their first call shows which sign-in they used.
       </p>
       ${this.sendError ? html`<p role="alert">${this.sendError}</p>` : nothing}
-      ${delivered ? nothing : this.renderDirect()}
       ${
-        delivered || this.handoffStep
+        !delivered && this.mailMissing
+          ? html`<invitation-link
+                .invitationId=${sent.id}
+                .email=${sent.email}
+              ></invitation-link>
+              ${this.renderDirect()}`
+          : nothing
+      }
+      ${
+        delivered || this.handoffStep || this.mailMissing
           ? nothing
           : html`<sl-button
               size="small"

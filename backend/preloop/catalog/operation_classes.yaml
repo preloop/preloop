@@ -1238,6 +1238,8 @@
   cancel_invitation_api_v1_invitations__invitation_id__delete
 - R GET /api/v1/invitations/{invitation_id}
   get_invitation_api_v1_invitations__invitation_id__get
+- H POST /api/v1/invitations/{invitation_id}/link
+  show_invitation_link_api_v1_invitations__invitation_id__link_post
 - P POST /api/v1/invitations/{invitation_id}/resend
   resend_invitation_api_v1_invitations__invitation_id__resend_post
 - P POST /api/v1/invitations/accept

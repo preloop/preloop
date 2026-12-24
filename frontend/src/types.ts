@@ -2787,6 +2787,9 @@ export interface UserCreate {
   password: string;
   user_source?: string;
   is_active?: boolean;
+  /** Neither is set: everything the account allows. */
+  tool_set_id?: string;
+  no_tools?: boolean;
 }
 
 export interface UserUpdate {

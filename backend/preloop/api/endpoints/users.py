@@ -11,8 +11,16 @@ from sqlalchemy.orm import Session
 
 from preloop.api.auth.identity import require_session_profile_edit
 from preloop.api.auth.jwt import get_current_active_user
+from preloop.api.endpoints import invitations
 from preloop.models import models
-from preloop.models.crud import crud_account, crud_person, crud_user
+from preloop.models.crud import (
+    agent_access,
+    crud_account,
+    crud_person,
+    crud_user,
+    crud_user_invitation,
+    tool_sets,
+)
 from preloop.models.crud.identity_directory import (
     IdentityPresentation,
     identity_directory,
@@ -217,6 +225,63 @@ def change_password(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _chosen_tool_set(
+    db: Session,
+    current_user: User,
+    data: AdminUserCreate,
+    invitation: models.UserInvitation | None,
+) -> UUID | None:
+    """Resolve the tool set chosen for a new person.
+
+    Args:
+        db: Database session.
+        current_user: Administrator creating the account.
+        data: Submitted form.
+        invitation: Pending invitation for the same address, if any.
+
+    Returns:
+        The set to store, or None for everything the account allows.
+
+    Raises:
+        HTTPException: 422 for two choices or one agent's own selection, 403
+            without authority, 404 for a set outside the account, 409 when a
+            pending invitation already decides the access.
+    """
+    if data.tool_set_id is None and not data.no_tools:
+        return None
+    if data.tool_set_id is not None and data.no_tools:
+        raise HTTPException(
+            status_code=422, detail="Choose either tool_set_id or no_tools"
+        )
+    if invitation is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "invitation_pending",
+                "invitation_id": str(invitation.id),
+                "message": (
+                    "This address has a pending invitation with its own access. "
+                    "Create the account with that access, or cancel the invitation."
+                ),
+            },
+        )
+    if not invitations.may_assign_tools(db, current_user):
+        raise HTTPException(
+            status_code=403, detail="Account administrator required to assign access"
+        )
+    if data.no_tools:
+        return tool_sets.protected_empty(db, current_user).id
+    row = tool_sets.get_set(db, current_user.account_id, data.tool_set_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Tool set not found")
+    if agent_access.private_owner(db, current_user.account_id, row.id):
+        raise HTTPException(
+            status_code=422,
+            detail="This tool selection belongs to one agent. Choose another tool set.",
+        )
+    return row.id
+
+
 @router.post(
     "/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED
 )
@@ -228,6 +293,9 @@ def create_user(
 ) -> Any:
     """Create a new user in the current account.
 
+    A pending invitation for the same address is settled: the person gets the
+    tool set, teams and roles they were invited to, and it stops being pending.
+
     Args:
         user_data: User creation data
         current_user: Current authenticated user
@@ -238,10 +306,18 @@ def create_user(
 
     Raises:
         HTTPException: If username or email already exists, or the account has
-            no seat left on its plan (402).
+            no seat left on its plan (402), the caller may not assign the
+            tools (403), or a pending invitation carries other access (409).
     """
-    # Seat cap. No-ops without the billing plugin.
-    enforce_seat_available(db, current_user.account_id)
+    invitation = crud_user_invitation.get_by_email(
+        db, email=user_data.email, account_id=current_user.account_id
+    )
+    # Seat cap. No-ops without the billing plugin. A pending invitation
+    # already holds the seat its person takes.
+    enforce_seat_available(
+        db, current_user.account_id, additional_seats=0 if invitation else 1
+    )
+    tool_set_id = _chosen_tool_set(db, current_user, user_data, invitation)
 
     # Check if username already exists
     existing_user = crud_user.get_by_username(db=db, username=user_data.username)
@@ -263,7 +339,8 @@ def create_user(
     # Create user with password hash
     from preloop.api.auth.jwt import get_password_hash
 
-    user_dict = user_data.model_dump()
+    user_dict = user_data.model_dump(exclude={"tool_set_id", "no_tools"})
+    user_dict["tool_set_id"] = tool_set_id
     user_dict["account_id"] = current_user.account_id
     user_dict["hashed_password"] = get_password_hash(user_data.password)
     user_dict["is_active"] = True
@@ -279,8 +356,11 @@ def create_user(
     # Remove password from dict as we already hashed it
     del user_dict["password"]
 
-    user = crud_user.create(db=db, obj_in=user_dict)
-    db.commit()
+    if invitation is not None:
+        user = invitations.settle_pending(db, current_user, invitation, user_dict)
+    else:
+        user = crud_user.create(db=db, obj_in=user_dict)
+        db.commit()
     db.refresh(user)
 
     logger.info(f"User {user.username} created by {current_user.username}")

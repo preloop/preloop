@@ -10413,6 +10413,21 @@ export async function resendInvitation(
   return response.json();
 }
 
+/** The join link of a pending invitation; refused where email works. */
+export async function getInvitationLink(
+  invitationId: string
+): Promise<{ url: string; expires_at: string }> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/invitations/${encodeURIComponent(invitationId)}/link`,
+    { method: 'POST' }
+  );
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => ({}));
+    throw new Error(extractErrorMessage(errorData, 'Could not get the link'));
+  }
+  return response.json();
+}
+
 export async function cancelInvitation(
   invitationId: string,
   isCurrent?: () => boolean
