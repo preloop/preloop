@@ -16,17 +16,21 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Sequence, TypeVar
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, literal_column, select
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, lazyload, load_only
 
 from preloop.models import models
+from preloop.models.crud.console_inbox_usage import (
+    GROUPS_PER_MODEL,
+    failure_groups,
+    is_over,
+    zero_price_entries,
+)
 
 if TYPE_CHECKING:
     from preloop.models.crud.console_inbox import InboxAccess, InboxEntry
 
 NOTICE_WINDOW = timedelta(days=7)
-MODEL_FAILURE_SAMPLES = 5
 SOURCE_LIMIT = 500
 
 T = TypeVar("T")
@@ -274,68 +278,24 @@ def model_failure_entries(
         return []
     from preloop.models.crud.console_inbox import PRIORITY, InboxEntry
 
-    usage = models.ApiUsage
-    since = (now - NOTICE_WINDOW).replace(tzinfo=None)
-    model_key: Any = func.coalesce(usage.model_alias, usage.provider_name)
-    # Rank once across the authorized week. Filtering the sample aggregates
-    # keeps their size bounded without dropping old failures from the totals.
-    ranked = (
-        select(
-            model_key.label("model_key"),
-            usage.timestamp,
-            usage.status_code,
-            usage.error_class,
-            usage.provider_name,
-            usage.ai_model_id,
-            func.row_number()
-            .over(
-                partition_by=model_key,
-                order_by=(usage.timestamp.desc(), usage.id.desc()),
-            )
-            .label("position"),
-        )
-        .where(
-            usage.account_id == user.account_id,
-            usage.timestamp >= since,
-            usage.status_code >= literal_column("400"),
-            model_key.isnot(None),
-        )
-        .subquery()
-    ).c
-
-    def sample(column: Any) -> Any:
-        return func.array_agg(aggregate_order_by(column, ranked.position)).filter(
-            ranked.position <= MODEL_FAILURE_SAMPLES
-        )
-
-    groups = db.execute(
-        select(
-            ranked.model_key,
-            func.count(),
-            func.max(ranked.timestamp),
-            func.min(ranked.timestamp),
-            func.max(cast(ranked.ai_model_id, Text)),
-            sample(ranked.timestamp),
-            sample(ranked.status_code),
-            sample(ranked.error_class),
-            sample(ranked.provider_name),
-        )
-        .group_by(ranked.model_key)
-        .order_by(func.max(ranked.timestamp).desc(), ranked.model_key)
-        .limit(SOURCE_LIMIT + 1)
-    ).all()
+    ranked = [
+        (key, groups)
+        for key, groups in failure_groups(db, user, access, now).items()
+        if not is_over(groups, now)
+    ]
     entries = []
-    for row in bounded(groups, SOURCE_LIMIT, coverage):
-        key, count, newest, oldest, model_id, times, codes, errors, providers = row
-        samples = zip(times, codes, errors, providers, strict=True)
-        last = _iso(newest)
+    for key, groups in bounded(ranked, SOURCE_LIMIT, coverage):
+        count = sum(group["count"] for group in groups)
+        last = groups[0]["at"]
         entries.append(
             InboxEntry(
                 id=f"model:{key}",
                 kind="failures",
                 priority=PRIORITY["failures"],
                 deadline=None,
-                requested=_aware(oldest, now),
+                requested=datetime.fromisoformat(
+                    min(group["first_at"] for group in groups)
+                ),
                 revision=f"{count}:{last}",
                 eligible=True,
                 title=f"Requests to {key} failed",
@@ -343,22 +303,16 @@ def model_failure_entries(
                 evidence={
                     "source": "model",
                     "model": key,
-                    "count": int(count),
-                    "ai_model_id": model_id,
+                    "count": count,
+                    "ai_model_id": next(
+                        (g["ai_model_id"] for g in groups if g["ai_model_id"]), None
+                    ),
                     "newest_at": last,
-                    "failures": [
-                        {
-                            "at": _iso(at),
-                            "status_code": status,
-                            "error_class": error,
-                            "provider": provider,
-                        }
-                        for at, status, error, provider in samples
-                    ],
+                    "failures": groups[:GROUPS_PER_MODEL],
                 },
                 # Same fingerprint as the classic page: a newer failure
                 # brings a dismissed model back.
-                fingerprint=f"last:{last or ''}",
+                fingerprint=f"last:{last}",
             )
         )
     return entries
@@ -504,6 +458,8 @@ def agent_entries(
         session = sessions.get(agent.id)
         failed = session.failed if session else 0
         reasons = []
+        # Only setup is left to do: nothing this agent did has failed.
+        setup = state == "incomplete" and live != "failed" and not failed
         if live == "failed":
             reasons.append("Live check failed")
         if state == "incomplete":
@@ -525,6 +481,7 @@ def agent_entries(
             "live_validation_status": live,
             "last_validated_at": _iso(checked),
             "can_manage": access.manage_agents,
+            "setup": setup,
         }
         if failed and session is not None:
             evidence.update(
@@ -538,7 +495,7 @@ def agent_entries(
             InboxEntry(
                 id=f"agent:{aid}",
                 kind="failures",
-                priority=PRIORITY["failures"],
+                priority=PRIORITY["setup" if setup else "failures"],
                 deadline=None,
                 requested=_aware(
                     session.activity if session else agent.last_seen_at, now
@@ -570,6 +527,7 @@ def notice_entries(
         ("spend", spend_outlier_entries),
         ("delivery_report", report_entries),
         ("model", model_failure_entries),
+        ("pricing", zero_price_entries),
     ):
         if prefixes is None or prefix in prefixes:
             entries.extend(read(db, user, access, now, coverage))

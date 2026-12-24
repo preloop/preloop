@@ -11,13 +11,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Iterable, Sequence
 from uuid import UUID
 
 from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session
@@ -38,6 +38,10 @@ from preloop.models.crud.console_inbox_notices import (
     agent_entries,
     bounded,
     notice_entries,
+)
+from preloop.models.crud.console_inbox_usage import (
+    ZERO_PRICE_ID,
+    accepted_in_classic,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
 from preloop.models.models.budget import BudgetPeriod
@@ -66,7 +70,8 @@ PRIORITY = {
     "limits_hard": 2,
     "limits": 3,
     "failures": 4,
-    "assignments": 5,
+    "setup": 5,
+    "assignments": 6,
     "mine": 9,
     "discoveries": 10,
 }
@@ -902,6 +907,9 @@ def _failure_entries(
             func.count(run.id),
             func.max(run.start_time),
             func.min(run.start_time),
+            func.array_agg(
+                aggregate_order_by(run.id, run.start_time.desc(), run.id.desc())
+            )[1],
         )
         .join(flow, flow.id == run.flow_id)
         .where(
@@ -914,7 +922,7 @@ def _failure_entries(
         .limit(GROUP_LIMIT + 1)
     ).all()
     entries = []
-    for flow_id, name, category, count, newest, oldest in bounded(
+    for flow_id, name, category, count, newest, oldest, newest_run in bounded(
         rows, GROUP_LIMIT, coverage
     ):
         label = failure_category_label(category)
@@ -934,7 +942,10 @@ def _failure_entries(
                     "flow": name,
                     "cause": category,
                     "count": int(count),
+                    "first_at": _iso(oldest),
                     "newest_at": _iso(newest),
+                    "execution_id": str(newest_run),
+                    "can_edit_limits": access.view_cost and access.manage_budgets,
                 },
                 # The newest failure changes the fingerprint: a new failure of
                 # the same cause restores a dismissed group.
@@ -1306,15 +1317,46 @@ def _without_dismissed(
             db, account_id=user.account_id, now=now
         )
     }
-    return [entry for entry in entries if not _hidden(entry, active.get(entry.id))]
+    accepted = _classic_zero_prices(active.get(ZERO_PRICE_ID))
+    return [
+        entry
+        for entry in entries
+        if not _hidden(entry, active.get(entry.id))
+        and not _accepted_zero(entry, accepted)
+    ]
+
+
+def _classic_zero_prices(row: Any) -> set[str]:
+    """Models accepted at $0 by one Classic answer for the whole set."""
+    return accepted_in_classic(row.fingerprint) if row is not None else set()
+
+
+def _accepted_zero(entry: InboxEntry, accepted: set[str]) -> bool:
+    return (
+        entry.evidence.get("source") == "zero_price"
+        and entry.evidence["model"] in accepted
+    )
+
+
+#: Hide an item whatever changes: "do not tell me again".
+ANY_FINGERPRINT = "*"
 
 
 def _hidden(entry: InboxEntry, row: Any) -> bool:
     """Whether an active dismissal still hides this advisory row."""
     if row is None or entry.fingerprint is None:
         return False
-    if row.fingerprint == entry.fingerprint:
+    if row.fingerprint in (entry.fingerprint, ANY_FINGERPRINT):
         return True
+    # "I fixed it" names the newest event the person saw. Nothing newer is
+    # still the same problem, even after a source stops counting some events.
+    newest = entry.evidence.get("newest_at")
+    if row.fingerprint.startswith("last:") and newest:
+        try:
+            until = datetime.fromisoformat(row.fingerprint.removeprefix("last:"))
+        except ValueError:
+            return False
+        return _epoch(datetime.fromisoformat(newest)) <= _epoch(until)
     return bool(entry.snooze_any and row.reason == "snoozed" and row.snooze_until)
 
 
@@ -2001,7 +2043,10 @@ def read_dismissed(
     by_id = {entry.id: entry for entry in entries}
     hidden = []
     for row in dismissals:
-        entry = by_id.get(row.item_id)
+        if row.item_id == ZERO_PRICE_ID:
+            entry = _classic_zero_row(entries, row)
+        else:
+            entry = by_id.get(row.item_id)
         if entry is None or not _hidden(entry, row):
             continue
         hidden.append(
@@ -2016,6 +2061,21 @@ def read_dismissed(
             }
         )
     return hidden
+
+
+def _classic_zero_row(entries: list[InboxEntry], row: Any) -> InboxEntry | None:
+    """One Restore row for a Classic answer that accepted several models."""
+    models_ = [e for e in entries if _accepted_zero(e, _classic_zero_prices(row))]
+    if not models_:
+        return None
+    count = len(models_)
+    return replace(
+        models_[0],
+        id=ZERO_PRICE_ID,
+        title=f"{count} model{'s' if count != 1 else ''} accepted at $0",
+        detail=", ".join(entry.evidence["model"] for entry in models_[:3]),
+        fingerprint=row.fingerprint,
+    )
 
 
 __all__ = [
