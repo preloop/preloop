@@ -104,9 +104,8 @@ def _can_connect(db: Session, user: models.User) -> bool:
     """One rule decides who asks and who answers, so nobody can do both."""
     context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
     return (
-        user_holds_permission(db, user, "create_mcp_servers")
-        and authorize(context, "create_mcp_servers").allowed
-    )
+        user.is_superuser or user_holds_permission(db, user, "create_mcp_servers")
+    ) and authorize(context, "create_mcp_servers").allowed
 
 
 def _require_connector(db: Session, user: models.User) -> None:

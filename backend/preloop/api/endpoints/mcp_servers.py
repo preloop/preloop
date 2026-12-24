@@ -22,6 +22,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
@@ -87,7 +88,12 @@ from preloop.services.mcp_catalog import (
     load_catalog,
     match_catalog_server,
 )
-from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+from preloop.plugins.account_hooks import (
+    VISIBLE_MCP_SERVER,
+    AuthorizationContext,
+    authorize,
+    filter_viewable,
+)
 from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
@@ -283,8 +289,12 @@ def _create_mcp_server(
 
             # Automatically scan for tools on successful creation
             # Skip for OAuth — no credentials until the OAuth flow completes
-            if reviewed and not user_holds_permission(
-                db, current_user, "manage_mcp_servers"
+            context = AuthorizationContext(
+                db=db, user=current_user, account_id=current_user.account_id
+            )
+            if reviewed and not (
+                user_holds_permission(db, current_user, "manage_mcp_servers")
+                and authorize(context, "manage_mcp_servers").allowed
             ):
                 logger.info("Discovery requires an authorized operator")
             elif server_data.auth_type == "oauth":
@@ -1176,10 +1186,18 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
         if response.status_code in {404, 410} or response.status_code >= 500:
             raise OAuthError("Missing server")
     except OAuthPrivateAddressError as exc:
+        # Nothing was sent to the address. The code lets the console offer to
+        # connect unchecked through the ordinary create or update route, with the
+        # impact this route returns anyway.
         raise HTTPException(
             422,
-            "Private addresses are not allowed on this installation. An operator "
-            "can allow a network with MCP_OAUTH_ALLOWED_CIDRS.",
+            {
+                "code": "private_address",
+                "message": "This address is on a private network and was not "
+                "checked. An operator can allow a network with "
+                "MCP_OAUTH_ALLOWED_CIDRS.",
+                "impact": jsonable_encoder(impact),
+            },
         ) from exc
     except OAuthError as exc:
         raise HTTPException(

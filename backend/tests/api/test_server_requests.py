@@ -16,6 +16,7 @@ from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.endpoints import server_requests as api
 from preloop.models import models
 from preloop.models.crud import console_inbox, server_request
+from preloop.plugins import account_hooks
 from preloop.utils import permissions
 from tests.api.test_access_requests import member
 
@@ -169,6 +170,45 @@ def test_members_cannot_answer_or_read_other_requests(
         db_session, colleague, console_inbox.InboxAccess(), kind="access"
     )[0]
     assert client.post(PATH, json=ASK).status_code == 409
+
+
+def test_the_account_authorizer_outranks_a_role_grant(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    roles: set[Any],
+) -> None:
+    """A role that may connect servers shows nothing the account refuses."""
+    person = member(db_session, test_user)
+    with signed_in(app, person) as c:
+        key = c.post(PATH, json=ASK).json()["id"]
+
+    def refuse(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        assert ctx.account_id == test_user.account_id
+        return (
+            account_hooks.Decision("deny")
+            if action == "create_mcp_servers"
+            else account_hooks.ALLOW
+        )
+
+    assert client.get(f"{INBOX}?kind=access").json()["items"]
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(refuse)
+    try:
+        inbox = client.get(f"{INBOX}?kind=access")
+        assert inbox.json()["items"] == [] and key not in inbox.text
+        assert client.get(f"{INBOX}/count").json()["by_kind"]["access"] == 0
+        assert client.get(f"{PATH}/{key}").status_code == 403
+        answer = client.post(f"{PATH}/{key}/answer", json={"reason": "No"})
+        assert answer.status_code == 403
+        # The same rule makes this person someone who asks.
+        assert client.post(PATH, json=ASK).status_code == 200
+    finally:
+        account_hooks.register_authorizer(previous)
+    assert client.get(f"{PATH}/{key}").json()["state"] == "pending"
 
 
 def test_an_api_key_cannot_ask_or_answer(
