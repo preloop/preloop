@@ -412,6 +412,37 @@ describe('Audit evidence in the new console', () => {
         });
     });
 
+    it('shows one sign-in once and keeps its second record inside', async () => {
+      const record = (id: string, action: string, second: number) => ({
+        correlation_id: null,
+        outcome: 'success',
+        primary_event: {
+          id,
+          action,
+          status: 'success',
+          user_id: 'person',
+          timestamp: `2025-03-30T12:00:0${second}Z`,
+          details: {},
+        },
+        sub_events: [],
+      });
+      answer = {
+        groups: [
+          record('security', 'auth.login.succeeded', 1),
+          record('account', 'user.login', 1),
+          call,
+        ],
+        total: 3,
+      };
+      const view = await open('?view=calls');
+      await ready(view);
+      const rows = view.shadowRoot!.querySelectorAll('.timeline-group');
+      expect(rows).to.have.length(2);
+      rows[0].querySelector<HTMLElement>('.expand-toggle')!.click();
+      await waitUntil(() => rows[0].querySelector('.sub-event-row'));
+      expect(rows[0].querySelectorAll('.sub-event-row')).to.have.length(1);
+    });
+
     it('keeps the event list as the default and the choice in the address', async () => {
       const view = await open('?range=7d&outcome=executed');
       await waitUntil(() => !!table(view)?.querySelector('.name a'));
