@@ -3,6 +3,7 @@ import type { PinDescriptor } from '../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
   BRIEFING_SECTIONS,
@@ -26,6 +27,7 @@ import {
 import { readStatus } from '../console-read-cache';
 import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
 import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
@@ -37,19 +39,27 @@ import {
   RANGE_LABEL,
   trendLabel,
   usageText,
+  type RowAction,
+  type RowRights,
   type RowText,
 } from '../utils/briefing-format';
 import {
   getConsolePreferences,
+  getNavigation,
   subscribeConsolePreferences,
   updateConsolePreferences,
 } from '../utils/console-preferences';
 import { warmDestination } from '../router';
 import './budget-limits-dialog';
-import './briefing-compliance';
+import { checkTarget } from './briefing-compliance';
 import './briefing-inventory';
-import { usageSeries, usageChartLabel } from './briefing-traffic';
+import {
+  usageSeries,
+  usageChartLabel,
+  type BriefingGateway,
+} from './briefing-traffic';
 import { renderTrend, trendStyles } from './briefing-trend';
+import type { BriefingActivity } from './briefing-work';
 import './briefing-work';
 
 type AnyRead = BriefingSection<
@@ -254,6 +264,31 @@ export class BriefingSections extends LitElement {
         border: 0;
         border-radius: var(--sl-border-radius-large);
         cursor: pointer;
+      }
+      .line {
+        display: flex;
+        align-items: center;
+      }
+      .line button.head {
+        flex: 1 1 0;
+        min-inline-size: 0;
+      }
+      .line sl-button {
+        flex: none;
+        margin-inline-end: var(--sl-spacing-large);
+      }
+      /* Something here needs a person. The row keeps its place. */
+      .mark {
+        display: inline-block;
+        inline-size: 6px;
+        block-size: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-warning-500);
+        margin-inline-end: var(--sl-spacing-x-small);
+        vertical-align: middle;
+      }
+      .needs .sentence {
+        color: inherit;
       }
       button.head:hover {
         background: var(--console-hover-tint);
@@ -460,12 +495,18 @@ export class BriefingSections extends LitElement {
         .sentence {
           grid-column: 1/5;
         }
+        .line {
+          flex-wrap: wrap;
+        }
+        .line button.head {
+          flex-basis: 100%;
+        }
+        .line sl-button {
+          --sl-input-height-small: 44px;
+          margin: 0 var(--sl-spacing-medium) var(--sl-spacing-x-small);
+        }
         .figure {
           overflow-wrap: anywhere;
-        }
-        .trend.none {
-          white-space: normal;
-          line-height: 1.1;
         }
         .reserved {
           grid-template-columns: 7rem minmax(0, 1fr) 4rem;
@@ -739,7 +780,11 @@ export class BriefingSections extends LitElement {
   private text(id: BriefingSectionId, read: AnyRead): RowText {
     switch (id) {
       case 'usage':
-        return usageText(read as BriefingSection<UsageDetails>, this.unit);
+        return usageText(
+          read as BriefingSection<UsageDetails>,
+          this.unit,
+          this.rights(read as BriefingSection<UsageDetails>)
+        );
       case 'activity':
         return activityText(
           read as unknown as BriefingSection<ActivityDetails, ActivityItem>
@@ -750,13 +795,85 @@ export class BriefingSections extends LitElement {
         );
       case 'compliance':
         return complianceText(
-          read as unknown as BriefingSection<ComplianceDetails, ComplianceItem>
+          read as unknown as BriefingSection<ComplianceDetails, ComplianceItem>,
+          (item) => this.checkFix(item, read)
         );
       case 'gateway':
         return gatewayText(read as BriefingSection<GatewayDetails>);
       default:
         return inventoryText(read as BriefingSection<InventoryDetails>);
     }
+  }
+
+  private rights(read: BriefingSection<UsageDetails>): RowRights {
+    const permissions = currentConsoleSession()?.permissions;
+    const navigation = getNavigation();
+    return {
+      budgets: read.details.can_manage === true,
+      prices:
+        permissions !== undefined &&
+        hasPermission(permissions, 'edit_ai_models') &&
+        hasPermission(permissions, 'view_cost') &&
+        (!navigation || !!navigation.children.spend?.includes('spend')),
+    };
+  }
+
+  /** Where a compliance finding is put right, when this person may do it. */
+  private checkFix(
+    item: ComplianceItem,
+    read: AnyRead
+  ): Omit<RowAction, 'label'> | null {
+    const permissions = currentConsoleSession()?.permissions;
+    const target = checkTarget(item, read);
+    if (target.action)
+      return (this.reads.usage?.details as UsageDetails | undefined)?.can_manage
+        ? { run: 'limits' }
+        : null;
+    if (
+      !target.href ||
+      permissions === undefined ||
+      !hasPermission(permissions, 'manage_agents')
+    )
+      return null;
+    return { href: target.href };
+  }
+
+  /** Do what the row's button says, here on Home. */
+  private async act(id: BriefingSectionId, action: RowAction): Promise<void> {
+    if (action.run === 'limits') {
+      this.limitsOpen = true;
+      return;
+    }
+    // Opened for this visit: looking at a cause is not a saved choice.
+    if (!this.isOpen(id)) {
+      this.openLocal = { ...this.openLocal, [id]: true };
+      if (this.visit) this.visit.open[id] = true;
+    }
+    await this.updateComplete;
+    if (action.run === 'failures')
+      await this.renderRoot
+        .querySelector<BriefingActivity>('briefing-activity')
+        ?.showFailures();
+    else
+      await this.renderRoot
+        .querySelector<BriefingGateway>('briefing-gateway')
+        ?.showCauses();
+  }
+
+  private actionButton(id: BriefingSectionId, action: RowAction) {
+    return action.href
+      ? html`<sl-button
+          size="small"
+          href=${action.href}
+          aria-describedby=${`say-${id}`}
+          >${action.label}</sl-button
+        >`
+      : html`<sl-button
+          size="small"
+          aria-describedby=${`say-${id}`}
+          @click=${() => void this.act(id, action)}
+          >${action.label}</sl-button
+        >`;
   }
 
   /** Only warm a local route module, without running its action or guard. */
@@ -853,7 +970,11 @@ export class BriefingSections extends LitElement {
       </li>`;
     const open = this.isOpen(id);
     const summary = open && read.visible ? (this.filtered[id] ?? read) : read;
-    const text = this.text(id, summary);
+    // A filter inside the row changes its figures, not what needs doing.
+    const text = {
+      ...this.text(id, summary),
+      action: this.text(id, read).action,
+    };
     const body = `briefing-body-${id}`;
     const series =
       id === 'usage'
@@ -885,25 +1006,30 @@ export class BriefingSections extends LitElement {
       data-section=${id}
       aria-busy=${status === 'loading' ? 'true' : 'false'}
     >
-      <button
-        class="head"
-        aria-expanded=${open ? 'true' : 'false'}
-        aria-controls=${body}
-        @click=${() => this.toggle(id)}
-      >
-        <span class="icon"
-          ><sl-icon name=${ICONS[id]} aria-hidden="true"></sl-icon
-        ></span>
-        <span class="name">${NAMES[id]}</span>
-        <span class="figure"
-          ><span>${text.headline}</span>${
-            text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
-          }</span
+      <div class=${text.action ? 'line needs' : 'line'}>
+        <button
+          class="head"
+          aria-expanded=${open ? 'true' : 'false'}
+          aria-controls=${body}
+          @click=${() => this.toggle(id)}
         >
-        ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
-        <span class="sentence">${text.sentence}</span>
-        <span class="chevron" aria-hidden="true">›</span>
-      </button>
+          <span class="icon"
+            ><sl-icon name=${ICONS[id]} aria-hidden="true"></sl-icon
+          ></span>
+          <span class="name">${NAMES[id]}</span>
+          <span class="figure"
+            ><span>${text.headline}</span>${
+              text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
+            }</span
+          >
+          ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
+          <span class="sentence" id=${`say-${id}`}
+            >${text.action ? html`<span class="mark" role="img" aria-label="Needs attention"></span>` : nothing}${text.sentence}</span
+          >
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+        ${text.action ? this.actionButton(id, text.action) : nothing}
+      </div>
       ${this.refused === id ? html`<p class="notice" role="status">Could not remember ${NAMES[id]} ${open ? 'open' : 'closed'}. This choice applies only to this visit.</p>` : nothing}
       ${
         status === 'error'

@@ -199,7 +199,9 @@ describe('Home Usage and Gateway bodies', () => {
     ])
       expect(text()).to.include(word);
     expect(text()).not.to.include('reasoning');
-    expect(root.querySelector('a[href="/console/spend/budgets"]')).to.exist;
+    expect(
+      [...root.querySelectorAll('a')].map((a) => a.textContent!.trim())
+    ).to.deep.equal(['Open Spend']);
     expect(root.querySelector('a[href="/console/spend"]')).to.exist;
     el.data = usage(
       {
@@ -237,7 +239,7 @@ describe('Home Usage and Gateway bodies', () => {
     expect(list.getAttribute('aria-label')).to.equal('Usage facts');
   });
 
-  it('names unpriced requests and links the price editor', async () => {
+  it('names unpriced requests and configures limits here', async () => {
     const el = await fixture<BriefingUsage>(
       html`<briefing-usage
         .data=${usage(
@@ -250,7 +252,6 @@ describe('Home Usage and Gateway bodies', () => {
       ></briefing-usage>`
     );
     expect(el.shadowRoot!.textContent).to.contain('7 requests without a price');
-    expect(el.shadowRoot!.querySelector('a[href="/console/models"]')).to.exist;
     const configure = [...el.shadowRoot!.querySelectorAll('button')].find((b) =>
       b.textContent!.includes('Configure limits')
     )!;
@@ -265,6 +266,47 @@ describe('Home Usage and Gateway bodies', () => {
     unit: 'requests',
     headline: 3,
     details,
+  });
+
+  it('lists why requests failed, with the callers and the fix', async () => {
+    const el = await fixture<BriefingGateway>(
+      html`<briefing-gateway
+        .data=${gateway({
+          planes: {
+            model: {
+              served: true,
+              requests: 100,
+              failed: 12,
+              failures: [
+                {
+                  status_code: 403,
+                  count: 9,
+                  cause: 'model_not_allowed',
+                  model: 'large-model',
+                  sampled: 9,
+                  at: base.as_of,
+                  callers: [
+                    { type: 'agent', id: 'a', name: 'Support agent', count: 9 },
+                  ],
+                },
+              ],
+              endpoints: ['/openai/v1'],
+              docs: '/guide/ai-proxy',
+            },
+          },
+        })}
+      ></briefing-gateway>`
+    );
+    const causes = el.shadowRoot!.querySelector('.causes')!;
+    const text = causes.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('403, access was refused · 9 requests');
+    expect(text).to.contain('large-model is not on the list of models');
+    expect(text).to.contain('3 requests failed for other reasons.');
+    expect(causes.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/inbox?kind=failures'
+    );
+    await el.showCauses();
+    expect(el.shadowRoot!.activeElement?.id).to.equal('causes');
   });
 
   it('shows both planes with endpoint, copy, format, docs and Manage keys, and never a key value', async () => {

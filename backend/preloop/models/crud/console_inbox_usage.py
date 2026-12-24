@@ -330,8 +330,8 @@ def failure_groups(
     for row in rows:
         per_model[row.model].append(row)
     shown = [row for group in per_model.values() for row in group[:GROUPS_PER_MODEL]]
-    receipts = _receipts(db, {uid for row in shown for uid in row.sample})
-    named = _callers(db, user, access, receipts.values())
+    receipts = receipts_of(db, {uid for row in shown for uid in row.sample})
+    named = callers_of(db, user, access, receipts.values())
     result: dict[str, list[dict[str, Any]]] = {}
     for key, group in per_model.items():
         result[key] = []
@@ -341,32 +341,47 @@ def failure_groups(
                 if index < GROUPS_PER_MODEL
                 else []
             )
-            calls = Counter(
-                caller for item in read if (caller := named(item)) is not None
-            )
             result[key].append(
                 {
                     "at": _iso(row.last),
                     "first_at": _iso(row.first),
                     "count": int(row.count),
-                    "status_code": row.status_code,
-                    "error_class": row.error_class,
                     "provider": row.provider_name,
                     "ai_model_id": row.ai_model_id,
-                    "cause": _cause(row.status_code, row.error_class, read),
-                    "sampled": len(read),
-                    "callers": [
-                        {"type": kind, "id": uid, "name": name, "count": count}
-                        for (kind, uid, name), count in calls.most_common(
-                            CALLERS_PER_GROUP
-                        )
-                    ],
+                    **describe_group(row.status_code, row.error_class, read, named),
                 }
             )
     return result
 
 
-def _receipts(db: Session, ids: set[UUID]) -> dict[UUID, Any]:
+def describe_group(
+    status: int, error_class: str | None, read: list[Any], named: Any
+) -> dict[str, Any]:
+    """State the cause and the callers the receipts read for one error record.
+
+    Args:
+        status: HTTP status of the group.
+        error_class: The gateway's own classification, when it made one.
+        read: Newest receipts of the group, from ``receipts_of``.
+        named: The lookup from ``callers_of``.
+
+    Returns:
+        Status, class, cause, the number of receipts read and the callers.
+    """
+    calls = Counter(caller for item in read if (caller := named(item)) is not None)
+    return {
+        "status_code": status,
+        "error_class": error_class,
+        "cause": _cause(status, error_class, read),
+        "sampled": len(read),
+        "callers": [
+            {"type": kind, "id": uid, "name": name, "count": count}
+            for (kind, uid, name), count in calls.most_common(CALLERS_PER_GROUP)
+        ],
+    }
+
+
+def receipts_of(db: Session, ids: set[UUID]) -> dict[UUID, Any]:
     """Read the bounded samples by id, without prompts or answers."""
     if not ids:
         return {}
@@ -386,7 +401,7 @@ def _receipts(db: Session, ids: set[UUID]) -> dict[UUID, Any]:
     }
 
 
-def _callers(
+def callers_of(
     db: Session, user: models.User, access: InboxAccess, receipts: Iterable[Any]
 ) -> Any:
     """Return a lookup from a receipt to the caller this person may see."""
@@ -423,8 +438,11 @@ __all__ = [
     "GROUPS_PER_MODEL",
     "ZERO_PRICE_ID",
     "accepted_in_classic",
+    "callers_of",
+    "describe_group",
     "failure_groups",
     "is_over",
+    "receipts_of",
     "zero_price_entries",
     "zero_price_fingerprint",
     "zero_price_item_id",

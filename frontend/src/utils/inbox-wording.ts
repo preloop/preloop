@@ -112,6 +112,7 @@ const STATUS: Record<number, string> = {
   413: 'the request was too large',
   422: 'the request was not valid',
   429: 'too many requests',
+  499: 'the caller stopped waiting',
   500: 'the provider had an error',
   502: 'the provider could not be reached',
   503: 'the provider was not available',

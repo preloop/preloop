@@ -197,6 +197,110 @@ describe('Home Briefing sections', () => {
     invalidateApiCaches();
   });
 
+  it('marks a row that needs a person, keeps the order and acts in place', async () => {
+    answers.usage = () =>
+      json(
+        section('usage', {
+          coverage: { unpriced: 4400 },
+          details: {
+            current: {
+              requests: 9000,
+              failed: 0,
+              unpriced: 4400,
+              missing_tokens: 0,
+              input: 10,
+              output: 10,
+              cache_read: 0,
+              cache_creation: 0,
+              reasoning: 0,
+              tokens: 2000,
+              dollars: 12.5,
+            },
+            budgets: [],
+            can_manage: true,
+          },
+        })
+      );
+    answers.gateway = () =>
+      json(
+        section('gateway', {
+          details: {
+            planes: {
+              model: {
+                served: true,
+                requests: 100,
+                failed: 60,
+                failures: [
+                  {
+                    status_code: 403,
+                    count: 60,
+                    cause: 'refused',
+                    sampled: 50,
+                    at,
+                    callers: [
+                      {
+                        type: 'agent',
+                        id: 'a',
+                        name: 'Support agent',
+                        count: 50,
+                      },
+                    ],
+                  },
+                ],
+                endpoints: ['/openai/v1'],
+                docs: '/guide/ai-proxy',
+              },
+            },
+          },
+        })
+      );
+    const el = await mount();
+    const row = (id: string) =>
+      el.shadowRoot!.querySelector(`li[data-section="${id}"]`)!;
+    const button = (id: string) => row(id).querySelector('sl-button');
+    expect(rows(el)).to.deep.equal([
+      'usage',
+      'activity',
+      'delivery',
+      'compliance',
+      'gateway',
+      'inventory',
+    ]);
+    expect(row('usage').querySelector('.sentence')!.textContent).to.contain(
+      '4.4K requests have no price, so spend reads low.'
+    );
+    expect(button('usage')!.textContent!.trim()).to.equal('Set prices');
+    expect(button('usage')!.getAttribute('href')).to.equal(
+      '/console/spend/pricing?show=missing'
+    );
+    expect(Boolean(row('usage').querySelector('.mark'))).to.equal(true);
+    // A healthy row says so and offers nothing to do.
+    expect(
+      row('compliance').querySelector('.sentence')!.textContent!.trim()
+    ).to.equal('The 1 check is clear.');
+    expect(Boolean(button('compliance'))).to.equal(false);
+    expect(Boolean(row('compliance').querySelector('.mark'))).to.equal(false);
+    // See cause opens the row where it stands, for this visit only.
+    button('gateway')!.click();
+    await waitUntil(
+      () =>
+        row('gateway').querySelector('briefing-gateway')?.shadowRoot
+          ?.activeElement?.id === 'causes'
+    );
+    expect(patches).to.deep.equal([]);
+  });
+
+  it('hides Set prices from a person who may not set one', async () => {
+    session(['view_cost']);
+    answers.usage = () => json(section('usage', { coverage: { unpriced: 3 } }));
+    const el = await mount();
+    const usage = el.shadowRoot!.querySelector('li[data-section="usage"]')!;
+    expect(usage.querySelector('.sentence')!.textContent).to.contain(
+      '3 requests have no price'
+    );
+    expect(Boolean(usage.querySelector('sl-button'))).to.equal(false);
+  });
+
   it('opens both unit costs and the covered count on Delivery', async () => {
     answers.delivery = () =>
       json(
@@ -221,7 +325,11 @@ describe('Home Briefing sections', () => {
     );
     const body = row.querySelector('briefing-delivery')!.shadowRoot!;
     expect(body.textContent).to.contain('Counted in the figure');
-    expect(body.querySelector('a[href*="group=pull_request"]')).to.exist;
+    expect(
+      [...body.querySelectorAll('.bar .end a')].map((a) =>
+        a.getAttribute('href')
+      )
+    ).to.deep.equal(['/console/reports/delivery']);
   });
 
   it('opens a filtered Delivery visit without saving any disclosure or Usage changes', async () => {
@@ -729,12 +837,10 @@ describe('Home Briefing sections', () => {
     answers.inventory = () => json(section('inventory', { series: undefined }));
     const el = await mount();
     const row = el.shadowRoot!.querySelector('li[data-section="inventory"]')!;
-    expect(row.querySelector('.trend.none')!.textContent).to.contain(
-      'No history yet'
-    );
-    expect(
-      row.querySelector('.trend.none')!.getAttribute('aria-label')
-    ).to.equal('Count: no history yet');
+    // Beside a large number the words read as a contradiction: leave it empty.
+    const trend = row.querySelector('.trend')!;
+    expect(trend.textContent!.trim()).to.equal('');
+    expect(trend.getAttribute('aria-label')).to.equal('Count: no history yet');
   });
 
   it('re-reads every row when the range changes', async () => {

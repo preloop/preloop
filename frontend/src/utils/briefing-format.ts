@@ -15,6 +15,7 @@ import type {
   DeliveryDetails,
   DeliveryItem,
   GatewayDetails,
+  GatewayPlane,
   InventoryDetails,
   InventoryTab,
   UsageDetails,
@@ -28,9 +29,32 @@ export interface RowText {
   headline: string;
   /** A quiet second line under the headline, e.g. "of $2,000.00". */
   sub?: string;
-  /** One sentence that says what matters. */
+  /** One sentence that says whether this is OK, and why not. */
   sentence: string;
+  /** What a person can do about it, when something needs doing. */
+  action?: RowAction;
 }
+
+/** The one button of a closed row: it opens a place, a dialog or the row. */
+export interface RowAction {
+  label: string;
+  href?: string;
+  run?: 'limits' | 'failures' | 'causes';
+}
+
+/** What this person may do from Home. */
+export interface RowRights {
+  /** Set budgets. */
+  budgets?: boolean;
+  /** Set model prices. */
+  prices?: boolean;
+}
+
+/** Models without a price, with the form of the first one open. */
+export const MISSING_PRICES_HREF = '/console/spend/pricing?show=missing';
+
+/** Fewer failed requests than one in a hundred are said, not pushed. */
+export const FAILURE_SHARE = 0.01;
 
 export const RANGE_WORDS: Record<BriefingRange, string> = {
   '24h': 'the last 24 hours',
@@ -138,7 +162,50 @@ export function calendarBudget(details: UsageDetails): BudgetFact | null {
   );
 }
 
+/** The account budget whose limit is spent, when there is one. */
+export function spentBudget(details: UsageDetails): BudgetFact | null {
+  return (
+    (details.budgets ?? []).find(
+      (b) =>
+        !b.subject_id && b.hard != null && b.spend != null && b.spend >= b.hard
+    ) ?? null
+  );
+}
+
 export function usageText(
+  data: BriefingSection<UsageDetails>,
+  unit: UsageUnit,
+  rights: RowRights = {}
+): RowText {
+  const text = usageWords(data, unit);
+  const reached = spentBudget(data.details);
+  if (reached)
+    return {
+      ...text,
+      sentence: `The ${periodWord(reached.period).toLowerCase()} limit of ${formatUsd(reached.hard!)} is reached.`,
+      action: rights.budgets
+        ? { label: 'Raise limit', run: 'limits' }
+        : undefined,
+    };
+  const unpriced = Number(data.coverage.unpriced ?? 0);
+  if (unpriced && data.details.current?.requests)
+    return {
+      ...text,
+      // Known tokens stay on show: they are what can be measured.
+      sub:
+        text.sub ??
+        (unit === 'dollars' && data.details.current.tokens != null
+          ? plural(data.details.current.tokens, 'token')
+          : undefined),
+      sentence: `${plural(unpriced, 'request')} ${unpriced === 1 ? 'has' : 'have'} no price, so spend reads low.`,
+      action: rights.prices
+        ? { label: 'Set prices', href: MISSING_PRICES_HREF }
+        : undefined,
+    };
+  return text;
+}
+
+function usageWords(
   data: BriefingSection<UsageDetails>,
   unit: UsageUnit
 ): RowText {
@@ -170,16 +237,13 @@ export function usageText(
       headline: 'No model traffic',
       sentence: `No model traffic ${calendarRange(range) ? '' : 'in '}${RANGE_WORDS[range]}.`,
     };
-  const gap = unpriced
-    ? ` ${plural(unpriced, 'request')} without a price.`
-    : '';
   if (unit === 'tokens')
     return {
       headline: tokensWords,
       sentence:
         dollars == null
-          ? `${spend} ${inRange(range)}.${gap}`
-          : `${spend}${limit != null ? ` of ${formatUsd(limit)}` : ''} ${inRange(range)}.${gap}`,
+          ? `${spend} ${inRange(range)}.`
+          : `${spend}${limit != null ? ` of ${formatUsd(limit)}` : ''} ${inRange(range)}.`,
     };
   return {
     headline: spend,
@@ -187,8 +251,8 @@ export function usageText(
       limit != null && dollars != null ? `of ${formatUsd(limit)}` : undefined,
     sentence:
       tokens == null
-        ? `Token counts unavailable ${inRange(range)}.${gap}`
-        : `${tokensWords} used ${inRange(range)}.${gap}`,
+        ? `Token counts unavailable ${inRange(range)}.`
+        : `${tokensWords} used ${inRange(range)}.`,
   };
 }
 
@@ -427,18 +491,29 @@ export function activityText(
     (data.unit === 'calls'
       ? plural(data.headline ?? 0, 'call')
       : plural(data.headline ?? 0, 'case'));
-  const failure = data.items.find((item) => failed(item.status));
-  if (failure) return { headline, sentence: activitySentence(failure) + '.' };
-  if (counts?.errors)
+  const runs = counts?.failed_runs ?? 0;
+  const parts = [
+    ...(counts?.errors
+      ? [
+          `${plural(counts.errors, 'call')} failed or ${counts.errors === 1 ? 'was' : 'were'} refused`,
+        ]
+      : []),
+    ...(runs ? [`${plural(runs, 'run')} failed`] : []),
+  ];
+  if (parts.length)
     return {
       headline,
-      sentence: `${plural(counts.errors, 'call')} failed ${range}.`,
+      sentence: `${parts.join(' and ')} ${range}.`,
+      action: { label: 'See failures', run: 'failures' },
     };
-  const newest = data.items[0];
+  if (!counts) {
+    const failure = data.items.find((item) => failed(item.status));
+    if (failure) return { headline, sentence: activitySentence(failure) + '.' };
+  }
   return {
     headline,
-    sentence: newest
-      ? activitySentence(newest) + '.'
+    sentence: data.items.length
+      ? `Nothing failed or was refused ${range}.`
       : `Nothing happened ${range}.`,
   };
 }
@@ -567,8 +642,52 @@ export function checkLine(item: ComplianceItem): string {
   return `${prefix}${formatCount(item.value)} ${item.value === 1 ? one : many}`;
 }
 
+/** The fix for one check, for the button that opens it. */
+export const CHECK_FIX: Record<string, string> = {
+  'not-onboarded': 'Onboard',
+  'outside-runner': 'Open runners',
+  'unapproved-extensions': 'Review extensions',
+  'over-hard-budget': 'Raise limit',
+  'over-soft-budget': 'Raise limit',
+};
+
+const CHECK_SENTENCE: Record<string, [string, string]> = {
+  'not-onboarded': [
+    'discovered agent is not onboarded',
+    'discovered agents are not onboarded',
+  ],
+  'outside-runner': [
+    'agent runs outside a required runner',
+    'agents run outside a required runner',
+  ],
+  'unapproved-extensions': [
+    'unapproved extension is loaded',
+    'unapproved extensions are loaded',
+  ],
+  'over-hard-budget': [
+    'agent is over its budget limit',
+    'agents are over their budget limit',
+  ],
+  'over-soft-budget': [
+    'agent is past its budget warning',
+    'agents are past their budget warning',
+  ],
+  redactions: ['record was redacted', 'records were redacted'],
+  'policy-blocks': [
+    'call was blocked by a rule',
+    'calls were blocked by a rule',
+  ],
+};
+
+function allClear(checks: number): string {
+  return checks === 1
+    ? 'The 1 check is clear.'
+    : `All ${plural(checks, 'check')} are clear.`;
+}
+
 export function complianceText(
-  data: BriefingSection<ComplianceDetails, ComplianceItem>
+  data: BriefingSection<ComplianceDetails, ComplianceItem>,
+  fix: (item: ComplianceItem) => Omit<RowAction, 'label'> | null = () => null
 ): RowText {
   const findings = data.items.filter((i) => (i.value ?? 0) > 0);
   const partial = !!data.details.partial;
@@ -579,18 +698,25 @@ export function complianceText(
         ? 'No findings'
         : plural(data.headline, 'finding');
   if (findings.length) {
-    const first = findings[0];
-    const line = checkLine(first);
+    // What is wrong now comes before what the rules did in the period: a
+    // block or a redaction is the rule working, and needs nobody.
+    const first =
+      findings.find((item) => CHECK_FIX[item.id] && item.scope === 'now') ??
+      findings[0];
+    const value = first.value ?? 0;
+    const [one, many] = CHECK_SENTENCE[first.id] ?? [first.id, first.id];
+    const target = CHECK_FIX[first.id] ? fix(first) : null;
     return {
       headline,
-      sentence: line.charAt(0).toUpperCase() + line.slice(1) + '.',
+      sentence: `${first.state === 'partial' ? 'At least ' : ''}${formatCount(value)} ${value === 1 ? one : many}.`,
+      action: target ? { label: CHECK_FIX[first.id], ...target } : undefined,
     };
   }
   if (partial)
     return { headline, sentence: 'Some checks could not be measured.' };
   return {
     headline,
-    sentence: `All ${plural(data.details.checked?.length ?? data.items.length, 'check')} clear.`,
+    sentence: allClear(data.details.checked?.length ?? data.items.length),
   };
 }
 
@@ -617,10 +743,41 @@ export function gatewayText(data: BriefingSection<GatewayDetails>): RowText {
     sentence = data.details.active_keys
       ? `No traffic yet. ${plural(data.details.active_keys, 'active key')}.`
       : 'No traffic yet.';
-  const failures = (model?.failed ?? 0) + (tool?.failed ?? 0);
-  if (failures && (model?.served || tool?.served))
-    sentence += ` ${plural(failures, 'request')} failed.`;
-  return { headline, sentence };
+  if (!model?.served && !tool?.served) return { headline, sentence };
+  if (model?.failed) {
+    const share = model.failed / Math.max(1, model.requests);
+    return {
+      headline,
+      sentence: `${failureWords(model)}.`,
+      action:
+        model.failures?.length && share >= FAILURE_SHARE
+          ? { label: 'See cause', run: 'causes' }
+          : undefined,
+    };
+  }
+  if (tool?.failed)
+    return {
+      headline,
+      sentence: `${sentence} ${plural(tool.failed, 'tool call')} failed.`,
+    };
+  return {
+    headline,
+    sentence: `${sentence} No ${model?.served ? 'requests' : 'calls'} failed.`,
+  };
+}
+
+/** "6K requests failed, mostly 403 from Support agent", from the evidence. */
+export function failureWords(plane: GatewayPlane): string {
+  const text = `${plural(plane.failed, 'request')} failed`;
+  const main = plane.failures?.[0];
+  const count = main?.count ?? 0;
+  if (!main || count * 2 <= plane.failed) return text;
+  const caller = main.callers?.[0];
+  const from =
+    caller && caller.count * 2 > (main.sampled ?? 0)
+      ? ` from ${caller.name}`
+      : '';
+  return `${text}, ${count === plane.failed ? (count === 1 ? 'with' : 'all') : 'mostly'} ${main.status_code ?? 'no status'}${from}`;
 }
 
 export const TAB_WORDS: Record<InventoryTab, [string, string, string]> = {

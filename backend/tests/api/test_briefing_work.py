@@ -132,6 +132,53 @@ def test_activity(
     assert client.get(path + "?kind=tool&cursor=" + cursor).status_code == 409
 
 
+def test_digest_puts_exceptions_first_and_folds_routine(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Refusals and failures lead. Allowed calls fold into one line per agent."""
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    stamp = datetime.now(UTC)
+    who = {"managed_agent_id": str(agent.id)}
+
+    def log(action: str, status: str, seconds: int, tool: str) -> None:
+        _audit(
+            db_session,
+            test_user.account_id,
+            action,
+            status,
+            stamp - timedelta(seconds=seconds),
+            who,
+            tool,
+        )
+
+    # Twelve routine calls are newer than the one that was refused.
+    for seconds in range(1, 13):
+        log("tool_call", "executed", seconds, "Bash" if seconds % 2 else "Read")
+    log("tool_call", "denied", 20, "drop_table")
+    log("policy_deny", "success", 20, "drop_table")
+    log("tool_call", "failed", 21, "Bash")
+    log("tool_call", "failed", 22, "Bash")
+    db_session.flush()
+    path = ROOT + "activity"
+    lean = {"X-Preloop-Lean-Activity": "1"}
+    digest = client.get(path, headers=lean).json()["details"]["digest"]
+    assert [
+        (row["subject"], row["status"], row["count"], len(row["ids"]))
+        for row in digest["exceptions"]
+        if row["subject"] == "Bash"
+    ] == [("Bash", "failed", 2, 2)]
+    # The refused call and the rule that refused it are one event.
+    assert sum(row["status"] == "denied" for row in digest["exceptions"]) == 1
+    assert len(digest["exceptions"]) == 2 and digest["more"] == 0
+    line = next(row for row in digest["routine"] if row["agent_id"] == str(agent.id))
+    assert line["agent_name"] == agent.display_name
+    assert (line["calls"], line["allowed"]) == (12, 0)
+    # A filter or a later page is the list itself, never a digest.
+    assert "digest" not in client.get(path + "?kind=tool").json()["details"]
+    assert "digest" not in client.get(path + "?filter=errors").json()["details"]
+
+
 def test_ambiguous_activity_links(
     client: TestClient,
     db_session: Session,
@@ -772,6 +819,8 @@ def test_account_tool_buckets(
         cursor=result.next_cursor,
     )
     following = activity(page, None, None, "all")
+    # The digest introduces the newest events, so only the first page has it.
+    assert result.details.pop("digest")["exceptions"]
     assert following.details == result.details
     assert following.items[0]["id"] != result.items[0]["id"]
     plane = gateway(read).details["planes"]["tool"]

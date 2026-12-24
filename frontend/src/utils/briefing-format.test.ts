@@ -114,9 +114,37 @@ describe('Home row words', () => {
       expect(matchingLimit(data.details, data.coverage)).to.equal(null);
       const text = usageText(data, 'dollars');
       expect(text.headline).to.equal('Price unavailable');
-      expect(text.sentence).to.contain('12 requests without a price.');
+      expect(text.sentence).to.equal(
+        '12 requests have no price, so spend reads low.'
+      );
       // Known tokens stay visible.
-      expect(text.sentence).to.contain('48.2M tokens');
+      expect(text.sub).to.equal('48.2M tokens');
+      // The button is only for someone who can set a price.
+      expect(text.action).to.equal(undefined);
+      expect(usageText(data, 'dollars', { prices: true }).action).to.deep.equal(
+        {
+          label: 'Set prices',
+          href: '/console/spend/pricing?show=missing',
+        }
+      );
+    });
+
+    it('puts a reached limit before missing prices', () => {
+      const data = env<UsageDetails>({
+        coverage: { unpriced: 12 },
+        details: {
+          current: { ...facts, unpriced: 12 },
+          budgets: [{ ...monthly, spend: 2000 }],
+        },
+      });
+      const text = usageText(data, 'dollars', { budgets: true, prices: true });
+      expect(text.sentence).to.equal(
+        'The monthly limit of $2,000.00 is reached.'
+      );
+      expect(text.action).to.deep.equal({
+        label: 'Raise limit',
+        run: 'limits',
+      });
     });
 
     it('keeps a budget-only account visible without inventing spend', () => {
@@ -182,6 +210,29 @@ describe('Home row words', () => {
       );
       expect(text.headline).to.equal('13.8K calls');
       expect(text.sentence).to.equal('Nightly check run failed.');
+    });
+
+    it('says how many calls and runs failed, and offers the list', () => {
+      const read = (errors: number, failed_runs: number) =>
+        activityText(
+          env({
+            unit: 'calls',
+            headline: 90,
+            details: { counts: { calls: 90, work: 3, errors, failed_runs } },
+            items: [item({})],
+          })
+        );
+      expect(read(4, 1).sentence).to.equal(
+        '4 calls failed or were refused and 1 run failed in 30d.'
+      );
+      expect(read(4, 1).action).to.deep.equal({
+        label: 'See failures',
+        run: 'failures',
+      });
+      expect(read(0, 0).sentence).to.equal(
+        'Nothing failed or was refused in 30d.'
+      );
+      expect(read(0, 0).action).to.equal(undefined);
     });
 
     it('counts cases when there are no calls', () => {
@@ -324,9 +375,32 @@ describe('Home row words', () => {
           ],
         })
       );
-      expect(text).to.deep.equal({
-        headline: '1 finding',
-        sentence: '1 unapproved extension loaded.',
+      expect(text.headline).to.equal('1 finding');
+      expect(text.sentence).to.equal('1 unapproved extension is loaded.');
+      expect(text.action).to.equal(undefined);
+    });
+
+    it('names what is wrong now before what the rules did, with its fix', () => {
+      const check = (id: string, scope: string, value: number) => ({
+        id,
+        scope,
+        value,
+        state: 'measured',
+        target: 'agents',
+      });
+      const data = env({
+        headline: 25,
+        details: { partial: false, checked: [] },
+        items: [
+          check('policy-blocks', 'period', 3),
+          check('not-onboarded', 'now', 22),
+        ] as never[],
+      });
+      const text = complianceText(data, () => ({ href: '/console/agents' }));
+      expect(text.sentence).to.equal('22 discovered agents are not onboarded.');
+      expect(text.action).to.deep.equal({
+        label: 'Onboard',
+        href: '/console/agents',
       });
     });
 
@@ -375,7 +449,7 @@ describe('Home row words', () => {
       );
       expect(text).to.deep.equal({
         headline: 'No findings',
-        sentence: 'All 2 checks clear.',
+        sentence: 'All 2 checks are clear.',
       });
     });
   });
@@ -399,7 +473,7 @@ describe('Home row words', () => {
             },
           })
         ).sentence
-      ).to.equal('Both endpoints served traffic.');
+      ).to.equal('Both endpoints served traffic. No requests failed.');
       expect(
         gatewayText(
           env({
@@ -411,8 +485,57 @@ describe('Home row words', () => {
           })
         ).sentence
       ).to.equal(
-        'The model gateway served traffic; the tool firewall was idle.'
+        'The model gateway served traffic; the tool firewall was idle. No requests failed.'
       );
+    });
+
+    it('says what most failures have in common, and claims no more than it read', () => {
+      const text = (failed: number, count: number, named: number) =>
+        gatewayText(
+          env({
+            unit: 'requests',
+            headline: 100_000,
+            details: {
+              planes: {
+                model: {
+                  ...plane(true, 100_000),
+                  failed,
+                  failures: [
+                    {
+                      status_code: 403,
+                      count,
+                      sampled: 50,
+                      callers: [
+                        {
+                          type: 'agent' as const,
+                          id: 'a',
+                          name: 'Support agent',
+                          count: named,
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+          })
+        );
+      expect(text(6000, 5000, 40).sentence).to.equal(
+        '6K requests failed, mostly 403 from Support agent.'
+      );
+      expect(text(6000, 5000, 40).action).to.deep.equal({
+        label: 'See cause',
+        run: 'causes',
+      });
+      expect(text(6000, 5000, 20).sentence).to.equal(
+        '6K requests failed, mostly 403.'
+      );
+      expect(text(6000, 2000, 50).sentence).to.equal('6K requests failed.');
+      // A handful in a hundred thousand is said, without a button.
+      expect(text(3, 3, 50).sentence).to.equal(
+        '3 requests failed, all 403 from Support agent.'
+      );
+      expect(text(3, 3, 50).action).to.equal(undefined);
     });
 
     it('counts tool calls on a tools-only account and keeps an idle connection', () => {

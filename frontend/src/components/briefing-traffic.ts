@@ -9,7 +9,6 @@ import type {
   UsageDetails,
   UsageUnit,
 } from '../console-briefing-api';
-import { getNavigation } from '../utils/console-preferences';
 import consoleStyles from '../styles/console-styles.css?inline';
 import {
   calendarRange,
@@ -22,7 +21,9 @@ import {
   trendLabel,
 } from '../utils/briefing-format';
 import { formatCount, formatCountExact } from '../utils/count-format';
+import { callersText, causeText, statusText } from '../utils/inbox-wording';
 import { formatUsd, formatUsdExact } from '../utils/money';
+import { relativeTime } from '../utils/relative-time';
 import { briefingBodyStyles } from './briefing-trend';
 
 const DOCS_ORIGIN = 'https://docs.preloop.ai';
@@ -390,7 +391,6 @@ export class BriefingUsage extends LitElement {
             ? html`<p class="note">
                 ${plural(unpriced, 'request')} without a price: spend counts
                 known prices only.
-                ${d.can_manage && (!getNavigation() || getNavigation()?.children.models?.includes('models')) ? html`<a href="/console/models">Set prices</a>` : nothing}
               </p>`
             : nothing
         }
@@ -457,8 +457,7 @@ export class BriefingUsage extends LitElement {
                   </button>`
                 : nothing
             }
-            <a href="/console/spend/budgets">Budgets</a>
-            <a href="/console/spend">Spend</a>
+            <a href="/console/spend">Open Spend</a>
           </span>
         </div>
       </div>
@@ -507,6 +506,14 @@ export class BriefingGateway extends LitElement {
   @state() private copyError = false;
   @state() private allLimits = false;
 
+  /** The row's See cause: put the reasons under the reader's focus. */
+  async showCauses(): Promise<void> {
+    await this.updateComplete;
+    const causes = this.renderRoot.querySelector<HTMLElement>('#causes');
+    causes?.focus({ preventScroll: true });
+    causes?.scrollIntoView({ block: 'nearest' });
+  }
+
   static styles = [
     unsafeCSS(consoleStyles),
     briefingBodyStyles,
@@ -552,6 +559,21 @@ export class BriefingGateway extends LitElement {
       }
       .limits {
         grid-column: 1 / -1;
+      }
+      h3 {
+        margin: 0 0 var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        font-weight: 600;
+        color: var(--console-meta-color);
+      }
+      h3:focus {
+        outline: none;
+      }
+      .causes {
+        margin-bottom: var(--sl-spacing-medium);
+      }
+      .causes .meta {
+        display: block;
       }
       @media (max-width: 767px) {
         .plane {
@@ -659,11 +681,48 @@ export class BriefingGateway extends LitElement {
     </div>`;
   }
 
+  /** Why model requests failed: the error, who called, and the cause. */
+  private causes(data: BriefingSection<GatewayDetails>) {
+    const plane = data.details.planes?.model;
+    if (!plane?.failures?.length) return nothing;
+    const listed = plane.failures.reduce((sum, g) => sum + (g.count ?? 0), 0);
+    const rest = plane.failed - listed;
+    return html`<section class="causes">
+      <h3 id="causes" tabindex="-1">Why model requests failed</h3>
+      <ul class="list">
+        ${plane.failures.map((group) => {
+          const who = callersText(group);
+          return html`<li>
+            ${statusText(group.status_code)} ·
+            ${plural(group.count ?? 0, 'request')}
+            <span class="meta"
+              >${who ? `${who} · ` : ''}${group.model ? `${group.model} · ` : ''}last
+              ${relativeTime(group.at ?? data.as_of)}.
+              ${causeText(group, group.model ?? 'The model')}</span
+            >
+          </li>`;
+        })}
+      </ul>
+      ${rest > 0 ? html`<p class="note">${plural(rest, 'request')} failed for other reasons.</p>` : nothing}
+      ${
+        // The Inbox holds a week of failures, each with its fix.
+        plane.failures.some(
+          (g) =>
+            Date.parse(data.as_of) - Date.parse(g.at ?? '') < 7 * 24 * 3600_000
+        )
+          ? html`<a href="/console/inbox?kind=failures">Fix in Inbox</a>`
+          : html`<a href="/console/spend/gateway?result=failed&range=90d"
+              >Open failed requests</a
+            >`
+      }
+    </section>`;
+  }
+
   render() {
     const data = this.data;
     if (!data) return nothing;
     const { planes = {}, active_keys, manage_keys } = data.details;
-    return html`${this.copyError ? html`<p role="alert">Could not copy. Select the endpoint to copy it.</p>` : nothing}${planes.model ? this.plane('model', planes.model) : nothing}
+    return html`${this.copyError ? html`<p role="alert">Could not copy. Select the endpoint to copy it.</p>` : nothing}${this.causes(data)}${planes.model ? this.plane('model', planes.model) : nothing}
       ${planes.tool ? this.plane('tool', planes.tool) : nothing}
       ${
         data.coverage.limits === 'unavailable'

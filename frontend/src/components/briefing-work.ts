@@ -6,6 +6,7 @@ import {
   fetchSection,
   readSection,
   type ActivityDetails,
+  type ActivityDigest,
   type ActivityItem,
   type BriefingRange,
   type BriefingSection,
@@ -464,6 +465,8 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
   @state() private kind = '';
   @state() private agent = '';
   @state() private copyFailed = false;
+  /** The whole list is open under the digest. */
+  @state() private every = false;
 
   private visit?: BriefingVisit;
   @state() private copied = '';
@@ -598,6 +601,18 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       pulse-histogram {
         margin-bottom: var(--sl-spacing-large);
       }
+      h3 {
+        margin: var(--sl-spacing-medium) 0 var(--sl-spacing-x-small);
+        font-size: var(--console-text-meta);
+        font-weight: 600;
+        color: var(--console-meta-color);
+      }
+      button.every {
+        margin-top: var(--sl-spacing-small);
+      }
+      ul.feed.all {
+        margin-top: var(--sl-spacing-small);
+      }
       .item {
         min-height: 2.5rem;
         padding-block: var(--sl-spacing-2x-small);
@@ -689,6 +704,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
     this.restore = undefined;
     // Avoid reloading the already visible preview on a normal return.
     if (!saved.trail.length && !saved.offset && !saved.open) return;
+    this.every = true;
     void this.page(saved.trail, saved.offset).then(() => {
       if (!this.isConnected || this.failedRead) return;
       if (this.current?.items.some((item) => item.id === saved.open))
@@ -702,6 +718,100 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
       ...(this.filter !== 'all' ? { filter: this.filter } : {}),
       ...(this.agent ? { agent_id: this.agent } : {}),
     };
+  }
+
+  /** The row's See failures: the list, failures only. */
+  async showFailures(): Promise<void> {
+    if (this.filter !== 'errors') {
+      this.filter = 'errors';
+      this.kind = '';
+      this.agent = '';
+      void this.reread();
+    }
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLSelectElement>('select')
+      ?.focus({ preventScroll: true });
+  }
+
+  /** Exceptions first, then one line per caller for everything routine. */
+  private digest(read: ActivityRead, digest: ActivityDigest) {
+    const { exceptions, more, routine } = digest;
+    return html`${
+        exceptions.length
+          ? html`<h3>Failed, refused or waiting</h3>
+              <ul class="feed">
+                ${repeat(
+                  exceptions,
+                  (item) => item.kind + ':' + item.id,
+                  (item) => this.row(item, read)
+                )}
+              </ul>
+              ${
+                more
+                  ? html`<button
+                      class="link"
+                      @click=${() => void this.showFailures()}
+                    >
+                      ${plural(more, 'more kind', 'more kinds')}
+                    </button>`
+                  : nothing
+              }`
+          : html`<p class="note">
+              Nothing failed, was refused or is waiting in the newest
+              ${plural(digest.events, 'event')}.
+            </p>`
+      }
+      ${
+        routine.length
+          ? html`<h3>Went as planned</h3>
+              <ul class="feed">
+                ${routine.map((line) => {
+                  const calls = Math.max(line.calls, line.allowed);
+                  const name =
+                    line.agent_name || line.actor_name || 'Other activity';
+                  const words = [
+                    ...(calls
+                      ? [
+                          `${plural(calls, 'call')} ${line.allowed >= line.calls ? 'allowed' : 'ran'}`,
+                        ]
+                      : []),
+                    ...(line.other
+                      ? [
+                          calls
+                            ? plural(line.other, 'other event')
+                            : plural(line.other, 'event'),
+                        ]
+                      : []),
+                  ].join(', ');
+                  return html`<li>
+                    <div class="item">
+                      <span class="what"
+                        >${
+                          line.agent_id
+                            ? html`<a
+                                href=${'/console/agents/' + encodeURIComponent(line.agent_id)}
+                                >${name}</a
+                              >`
+                            : name
+                        }
+                        · ${words}</span
+                      >
+                      <span class="times cost"></span>
+                      ${timestamp(line.at)}
+                    </div>
+                  </li>`;
+                })}
+              </ul>`
+          : nothing
+      }
+      <button
+        class="link every"
+        aria-expanded=${this.every ? 'true' : 'false'}
+        @click=${() => (this.every = !this.every)}
+      >
+        ${this.every ? 'Hide the full list' : 'Show every event'}
+      </button> `;
   }
 
   private async copy(id: string): Promise<void> {
@@ -857,6 +967,12 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             ]
       : [];
     const audit = !read.details.personal && available('audit', 'events');
+    // A filter or a later page is the list the person asked for.
+    const digest =
+      !this.filtering && !this.offset && !this.trail.length
+        ? this.current?.details.digest
+        : undefined;
+    const list = !digest || this.every;
     return html`<div class="bar">
         <select
           aria-label="Show"
@@ -922,9 +1038,6 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
             read.details.personal ? ' · Only your activity' : ''
           }</span
         >
-        <span class="end">
-          ${audit ? html`<a href="/console/audit">Audit log</a>` : nothing}
-        </span>
       </div>
       ${
         series.length && series[0].values.some((v) => v != null && v > 0)
@@ -945,43 +1058,46 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
               </p>`
             : nothing
         }
+        ${digest ? this.digest(read, digest) : nothing}
         ${
-          shown.length
-            ? html`<ul class="feed">
-                ${repeat(
-                  shown,
-                  (item) => item.kind + ':' + item.id,
-                  (item) => this.row(item, read)
-                )}
-              </ul>`
-            : this.failedRead
-              ? nothing
-              : this.loading
-                ? html`<p class="note" role="status">Loading activity…</p>`
-                : html`<p class="note">
-                    Nothing matches these filters ${inRange(read.range)}.
-                    ${
-                      this.filtering
-                        ? html`<button
-                            class="link"
-                            @click=${() => {
-                              this.filter = 'all';
-                              this.kind = '';
-                              this.agent = '';
-                              void this.reread();
-                            }}
-                          >
-                            Clear filters
-                          </button>`
-                        : nothing
-                    }
-                  </p>`
+          !list
+            ? nothing
+            : shown.length
+              ? html`<ul class="feed all">
+                  ${repeat(
+                    shown,
+                    (item) => item.kind + ':' + item.id,
+                    (item) => this.row(item, read)
+                  )}
+                </ul>`
+              : this.failedRead
+                ? nothing
+                : this.loading
+                  ? html`<p class="note" role="status">Loading activity…</p>`
+                  : html`<p class="note">
+                      Nothing matches these filters ${inRange(read.range)}.
+                      ${
+                        this.filtering
+                          ? html`<button
+                              class="link"
+                              @click=${() => {
+                                this.filter = 'all';
+                                this.kind = '';
+                                this.agent = '';
+                                void this.reread();
+                              }}
+                            >
+                              Clear filters
+                            </button>`
+                          : nothing
+                      }
+                    </p>`
         }
       </div>
       <div class="bar" style="margin: var(--sl-spacing-small) 0 0">
         <span class="meta">
           ${
-            read.coverage.fold_capped
+            list && read.coverage.fold_capped
               ? 'Folded counts stop at 500 events. '
               : nothing
           }${
@@ -989,23 +1105,34 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
               ? html`${this.totals && record.total != null ? html`${plural(record.total, 'event')} · ` : nothing}${plural(record.decided, 'decision')}
                 ·
                 ${plural(record.sessions, 'session')}${audit && record.audit != null ? ' · ' + plural(record.audit, 'audit event') : ''}${this.totals ? html` · as of ${new Date(this.totals.until).toLocaleString()}` : nothing}`
-              : this.current?.details.totals_deferred
-                ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
-                    <button
-                      class="link"
-                      ?disabled=${this.loading || !!this.totalsRequest}
-                      @click=${this.showTotals}
-                    >
-                      ${this.totalsRequest ? 'Loading event totals…' : 'Show event totals'}
-                    </button>`
-                : 'Decided approvals, sessions and audit events stay in the record.'
+              : !list
+                ? digest
+                  ? `From the newest ${plural(digest.events, 'event')}.`
+                  : nothing
+                : this.current?.details.totals_deferred
+                  ? html`${this.totalsError ? html`<span role="alert">Could not load event totals.</span>` : nothing}
+                      <button
+                        class="link"
+                        ?disabled=${this.loading || !!this.totalsRequest}
+                        @click=${this.showTotals}
+                      >
+                        ${this.totalsRequest ? 'Counting…' : 'Count decisions, sessions and audit events'}
+                      </button>`
+                  : 'Decided approvals, sessions and audit events stay in the record.'
           }
         </span>
         <span class="end">
-          ${this.navigation()}
-          ${available('inbox', 'attention') ? html`<a href="/console/inbox?state=decided">Decided</a>` : nothing}
-          ${available('sessions', 'sessions') ? html`<a href="/console/sessions">Sessions</a>` : nothing}
-          ${audit ? html`<a href=${auditHref({ since: read.since, until: read.until })}>View all</a>` : nothing}
+          ${list ? this.navigation() : nothing}
+          ${
+            audit
+              ? html`<a
+                  href=${auditHref({ since: read.since, until: read.until })}
+                  >Open audit log</a
+                >`
+              : available('sessions', 'sessions')
+                ? html`<a href="/console/sessions">Open sessions</a>`
+                : nothing
+          }
         </span>
       </div>`;
   }
@@ -1149,18 +1276,20 @@ export class BriefingDelivery extends WorkFeed<DeliveryRead> {
           }</span
         >
         <span class="end">
-          ${'per_review_usd' in units ? html`<a href=${'/console/spend?' + spend}>Open in Spend</a>` : nothing}
-          ${
-            d.can_view_report
-              ? html`<a href="/console/reports/delivery">Delivery report</a>`
-              : nothing
-          }
           ${
             this.manageHref
               ? html`<a href=${this.manageHref}>Manage delivery</a>`
-              : base.details.can_view_definition
-                ? html`<a href="/console/delivery">View definition</a>`
-                : nothing
+              : d.can_view_report
+                ? html`<a href="/console/reports/delivery"
+                    >Open delivery report</a
+                  >`
+                : base.details.can_view_definition
+                  ? html`<a href="/console/delivery">View definition</a>`
+                  : 'per_review_usd' in units
+                    ? html`<a href=${'/console/spend?' + spend}
+                        >Open in Spend</a
+                      >`
+                    : nothing
           }
         </span>
       </div>

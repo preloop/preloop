@@ -513,6 +513,79 @@ def _rates(read: Read) -> list[dict[str, Any]]:
     return limits
 
 
+#: Different errors named on Home; the traffic page lists every request.
+FAILURE_GROUPS = 3
+
+
+def _failures(read: Read) -> list[dict[str, Any]]:
+    """Say what most failed requests have in common, largest group first.
+
+    ``count`` covers the whole window. Callers, model and cause are read from
+    the newest receipts of each group, as in the Inbox.
+
+    Args:
+        read: The scoped reader. Callers are named only when visible to them.
+
+    Returns:
+        At most ``FAILURE_GROUPS`` groups by HTTP status and error class.
+    """
+    from preloop.models.crud import console_inbox_usage as inbox
+
+    scope = and_(
+        model_scope(read, read.window), USAGE.status_code >= literal_column("400")
+    )
+    rows = read.db.execute(
+        select(
+            USAGE.status_code,
+            USAGE.error_class,
+            func.count().label("requests"),
+            func.min(USAGE.timestamp).label("first"),
+            func.max(USAGE.timestamp).label("last"),
+        )
+        .where(scope)
+        .group_by(USAGE.status_code, USAGE.error_class)
+        .order_by(func.count().desc(), USAGE.status_code)
+        .limit(FAILURE_GROUPS)
+    ).all()
+    samples = [
+        read.db.execute(
+            select(USAGE.id, USAGE.model_alias, USAGE.provider_name)
+            .where(
+                scope,
+                USAGE.status_code == row.status_code,
+                USAGE.error_class.is_not_distinct_from(row.error_class),
+            )
+            .order_by(USAGE.timestamp.desc(), USAGE.id.desc())
+            .limit(inbox.GROUP_SAMPLE)
+        ).all()
+        for row in rows
+    ]
+    receipts = inbox.receipts_of(
+        read.db, {item.id for sample in samples for item in sample}
+    )
+    named = inbox.callers_of(read.db, read.user, read.inbox, receipts.values())
+
+    def only(values: set[str | None]) -> str | None:
+        return values.pop() if len(values) == 1 else None
+
+    return [
+        {
+            **inbox.describe_group(
+                row.status_code,
+                row.error_class,
+                [receipts[item.id] for item in sample if item.id in receipts],
+                named,
+            ),
+            "count": int(row.requests),
+            "first_at": pulse.aware(row.first),
+            "at": pulse.aware(row.last),
+            "model": only({item.model_alias for item in sample}),
+            "provider": only({item.provider_name for item in sample}),
+        }
+        for row, sample in zip(rows, samples, strict=True)
+    ]
+
+
 def gateway(read: Read) -> Result:
     """Each plane needs its own permission, including an idle plane."""
     result = Result("requests")
@@ -523,6 +596,8 @@ def gateway(read: Read) -> Result:
             k: facts[k]
             for k in ("requests", "failed", "rate_limited", "requests_series")
         }
+        if facts["failed"]:
+            planes["model"]["failures"] = _failures(read)
         planes["model"].update(
             endpoints=["/openai/v1", "/anthropic/v1", "/google/v1"],
             docs="/guide/ai-proxy",

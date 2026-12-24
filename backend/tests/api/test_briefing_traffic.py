@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import console_navigation
+from preloop.api.endpoints import console_briefing, console_navigation
 from preloop.models import models
 from preloop.models.crud.briefing_traffic import forecast
 from preloop.models.crud.budget import get_period_start
+from preloop.models.crud.console_inbox import InboxAccess
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _save
 from tests.models.crud.test_overview_pulse import _audit
@@ -138,6 +139,49 @@ def test_gateway(
     assert model["failed"] == model["rate_limited"] == 1
     assert model["limits"][0]["requests_limit"] == 10
     assert "out-of-range" not in gateway.text and "private-value" not in gateway.text
+
+
+def test_gateway_failures_say_what_and_who(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The largest group leads, with a caller only for someone who may see it."""
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    detail = "This agent is not allowed to use this model. secret-text"
+    for index, status in enumerate((403, 403, 403, 502, 200)):
+        usage = _seed(db_session, test_user, "paid")
+        usage.status_code = status
+        usage.model_alias = "large-model"
+        usage.timestamp = now - timedelta(minutes=index + 1)
+        usage.runtime_principal_type = "managed_agent"
+        usage.runtime_principal_id = str(agent.id)
+        usage.meta_data = {"error_detail": detail}
+    db_session.flush()
+    response = client.get(ROOT + "gateway")
+    groups = response.json()["details"]["planes"]["model"]["failures"]
+    assert [(g["status_code"], g["count"]) for g in groups] == [(403, 3), (502, 1)]
+    assert groups[0]["model"] == "large-model" and groups[0]["sampled"] == 3
+    assert groups[0]["cause"] in ("refused", "model_not_allowed")
+    assert [(c["name"], c["count"]) for c in groups[0]["callers"]] == [
+        (agent.display_name, 3)
+    ]
+    assert "secret-text" not in response.text
+    # Someone who may read spend but no agents gets the numbers, not a name.
+    monkeypatch.setattr(console_navigation, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        console_navigation, "get_user_permissions", lambda *_: ["view_cost"]
+    )
+    monkeypatch.setattr(
+        console_briefing, "inbox_access", lambda *_: InboxAccess(view_cost=True)
+    )
+    response = client.get(ROOT + "gateway")
+    groups = response.json()["details"]["planes"]["model"]["failures"]
+    assert groups[0]["count"] == 3 and groups[0]["callers"] == []
+    assert agent.display_name not in response.text
 
 
 def test_threshold() -> None:

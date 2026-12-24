@@ -13,6 +13,7 @@ import type {
 import consoleStyles from '../styles/console-styles.css?inline';
 import { auditHref } from '../utils/audit-link';
 import {
+  CHECK_FIX,
   CHECK_NAME,
   checkLine,
   COVERAGE_WORDS,
@@ -160,10 +161,12 @@ export class BriefingCompliance extends LitElement {
                 })
               )}
           >
-            Configure limits
+            ${finding ? 'Raise limit' : 'Configure limits'}
           </button>`
         : target.href
-          ? html`<a href=${target.href}>${finding ? 'Review' : 'Open'}</a>`
+          ? html`<a href=${target.href}
+              >${finding ? (CHECK_FIX[item.id] ?? 'Open audit log') : 'Open'}</a
+            >`
           : nothing;
     return html`<li class=${finding ? 'finding' : ''} data-check=${item.id}>
       <span class="what"

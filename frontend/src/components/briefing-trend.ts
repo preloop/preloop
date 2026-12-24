@@ -3,7 +3,7 @@ import { css, html, svg, type TemplateResult } from 'lit';
 /**
  * Home's miniature trend: a static, unfilled line with a text equivalent.
  * A missing bucket breaks the line (no interpolation through a gap), and
- * fewer than two observations reserve the same box with "No history yet".
+ * fewer than two observations reserve the same box, empty.
  */
 export const TREND_WIDTH = 104;
 export const TREND_HEIGHT = 24;
@@ -66,9 +66,7 @@ export function renderTrend(
 ): TemplateResult {
   const marks = trendMarks(series);
   if (!marks.length)
-    return html`<span class="trend none" role="img" aria-label=${label}
-      >No history yet</span
-    >`;
+    return html`<span class="trend" role="img" aria-label=${label}></span>`;
   return html`<svg
     class="trend"
     viewBox="0 0 ${TREND_WIDTH} ${TREND_HEIGHT}"
@@ -90,12 +88,6 @@ export const trendStyles = css`
     stroke-width: 1.25;
     stroke-linejoin: round;
     stroke-linecap: round;
-  }
-  .trend.none {
-    display: flex;
-    align-items: center;
-    font-size: var(--console-text-meta);
-    white-space: nowrap;
   }
 `;
 
