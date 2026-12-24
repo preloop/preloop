@@ -18,6 +18,7 @@ deployment, and how to rotate what is already out there.
 | Source | Values | Notes |
 |---|---|---|
 | Operator Secret (preferred) | `database.urlFromSecret.name` / `.key` | The URL never enters values or the chart's Secret. |
+| Gateway runtime Secret | `gateway.databaseUrlSecret` | Optional. Only the gateway Deployment reads this Secret (`database-url` key). Migration and init jobs keep `database.urlFromSecret`. |
 | Chart Secret | `database.cnpg.auth.*` or `database.externalDatabase.*` | The chart builds the URL and stores it in `<release>-credentials`, key `database-url`. |
 | Pod spec literal | none | No longer rendered. |
 
