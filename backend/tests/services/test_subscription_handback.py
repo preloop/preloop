@@ -573,7 +573,11 @@ def test_client_and_gateway_renew_simultaneously(
 
 @pytest.fixture(scope="session")
 def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
-    """Build the release-gating binary once per test worker."""
+    """Build the release-gating binary once, shared by every xdist worker.
+
+    A cold build uses every core and about 750 MB, so four at once starve a
+    small CI runner.
+    """
     binary = os.environ.get("PRELOOP_TEST_CLI")
     if binary:
         return str(Path(binary).resolve(strict=True))
@@ -582,14 +586,25 @@ def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
         pytest.fail(
             "Install Go or set PRELOOP_TEST_CLI to run the subscription safety suite"
         )
-    binary = str(tmp_path_factory.mktemp("subscription-cli") / "preloop")
-    subprocess.run(
-        [go, "build", "-o", binary, "./cmd/preloop"],
-        cwd=STUB.parents[4],
-        check=True,
-        env={**os.environ, "PRELOOP_DISABLE_TELEMETRY": "true"},
-    )
-    return binary
+    import fcntl
+
+    shared = tmp_path_factory.getbasetemp()
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        shared = shared.parent  # each worker has its own directory below this one
+    built = shared / "subscription-cli"
+    with (shared / "subscription-cli.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not built.exists():
+            partial = built.with_suffix(".partial")
+            subprocess.run(
+                [go, "build", "-o", str(partial), "./cmd/preloop"],
+                cwd=STUB.parents[4],
+                check=True,
+                env={**os.environ, "PRELOOP_DISABLE_TELEMETRY": "true"},
+                timeout=240,
+            )
+            partial.rename(built)
+    return str(built)
 
 
 @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])
