@@ -1390,16 +1390,18 @@ describe('Scoped model directory and budgets', () => {
     );
     const list = () =>
       directory.shadowRoot!.querySelector('console-windowed-list')?.shadowRoot;
-    await waitUntil(() => list()?.textContent?.includes('$2.00+'));
+    await waitUntil(() => list()?.querySelector('explained-value'));
     const chips = [...list()!.querySelectorAll('sl-badge')].map((chip) =>
       chip.textContent!.trim()
     );
     expect(chips).to.deep.equal(['Healthy', 'Unpriced']);
-    expect(
-      directory.shadowRoot!.querySelector('.cost-note')!.textContent
-    ).to.contain(
-      '$0.00 without a price means its requests were recorded at $0.'
+    const reasons = [...list()!.querySelectorAll('explained-value')].map(
+      (item) => item.value + ' ' + item.reason
     );
+    expect(reasons).to.deep.equal([
+      '$2.00+ Some requests had no price, so the cost is at least this much.',
+      '$0.00 No price is set. The requests were recorded at $0.',
+    ]);
   });
 
   it('shows the account figures and says once why a cost is missing', async () => {

@@ -298,8 +298,7 @@ describe('Joining with an existing account', () => {
     requests.onCall(2).resolves(Response.json({}));
     const root = await mount();
     root.querySelector<HTMLElement>('sl-button')!.click();
-    await new Promise((resolve) => requestAnimationFrame(resolve));
-    expect(root.querySelector('[role=alert]')).to.exist;
+    await waitUntil(() => root.querySelector('[role=alert]'));
     expect(!!root.querySelector('sl-button')).to.equal(false);
     expect(requests.callCount).to.equal(3);
     expect(sessionStorage.getItem('pendingInvitation')).to.equal(null);

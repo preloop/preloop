@@ -84,16 +84,18 @@ describe('Tool outcomes on a server page', () => {
     await waitUntil(() => deep(host()).includes('shop_refund'));
   };
 
-  for (const [name, permissions, buttons] of [
+  for (const [name, permissions, primary, buttons] of [
     [
       'offers to connect a server or try the sample one',
       ['view_tools', 'view_mcp_servers', 'create_mcp_servers'],
-      ['Connect a server', 'Try the sample server'],
+      'Connect a server',
+      ['Try the sample server'],
     ],
     [
       'offers to ask when connecting is not allowed',
       ['view_tools', 'view_mcp_servers'],
-      ['Ask for a server'],
+      'Ask for a server',
+      [],
     ],
   ] as const)
     it(`${name} where there is no server yet`, async () => {
@@ -111,16 +113,21 @@ describe('Tool outcomes on a server page', () => {
       });
       history.replaceState(null, '', '/console/tools');
       view = await fixture(html`<tools-view></tools-view>`);
-      await waitUntil(() => find('.empty sl-button').length);
+      await waitUntil(() => find('.empty p').length);
       const found = find('.empty sl-button');
       expect(found.map((b) => b.textContent!.trim())).to.deep.equal(buttons);
-      found[found.length - 1].click();
+      // The header keeps the page's one button for it.
+      const same = find('sl-button').filter(
+        (b) => b.textContent!.trim() === primary
+      );
+      expect(same).to.have.length(1);
+      (found[0] ?? same[0]).click();
       await waitUntil(
         () => find('connect-server').length || find('ask-for-server').length
       );
       const connect = find('connect-server')[0] as
         (HTMLElement & { sample: boolean }) | undefined;
-      expect(connect?.sample).to.equal(buttons.length > 1 ? true : undefined);
+      expect(connect?.sample).to.equal(buttons.length ? true : undefined);
     });
 
   beforeEach(() => {

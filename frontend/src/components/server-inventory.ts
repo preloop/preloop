@@ -2024,23 +2024,13 @@ export class ServerInventory extends LitElement {
                             </p>
                             <sl-button
                               size="small"
-                              @click=${() => this.openForm()}
-                              >Connect a server</sl-button
-                            >
-                            <sl-button
-                              size="small"
                               data-sample
                               @click=${() => this.openForm(undefined, true)}
                               >Try the sample server</sl-button
                             >`
                         : html`<p>
-                              No servers yet. Ask an admin for the one you need.
-                            </p>
-                            <sl-button
-                              size="small"
-                              @click=${() => (this.asking = true)}
-                              >Ask for a server</sl-button
-                            >`
+                            No servers yet. Ask an admin for the one you need.
+                          </p>`
                     }
                   </div>`
                 : html` ${this.server && this.panel === 'tools' && !waitingForSignIn && totals?.total !== 0 ? this.toolGroups(totals) : nothing}

@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: every page opens with the same frame. The title, the sentence
   under it, the tabs and the first control stand in one place on every list, and
   in one place on every detail page. Detail pages start with a breadcrumb.
+- New console: people who may not read the audit log no longer see **Audit log**
+  in the menu. The entry is named **Records** or **Artifacts**, the page they can
+  open.
 - New console: buttons, filters and search boxes have one height and one text
   size. Buttons to related pages moved into **More**.
 - New console on a phone: search and one **Filters** button, with the sort order
