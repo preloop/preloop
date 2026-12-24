@@ -24,6 +24,24 @@ describe('foldSignIns', () => {
     ]);
   });
 
+  it('joins the two records around another event and across pages', () => {
+    const first = [
+      row('a', 'user.login', 9020),
+      row('x', 'tool_call', 9010),
+      row('y', 'user.login', 9005, 'other'),
+    ];
+    expect(foldSignIns(first).rows).to.deep.equal(first);
+    // The list hands over every loaded page at once.
+    const { rows, second } = foldSignIns([
+      ...first,
+      row('b', 'auth.login.succeeded', 9000),
+      row('c', 'user.login', 3000),
+    ]);
+    // The line stands where the record it shows was written.
+    expect(rows.map((r) => r.id)).to.deep.equal(['x', 'y', 'b', 'c']);
+    expect([...second]).to.deep.equal([['b', 'a']]);
+  });
+
   it('keeps apart people, later sign-ins, repeats and failures', () => {
     const rows = [
       row('a', 'auth.login.succeeded', 90000),

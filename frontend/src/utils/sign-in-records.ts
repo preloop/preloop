@@ -22,10 +22,25 @@ function sameSignIn(a: SignInRecord, b: SignInRecord): boolean {
   return pair && !!a.user_id && a.user_id === b.user_id && apart <= TOGETHER_MS;
 }
 
+/** The nearest shown record of the same sign-in, looking back a few seconds. */
+function twinOf(
+  row: SignInRecord,
+  shown: readonly SignInRecord[],
+  second: ReadonlyMap<string, string>
+): number {
+  if (row.action !== 'user.login' && !EVENTS.has(row.action)) return -1;
+  const time = Date.parse(row.timestamp);
+  for (let i = shown.length - 1; i >= 0; i--) {
+    if (Math.abs(Date.parse(shown[i].timestamp) - time) > TOGETHER_MS) break;
+    if (!second.has(shown[i].id) && sameSignIn(shown[i], row)) return i;
+  }
+  return -1;
+}
+
 /**
- * Fold neighbouring records of one sign-in.
+ * Fold the two records of one sign-in, also with other events between them.
  *
- * @param rows Events in list order.
+ * @param rows Events in list order, all loaded pages together.
  * @returns The rows to show, and the second record's id by shown id.
  */
 export function foldSignIns<T extends SignInRecord>(
@@ -34,13 +49,14 @@ export function foldSignIns<T extends SignInRecord>(
   const shown: T[] = [];
   const second = new Map<string, string>();
   for (const row of rows) {
-    const last = shown[shown.length - 1];
-    if (last && !second.has(last.id) && sameSignIn(last, row)) {
+    const at = twinOf(row, shown, second);
+    if (at < 0) shown.push(row);
+    else if (shown[at].action === 'user.login') {
       // The security event says how they signed in, so it is the one shown.
-      const keep = last.action === 'user.login' ? row : last;
-      shown[shown.length - 1] = keep;
-      second.set(keep.id, keep === row ? last.id : row.id);
-    } else shown.push(row);
+      const [other] = shown.splice(at, 1);
+      shown.push(row);
+      second.set(row.id, other.id);
+    } else second.set(shown[at].id, row.id);
   }
   return { rows: shown, second };
 }

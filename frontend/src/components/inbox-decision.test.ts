@@ -215,6 +215,37 @@ describe('inbox-decision', () => {
     ]);
   });
 
+  it('keeps the rule or route behind a question on its closed row', () => {
+    const question = (
+      state: InboxRow['state'],
+      evidence: Record<string, unknown>,
+      detail = ''
+    ) =>
+      row(
+        { tool: 'ask_user', question: 'Which region?', rule: '', ...evidence },
+        { kind: 'questions', title: 'Which region?', detail, state }
+      );
+    const route = { workflow: 'Default Approval Workflow' };
+    expect(requestLine(question('waiting', route))).to.match(
+      /^Example agent · Default Approval Route · .* left$/
+    );
+    expect(requestLine(question('decided', route))).to.equal(
+      'Example agent · Default Approval Route'
+    );
+    // The name people gave the rule goes before its text.
+    const rule = { ...route, rule: 'args.region == "eu"' };
+    expect(requestLine(question('decided', rule))).to.equal(
+      'Example agent · args.region == "eu"'
+    );
+    expect(
+      requestLine(question('decided', { ...rule, rule_name: 'Region rule' }))
+    ).to.equal('Example agent · Region rule');
+    expect(requestLine(question('decided', {}, 'Release checks'))).to.equal(
+      'Example agent · Release checks'
+    );
+    expect(requestLine(question('decided', {}))).to.equal('Example agent');
+  });
+
   it('offers Rule from this call beside Approve and Deny while waiting (#3355)', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',

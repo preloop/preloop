@@ -277,6 +277,9 @@ function heldBy(evidence: ApprovalEvidence): string {
   );
 }
 
+const shortRule = (rule: string): string =>
+  rule.length > RULE_LENGTH ? rule.slice(0, RULE_LENGTH - 1) + '…' : rule;
+
 /** Whether a text already names something, so the next line need not. */
 const names = (text: string, name: string): boolean =>
   text.toLowerCase().includes(name.trim().toLowerCase());
@@ -315,10 +318,7 @@ export function requestLine(row: InboxRow): string {
         (args.hidden ? ` · ${args.hidden} more` : '')
     );
     const rule = heldBy(evidence);
-    if (rule)
-      parts.push(
-        `Held by ${rule.length > RULE_LENGTH ? rule.slice(0, RULE_LENGTH - 1) + '…' : rule}`
-      );
+    if (rule) parts.push(`Held by ${shortRule(rule)}`);
     const votes = evidence.votes ?? [];
     if (row.state === 'waiting' && votes.length) parts.push(voteLine(votes));
     const needed = evidence.approvals_required ?? 1;
@@ -326,6 +326,10 @@ export function requestLine(row: InboxRow): string {
       parts.push(
         `${votes.filter((v) => v.approved).length} of ${needed} approvals`
       );
+  } else {
+    // A question is asked under a rule or a route, as a call is held by one.
+    const rule = heldBy(evidence) || row.detail;
+    if (rule) parts.push(shortRule(rule));
   }
   if (row.state === 'waiting') {
     const left = timeLeft(row.deadline);
