@@ -4,6 +4,12 @@ import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import type { RunnerImpactDialog } from '../../components/runner-impact-dialog';
 import type { RunnersView } from './runners-view';
 import './runners-view';
@@ -600,5 +606,54 @@ describe('Runners grouped behind the personal switch', () => {
     expect(
       calls.some(({ url }) => url.pathname.endsWith('/runners/groups'))
     ).to.equal(false);
+  });
+
+  it('reads groups, members and the count again after live updates return', async () => {
+    startLive();
+    try {
+      const view = await mount(true);
+      const root = await ready(view);
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('246')
+      );
+      await openBuilds(root);
+      route(/\/runners\/count$/, () =>
+        json({ matched: 247, total: 247, pools: 8 })
+      );
+      route(/\/runners\/groups$/, () =>
+        json({
+          items: [
+            group('builds', 59, 46),
+            group('releases', 9, 7),
+            group('gpu', 1, 1),
+          ],
+          next_cursor: null,
+        })
+      );
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        json({
+          items: [
+            { ...member(0), name: 'Runner 0 after the gap', status: 'offline' },
+            ...Array.from({ length: 49 }, (_, i) => member(i + 1)),
+          ],
+          next_cursor: '50',
+        })
+      );
+      dropLive();
+      returnLive();
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('247')
+      );
+      await waitUntil(() =>
+        [...root.querySelectorAll('.group .name')].some(
+          (node) => node.textContent === 'gpu'
+        )
+      );
+      await waitUntil(() =>
+        root.textContent!.includes('Runner 0 after the gap')
+      );
+    } finally {
+      endLive();
+    }
   });
 });

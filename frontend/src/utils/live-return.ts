@@ -32,7 +32,8 @@ const socket = unifiedWebSocketManager;
 
 let live = socket.getState() === ConnectionState.CONNECTED;
 let lostAt: number | undefined;
-let hiddenAt: number | undefined;
+/** A tab opened in the background never fires the hide event. */
+let hiddenAt: number | undefined = document.hidden ? Date.now() : undefined;
 /** When a round became due. Pages that load after it have nothing to miss. */
 let dueAt: number | undefined;
 let lastRound = -Infinity;
@@ -147,6 +148,6 @@ export function onLivePaused(changed: () => void): () => void {
 export function resetLiveReturnForTest(): void {
   forget();
   live = socket.getState() === ConnectionState.CONNECTED;
-  hiddenAt = undefined;
+  hiddenAt = document.hidden ? Date.now() : undefined;
   lastRound = -Infinity;
 }
