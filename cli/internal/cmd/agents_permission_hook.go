@@ -118,6 +118,9 @@ type permissionCheckRequest struct {
 	// ApprovalRequestID is the id the hook proposes for an approval this call
 	// creates, so it can expire that approval when its own deadline passes.
 	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	// AcceptsPromptAnswers says this CLI reads prompt_answered_by, so a setting
+	// may answer Claude Code's own prompt without a person.
+	AcceptsPromptAnswers bool `json:"accepts_prompt_answers,omitempty"`
 	// ExtensionContentHash is the inventory hash of the skill, command or
 	// subagent a Claude Code call invokes, resolved on this device. With
 	// runtime denial on, Preloop denies an approved definition whose hash was
@@ -153,6 +156,9 @@ type permissionCheckResponse struct {
 	// ReasonCode marks an answer that is a setup problem rather than a rule or
 	// a person's decision, for example approval_unavailable.
 	ReasonCode string `json:"reason_code,omitempty"`
+	// PromptAnsweredBy says what the account's setting let answer Claude Code's
+	// own prompt instead of a person; empty for every other decision.
+	PromptAnsweredBy string `json:"prompt_answered_by,omitempty"`
 }
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
@@ -181,7 +187,10 @@ type hookDecision struct {
 	// back to the model, empty on the (overwhelmingly common) turn with no
 	// pending note. See agents_permission_hook_notes.go for the per-harness
 	// field it lands in.
-	OperatorNote    string
+	OperatorNote string
+	// OutcomeNote is the outcome of a held approval, for the one agent that
+	// asked. Unlike an operator note it never goes to the rest of the session.
+	OutcomeNote     string
 	ApprovalOutcome *approvalOutcome
 	// SystemMessage is shown to the terminal user (not the model): who
 	// decided a Preloop approval the call waited on.
@@ -338,15 +347,15 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			block := "Preloop approval outcome:\n" + string(data)
+			block := approvalOutcomeHeading + ":\n" + string(data)
 			switch {
 			case (source == permissionSourceCodexCLI || claudePrompt) && event == "PermissionRequest" && decision.Behavior == "deny":
 				// The host reads PermissionRequest's message only on a denial.
 				decision.Reason += "\n\n" + block
 			case source == permissionSourceClaudeCode, source == permissionSourceCodexCLI, source == permissionSourceCursor:
-				// Non-carrying events use the existing session spool. The
-				// next carrying PreToolUse hands the decision to the model.
-				decision.OperatorNote = strings.TrimSpace(decision.OperatorNote + "\n\n" + block)
+				// Non-carrying events use the session spool. The next carrying
+				// PreToolUse of the same agent hands the decision to the model.
+				decision.OutcomeNote = block
 			}
 		}
 		if routeErr == nil {
@@ -1234,6 +1243,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		"review_url":           &decoded.ReviewURL,
 		"approval_outcome":     &decoded.ApprovalOutcome,
 		"reason_code":          &decoded.ReasonCode,
+		"prompt_answered_by":   &decoded.PromptAnsweredBy,
 	}
 	for name, destination := range destinations {
 		raw, present := fields[name]

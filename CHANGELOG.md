@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code's own prompts can be answered without a person. The setting
+  **Claude Code's own prompts**, on the agent and as account default, gets
+  **Follow my rules** (an allow rule you wrote, or an AI review that approves)
+  and **Approve automatically** (approved at once, recorded, no notification).
+  Asking a person stays the default. Deny rules, rules that require approval and
+  the emergency stop still apply. Needs an updated CLI on the agent's machine;
+  with an older one these prompts stay in the terminal. The approval of such a
+  prompt links to the setting.
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
   adds a `PermissionRequest` hook. On an existing setup, run
@@ -166,6 +174,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude Code and Codex: the result of an approval now reaches only the agent
+  or subagent that asked, and names the tool and the call. Before, the next
+  agent of the same session to make a call could get it.
 - Claude Code's own prompts: `preloop agents status` and
   `preloop agents approvals enable` no longer say "Asked in Preloop" when the
   account has no approval route. They say what is missing and link to it.

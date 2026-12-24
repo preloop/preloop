@@ -47,6 +47,7 @@ import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
 import {
+  decidedState,
   decisionChip,
   requestLine,
   requestTitle,
@@ -280,7 +281,7 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question, row.evidence)}`;
+    }${decisionChip(decidedState(String(status), row.evidence), question, row.evidence)}`;
   }
   if ((row.evidence as { own?: boolean }).own)
     return html`<sl-badge class="chip" variant="neutral" pill

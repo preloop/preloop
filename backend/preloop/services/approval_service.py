@@ -2668,7 +2668,11 @@ class ApprovalService:
             else f"[BYPASS] {reason}",
             **(
                 {"audit_details": {"auto_approved_reason": reason_code}}
-                if reason_code == AutoApprovedReason.TIMEOUT
+                if reason_code
+                in (
+                    AutoApprovedReason.TIMEOUT,
+                    AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO,
+                )
                 else {}
             ),
         )
@@ -3343,6 +3347,12 @@ class ApprovalService:
         await self._end_read_transaction()
         if isinstance(inspection, dict):
             summary = inspection_question(tool_name, inspection)
+        elif standing_bypass_reason == AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO:
+            # Claude Code waits for this answer and nobody is asked, so the
+            # record does not wait for a model to phrase the question.
+            summary = fallback_approval_summary(
+                tool_name, approval_request.tool_args or {}
+            )
         else:
             summary = fallback_approval_summary(
                 tool_name, approval_request.tool_args or {}
@@ -3494,11 +3504,19 @@ class ApprovalService:
                 f"decision={ai_result.decision}, confidence={ai_result.confidence:.2f}"
             )
 
-            from preloop.services.approval_window import asked_locally_on_expiry
+            from preloop.services.approval_window import (
+                AI_REVIEW_MAY_APPROVE,
+                asked_locally_on_expiry,
+            )
 
             # A question the program also asks its own user is for a person.
-            # The AI review is kept as advice and never decides it.
-            person_only = asked_locally_on_expiry(rule_context)
+            # The AI review is kept as advice. It decides only where a setting
+            # lets it approve, and even then it cannot refuse.
+            person_only = asked_locally_on_expiry(rule_context) and not (
+                ai_result.decision == "approve"
+                and (rule_context or {}).get(AI_REVIEW_MAY_APPROVE) is True
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            )
             fallback = (
                 "escalate" if person_only else approval_workflow.ai_fallback_behavior
             )

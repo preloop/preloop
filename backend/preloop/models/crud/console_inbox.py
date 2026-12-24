@@ -678,6 +678,7 @@ def _approval_entry(
     )
     evidence: dict[str, Any] = {
         "request_id": str(row.id),
+        "auto_approved_reason": row.auto_approved_reason,
         "agent": agent,
         "requester": requester,
         "tool": row.tool_name,
@@ -708,6 +709,11 @@ def _approval_entry(
         "my_vote": None if mine is None else _approval_vote(mine),
         "status": status,
         "asked_locally_on_expiry": rule_context.get("asked_locally_on_expiry") is True,
+        # Names the agent only for a prompt Claude Code raised itself, so the
+        # row can link to the setting that decides about such prompts.
+        "prompt_agent_id": str(row.managed_agent_id)
+        if row.managed_agent_id and rule_context.get("asked_locally_on_expiry") is True
+        else None,
         "local_run": rule_context.get("local_run"),
         "item_kind": row.item_kind,
         "question": (asked["question"] or row.summary) if question else None,
