@@ -871,3 +871,59 @@ def test_member_inventory_display_states(
             s["member_connection_state"] is None for s in client.get(ROOT).json()
         )
         assert client.get(f"{ROOT}/{first}").json()["member_connection_state"] is None
+
+
+def test_inventory_names_the_route_both_ways(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The list, the detail and both kinds of nested rules carry both names."""
+    from preloop.api.endpoints import mcp_servers
+
+    server = seed(db_session, test_user, 0, 1)
+    route = models.ApprovalWorkflow(
+        account_id=test_user.account_id,
+        name="Release review",
+        approval_type="standard",
+    )
+    db_session.add(route)
+    db_session.flush()
+    config = crud_tool_configuration.create(
+        db_session,
+        config_in=schemas.ToolConfigurationCreate(
+            tool_name="s0_lookup_000",
+            tool_source="mcp",
+            account_id=str(test_user.account_id),
+            mcp_server_id=str(server.id),
+            is_enabled=True,
+            approval_workflow_id=str(route.id),
+        ),
+    )
+    crud_tool_access_rule.create(
+        db_session,
+        obj_in=dict(
+            tool_configuration_id=config.id,
+            account_id=test_user.account_id,
+            action="require_approval",
+            priority=1,
+            condition_expression="true",
+            approval_workflow_id=route.id,
+        ),
+    )
+    db_session.commit()
+
+    def both(row: dict[str, object]) -> None:
+        """Both names are present and select the same route."""
+        assert row["approval_route_id"] == row["approval_workflow_id"] == str(route.id)
+
+    (row,) = client.get(INVENTORY, params={"tools": True}).json()["items"]
+    both(row)
+    caller = {"id": "r1", "action": "deny", "approval_workflow_id": str(route.id)}
+    with patch.object(
+        mcp_servers, "_caller_rules", return_value={row["name"]: [caller]}
+    ):
+        detail = client.get(f"{INVENTORY}/{row['id']}").json()
+    both(detail["access_rules"][0])
+    both(detail["caller_rules"][0])
+    # A page of servers has no routes, and a count has no rows.
+    assert "approval_route_id" not in client.get(INVENTORY).json()["items"][0]
+    assert "items" not in client.get(INVENTORY, params={"count": True}).json()
