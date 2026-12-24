@@ -240,6 +240,9 @@ describe('Start: What should Preloop do first?', () => {
     const last = cards(view)[4].getBoundingClientRect().bottom;
     expect(below.getBoundingClientRect().top).to.be.at.least(last);
     expect(getComputedStyle(below.parentElement!).position).to.equal('static');
+    // The shell scrolls the page in an area with this padding below.
+    view.parentElement!.style.cssText =
+      'position: fixed; inset: 0; overflow: auto; padding-bottom: 16px';
     cards(view)[0].click();
     await view.updateComplete;
     expect(below.getBoundingClientRect().bottom).to.be.at.most(innerHeight);
