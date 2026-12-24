@@ -254,9 +254,13 @@ describe('Runners grouped behind the personal switch', () => {
     const view = await mount(true);
     const root = await ready(view);
     await openBuilds(root);
-    root
-      .querySelector<HTMLInputElement>('.member.runner input[type=checkbox]')!
-      .click();
+    const checkbox = root.querySelector<HTMLInputElement>(
+      '.member.runner input[type=checkbox]'
+    )!;
+    // Rows render before the profile says who owns them. A click on a box
+    // that is still disabled selects nothing.
+    await waitUntil(() => !checkbox.disabled, 'ownership resolves');
+    checkbox.click();
     await waitUntil(() => button(root, 'Pause'));
     const dialog = root.querySelector<WorkSelectionDialog>(
       'work-selection-dialog'

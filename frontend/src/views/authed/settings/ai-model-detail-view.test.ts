@@ -1241,14 +1241,7 @@ describe('AIModelDetailView', () => {
     // right in-cluster or public gateway for the deployment it runs in.
     modelPayload.meta_data.gateway = { enabled: false };
 
-    const element = (await fixture(
-      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
-    )) as AIModelDetailView;
-    await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
-      { timeout: 5000 }
-    );
+    const element = await mountModel();
 
     await (element as any).enableGatewayRouting();
 
@@ -1345,16 +1338,7 @@ describe('AIModelDetailView', () => {
   });
 
   it('opens the shared edit dialog from the header Edit action', async () => {
-    const element = (await fixture(
-      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
-    )) as AIModelDetailView;
-
-    await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
-      { timeout: 5000 }
-    );
-    await element.updateComplete;
+    const element = await mountModel();
 
     const actions = element.shadowRoot?.querySelector('resource-actions');
     expect(actions).to.exist;
@@ -1374,16 +1358,7 @@ describe('AIModelDetailView', () => {
   });
 
   it('opens a delete confirmation from the header Delete action', async () => {
-    const element = (await fixture(
-      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
-    )) as AIModelDetailView;
-
-    await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
-      { timeout: 5000 }
-    );
-    await element.updateComplete;
+    const element = await mountModel();
 
     const actions = element.shadowRoot?.querySelector('resource-actions');
     const clickable = Array.from(
@@ -1439,8 +1414,10 @@ describe('AIModelDetailView', () => {
       )) as AIModelDetailView;
       const root = element.shadowRoot!;
       await waitUntil(
-        () => (element as any).usedBy?.flows.length === 1,
-        'used-by did not load',
+        () =>
+          (element as any).usedBy?.flows.length === 1 &&
+          (element as any).editPermissions.allows('delete_ai_models'),
+        'used-by and the delete permission did not load',
         { timeout: 5000 }
       );
       (element as any).isDeleteConfirmOpen = true;
@@ -1498,8 +1475,10 @@ describe('AIModelDetailView', () => {
       )) as AIModelDetailView;
       const root = element.shadowRoot!;
       await waitUntil(
-        () => (element as any).usedBy?.flows.length === 2,
-        'used-by did not load',
+        () =>
+          (element as any).usedBy?.flows.length === 2 &&
+          (element as any).editPermissions.allows('delete_ai_models'),
+        'used-by and the delete permission did not load',
         { timeout: 5000 }
       );
       await element.updateComplete;
@@ -1605,15 +1584,7 @@ describe('AIModelDetailView', () => {
   });
 
   it('sets the header Delete apart as an outline action', async () => {
-    const element = (await fixture(
-      html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
-    )) as AIModelDetailView;
-    await waitUntil(
-      () => !(element as any).loading,
-      'AI model detail view did not finish loading',
-      { timeout: 5000 }
-    );
-    await element.updateComplete;
+    const element = await mountModel();
 
     const actions = element.shadowRoot?.querySelector('resource-actions');
     const deleteAction = (
@@ -1660,12 +1631,18 @@ describe('AIModelDetailView', () => {
     expect(content).to.contain('Usage summary');
     expect(content).to.contain('30 days ·');
   });
-  const mountModel = async (): Promise<AIModelDetailView> => {
+  // `loading` clears once the model is read. The first load keeps its lock
+  // until usage and the profile have answered: before that, edit controls are
+  // missing and another loadData() is folded into the first one.
+  const mountModel = async (settled = true): Promise<AIModelDetailView> => {
     const element = (await fixture(
       html`<ai-model-detail-view .modelId=${'model-1'}></ai-model-detail-view>`
     )) as AIModelDetailView;
     await waitUntil(
-      () => !(element as any).loading && (element as any).pricing !== null,
+      () =>
+        !(element as any).loading &&
+        (element as any).pricing !== null &&
+        !(settled && (element as any).refreshInFlight),
       'AI model detail view did not finish loading',
       { timeout: 5000 }
     );
@@ -1892,9 +1869,12 @@ describe('AIModelDetailView', () => {
         });
     }
 
-    async function mountIn(redesigned: boolean): Promise<AIModelDetailView> {
+    async function mountIn(
+      redesigned: boolean,
+      settled = true
+    ): Promise<AIModelDetailView> {
       setupFrame(redesigned);
-      const element = await mountModel();
+      const element = await mountModel(settled);
       expect(element['redesigned']).to.equal(redesigned);
       return element;
     }
@@ -2104,7 +2084,7 @@ describe('AIModelDetailView', () => {
     it('keeps Edit price hidden until the old frame receives edit permission', async () => {
       const profile = deferred();
       fetchStub.withArgs(sinon.match('/auth/users/me')).returns(profile.reply);
-      const element = await mountIn(false);
+      const element = await mountIn(false, false);
       expect(q(element, 'edit-price')).to.not.exist;
 
       const opening = openByKeyboard(element);
@@ -3557,7 +3537,7 @@ describe('AIModelDetailView', () => {
     )) as AIModelDetailView;
 
     await waitUntil(
-      () => !(element as any).loading,
+      () => !(element as any).loading && !(element as any).refreshInFlight,
       'AI model detail view did not finish loading',
       { timeout: 5000 }
     );
@@ -3959,9 +3939,14 @@ describe('AIModelDetailView attention dismissals', () => {
     const element = (await fixture(
       html`<ai-model-detail-view modelId="model-1"></ai-model-detail-view>`
     )) as AIModelDetailView;
+    // The badge combines the summary, the stored markers and the price, and
+    // each arrives from its own request. refreshInFlight covers the first two.
     await waitUntil(
-      () => !(element as any).loading && !(element as any).summaryLoading,
-      'the model and usage summary did not finish loading'
+      () =>
+        !(element as any).loading &&
+        !(element as any).refreshInFlight &&
+        (element as any).pricing !== null,
+      'the model, its usage, markers and price did not finish loading'
     );
     await element.updateComplete;
     return element;
