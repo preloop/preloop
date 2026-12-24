@@ -206,16 +206,16 @@ export class RuleCopies extends LitElement {
   static styles = ruleStyles;
   @property({ attribute: false }) session!: ConsoleSession;
   @property() rule = '';
-  /** Changes when the list above is read again. */
-  @property({ attribute: false }) version: unknown;
+  /** Counts the changes to rules made while the row is open. */
+  @property({ type: Number }) version = 0;
   @property({ attribute: false }) present!: (row: Entry) => ConsoleRow;
   private list?: Directory<Entry>;
   protected willUpdate(changes: PropertyValues<this>): void {
-    if (
-      this.list &&
-      !['session', 'rule', 'version'].some((key) => changes.has(key as 'rule'))
-    )
+    if (this.list && !changes.has('session') && !changes.has('rule')) {
+      // Rules changed: read again in place, without an empty list between.
+      if (changes.has('version')) void this.list.pager.refresh(true);
       return;
+    }
     this.list?.pager.disconnect();
     this.list = new Directory(this, this.session, index, {
       copies_of: this.rule,
@@ -706,7 +706,10 @@ export class RuleDirectory extends LitElement {
     this.error = '';
     this.workflow = '';
   }
+  private generation = 0;
   private changed(): void {
+    ++this.generation;
+    this.requestUpdate();
     invalidateRules(this.session);
     void this.list?.pager.refresh(true);
   }
@@ -1101,7 +1104,7 @@ export class RuleDirectory extends LitElement {
           class="full"
           .session=${this.session}
           .rule=${row.id}
-          .version=${this.list}
+          .version=${this.generation}
           .present=${this.copyRow}
         ></rule-copies>
       </section>`,

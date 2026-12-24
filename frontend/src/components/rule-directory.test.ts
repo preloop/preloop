@@ -1279,6 +1279,30 @@ describe('Reviewed console rules', () => {
     }
   });
 
+  it('reads an open shared rule again when a rule review is applied', async () => {
+    const root = await openShared(shared);
+    const list = root.querySelector('tool-directory-list')!.shadowRoot!;
+    list.querySelector<HTMLElement>('td.action button')!.click();
+    const reads = (param: string) =>
+      requests.filter(
+        (r) => r.pathname.endsWith('/index') && r.searchParams.has(param)
+      ).length;
+    await waitUntil(() =>
+      list
+        .querySelector('rule-copies')
+        ?.shadowRoot?.querySelector('tool-directory-list')
+        ?.shadowRoot?.querySelector('tr.data .name a')
+    );
+    const [rows, copies] = [reads('grouped'), reads('copies_of')];
+    root
+      .querySelector('policy-proposals')!
+      .dispatchEvent(new CustomEvent('policy-applied'));
+    await waitUntil(
+      () => reads('grouped') > rows && reads('copies_of') > copies
+    );
+    expect(list.querySelector('rule-copies')).to.exist;
+  });
+
   it('lists the tools of a shared rule without edit actions for a reader', async () => {
     session = {
       ...session,
