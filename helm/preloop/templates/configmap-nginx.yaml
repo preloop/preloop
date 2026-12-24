@@ -55,6 +55,10 @@ data:
         sub_filter_types text/html;
 {{- end }}
 
+        location ~* ^/(?:\.env(?:\.[a-z0-9_-]+)*|\.git(?:/.*)?|\.aws/credentials|\.ssh/id_rsa|\.htpasswd|wp-(?:admin(?:/.*)?|login\.php|config\.php)|actuator/env|phpmyadmin(?:/.*)?|etc/passwd)/?$ {
+            return 404;
+        }
+
         # Blocking native-tool approval checks wait for a human decision.
         # Exact match must precede the generic /api/ block so the long timeout
         # applies only here (maximum workflow wait is 24h + 60s headroom).
