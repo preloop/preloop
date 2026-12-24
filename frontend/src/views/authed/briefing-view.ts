@@ -795,7 +795,13 @@ export class BriefingView extends LitElement {
         html`<outcome-rail
           .rail=${rail}
           scope=${this.scope}
-          ?compact=${this.needsYouShown || !this.briefing.settled || !!this.briefing.shown}
+          ?resume=${rail.outcome === this.activeOutcome && rail.progress.verified < rail.progress.total}
+          ?compact=${
+            rail.progress.verified > 0 &&
+            (this.needsYouShown ||
+              !this.briefing.settled ||
+              !!this.briefing.shown)
+          }
         ></outcome-rail>`
     )}`;
   }
@@ -1004,6 +1010,7 @@ export class BriefingView extends LitElement {
         }
         ${
           !this.member &&
+          !this.outcomes?.choices.length &&
           this.ownerEmail &&
           this.outcomes?.landing === 'start' &&
           this.outcomes.can_edit

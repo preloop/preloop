@@ -66,6 +66,7 @@ describe('Connection tool set keyboard selection', () => {
     const root = view.shadowRoot!.querySelector('connect-agent')!.shadowRoot!;
     await waitUntil(() => !!root.querySelector('sl-switch'));
     await nextFrame();
+    root.querySelector('details')!.open = true;
     const field = root
       .querySelector('option[value="review"]')!
       .closest('select')!;

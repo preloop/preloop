@@ -36,6 +36,7 @@ import {
 } from './rule-navigation';
 import { acceptsConsoleProfile, type ConsoleSession } from '../console-session';
 import { Router } from '../router';
+import { backToPlan } from '../utils/plan-return';
 import { hasPermission } from '../permissions';
 import { formatRelativeTime } from '../utils/date';
 import { pageTitle } from '../utils/page-title';
@@ -625,6 +626,7 @@ export class RuleDirectory extends LitElement {
   private close(): void {
     const url = new URL(location.href);
     if (this.dialog === 'write' && writeDialog(url.searchParams)) {
+      if (backToPlan()) return;
       url.searchParams.delete('dialog');
       history.replaceState(history.state, '', url);
     }

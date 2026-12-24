@@ -18,6 +18,7 @@ import type { CodePreset } from '../api';
 import type { ConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
+import { planParam } from '../utils/plan-return';
 import {
   ruleReturnHref,
   expressionFor,
@@ -1087,6 +1088,7 @@ export class WriteRule extends LitElement {
                     >`
                   : html`<rule-picker
                         kind="workflows"
+                        ?only=${!this.edit}
                         label=${d.member_only ? 'Approval route' : 'Who decides?'}
                         placeholder="Choose an approval route"
                         .session=${this.session}
@@ -1297,6 +1299,7 @@ export class WriteRule extends LitElement {
     this.step = 1;
   }
   private controls(): unknown {
+    const plan = this.overlay ? planParam() : '';
     const done = !!this.receipt;
     const busy = this.saving || this.settingPending;
     return html`<footer>
@@ -1319,8 +1322,13 @@ export class WriteRule extends LitElement {
             ? html`<sl-button
                 size="small"
                 variant="primary"
-                href="/console/rules"
-                >View rules</sl-button
+                href=${plan ? '/console?outcome=' + plan : '/console/rules'}
+                @click=${(e: Event) => {
+                  if (!plan) return;
+                  e.preventDefault();
+                  this.close();
+                }}
+                >${plan ? 'Back to plan' : 'View rules'}</sl-button
               >`
             : nothing
           : !this.manager && !this.canSuggest

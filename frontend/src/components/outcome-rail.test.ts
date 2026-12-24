@@ -69,6 +69,43 @@ describe('Your plan rail', () => {
     ).to.equal(null);
   });
 
+  it('opens a step from its title, and never an empty list', async () => {
+    const write = '/console/rules?dialog=write&plan=approve';
+    const view = await mount(
+      rail([
+        step('server', 'todo', '/console/tools?add_server=1&plan=approve'),
+        step('rule', 'todo', write),
+        step('connect', 'todo', '/console/agents/connections?dialog=connect'),
+        step('decision', 'todo', '/console/inbox/approvals'),
+      ])
+    );
+    const titles = [...view.shadowRoot!.querySelectorAll('.title')];
+    expect(
+      titles.map((t) => t.querySelector('a')?.getAttribute('href') ?? '')
+    ).to.deep.equal([
+      '/console/tools?add_server=1&plan=approve',
+      write,
+      '/console/agents/connections?dialog=connect',
+      '',
+    ]);
+  });
+
+  it('stays collapsed when the open plan is read again', async () => {
+    const value = rail([step('server', 'todo', '/console/tools')]);
+    const view = await mount(value);
+    view.resume = true;
+    await view.updateComplete;
+    view.shadowRoot!.querySelector<HTMLElement>('button.link')!.click();
+    await view.updateComplete;
+    view.rail = { ...value };
+    await view.updateComplete;
+    expect(
+      view
+        .shadowRoot!.querySelector('button.link')!
+        .getAttribute('aria-expanded')
+    ).to.equal('false');
+  });
+
   it('marks a finished step done and names the chosen server', async () => {
     const view = await mount({
       ...rail([step('server', 'done', '/console/tools'), step('rule', 'todo')]),

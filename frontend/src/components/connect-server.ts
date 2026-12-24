@@ -19,6 +19,7 @@ import {
   rememberRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { formatLocalDateTime } from '../utils/date';
+import { keepPlanReturn, planOf, withPlan } from '../utils/plan-return';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
@@ -455,6 +456,7 @@ export class ConnectServer extends MCPServerForm {
   private async authorize(): Promise<void> {
     if (!this.saved || !this.isConnected) return;
     rememberRuleSuggestions(this.saved.id);
+    keepPlanReturn();
     await this._startOAuthFlow(this.saved.id, this.switching);
     if (this.errorMessage) {
       clearRuleSuggestions();
@@ -815,7 +817,21 @@ export class ConnectServer extends MCPServerForm {
             `
       }
       <div class="links">
-        ${r && this.canWrite ? html`<a href=${'/console/rules/edit?server=' + this.saved!.id}>Write a rule</a>` : nothing}
+        ${
+          r && this.canWrite
+            ? html`<a
+                href=${
+                  planOf(!!this.resume)
+                    ? withPlan(
+                        '/console/rules?dialog=write&server=' + this.saved!.id,
+                        !!this.resume
+                      )
+                    : '/console/rules/edit?server=' + this.saved!.id
+                }
+                >Write a rule</a
+              >`
+            : nothing
+        }
         <a href=${'/console/tools?server=' + this.saved!.id}
           >Open ${this.saved!.name}</a
         >

@@ -63,6 +63,8 @@ export class OutcomeRailView extends LitElement {
   @property({ type: Boolean }) compact = false;
   @state() private closed = false;
   @state() private dismissed = false;
+  /** Collapsed by hand on this page; a refresh must not open it again. */
+  private folded = '';
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -197,6 +199,14 @@ export class OutcomeRailView extends LitElement {
         text-decoration: none;
         white-space: nowrap;
       }
+      .title a {
+        color: inherit;
+        white-space: normal;
+      }
+      .title a:hover,
+      .title a:focus-visible {
+        color: var(--console-link-color);
+      }
       @media (max-width: 767px) {
         .head {
           gap: var(--sl-spacing-small);
@@ -227,9 +237,10 @@ export class OutcomeRailView extends LitElement {
       changed.has('resume')
     ) {
       this.closed =
-        !this.resume &&
-        (stored(OPEN_KEY).includes(this.key) ||
-          (this.compact && !stored(EXPANDED_KEY).includes(this.key)));
+        (this.resume && this.folded === this.key) ||
+        (!this.resume &&
+          (stored(OPEN_KEY).includes(this.key) ||
+            (this.compact && !stored(EXPANDED_KEY).includes(this.key))));
       this.dismissed = stored(DONE_KEY).includes(this.key);
     }
     const progress = this.rail?.progress;
@@ -243,6 +254,7 @@ export class OutcomeRailView extends LitElement {
 
   private toggle(): void {
     this.closed = !this.closed;
+    this.folded = this.closed ? this.key : '';
     for (const [key, active] of [
       [OPEN_KEY, this.closed],
       [EXPANDED_KEY, !this.closed],
@@ -319,9 +331,20 @@ export class OutcomeRailView extends LitElement {
             label="Done"
           ></sl-icon>`
         : nothing;
+    // A title opens the step's own dialog. A step that waits for another one
+    // would only open an empty list, so it stays plain text.
+    const opens =
+      !personal &&
+      step.state !== 'unknown' &&
+      !!step.href &&
+      (step.state !== 'todo' ||
+        step === next ||
+        /[?&](dialog|add_server|setup)=/.test(action.href));
     return html`<div class="step ${step.state}">
       <div>
-        <div class="title">${doneMark}${words.title}</div>
+        <div class="title">
+          ${doneMark}${opens ? html`<a href=${action.href}>${words.title}</a>` : words.title}
+        </div>
         <div class="evidence ${step.state}">${evidence}${where}</div>
       </div>
       ${right}
