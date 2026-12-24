@@ -229,8 +229,10 @@ def test_console_hot_paths_keep_pool_waits_off_the_loop(app: FastAPI) -> None:
 def test_async_sync_session_route_count_does_not_grow(app: FastAPI) -> None:
     """Ratchet the number of async handlers holding a synchronous session."""
     routes, sockets = _sync_session_routes(app)
-    assert len(routes) <= ASYNC_SYNC_SESSION_ROUTE_BUDGET, (
-        f"{len(routes)} async routes depend on get_db_session, budget is "
+    # A deprecated path on the same handler adds no new blocking code.
+    handlers = {_endpoint_for(app, method, path) for method, path in routes}
+    assert len(handlers) <= ASYNC_SYNC_SESSION_ROUTE_BUDGET, (
+        f"{len(handlers)} async handlers depend on get_db_session, budget is "
         f"{ASYNC_SYNC_SESSION_ROUTE_BUDGET}. New async handlers should take an "
         "async session or offload with run_db_off_loop."
     )
