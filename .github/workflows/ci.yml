@@ -1229,7 +1229,10 @@ jobs:
     permissions:
       contents: read
     name: ${{ matrix.name }}
-    runs-on: ${{ (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
+    # The checks entry ends with the CSP sweep, which takes too long on the private
+    # AWS runners: 20 of 39 attempts on 23-24 December hit the 10-minute limit there,
+    # and none on hosted runners. AWS and the shared hosts carry the same label.
+    runs-on: ${{ matrix.kind == 'checks' && 'ubuntu-24.04' || (fromJSON(github.run_attempt == 1 && needs.pick-runner.outputs.routes || '{}').frontend[strategy.job-index] || 'ubuntu-24.04') }}
     needs: [changes, pick-runner]
     # A tests-only approval rerun re-runs this job only because it follows
     # pick-runner; the frontend already passed on this commit.

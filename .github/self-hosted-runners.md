@@ -596,7 +596,9 @@ PRELOOP_DISABLE_TELEMETRY=true python3 scripts/ci_frontend_shards.py plan
 
 Each browser job publishes a `frontend-browser-timings-*` artifact with
 measured session seconds. The `Frontend Tests` job runs the build, static
-checks, fleet map and CSP sweep. Hosted jobs cache the Chromium headless shell
+checks, fleet map and CSP sweep. It always uses a hosted runner because the
+sweep usually passes the job's 10-minute limit on the private AWS runners.
+Hosted jobs cache the Chromium headless shell
 for each Playwright version, distribution and architecture. Legacy private
 jobs use the runner user's persistent npm and browser caches.
 
