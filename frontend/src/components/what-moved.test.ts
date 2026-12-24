@@ -67,8 +67,21 @@ describe('What moved', () => {
       'Settings, API keys',
       'Settings, Webhooks',
       'Overview, Fleet map',
+      'Tools, MCP clients',
+      'Audit, Session explorer',
+      'Audit, Weekly review',
+      'Audit, Delivery reports',
+      'Settings, Device fleet',
+      'Settings, Access grants',
+      'Settings, Compliance',
     ])
       expect(was).to.include(name);
+    const set = new Set(['ci', 'chat_connections']);
+    expect(was).not.to.include('Settings, CI identities');
+    expect(consoleMoves(set).map((move) => move.was)).to.include.members([
+      'Settings, CI identities',
+      'Settings, Chat connections',
+    ]);
   });
 
   it('leaves out the pages this person cannot open', async () => {
@@ -94,7 +107,9 @@ describe('What moved', () => {
           ?.shadowRoot?.querySelector('sl-dialog')?.open
     );
     const root = document.querySelector('what-moved')!.shadowRoot!;
-    expect(root.querySelectorAll('li')).to.have.length(CONSOLE_MOVES.length);
+    expect(root.querySelectorAll('li')).to.have.length(
+      CONSOLE_MOVES.filter((move) => !move.needs).length
+    );
     root.querySelector('sl-dialog')!.hide();
     await waitUntil(() => !document.querySelector('what-moved'));
 
