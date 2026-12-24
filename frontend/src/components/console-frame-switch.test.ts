@@ -180,9 +180,7 @@ describe('console-frame-switch', () => {
       html`<console-frame-switch></console-frame-switch>`
     );
     await turnOn(item);
-    expect(item.shadowRoot!.textContent).to.contain(
-      'Asks first if your agent is working.'
-    );
+    expect(item.shadowRoot!.textContent).to.contain('Asks if work is open.');
     const before = writes;
     item.click();
     item.click();

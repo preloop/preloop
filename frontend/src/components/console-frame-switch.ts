@@ -221,7 +221,7 @@ export class ConsoleFrameSwitch extends LitElement {
             state === 'saving'
               ? 'Saving…'
               : isNewConsole() && !getConsolePreferences().impersonating
-                ? 'Asks first if your agent is working.'
+                ? 'Asks if work is open.'
                 : 'Only your view changes.'
           }</small
         >
