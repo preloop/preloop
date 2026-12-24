@@ -15,6 +15,8 @@ from preloop.models import models
 from preloop.models.crud import crud_api_usage
 from preloop.services import work_cost
 
+from tests.api.test_console_advisories import fail, flow
+
 NOW = datetime.now(UTC)
 
 
@@ -101,6 +103,51 @@ def test_groups_add_up_to_the_series_and_keep_unassigned_work(
     assert series["total"] == pytest.approx(6.0)
     observed = [p for p in series["points"] if p["cumulative"] is not None]
     assert observed[-1]["cumulative"] == pytest.approx(6.0)
+
+
+def test_flow_runs_are_one_row_beside_the_agents(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Each run has its own principal, so every run was counted as an agent."""
+    day = NOW - timedelta(hours=2)
+    _log(db_session, test_user, when=day, cost=3.0, principal="a1")
+    _log(db_session, test_user, when=day, cost=0.5, principal=None)
+    review = flow(db_session, test_user, "Review flow")
+    for _ in range(4):
+        execution = fail(db_session, review, "timeout")
+        run = _log(
+            db_session, test_user, when=day, cost=1.0, principal=str(execution.id)
+        )
+        run.runtime_principal_type = "flow_execution"
+        run.runtime_principal_name = "Review flow"
+        run.flow_execution_id = execution.id
+        run.flow_id = review.id
+    db_session.commit()
+
+    body = _groups(client, dimension="agent", range="7d")
+    rows = {g["key"]: g for g in body["groups"]}
+    assert set(rows) == {"a1", "flow_runs", None}
+    assert rows["flow_runs"]["label"] == "Flow runs"
+    assert rows["flow_runs"]["requests"] == 4
+    assert rows["flow_runs"]["note"]
+    assert sum(g["amount"] for g in body["groups"]) == pytest.approx(7.5)
+    assert body["total_usd"] == pytest.approx(7.5)
+
+    def count(**params: Any) -> dict[str, Any]:
+        response = client.get(
+            "/api/v1/cost/spend/groups/count",
+            params={"dimension": "agent", "range": "7d", **params},
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert (count()["count"], count()["named"]) == (3, 1)
+    assert (count(search="flow")["count"], count(search="flow")["named"]) == (1, 0)
+    work = client.get(
+        "/api/v1/cost/spend/work",
+        params={"dimension": "agent", "key": "flow_runs", "range": "7d"},
+    ).json()
+    assert sum(unit["amount"] for unit in work["units"]) == pytest.approx(4.0)
 
 
 def test_each_usage_id_counts_once_across_retries(

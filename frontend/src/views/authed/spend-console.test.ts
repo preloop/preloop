@@ -657,6 +657,30 @@ describe('spend-console', () => {
     expect(location.search).to.equal('?range=7d&group=agent');
   });
 
+  it('keeps flow runs apart from agents and links to them by flow', async () => {
+    history.replaceState({}, '', '/console/spend?range=7d&group=agent&q=x');
+    routes['/cost/spend/groups'] = () =>
+      json({
+        ...groups(0),
+        dimension: 'agent',
+        groups: [
+          group(0, { key: 'a1', label: 'Build agent' }),
+          group(1, { key: 'flow_runs', label: 'Flow runs', note: 'Runs.' }),
+        ],
+      });
+    routes['/cost/spend/groups/count'] = () =>
+      json({ dimension: 'agent', count: 2, named: 1 });
+    const element = await mount();
+    await waitUntil(() => text(element).includes('1 agent ·'));
+    const link = [...element.shadowRoot!.querySelectorAll('tbody a')].find(
+      (a) => a.textContent?.includes('by flow')
+    ) as HTMLAnchorElement;
+    const params = new URL(link.href, location.origin).searchParams;
+    expect(params.get('group')).to.equal('flow');
+    expect(params.get('range')).to.equal('7d');
+    expect(params.has('q')).to.equal(false);
+  });
+
   it('says when the dates in a link cannot be used', async () => {
     history.replaceState(
       {},
@@ -1190,6 +1214,9 @@ describe('spend-console helpers', () => {
     expect(rangeLabel(0, 50, 348, 'people')).to.equal('1–50 of 348 people');
     expect(rangeLabel(50, 50, null, 'people')).to.equal('51–100 people');
     expect(rangeLabel(0, 0, 0, 'people')).to.equal('0 of 0 people');
+    expect(rangeLabel(0, 4, { count: 4, named: 2 }, 'agents')).to.equal(
+      '2 agents · 1–4 of 4 rows'
+    );
   });
 
   it('defaults to person and the budget period, and preserves aliases', () => {

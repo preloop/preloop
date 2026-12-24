@@ -3,7 +3,9 @@
 One aggregate per dimension (person, agent, flow, model) over the selected
 window and the equal prior window. Each usage id counts once however many
 groups or retries reference the same piece of work. Unassigned work and
-withheld identities share the ``None`` group so totals still reconcile.
+withheld identities share the ``None`` group so totals still reconcile. A run
+of a flow is not an agent: under ``agent`` all of them share one group, and
+``flow`` splits them by flow.
 """
 
 from __future__ import annotations
@@ -30,6 +32,22 @@ SpendDimension = Literal["person", "agent", "flow", "model"]
 
 #: Cost sources that carry a provider's own charge rather than our estimate.
 ACTUAL_COST_SOURCES = ("provider", "reconciled", "imported")
+
+#: The one group of every flow run when spend is grouped by agent. No agent
+#: can have this id: agent principals are UUIDs.
+FLOW_RUNS_KEY = "flow_runs"
+
+
+def _flow_run_condition() -> Any:
+    """Match a request a flow run made, not an agent working in one."""
+    usage = models.ApiUsage
+    return or_(
+        usage.runtime_principal_type == "flow_execution",
+        and_(
+            usage.runtime_principal_id.is_(None),
+            usage.flow_execution_id.is_not(None),
+        ),
+    )
 
 
 def _naive(value: datetime) -> datetime:
@@ -60,23 +78,21 @@ def _key_and_label(
             ],
         )
     if dimension == "agent":
+        # An execution principal is one run, so grouping by it listed every run
+        # of a flow as an agent.
+        run = and_(_flow_run_condition(), identifiable)
+        if session_scope is not None:
+            # Keep spend of a run this person may not see in the unassigned
+            # group, and normal agents intact.
+            run = and_(run, session_scope.condition(account_id))
         visible = and_(
             usage.runtime_principal_id.is_not(None),
+            usage.runtime_principal_type.is_distinct_from("flow_execution"),
             identifiable,
         )
-        if session_scope is not None:
-            # A legacy execution principal identifies a particular run. Keep
-            # denied spend in the unassigned group and normal agents intact.
-            visible = and_(
-                visible,
-                or_(
-                    usage.runtime_principal_type.is_distinct_from("flow_execution"),
-                    session_scope.condition(account_id),
-                ),
-            )
         return (
-            case((visible, usage.runtime_principal_id)),
-            func.max(case((visible, usage.runtime_principal_name))),
+            case((run, FLOW_RUNS_KEY), (visible, usage.runtime_principal_id)),
+            func.max(case((run, "Flow runs"), (visible, usage.runtime_principal_name))),
             [],
         )
     if dimension == "flow":
@@ -240,6 +256,13 @@ def _group_condition(dimension: SpendDimension, key: Optional[str]) -> Any:
     if dimension == "person":
         column: Any = usage.user_id
     elif dimension == "agent":
+        if key == FLOW_RUNS_KEY:
+            return _flow_run_condition()
+        if key is None:
+            return and_(
+                usage.runtime_principal_id.is_(None),
+                usage.flow_execution_id.is_(None),
+            )
         column = usage.runtime_principal_id
     elif dimension == "flow":
         column = usage.flow_id
