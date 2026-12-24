@@ -1153,6 +1153,24 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
+  /** Requests that came while the rows on screen keep their places. */
+  private get held(): number {
+    const slots = this.pending;
+    if (!slots) return 0;
+    return this.rows.filter(
+      (row) => REQUEST_KINDS.has(row.kind) && !slots.includes(row)
+    ).length;
+  }
+
+  /** How many requests wait, so nobody answers one and thinks that was all. */
+  private get heldLabel(): string {
+    const all = Math.max(
+      this.decisions ?? 0,
+      this.rows.filter((row) => REQUEST_KINDS.has(row.kind)).length
+    );
+    return `${all.toLocaleString()} request${all === 1 ? '' : 's'} waiting`;
+  }
+
   private onDeciding(): void {
     this.deciding = true;
   }
@@ -2299,7 +2317,9 @@ export class InboxNeedsYou extends LitElement {
     // header keeps its height and the kept place its own.
     const header = html`${
       latest
-        ? html`<span class="count" role="status">Updated</span>
+        ? html`<span class="count" role="status"
+              >${this.held ? this.heldLabel : 'Updated'}</span
+            >
             <button class="link latest" type="button" @click=${this.reveal}>
               Show latest
             </button>`

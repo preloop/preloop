@@ -1931,6 +1931,32 @@ describe('Needs you: a saved read that the refresh changes', () => {
       expect(writes).to.deep.equal([]);
     });
 
+  for (const width of [390, 1440])
+    it(`says how many requests wait when another one comes at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      items = [approval, row(2)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      const height = root.querySelector('header')!.offsetHeight;
+      items = [
+        approval,
+        {
+          ...approval,
+          id: 'approval:new',
+          title: 'Example worker asks to publish',
+          evidence: { ...approval.evidence, request_id: 'new' },
+        } as InboxRow,
+        row(2),
+      ];
+      open();
+      await waitUntil(() => root.querySelector('button.latest'));
+      await el.updateComplete;
+      expect(root.querySelector('.count')!.textContent!.trim()).to.equal(
+        '2 requests waiting'
+      );
+      expect(root.querySelector('header')!.offsetHeight).to.equal(height);
+    });
+
   it('updates a moved deadline and another vote in place', async () => {
     items = [approval, row(2)];
     const el = await revisit();
