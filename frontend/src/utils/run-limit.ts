@@ -55,7 +55,7 @@ export const LIMIT_FIELDS: Record<
 /** "120 turns (model calls)", "$5", "90 minutes". */
 export function limitAmount(setting: RunLimitSetting, value: number): string {
   if (setting === 'max_budget')
-    return `$${value.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+    return `$${value.toLocaleString('en-US', { maximumFractionDigits: 6 })}`;
   if (setting === 'timeout_seconds')
     return value % 60
       ? `${value.toLocaleString('en-US')} seconds`
@@ -102,8 +102,19 @@ export function limitPredicate(limit: RunLimit): string {
   }
 }
 
-/** What follows from it, when the setting is not on the flow. */
+/** The run used the most this setting takes, so raising it is no way out. */
+export function limitAtMax(limit: RunLimit): boolean {
+  return (
+    limit.setting !== null &&
+    limit.allowed !== null &&
+    limit.allowed >= LIMIT_FIELDS[limit.setting].max
+  );
+}
+
+/** What follows from it, when raising the flow's own setting is not enough. */
 export function limitAdvice(limit: RunLimit): string {
+  if (limitAtMax(limit))
+    return 'This limit cannot be set higher. Shorten the task or use another model.';
   if (limit.setting)
     return limit.instance_default
       ? 'The flow sets no limit of its own. One set on the flow replaces the default.'
@@ -139,13 +150,20 @@ export function limitSettingHref(
   return null;
 }
 
-/** Twice what stopped the run, or what the flow allows now if that is more. */
+/**
+ * Twice what stopped the run, or what the flow allows now if that is more.
+ * Always an amount the field takes; null when there is no higher one.
+ */
 export function suggestedLimit(
   limit: RunLimit,
   current: number | null
 ): number | null {
   if (!limit.setting || limit.allowed === null) return current;
-  const { max } = LIMIT_FIELDS[limit.setting];
+  if (limitAtMax(limit)) return null;
   if (current !== null && current > limit.allowed) return current;
-  return Math.min(limit.allowed * 2, max);
+  const { min, max, step } = LIMIT_FIELDS[limit.setting];
+  // Round up to a whole step, without the noise of binary fractions.
+  const steps = Math.ceil(Number(((limit.allowed * 2) / step).toFixed(6)));
+  const twice = Number((steps * step).toFixed(2));
+  return Math.min(Math.max(twice, min), max);
 }
