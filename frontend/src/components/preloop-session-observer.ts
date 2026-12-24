@@ -1416,6 +1416,9 @@ export class PreloopSessionObserver extends LitElement {
         )
       ) {
         this.failedPinnedSessionId = null;
+        // The read that produced the withheld pin may still be settling.
+        // Replace it: treating it as this recheck would keep the cost hidden.
+        this.pinnedSessionPending = null;
         void this.loadPinnedSession(this.selectedSessionId);
       }
     }
