@@ -629,6 +629,7 @@ func applyManagedEnrollment(state *enrollmentPlanState, input *bufio.Reader, ui 
 		if err := installApprovalHooks(agent, baseURL, credentialResp.Token, detail); err != nil {
 			return err
 		}
+		printClaudePromptNotice(output, agent, client, baseURL, managedAgent.ID)
 		if isClaudeCodeAgent(agent) {
 			if err := onboardHumanItems(client, opts.HumanItems, output); err != nil {
 				return err

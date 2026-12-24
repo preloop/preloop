@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Claude Code: the prompts it still raises itself, also with
+  `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
+  adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,
+  accept the offer and restart sessions. The approval route's timeout decides
+  how long it waits, and an unanswered prompt goes back to the terminal.
+  `preloop agents status` shows whether it works. While the hook is installed
+  Claude Code ignores
+  `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
+  leaves the hook out.
 - New console: **All runs** lists every run in order with sortable columns.
   Home shows what agents are working on now. The Agents list has a column
   chooser with usage, cost and last activity.

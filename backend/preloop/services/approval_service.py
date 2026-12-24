@@ -943,6 +943,7 @@ class ApprovalService:
         # workflow and the deployment default, in that order, capped per
         # account. A caller that already resolved it passes timeout_seconds.
         from preloop.services.approval_window import (
+            ASKED_LOCALLY_ON_EXPIRY,
             can_approve_on_timeout,
             resolve_approval_window,
         )
@@ -1110,6 +1111,7 @@ class ApprovalService:
             and not (tool_args or {}).get("input_schema")
             and (rule_context or {}).get("source")
             not in {"upstream_scope_refusal", "sensitive_data_rule"}
+            and not (rule_context or {}).get(ASKED_LOCALLY_ON_EXPIRY)
         )
         if auto_at_timeout:
             expires_at = requested_at + timedelta(seconds=timeout)
@@ -1701,7 +1703,10 @@ class ApprovalService:
         self, approval_request: ApprovalRequest
     ) -> Optional[ApprovalRequest]:
         """Resolve an overdue request while holding the account and row locks."""
-        from preloop.services.approval_window import can_approve_on_timeout
+        from preloop.services.approval_window import (
+            can_approve_on_timeout,
+            expiry_detail,
+        )
 
         if (
             approval_request.expires_at
@@ -1738,17 +1743,21 @@ class ApprovalService:
                 "Approval request %s is past expiry; marking expired",
                 approval_request.id,
             )
+            overdue_detail = "Expired: no response within the approval window"
+            detail = expiry_detail(approval_request.rule_context, overdue_detail)
             # Timeline entry is flushed first so the status update's commit
             # below persists both atomically.
             await self._record_event(
                 approval_request_id=approval_request.id,
                 account_id=approval_request.account_id,
                 event_type="expired",
-                detail="Expired: no response within the approval window",
+                detail=detail,
             )
             update = ApprovalRequestUpdate(
                 status="expired", resolved_at=datetime.utcnow()
             )
+            if detail != overdue_detail:
+                update.approver_comment = detail
             expired = await self.update_approval_request(
                 approval_request.id,
                 update,
@@ -3625,6 +3634,9 @@ class ApprovalService:
                 approval_request.account_id, approval_request.expires_at
             ):
                 return approval_request
+        from preloop.services.approval_window import expiry_detail
+
+        detail = expiry_detail(approval_request.rule_context, detail)
         await self._record_event(
             approval_request_id=approval_request.id,
             account_id=approval_request.account_id,

@@ -69,6 +69,8 @@ func updateAgentOffer(agent AgentConfig, baseURL string, controlHandled bool) up
 		}
 		if !present {
 			offer.missing = append(offer.missing, "approvals")
+		} else if claudePromptHookMissing(agent) && !declinedOnboardingCapability(agent, claudePromptsCapability) {
+			offer.missing = append(offer.missing, claudePromptsCapability)
 		}
 	}
 	if control && !controlHandled && (!openCodeRemoteControlOn(channel) ||
@@ -180,7 +182,8 @@ func offerUpdateOnboarding(cmd *cobra.Command, agents []AgentConfig, controlHand
 		input = bufio.NewReader(cmd.InOrStdin())
 	}
 	out := cmd.OutOrStdout()
-	labels := map[string]string{"full": "full onboarding", "approvals": "tool approvals", "control": "remote control"}
+	labels := map[string]string{"full": "full onboarding", "approvals": "tool approvals", "control": "remote control",
+		claudePromptsCapability: "Claude Code's own permission prompts in Preloop"}
 	for _, agent := range agents {
 		offer := updateAgentOffer(agent, baseURL, controlHandled[agent.Name])
 		if len(offer.missing) == 0 {

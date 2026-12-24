@@ -1092,6 +1092,7 @@ func registerOnboardSelectionFlags(cmd *cobra.Command) {
 	flags.Bool("agent-control", false, "enable prompts from the console (on by default except at --level native; needs Node.js 20+ and npm for the plugin; --no-agent-control opts out)")
 	flags.Bool("approvals", false, "select --level native and install native action gates for central policy and mobile/watch approvals (Claude Code, Cursor, Codex CLI, Copilot CLI, Devin, OpenCode, Pi, DeepSeek Harness)")
 	flags.Bool("no-approvals", false, "skip or remove built-in approval hooks while keeping the selected setup level")
+	flags.Bool("no-claude-prompts", false, "with approval hooks, Claude Code only: keep the prompts Claude Code raises itself (for example dangerous removals in bypass mode) in the terminal instead of also asking in Preloop; remembered until set to false")
 	flags.Bool("human-items", false, "with approval hooks, Claude Code only: ask for the ask_user bridge (\"Needs you\": a question shows in the terminal and in Preloop at once). It is installed whenever the account has human items enabled; this flag reports why when it is not")
 	flags.String("model", "", "choose a model and use --level spend")
 	flags.Bool("explain", false, "print the full credential custody and plan text before the confirmation, and the detailed result after it")
@@ -1479,6 +1480,10 @@ func runAgentsEnroll(cmd *cobra.Command, args []string) error {
 	tagsInput, _ := cmd.Flags().GetStringSlice("tags")
 	approvals, _ := cmd.Flags().GetBool("approvals")
 	humanItems, _ := cmd.Flags().GetBool("human-items")
+	if cmd.Flags().Changed("no-claude-prompts") {
+		value, _ := cmd.Flags().GetBool("no-claude-prompts")
+		noClaudePromptsChoice = &value
+	}
 	noUsageHooks, _ := cmd.Flags().GetBool("no-usage-hooks")
 	noSidecar, _ := cmd.Flags().GetBool("no-sidecar")
 	storeTranscript, _ := cmd.Flags().GetBool("store-transcript")
@@ -1918,6 +1923,11 @@ func runAgentsStatus(cmd *cobra.Command, args []string) error {
 	if line := approvalsPauseStatusLine(permissionSourceForAgent(agent)); line != "" {
 		fmt.Println(line)
 	}
+	managedAgentID := ""
+	if detail != nil {
+		managedAgentID = detail.Agent.ID
+	}
+	printClaudePromptStatus(os.Stdout, agent, client, managedAgentID)
 	if localState != nil {
 		fmt.Printf("Local backup: %s\n", localState.BackupPath)
 		fmt.Printf("Managed MCP URL: %s\n", localState.ManagedServerURL)
