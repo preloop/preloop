@@ -129,13 +129,13 @@ import {
   getConsolePreferences,
   getNavigation,
   invalidateConsoleFrame,
+  framePageChange,
   isNewConsole,
   loadNavigation,
   setConsoleFramesAvailable,
   prepareConsoleFrame,
   preparedConsoleFrame,
   readFrameAccount,
-  isNewHomePage,
   subscribeConsolePreferences,
   type PreferenceChange,
   openNewForVisit,
@@ -2146,35 +2146,6 @@ export class ConsoleShell extends LitElement {
     this._currentSearch = window.location.search;
     // A bare Sessions address has a different default in each frame.
     // Pin the open list before a switch so reloading keeps the same reader.
-    let remountList = false;
-    // Classic Home must replace even a pending or failed Briefing.
-    const home = this.firstElementChild?.localName;
-    if (
-      /^\/console\/?$/.test(this._currentPath) &&
-      (next ? home === 'dashboard-view' : home !== 'dashboard-view')
-    )
-      remountList = true;
-    // A frame-only page (the rollout plan) is not found until then.
-    if (next && home === 'not-found-view') remountList = true;
-    // The same bookmark uses different leaf components in the two frames.
-    if (
-      /^\/console\/(?:(?:people|settings)\/roles|inbox(?:\/approvals)?|approvals|attention)\/?$/.test(
-        this._currentPath
-      )
-    ) {
-      const match = router.match(this._currentPath, this._currentSearch);
-      if (match && match.chain[match.chain.length - 1]?.component !== home)
-        remountList = true;
-    }
-    // Re-run the parent guard with the live query and fragment.
-    if (
-      !next &&
-      (home === 'roles-view' ||
-        isNewHomePage(this._currentPath) ||
-        home === 'session-case-view' ||
-        home === 'inbox-view')
-    )
-      remountList = true;
     if (change !== 'navigation' && this._currentPath === '/console/sessions') {
       const url = new URL(window.location.href);
       const conversations =
@@ -2186,7 +2157,6 @@ export class ConsoleShell extends LitElement {
         const showConversations =
           url.searchParams.get('view') === 'continue' &&
           !url.searchParams.has('sessionId');
-        remountList = conversations !== showConversations;
         if (!showConversations) url.pathname = '/console/runtime-sessions';
       }
       window.history.replaceState(window.history.state, '', url);
@@ -2196,18 +2166,23 @@ export class ConsoleShell extends LitElement {
     this._newFrame = next;
     this._refreshSession();
     if (next) this._loadNavigation();
-    // Disconnect New readers immediately, even while the Classic chunk
-    // is in flight. A sibling change inside the route guard already has
-    // a navigation in progress, so never supersede it with the old URL.
-    if (!next && remountList) this.firstElementChild?.remove();
-    if (remountList && change !== 'navigation')
+    // Build the page again: most read the frame only when they start, and
+    // many draw another page for it at the same address. A navigation in
+    // progress already builds its page, so never supersede it with the old URL.
+    const page = framePageChange();
+    if (change !== 'navigation' && page !== 'moves' && router.location) {
+      // Disconnect New readers immediately, even while the Classic chunk
+      // is in flight.
+      const leaf = this.firstElementChild as
+        (Element & { onBeforeLeave?: unknown }) | null;
+      if (!next && (page === 'agreed' || !leaf?.onBeforeLeave)) leaf?.remove();
       void router.render(
         window.location.pathname +
           window.location.search +
           window.location.hash,
-        { history: 'replace' }
+        { history: 'replace', rebuild: true, asked: page === 'agreed' }
       );
-    else if (this.firstElementChild instanceof LitElement)
+    } else if (this.firstElementChild instanceof LitElement)
       this.firstElementChild.requestUpdate();
     this._drawerOpen = false;
     this._navigationAnnouncement = next

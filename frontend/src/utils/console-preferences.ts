@@ -147,6 +147,10 @@ let checkingViews = 0;
 let stale = false;
 let pending: 'overview' | 'switch' | undefined;
 let returnTo: { from: string; to: string } | undefined;
+/** An agent page as New left it: Classic adds the session it opens there. */
+let agentPage: { path: string; href: string } | undefined;
+/** Going back to New at the address this person left it from. */
+let returning = false;
 let comparison = consumeClassicComparison();
 /** Tests only: a choice that a mounted shell's own read cannot overwrite. */
 let testChoice: boolean | null = null;
@@ -195,6 +199,15 @@ export function isClassicConsoleKnown(): boolean {
 /** Run the leave guard without starting Briefing on the way to Classic. */
 export function returningToOverview(): boolean {
   return pending === 'overview';
+}
+
+/**
+ * How the page on screen follows a frame that just changed: not at all when
+ * another address opens next, and without asking twice about its edits.
+ */
+export function framePageChange(): 'moves' | 'agreed' | 'ask' {
+  if (returning) return 'moves';
+  return pending ? 'agreed' : 'ask';
 }
 
 export function getNavigation(): ConsoleNavigation | null {
@@ -1155,15 +1168,27 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
       : undefined
     : legacyTarget();
   pending = !on && to === '/console' ? 'overview' : 'switch';
+  returning = on && !!to;
   notify();
   try {
     if (!on && to && !(await replaceRoute(to, signal))) return false;
+    // The page is built again in the other frame. Unsaved edits are asked
+    // about first, so staying with them also keeps the console.
+    if (!to && !(await router.mayRebuild())) return false;
+    if (signal.aborted) return false;
     const target = router.location;
+    const here = location.pathname + location.search + location.hash;
+    const suffix = consoleRouteSuffix(location.search, location.hash);
+    const agent = !to && /^\/console\/agents\/[^/]+$/.test(from);
+    if (on && agent && agentPage?.path === from)
+      history.replaceState(history.state, '', agentPage.href);
     try {
       if (!on && preferences.revision !== revision)
         throw new Error('Confirm the current view.');
       await updateConsolePreferences({ new_console: on });
     } catch (error) {
+      if (agent && location.pathname === from)
+        history.replaceState(history.state, '', here);
       // Do not move a user who has since left the fallback or changed accounts.
       if (
         !on &&
@@ -1183,8 +1208,10 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
     if (signal.aborted) return false;
     returnTo =
       !on && to && router.location === target ? { from, to } : undefined;
+    agentPage = !on && agent ? { path: from, href: from + suffix } : undefined;
     return true;
   } finally {
+    returning = false;
     if (!signal.aborted) {
       pending = undefined;
       notify();

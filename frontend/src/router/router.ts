@@ -146,6 +146,14 @@ interface CompiledRoute {
   chain: Route[];
 }
 
+export interface RenderOptions {
+  history?: 'push' | 'replace' | 'none';
+  /** Build the page again even when its route stays the same. */
+  rebuild?: boolean;
+  /** The page already agreed to go, see {@link Router.mayRebuild}. */
+  asked?: boolean;
+}
+
 /** Nested redirects are a configuration bug, not a state to recover from. */
 const MAX_REDIRECTS = 8;
 
@@ -489,7 +497,7 @@ export class Router {
    */
   async render(
     target: string | { pathname: string; search?: string; hash?: string },
-    options: { history?: 'push' | 'replace' | 'none' } = {}
+    options: RenderOptions = {}
   ): Promise<void> {
     const renderId = ++this.#renderId;
     // A previous navigation may have armed a pending timer against this
@@ -510,6 +518,8 @@ export class Router {
       const outcome = await this.#renderOnce(current, renderId, {
         mode: options.history ?? 'none',
         start,
+        rebuild: options.rebuild,
+        asked: options.asked,
       });
       // A chunk that never arrived still moved the operator: the panel in the
       // outlet is about the route they asked for, and the reload it offers can
@@ -539,6 +549,23 @@ export class Router {
     console.error('Too many redirects rendering route', start.pathname);
   }
 
+  /**
+   * Ask the page on screen whether it may be replaced at the same address.
+   * It keeps its unsaved edits, or gives them up, before anything changes.
+   */
+  async mayRebuild(): Promise<boolean> {
+    const page = deepestElement(this.#elements);
+    const { location } = this;
+    if (!page?.onBeforeLeave || !location) return true;
+    const verdict = await page.onBeforeLeave(
+      // The page itself goes, so sharing it between addresses does not help.
+      { ...location, route: { ...location.route, reuseAcrossAliases: false } },
+      this.#commands(),
+      this
+    );
+    return !isPrevent(verdict);
+  }
+
   /** One resolution pass. Returns a redirect instead of following it. */
   async #renderOnce(
     target: { pathname: string; search: string; hash: string },
@@ -546,6 +573,8 @@ export class Router {
     history: {
       mode: 'push' | 'replace' | 'none';
       start: { pathname: string; search: string; hash: string };
+      rebuild?: boolean;
+      asked?: boolean;
     }
   ): Promise<{
     redirect?: string;
@@ -571,7 +600,7 @@ export class Router {
     const commands = this.#commands();
 
     const leaving = deepestElement(this.#elements);
-    if (leaving?.onBeforeLeave) {
+    if (leaving?.onBeforeLeave && !history.asked) {
       const verdict = await leaving.onBeforeLeave(context, commands, this);
       if (isPrevent(verdict)) return { cancelled: true };
       if (isRedirect(verdict)) return { redirect: verdict.redirect };
@@ -614,6 +643,7 @@ export class Router {
       const reusable =
         !diverged &&
         !element &&
+        !(history.rebuild && level === hit.chain.length - 1) &&
         (this.#chain[level] === route ||
           (route.reuseAcrossAliases &&
             this.#chain[level]?.reuseAcrossAliases &&

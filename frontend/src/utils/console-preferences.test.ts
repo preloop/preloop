@@ -1040,6 +1040,60 @@ describe('console preferences', () => {
     }
   });
 
+  it('asks a page about its edits before the frame changes at the same address', async () => {
+    let stay = true;
+    customElements.define(
+      'console-same-address-test',
+      class extends HTMLElement {
+        onBeforeLeave(_location: unknown, commands: RouterCommands): unknown {
+          return stay ? commands.prevent() : undefined;
+        }
+      }
+    );
+    router.setOutlet(document.createElement('div'));
+    history.replaceState(null, '', '/console/flows/new');
+    try {
+      await router.setRoutes(
+        [
+          {
+            path: '/console/flows/new',
+            component: 'console-same-address-test',
+          },
+        ],
+        true
+      );
+      await router.render('/console/flows/new', { history: 'replace' });
+      server.new_console = true;
+      await setConsoleFramesAvailable(true);
+      expect(await setNewConsole(false)).to.be.false;
+      expect(isNewConsole()).to.be.true;
+      expect(patches).to.have.length(0);
+      stay = false;
+      expect(await setNewConsole(false)).to.be.true;
+      expect(isNewConsole()).to.be.false;
+    } finally {
+      router.unsubscribe();
+      router.setOutlet(null);
+    }
+  });
+
+  it('returns to the agent page that New left, not to the session Classic opened', async () => {
+    const agent = '/console/agents/agent-1';
+    history.replaceState(null, '', agent + '?tab=rules');
+    server.new_console = true;
+    await setConsoleFramesAvailable(true);
+    expect(await setNewConsole(false)).to.be.true;
+    history.replaceState(null, '', agent + '?tab=rules&session=session-1');
+    expect(await setNewConsole(true)).to.be.true;
+    expect(location.pathname + location.search).to.equal(agent + '?tab=rules');
+
+    // Another agent's page keeps its own address.
+    expect(await setNewConsole(false)).to.be.true;
+    history.replaceState(null, '', '/console/agents/agent-2?session=session-2');
+    expect(await setNewConsole(true)).to.be.true;
+    expect(location.search).to.equal('?session=session-2');
+  });
+
   for (const [path, target] of [
     ['plan', '/console'],
     ['start', '/console'],
