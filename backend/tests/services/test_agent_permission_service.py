@@ -1977,6 +1977,19 @@ async def test_native_hook_plain_allow_still_records_one_allow_row() -> None:
 
 
 @pytest.mark.asyncio
+async def test_native_decision_names_the_agent_that_asked() -> None:
+    """An enrolled agent's key has no person, so the row must name the agent."""
+    agent_id = uuid.uuid4()
+    _, calls, _ = await _run_native_hook(
+        tool_config=_bash_config(workflow_id=None), managed_agent_id=agent_id
+    )
+
+    details = _stored_policy_row(calls[0])["details"]
+    assert details["managed_agent_id"] == str(agent_id)
+    assert details["managed_agent_name"] == _permission_kwargs()["managed_agent_name"]
+
+
+@pytest.mark.asyncio
 async def test_permission_request_legacy_workflow_still_records_require_approval() -> (
     None
 ):

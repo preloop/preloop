@@ -579,6 +579,7 @@ async def apply_native_access_rules(
     record_unapplied_approval_as_allow: bool = False,
     tool_source: Optional[str] = None,
     extra_bindings: Optional[dict] = None,
+    managed_agent_name: Optional[str] = None,
 ) -> Optional[Tuple[str, str, Optional[Any], Optional[dict]]]:
     """Evaluate blocked-tool and access rules for a native call.
 
@@ -600,7 +601,9 @@ async def apply_native_access_rules(
     such a caller a deny from the account's unknown-tools default carries
     ``rule_context={"source": "unknown_tools_default"}`` so it can be told
     apart from a rule. ``extra_bindings`` adds condition roots next to
-    ``args``; they are evaluated in memory and not stored.
+    ``args``; they are evaluated in memory and not stored. The agent,
+    its session and its key are stored with the decision, so the audit log
+    can name who asked: an enrolled agent's key has no person behind it.
     """
     from preloop.services.policy_evaluator import evaluate_policy_async
 
@@ -639,6 +642,17 @@ async def apply_native_access_rules(
             "tool_source": tool_source,
         },
         extra_bindings=extra_bindings,
+        extra_details={
+            key: str(value)
+            for key, value in {
+                "managed_agent_id": managed_agent_id,
+                "managed_agent_name": managed_agent_name,
+                "runtime_session_id": runtime_session_id,
+                "api_key_id": api_key_id,
+                "flow_id": flow_id,
+            }.items()
+            if value
+        },
     )
     if not _honour_native_policy_decision(decision, tool_source=tool_source):
         return None
@@ -839,6 +853,7 @@ async def request_agent_permission(
             flow_id=flow_id,
             flow_execution_id=flow_execution_id,
             api_key_id=api_key_id,
+            managed_agent_name=managed_agent_name,
             record_unapplied_approval_as_allow=(
                 evaluation_phase == "pre_tool_use"
                 or decision == "allow"
@@ -1337,6 +1352,7 @@ async def decide_external_tool_call(
             user_id=None,
             managed_agent_id=managed_agent_id,
             runtime_session_id=None,
+            managed_agent_name=managed_agent_name,
             tool_source=tool_source,
             extra_bindings=extra_bindings,
         )

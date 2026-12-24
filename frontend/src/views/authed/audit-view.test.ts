@@ -1016,6 +1016,31 @@ describe('AuditView', () => {
     document.body.removeChild(element);
   });
 
+  it('names the agent behind a call that no person made', () => {
+    const element = document.createElement('audit-view') as AuditView;
+    const label = (action: string, details: object) =>
+      (element as any)._formatActorLabel({ user_id: null, action, details });
+    expect(label('policy_allow', { managed_agent_name: 'Example' })).to.equal(
+      'Example'
+    );
+    const agent = {
+      runtime_principal_type: 'codex',
+      runtime_principal_name: 'Example',
+    };
+    expect(label('runtime_session_created', agent)).to.equal('Example');
+    expect(
+      label('model_gateway_request', { ...agent, api_key_name: 'Key one' })
+    ).to.equal('Example via Key one');
+    expect(
+      label('model_gateway_request', {
+        runtime_principal_type: 'api_key',
+        runtime_principal_name: 'Key one',
+        api_key_name: 'Key one',
+      })
+    ).to.equal('API token Key one');
+    expect(label('policy_allow', {})).to.equal('System');
+  });
+
   // protects=an administrator's sign-in reset shows whom it affected and the
   // reason on the row; fails_when=only the action name is shown;
   // no_claim=server data is synthetic.

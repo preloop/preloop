@@ -13,6 +13,10 @@ from preloop.models import models
 from preloop.models.crud import audit_events
 from preloop.services import record_expiry, retention_policy
 from preloop.services.agent_guard import redact
+from preloop.services.runtime_session_visibility import (
+    can_view_session_cost,
+    gateway_metadata,
+)
 
 
 class EventSelection(BaseModel):
@@ -103,7 +107,7 @@ def describe_event(
     expanded: bool = False,
 ) -> dict[str, Any]:
     """Show an approval alongside the caller, even when the decider is unknown."""
-    entry, log, actor, approval, decider, consent, undone = item
+    entry, log, actor, approval, decider, consent, undone, agent_owner = item
     details = redact(log.details or {}) if log else {}
     if log and log.details:
         # The display mask can replace a stored redaction marker. Flag the
@@ -119,6 +123,9 @@ def describe_event(
         for key in ("total_tokens", "prompt_tokens", "completion_tokens"):
             if isinstance(log.details.get(key), int):
                 details[key] = log.details[key]
+        # So is the label a person gave a key, when the text itself is clean.
+        if isinstance(label := log.details.get("api_key_name"), str):
+            details["api_key_name"] = redact({"label": label})["label"]
     agent = audit_events.stored_agent(details) or (
         approval.managed_agent_name if approval else None
     )
@@ -127,7 +134,7 @@ def describe_event(
     # server then did about that request stays the system's own act.
     agent_acted = bool(
         log
-        and not log.user_id
+        and not actor
         and agent
         and (audit_events.stored_agent(details) or log.action == "approval_created")
     )
@@ -212,6 +219,7 @@ def describe_event(
         "actor_kind": "person" if actor else "agent" if agent_acted else None,
         "user_id": str(log.user_id) if log and log.user_id else None,
         "agent": agent,
+        "agent_owner": agent_owner,
         "decider": decider,
         "decision": decision,
         "approval": approval_info,
@@ -268,6 +276,9 @@ def event_page(
         describe_event(row, rules, user, expanded=located is not None)
         for row in rows[:limit]
     ]
+    if not can_view_session_cost(db, user):
+        for item in items:
+            item["details"] = gateway_metadata(item["details"], can_view_cost=False)
     if located and not cursor:
         items.sort(key=lambda i: i["id"] != reference)
     if located and not cursor and all(i["id"] != reference for i in items):
