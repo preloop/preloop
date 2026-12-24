@@ -26652,6 +26652,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26794,6 +26795,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -118626,6 +118628,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
