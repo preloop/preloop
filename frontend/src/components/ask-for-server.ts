@@ -209,7 +209,7 @@ export class AskForServer extends MCPServerForm {
           sent
             ? html`<p role="status">
                 An admin sees your request for ${sent.name} in the Inbox. The
-                answer appears on this page and in your Inbox.
+                answer appears on this page and on your Home.
               </p>`
             : this._choosing
               ? html`<p>
