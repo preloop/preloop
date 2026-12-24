@@ -2262,8 +2262,10 @@ describe('ApprovalView', () => {
 
     const banner = element.shadowRoot?.querySelector('.expired-banner');
     expect(banner?.textContent).to.contain(
-      'The question went back to Claude Code in its terminal.'
+      'Claude Code may have asked in its terminal.'
     );
+    expect(banner?.textContent).to.contain('Not answered in Preloop');
+    expect(element.shadowRoot?.textContent).to.not.contain('Timed out');
     expect(banner?.textContent).to.not.contain('no response');
   });
 
@@ -2585,6 +2587,39 @@ describe('ApprovalView', () => {
       expect(root.textContent).to.include('Owner consent can’t be used');
       expect(root.querySelector('[href*="from_approval"]')).not.to.exist;
     });
+
+    for (const [ran, words] of [
+      [false, 'Not answered in Preloop'],
+      [true, 'Allowed in the terminal'],
+    ] as const) {
+      it(`says "${words}" on the public token page`, async () => {
+        const element = await mountWithToken({
+          getStatus: 401,
+          publicData: {
+            id: 'req-1',
+            tool_name: 'Write',
+            tool_args: {},
+            agent_reasoning: null,
+            rule_context: {
+              asked_locally_on_expiry: true,
+              ...(ran && {
+                local_run: { at: '2026-06-01T11:01:00Z', status: 'executed' },
+              }),
+            },
+            status: 'expired',
+            requested_at: '2026-06-01T10:00:00Z',
+            expires_at: '2026-06-01T11:00:00Z',
+            resolved_at: '2026-06-01T11:00:00Z',
+            history: [],
+          },
+        });
+        expect((element as any).publicOnly).to.equal(true);
+        const text = element.shadowRoot!.textContent;
+        expect(text).to.contain(words);
+        expect(text).to.not.contain('Timed out');
+        expect(text).to.not.contain('no response within the window');
+      });
+    }
 
     // Issue #335: an escalation recipient holding a valid link sees the
     // request whatever went wrong with the signed-in read.

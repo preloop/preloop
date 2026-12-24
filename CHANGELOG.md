@@ -166,6 +166,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Claude Code's own prompts: `preloop agents status` and
+  `preloop agents approvals enable` no longer say "Asked in Preloop" when the
+  account has no approval route. They say what is missing and link to it.
+- Claude Code's own prompts: an approval nobody answered in Preloop no longer
+  says "Timed out" and "The call did not run". It says "Not answered in
+  Preloop", or "Allowed in the terminal" once Claude Code reports that the call
+  ran. Inbox, case page and audit log agree. The second needs an updated CLI.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,
