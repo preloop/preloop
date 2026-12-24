@@ -18,6 +18,7 @@ import type { ConsoleReadCache } from '../console-read-cache';
 import { currentConsoleSession } from '../console-session';
 import { REST_API_PREFIX } from '../api-path';
 import { consoleHref } from '../console-route-aliases';
+import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { deliveryFailureText } from '../services/chat-api';
 import { formatCount, formatCountExact } from '../utils/count-format';
@@ -212,7 +213,11 @@ export class InboxSummary extends LitElement {
   }
 
   private async loadGrants(): Promise<void> {
-    const cache = currentConsoleSession()?.cache;
+    const session = currentConsoleSession();
+    const cache = session?.cache;
+    // Reading them needs this permission. Asking without it only records a
+    // refusal against the person.
+    if (!hasPermission(session?.permissions, 'execute_flows')) return;
     try {
       const grants = await listRunnerFlowGrants();
       if (this.isConnected && !cache?.disposed)

@@ -530,6 +530,83 @@ describe('AuditView', () => {
     localStorage.clear();
   });
 
+  describe('the new list', () => {
+    let view: AuditView;
+    const original = location.href;
+    const login = (id: string, action: string, second: number) => ({
+      id,
+      action,
+      user_id: 'u-1',
+      resource_id: 'u-1',
+      status: 'success',
+      timestamp: `2026-12-01T10:00:0${second}Z`,
+      details: null,
+      retention: {},
+    });
+
+    afterEach(() => {
+      view?.remove();
+      endTestSession();
+      history.replaceState(null, '', original);
+    });
+
+    const open = async (permissions: string[]) => {
+      setConsoleSession({
+        enabled: true,
+        cache: startTestSession(true),
+        permissions,
+      });
+      history.replaceState(null, '', '/console/audit');
+      const items = [
+        login('security', 'auth.login.succeeded', 1),
+        login('activity', 'user.login', 0),
+      ];
+      fetchStub.callsFake(async (input: RequestInfo | URL) =>
+        String(input).includes('/events/count')
+          ? Response.json({ total: 2, matched: 2 })
+          : String(input).includes('/events/')
+            ? Response.json({ items, focus_at: null, nextCursor: null })
+            : Response.json([])
+      );
+      view = document.createElement('audit-view') as AuditView;
+      document.body.append(view);
+      await view.updateComplete;
+    };
+    const asked = () =>
+      fetchStub.getCalls().map((call: any) => String(call.args[0]));
+
+    it('asks for nothing when the person may not read it', async () => {
+      await open(['view_flows']);
+      await waitUntil(() =>
+        view.shadowRoot!.querySelector('permission-denied')
+      );
+      expect(
+        asked().filter((url) => url.includes('/audit-logs'))
+      ).to.deep.equal([]);
+    });
+
+    it('shows a sign-in once and opens both records', async () => {
+      await open(['view_audit_logs']);
+      const list = () =>
+        view.shadowRoot!.querySelector('console-windowed-list') as any;
+      await waitUntil(() => list()?.rows.length);
+      expect(list().rows.map((row: any) => row.id)).to.deep.equal(['security']);
+      const row = list().present(list().rows[0]);
+      expect(row.name).to.equal('User signed in · 2 records');
+      const holder = document.createElement('div');
+      render(row.actions, holder);
+      const second = [...holder.querySelectorAll('button')].find(
+        (item) => item.textContent === 'Show the second record'
+      )!;
+      second.click();
+      await waitUntil(() =>
+        asked().some(
+          (url) => url.includes('/events/group') && url.includes('activity')
+        )
+      );
+    });
+  });
+
   describe('create a rule from an audit call', () => {
     const back = '/console/audit?tool=lookup&tool=search';
     const original = location.href;
@@ -699,6 +776,8 @@ describe('AuditView', () => {
       });
 
       for (const grant of grants) {
+        // The new page shows no events at all without the audit permission.
+        if (modern && grant !== 'view_audit_logs') continue;
         it(`hides links and reasons with only ${grant} in ${frame}`, async () => {
           const root = await expand(modern, [grant]);
           expect(root.querySelector('a[href*="from_activity"]')).to.be.null;

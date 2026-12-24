@@ -318,6 +318,21 @@ describe('Start: What should Preloop do first?', () => {
     });
   }
 
+  it('asks for no preview when the person cannot edit the setup', async () => {
+    newSession();
+    try {
+      await mount();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(
+        (window.fetch as sinon.SinonStub)
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/plan/preview'))
+      ).to.equal(false);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('drops pending choices on scope loss without saving', async () => {
     const cache = newSession();
     try {

@@ -494,6 +494,9 @@ export class StartView extends LitElement {
 
   /** One request after first paint; the cards never wait for it. */
   private async loadPreview(): Promise<void> {
+    // Only an editor sees state here, and the server refuses everyone else.
+    if (!hasPermission(currentConsoleSession()?.permissions, 'manage_account'))
+      return;
     this.previewAbort?.abort();
     const controller = new AbortController();
     this.previewAbort = controller;

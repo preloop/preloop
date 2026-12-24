@@ -270,10 +270,15 @@ export class ConsoleRunnersPage extends RunnersView {
   protected override async load(): Promise<void> {
     this.error = null;
     try {
+      const reader = getUserProfile().catch(() => null);
       const [account, profile, grants] = await Promise.all([
         getAccountOrganization().catch(() => null),
-        getUserProfile().catch(() => null),
-        listRunnerFlowGrants().catch(() => [] as RunnerFlowGrant[]),
+        reader,
+        reader.then((user) =>
+          hasPermission(user?.permissions, 'execute_flows')
+            ? listRunnerFlowGrants().catch(() => [] as RunnerFlowGrant[])
+            : []
+        ),
       ]);
       this.flowGrants = Array.isArray(grants) ? grants : [];
       this.currentUserId = profile?.id ?? null;

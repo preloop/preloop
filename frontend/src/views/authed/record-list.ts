@@ -204,7 +204,8 @@ export class RecordList<T extends { id: string }> {
     title: string,
     columns: string[],
     present: (item: T) => ConsoleRow,
-    empty: unknown
+    empty: unknown,
+    shown?: (rows: readonly T[]) => T[]
   ): unknown {
     const pager = this.pager;
     if (this.session.cache.disposed)
@@ -224,7 +225,7 @@ export class RecordList<T extends { id: string }> {
                 records
                 .label=${title}
                 .columns=${columns.map((label) => ({ label }))}
-                .rows=${pager?.rows ?? []}
+                .rows=${pager ? (shown?.(pager.rows) ?? pager.rows) : []}
                 .count=${pager?.count}
                 .present=${present}
                 .loading=${!pager?.ready}

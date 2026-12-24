@@ -151,6 +151,30 @@ describe('inbox-summary', () => {
     await waitUntil(() => grantCalls().length === 1);
   });
 
+  it('does not ask for runner grants the person may not read', async () => {
+    const cache = new ConsoleReadCache({
+      person: 'p',
+      effectivePerson: 'p',
+      account: 'a',
+      scope: 'a',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: ['view_flows'], cache });
+    try {
+      await fixture<InboxSummary>(
+        html`<inbox-summary mode="decided"></inbox-summary>`
+      );
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(
+        fetchStub
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/runner-flow-grants'))
+      ).to.equal(false);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
+
   it('lists and revokes runner flow grants on Decided', async () => {
     grants = [
       {

@@ -411,6 +411,9 @@ function auditSentence(item: ActivityItem, actor: string): string {
       return (
         by + (object ? `Approval for ${object} expired` : 'An approval expired')
       );
+    case 'permission_check':
+      if (item.status !== 'not_permitted') break;
+      return by + 'Access was not allowed';
     case 'approval_notification_sent':
       return by + 'Approval notification ' + (status || 'recorded');
     case 'approval_tool_executed':
@@ -510,6 +513,16 @@ export function activityText(
     const failure = data.items.find((item) => failed(item.status));
     if (failure) return { headline, sentence: activitySentence(failure) + '.' };
   }
+  // The list below the row reads the same events: say what it lists first.
+  const refused = data.details.digest?.exceptions.find((item) =>
+    failed(item.status)
+  );
+  if (refused)
+    return {
+      headline,
+      sentence: activitySentence(refused) + '.',
+      action: { label: 'See failures', run: 'failures' },
+    };
   return {
     headline,
     sentence: data.items.length
