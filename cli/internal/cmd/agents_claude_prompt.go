@@ -167,7 +167,8 @@ func (route permissionRoute) resolveClaudePrompt(raw []byte) hookDecision {
 	return noClaudePromptDecision("Preloop could not be reached for this prompt. Answer it here.")
 }
 
-// claudePromptDecision maps the server's answer. Only a person can allow.
+// claudePromptDecision maps the server's answer. Only a person can allow; a
+// person or an explicit deny rule can deny.
 func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	pass := noClaudePromptDecision("")
 	if resp.OperatorNote != nil {
@@ -188,7 +189,7 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	switch {
 	case resp.Decision == "allow" && status == "approved" && decidedByPerson(resp.ApprovalOutcome):
 		behavior = "allow"
-	case resp.Decision == "deny" && status == "declined":
+	case resp.Decision == "deny" && status == "declined" && decidedByPerson(resp.ApprovalOutcome):
 		behavior = "deny"
 	case resp.Decision == "deny" && resp.RequestID == "" && resp.ReasonCode == "":
 		// An explicit deny rule. A reason code marks a setup problem instead.
@@ -206,7 +207,7 @@ func claudePromptDecision(resp permissionCheckResponse) hookDecision {
 	}
 }
 
-// decidedByPerson rejects every approval nobody looked at, and those whose
+// decidedByPerson rejects every decision nobody looked at, and those whose
 // approver the server could not name.
 func decidedByPerson(outcome *approvalOutcome) bool {
 	if outcome == nil || outcome.AutoApprovedReason != "" {
@@ -421,6 +422,12 @@ func claudePromptsDisabled(stored bool) bool {
 // syncClaudePromptHook installs or removes the PermissionRequest hook to match
 // the stored choice. Other tools' hooks on the event are kept.
 func syncClaudePromptHook(agent AgentConfig, configPath, waitMessage string) error {
+	if noClaudePromptsChoice != nil && !*noClaudePromptsChoice && declinedOnboardingCapability(agent, claudePromptsCapability) {
+		// An explicit opt-in replaces an earlier "don't ask again".
+		if err := setOnboardingCapabilityDeclined(agent, claudePromptsCapability, false); err != nil {
+			return err
+		}
+	}
 	if claudePromptsOptedOut(agent) {
 		return removeNestedCommandHook(configPath, claudePromptHookEvent, false)
 	}
@@ -428,7 +435,12 @@ func syncClaudePromptHook(agent AgentConfig, configPath, waitMessage string) err
 		claudePromptHostTimeout, waitMessage)
 }
 
+// claudePromptsOptedOut honours --no-claude-prompts and a "don't ask again"
+// given to `preloop update`.
 func claudePromptsOptedOut(agent AgentConfig) bool {
+	if declinedOnboardingCapability(agent, claudePromptsCapability) {
+		return true
+	}
 	path, err := permissionHookCredentialPath(agent)
 	if err != nil {
 		return false
@@ -500,7 +512,7 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 		return
 	}
 	if !*route.Enforced {
-		say("Native approvals: off, so Preloop does not ask and the prompt stays in the terminal. Turn them on at %s", settings)
+		say("Native approvals: off, so the prompt stays in the terminal unless one of your rules requires approval. Turn them on at %s", settings)
 		return
 	}
 	name := firstNonEmptyString(route.RouteName, route.WorkflowName)

@@ -69,7 +69,7 @@ func updateAgentOffer(agent AgentConfig, baseURL string, controlHandled bool) up
 		}
 		if !present {
 			offer.missing = append(offer.missing, "approvals")
-		} else if claudePromptHookMissing(agent) && !declinedOnboardingCapability(agent, claudePromptsCapability) {
+		} else if claudePromptHookMissing(agent) {
 			offer.missing = append(offer.missing, claudePromptsCapability)
 		}
 	}

@@ -120,6 +120,7 @@ func TestClaudePromptDecisionSchema(t *testing.T) {
 		{"AI review", `{"decision":"allow","reason":"","decided_by":"AI review",` + outcomeJSON("approved", "AI review", "") + `}`, nil},
 		{"approved by timeout", `{"decision":"allow","reason":"",` + outcomeJSON("approved", "Preloop (approval timeout)", "timeout") + `}`, nil},
 		{"unidentified approver", `{"decision":"allow","reason":"",` + outcomeJSON("approved", "Unknown approver", "") + `}`, nil},
+		{"declined by AI", `{"decision":"deny","reason":"Looks risky",` + outcomeJSON("declined", "AI review", "") + `}`, nil},
 		{"expired", `{"decision":"deny","reason":"Approval expired","timed_out":true,` + outcomeJSON("expired", "", "") + `}`, nil},
 		{"cancelled", `{"decision":"deny","reason":"Approval cancelled",` + outcomeJSON("cancelled", "", "") + `}`, nil},
 		{"no approval route", `{"decision":"allow","native_hook_released":true,"reason":"No approval route"}`, nil},
@@ -542,6 +543,21 @@ func TestUpdateOffersClaudePromptHook(t *testing.T) {
 			}
 			if got := updateAgentOffer(agent, updateTestInstance, false); len(got.missing) != 0 || !*got.selection.Approvals {
 				t.Fatalf("declined, still offered %+v", got)
+			}
+			// Another accepted update reinstalls the approval hooks.
+			if err := installApprovalHooks(agent, updateTestInstance, "agt_x", nil); err != nil {
+				t.Fatal(err)
+			}
+			if claudePromptHookInstalled() {
+				t.Fatal("a declined hook was installed")
+			}
+			off := false
+			setNoClaudePrompts(t, &off)
+			if err := installApprovalHooks(agent, updateTestInstance, "agt_x", nil); err != nil {
+				t.Fatal(err)
+			}
+			if !claudePromptHookInstalled() || declinedOnboardingCapability(agent, claudePromptsCapability) {
+				t.Fatal("explicit opt-in did not replace the decline")
 			}
 		})
 	}

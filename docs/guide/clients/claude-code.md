@@ -336,13 +336,14 @@ shows in the terminal, so read the command.
 | Background agent | Claude Code shows no terminal prompt until the hook ends. During that wait the prompt can be answered **only in Preloop**. |
 | Nobody answers in time | The approval expires, the call is not denied, and Claude Code asks in the terminal. |
 | Preloop unreachable, or the connection is lost while waiting | No decision. Claude Code asks in the terminal. |
-| Native approvals off, or no approval route | Not asked in Preloop. Claude Code asks in the terminal. |
+| Native approvals off | Asked in Preloop only if one of your rules requires approval for the call. Otherwise Claude Code asks in the terminal. |
+| No approval route | Not asked in Preloop. Claude Code asks in the terminal. |
 | `claude -p`, Agent SDK, flow runs | Not asked in Preloop. Claude Code refuses the call at once and tells the model how to rephrase it. |
 
 A person has to answer. An allow rule, a safe-read default, an earlier approval
 or a route that approves on timeout does not answer this prompt. When an AI
-review or a time-boxed bypass approves it in Preloop, the terminal prompt still
-appears. An explicit deny rule does refuse the call.
+review decides it in Preloop, or a time-boxed bypass approves it, the terminal
+prompt still appears. An explicit deny rule does refuse the call.
 
 An answer covers one call: permission changes that Claude Code suggests are
 never applied. If your rules also required an approval for the call before
