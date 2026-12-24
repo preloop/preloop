@@ -414,15 +414,7 @@ def _rail(
             for k, _ in setup.RAILS[choice]
         ]
     elif needs_choice:
-        steps = [
-            setup.Step(
-                k,
-                setup.WAITING,
-                f"Choose a {label.lower()} to check progress.",
-                facts={"reason": "choose"},
-            )
-            for k, _ in setup.RAILS[choice]
-        ]
+        steps = setup.unchosen_rail(db, user.account_id, choice, can, label)
     else:
         steps = setup.rail(db, user.account_id, choice, can, resource, user.id)
     return (
@@ -550,12 +542,11 @@ def preview_plan(
     for choice in RAIL_ORDER:
         if not can_target(db, user, choice):
             continue
-        derived = (
-            rail_for(choice)[1]
-            if choice in refs
-            else setup.rail(db, user.account_id, choice, can, None, user.id)
+        # An outcome nobody chose is counted as the plan will count it once
+        # it is saved, so Start and Home never disagree.
+        rails.append(
+            {"outcome": choice, "progress": setup.progress(rail_for(choice)[1])}
         )
-        rails.append({"outcome": choice, "progress": setup.progress(derived)})
     return {
         "team": {"steps": steps, "progress": _team_progress(steps)},
         "rails": rails,
