@@ -4,10 +4,11 @@ from typing import Any
 
 import os
 import threading
+from datetime import datetime
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, delete, select
+from sqlalchemy import create_engine, delete, event, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
@@ -134,6 +135,119 @@ def test_bundle_skips_unrelated_child_tags_owned_by_home_account(storage: Any) -
     assert subject["home_account"]["tags"] == {"region": "home"}
     assert subject["account"]["tags"] == {}
     assert str(child) not in bundle["accounts"]
+
+
+def _agent_with_session_keys(
+    engine: Any, account: Any, user: Any, *, other_sessions: int
+) -> dict[str, Any]:
+    """Create one agent, its own session, unrelated sessions and their keys."""
+    now = datetime(2026, 12, 1)
+    with Session(engine) as db, db.begin():
+        agent = models.ManagedAgent(
+            account_id=account,
+            agent_kind="coding",
+            session_source_type="claude_code",
+            session_source_id="synthetic-agent",
+            display_name="Synthetic agent",
+            lifecycle_updated_at=now,
+            last_seen_at=now,
+        )
+        own = models.RuntimeSession(
+            account_id=account,
+            session_source_type="claude_code",
+            session_source_id="synthetic-agent",
+            started_at=now,
+        )
+        others = [
+            models.RuntimeSession(
+                account_id=account,
+                session_source_type="claude_code",
+                session_source_id=f"synthetic-session-{index}",
+                started_at=now,
+            )
+            for index in range(other_sessions)
+        ]
+        db.add_all([agent, own, *others])
+        db.flush()
+        contexts = {
+            "own_session": {"runtime_session_id": str(own.id), "note": "x" * 600},
+            "other_session": {"runtime_session_id": str(others[0].id)},
+            "unknown_session": {"runtime_session_id": str(uuid4())},
+            "not_a_session": {"runtime_session_id": 7, "managed_agent_id": True},
+            "no_context": None,
+            "credential": {"runtime_session_id": str(others[1].id)},
+        }
+        keys = {
+            name: models.ApiKey(
+                name=name, account_id=account, user_id=user, context_data=context
+            )
+            for name, context in contexts.items()
+        }
+        db.add_all(keys.values())
+        db.flush()
+        db.add(
+            models.ManagedAgentCredential(
+                account_id=account,
+                managed_agent_id=agent.id,
+                api_key_id=keys["credential"].id,
+                name="Synthetic credential",
+                credential_type="hook",
+                status="active",
+                last_issued_at=now,
+            )
+        )
+        return {
+            "agent": str(agent.id),
+            "keys": {name: str(key.id) for name, key in keys.items()},
+        }
+
+
+def test_bundle_names_the_agent_behind_a_session_key(storage: Any) -> None:
+    """A key acts as an agent through a credential or the agent's own session."""
+    crud, ((account, user), _) = storage
+    made = _agent_with_session_keys(crud.engine, account, user, other_sessions=2)
+    bundle = crud.bundle(account_id=account)
+    keys = made["keys"]
+    assert bundle["key_agents"] == {
+        keys["credential"]: made["agent"],
+        keys["own_session"]: made["agent"],
+    }
+    # Every key stays a subject of its own, with its owner's memberships.
+    owner = bundle["subjects"][("user", str(user))]
+    for key in keys.values():
+        subject = bundle["subjects"][("api_key", key)]
+        assert subject["roles"] == owner["roles"]
+        assert subject["home_account"] == owner["home_account"]
+
+
+def test_bundle_does_not_read_every_session_or_whole_key_contexts(
+    storage: Any,
+) -> None:
+    """A rebuild must not grow with how many sessions the account ever ran."""
+    crud, ((account, user), _) = storage
+    _agent_with_session_keys(crud.engine, account, user, other_sessions=40)
+    session_rows = 0
+    whole_contexts = 0
+
+    def count(
+        conn: Any, cursor: Any, statement: str, params: Any, ctx: Any, many: bool
+    ) -> None:
+        nonlocal session_rows, whole_contexts
+        columns = statement.split("FROM", 1)[0]
+        if "FROM runtime_session" in statement:
+            session_rows += cursor.rowcount
+        if "api_key.context_data" in columns.replace("api_key.context_data ->>", ""):
+            whole_contexts += cursor.rowcount
+
+    event.listen(crud.engine, "after_cursor_execute", count)
+    try:
+        crud.bundle(account_id=account)
+    finally:
+        event.remove(crud.engine, "after_cursor_execute", count)
+    # Only the agent's own session, not the forty others, and only the three
+    # fields a key's context is asked for.
+    assert session_rows == 1
+    assert whole_contexts == 0
 
 
 def test_mode_generation_replay_and_bundle_secret_boundary(storage: Any) -> None:

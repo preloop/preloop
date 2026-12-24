@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from typing import Any, Callable, Iterator, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import Engine, event, func, or_, select
+from sqlalchemy import Engine, and_, event, func, or_, select
 from sqlalchemy.orm import ORMExecuteState, Session
 from sqlalchemy.sql.dml import Delete
 
@@ -910,29 +910,41 @@ class CRUDAccessRule:
                     )
                 )
             }
-            agents_by_source = {
-                (row.session_source_type, row.session_source_id): str(row.id)
-                for row in db.scalars(
-                    select(models.ManagedAgent).where(
-                        models.ManagedAgent.account_id == account_id
-                    )
-                )
-            }
+            # Only a session that is an agent's own names that agent, and each
+            # (account, source) is unique on both tables, so the database pairs
+            # them. Reading every session of the account and every key's whole
+            # context made a rebuild grow with the account's history.
             runtime_agents = {
-                str(row.id): agents_by_source.get(
-                    (row.session_source_type, row.session_source_id)
-                )
+                str(row.id): str(row.agent_id)
                 for row in db.execute(
                     select(
                         models.RuntimeSession.id,
-                        models.RuntimeSession.session_source_type,
-                        models.RuntimeSession.session_source_id,
-                    ).where(models.RuntimeSession.account_id == account_id)
+                        models.ManagedAgent.id.label("agent_id"),
+                    )
+                    .join(
+                        models.ManagedAgent,
+                        and_(
+                            models.ManagedAgent.account_id
+                            == models.RuntimeSession.account_id,
+                            models.ManagedAgent.session_source_type
+                            == models.RuntimeSession.session_source_type,
+                            models.ManagedAgent.session_source_id
+                            == models.RuntimeSession.session_source_id,
+                        ),
+                    )
+                    .where(models.RuntimeSession.account_id == account_id)
                 )
             }
+            context = models.ApiKey.context_data
             for row in db.execute(
                 select(
-                    models.ApiKey.id, models.ApiKey.user_id, models.ApiKey.context_data
+                    models.ApiKey.id,
+                    models.ApiKey.user_id,
+                    context["managed_agent_id"].as_string().label("shared_id"),
+                    context["shared_agent_owner_account_id"]
+                    .as_string()
+                    .label("shared_owner"),
+                    context["runtime_session_id"].as_string().label("runtime"),
                 ).where(models.ApiKey.account_id == account_id)
             ):
                 subject = subjects.get(("api_key", str(row.id)))
@@ -945,18 +957,13 @@ class CRUDAccessRule:
                         "home_account",
                     ):
                         subject[attribute] = owner[attribute]
-                shared_id = str((row.context_data or {}).get("managed_agent_id") or "")
-                shared_owner = str(
-                    (row.context_data or {}).get("shared_agent_owner_account_id") or ""
-                )
-                if shared_agent_ids.get(shared_id) == shared_owner:
+                shared_id = row.shared_id or ""
+                if shared_agent_ids.get(shared_id) == (row.shared_owner or ""):
                     key_agents[str(row.id)] = shared_id
                 if str(row.id) not in key_agents:
-                    runtime = str(
-                        (row.context_data or {}).get("runtime_session_id") or ""
-                    )
-                    if runtime_agents.get(runtime):
-                        key_agents[str(row.id)] = runtime_agents[runtime]
+                    agent_id = runtime_agents.get(row.runtime or "")
+                    if agent_id:
+                        key_agents[str(row.id)] = agent_id
             rules = db.scalars(
                 select(models.AccessRule)
                 .where(
