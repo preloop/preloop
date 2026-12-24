@@ -1280,7 +1280,8 @@ def price_gap_entries(
             revision=str(gap.requests),
             eligible=True,
             title=f"{gap.alias} needs a price",
-            detail="Review unpriced requests",
+            detail=f"{gap.requests:,} request"
+            f"{'' if gap.requests == 1 else 's'} without a price",
             evidence={
                 "price_gap": True,
                 "model": gap.alias,

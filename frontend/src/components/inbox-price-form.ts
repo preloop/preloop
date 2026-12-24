@@ -104,6 +104,7 @@ export class InboxPriceForm extends LitElement {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
         gap: var(--sl-spacing-small);
+        align-items: end;
         max-width: 44rem;
       }
       @container (max-width: 40rem) {
@@ -410,7 +411,9 @@ export class InboxPriceForm extends LitElement {
               to
               ${data.cost_after == null ? 'an unknown amount' : formatUsdExact(data.cost_after)}
               in total.`
-            : 'No past estimate changes with this price.'
+            : this.subject.modelId
+              ? 'No past estimate changes with this price.'
+              : 'These requests name no model in your list, so their past estimates stay as they are. New requests use the price.'
         }
       </p>
       <p class="meta">

@@ -13,6 +13,7 @@ from sqlalchemy import (
     column,
     func,
     literal_column,
+    not_,
     or_,
     select,
     true,
@@ -65,6 +66,27 @@ def priced() -> Any:
     )
 
 
+def needs_price() -> Any:
+    """No usable price, and entering one could change what Spend adds up.
+
+    A request that failed before it used a token, or that a subscription
+    covers, costs nothing whatever the model's price is.
+    """
+    return and_(
+        not_(priced()),
+        or_(
+            USAGE.estimated_cost.is_not(None),
+            and_(
+                USAGE.cost_source.is_distinct_from("subscription"),
+                or_(
+                    func.coalesce(USAGE.status_code, 0) < 400,
+                    func.coalesce(USAGE.total_tokens, 0) > 0,
+                ),
+            ),
+        ),
+    )
+
+
 def tokens() -> Any:
     """Preserve unknown counts and the gateway's input plus output floor."""
     parts = case(
@@ -104,7 +126,7 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
             func.sum(USAGE.cache_creation_tokens).label("cache_creation"),
             func.sum(USAGE.reasoning_tokens).label("reasoning"),
             func.sum(USAGE.estimated_cost).filter(priced()).label("dollars"),
-            func.count().filter(~priced()).label("unpriced"),
+            func.count().filter(needs_price()).label("unpriced"),
             func.count().filter(tokens().is_(None)).label("missing_tokens"),
             func.count()
             .filter(priced() & (USAGE.estimated_cost == 0))

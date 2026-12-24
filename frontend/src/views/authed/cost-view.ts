@@ -574,6 +574,10 @@ export class CostView extends AuthedElement {
           font-weight: var(--sl-font-weight-semibold);
         }
 
+        #panel-pricing .action-card-body > sl-tooltip > sl-button {
+          align-self: start;
+        }
+
         .past-usage p {
           margin: 0 0 var(--sl-spacing-small);
           font-size: var(--console-text-body);

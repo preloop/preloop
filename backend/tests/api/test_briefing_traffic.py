@@ -278,6 +278,34 @@ def test_rate_snapshot_failure(
     assert result["headline"] == 1
 
 
+def test_requests_that_cost_nothing_do_not_ask_for_a_price(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Home asks for the same prices as the Pricing page."""
+    from preloop.models.crud.briefing_traffic import _models
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 14, 11, 23, 45, tzinfo=UTC)
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), "24h", now
+    )
+    for status, total, source in (
+        (200, 40, None),
+        (500, 40, None),
+        (403, 0, None),
+        (401, None, None),
+        (200, 40, "subscription"),
+    ):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = now - timedelta(hours=1)
+        row.status_code, row.total_tokens = status, total
+        row.estimated_cost, row.cost_source = None, source
+    db_session.flush()
+    facts = _models(read, read.window)
+    assert (facts["requests"], facts["unpriced"]) == (5, 2)
+
+
 @pytest.mark.parametrize("period", ["24h", "30d", "1y"])
 def test_model_buckets_cover_only_the_requested_interval(
     db_session: Session,

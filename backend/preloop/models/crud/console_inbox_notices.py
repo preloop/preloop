@@ -266,6 +266,23 @@ def report_entries(
     return entries
 
 
+def _failure_line(count: int, groups: list[dict[str, Any]]) -> str:
+    """Count the failures, and name the error and caller when all share them."""
+    line = f"{count:,} failed request{'s' if count != 1 else ''}"
+    statuses = {group["status_code"] for group in groups}
+    if len(statuses) == 1:
+        line += f", error {statuses.pop()}"
+    callers = {
+        caller["name"]
+        for group in groups
+        for caller in group["callers"]
+        if caller["name"] and caller["count"] == group["count"]
+    }
+    if len(callers) == 1 and all(len(group["callers"]) == 1 for group in groups):
+        line += f", from {callers.pop()}"
+    return line
+
+
 def model_failure_entries(
     db: Session,
     user: models.User,
@@ -299,7 +316,7 @@ def model_failure_entries(
                 revision=f"{count}:{last}",
                 eligible=True,
                 title=f"Requests to {key} failed",
-                detail=f"{count} failed request{'s' if count != 1 else ''}",
+                detail=_failure_line(count, groups),
                 evidence={
                     "source": "model",
                     "model": key,

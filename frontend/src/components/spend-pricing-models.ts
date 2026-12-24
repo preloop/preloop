@@ -391,10 +391,9 @@ export class SpendPricingModels extends LitElement {
             : html`<div class="what">
                   <strong>${gap.model_alias}</strong>
                   <p class="meta">
-                    ${count} without a price, last
-                    ${formatLocalDateTime(gap.last_at)}.
+                    ${gap.providers.length ? gap.providers.join(', ') + ' · ' : nothing}${count}
+                    without a price, last ${formatLocalDateTime(gap.last_at)}.
                     ${past ? 'It has a price now. Past requests do not use it yet.' : nothing}
-                    ${gap.providers.length ? gap.providers.join(', ') : nothing}
                   </p>
                 </div>
                 <div class="actions">
@@ -436,10 +435,9 @@ export class SpendPricingModels extends LitElement {
             : html`<div class="what">
                   <strong>${row.alias}</strong>
                   <p class="meta">
-                    ${row.requests.toLocaleString()}
+                    ${row.providers.length ? row.providers.join(', ') + ' · ' : nothing}${row.requests.toLocaleString()}
                     ${row.requests === 1 ? 'request' : 'requests'} at $0.
                     ${free ? 'Marked as free.' : 'Is it free for you?'}
-                    ${row.providers.length ? row.providers.join(', ') : nothing}
                   </p>
                 </div>
                 <div class="actions">

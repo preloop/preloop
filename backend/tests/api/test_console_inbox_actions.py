@@ -297,7 +297,9 @@ def test_identical_errors_are_one_group_with_the_caller(
             runtime_principal_type="managed_agent",
             runtime_principal_id=str(caller.id),
         )
-    evidence = rows(db_session, test_user, "model:")[0]["evidence"]
+    row = rows(db_session, test_user, "model:")[0]
+    assert row["detail"].startswith("5 failed requests, error 403, from ")
+    evidence = row["evidence"]
     assert evidence["count"] == 5
     assert len(evidence["failures"]) == 1
     group = evidence["failures"][0]
@@ -324,7 +326,9 @@ def test_callers_by_session_source_and_flow(
     )
     failed(db_session, test_user, flow_id=target.id)
     failed(db_session, test_user)
-    group = rows(db_session, test_user, "model:")[0]["evidence"]["failures"][0]
+    row = rows(db_session, test_user, "model:")[0]
+    assert ", from " not in row["detail"]
+    group = row["evidence"]["failures"][0]
     assert {(c["type"], c["name"]) for c in group["callers"]} == {
         ("agent", "Laptop agent"),
         ("flow", target.name),
