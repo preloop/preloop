@@ -148,7 +148,7 @@ OPTIONS = {
         "sort": "live started last_activity cost requests",
     },
     "agents": {
-        "state": "active suspended decommissioned discovered ignored",
+        "state": "active suspended decommissioned discovered onboarded ignored",
         "kinds": AGENTS,
         "source": "cli desktop_agent manual discovered managed discovery runtime_plugin "
         "mcp_config api mdm cli_managed_config",

@@ -70,6 +70,7 @@ import {
   limitSettingHref,
   type RunLimit,
 } from '../utils/run-limit';
+import { failedRunsHref } from '../utils/failure-category';
 import './plan-handback';
 import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
@@ -906,7 +907,6 @@ export class InboxNotice extends LitElement {
 
   private renderFlow(): unknown {
     const e = this.evidence;
-    const flowId = encodeURIComponent(String(e.flow_id ?? ''));
     const count = Number(e.count ?? 0);
     const limit = (e.limit as RunLimit | null | undefined) ?? null;
     const budget = limit?.key === 'limit_budget' && e.can_edit_limits === true;
@@ -943,10 +943,18 @@ export class InboxNotice extends LitElement {
               >${limit?.setting ? 'Raise limit' : 'Repair flow'}</sl-button
             >`
           : undefined,
-      evidence: {
-        href: `/console/flows/executions?flow_id=${flowId}&status=failed`,
-        label: 'Open failed runs',
-      },
+      evidence: e.builtin
+        ? {
+            href: `/console/runs/${encodeURIComponent(String(e.execution_id))}`,
+            label: 'Open latest run',
+          }
+        : {
+            href: failedRunsHref(
+              String(e.flow_id ?? ''),
+              String(e.cause ?? '')
+            ),
+            label: 'Open failed runs',
+          },
     });
   }
 

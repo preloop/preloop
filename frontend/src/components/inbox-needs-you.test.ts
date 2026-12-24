@@ -126,7 +126,13 @@ describe('Needs you and the Inbox badge', () => {
       }) as InboxRow;
     const failing = (i: number) => ({
       ...row(i),
-      evidence: { flow_id: `flow-${i}`, flow: `Nightly sync ${i}`, count: 5 },
+      evidence: {
+        flow_id: `flow-${i}`,
+        flow: `Nightly sync ${i}`,
+        cause: 'tool_error',
+        count: 5,
+        ...(i === 3 ? { builtin: true, execution_id: 'run-3' } : {}),
+      },
     });
     const budget = {
       ...row(9),
@@ -173,6 +179,14 @@ describe('Needs you and the Inbox badge', () => {
     expect(text('flows')).to.equal(
       'Failing: Nightly sync 1 (tool error), Nightly sync 2 (tool error), Nightly sync 3 (tool error) and 1 more. Runs by cause'
     );
+    // Each name opens the runs it counts; built-in agents are not in Runs.
+    const links = [
+      ...el.shadowRoot!.querySelectorAll('[data-trouble="flows"] a'),
+    ].map((a) => a.getAttribute('href'));
+    expect(links[0]).to.equal(
+      '/console/runs?group=cause&status=failed&range=7d&flow_id=flow-1&cause=tool_error'
+    );
+    expect(links[2]).to.equal('/console/runs/run-3');
     expect(text('budgets')).to.equal(
       'Budgets: Orders bot, weekly (past its warning).'
     );

@@ -674,7 +674,9 @@ def _agent_rows(actor: models.User, agent_scope: Any) -> Any:
         func.coalesce(r.display_name, r.agent_kind),
         r.agent_kind,
         literal("discovery"),
-        case((r.status == "ignored", "ignored"), else_="discovered"),
+        # The same rule the compliance check counts by: an agent that once
+        # enrolled is not waiting to be onboarded.
+        case((r.status.in_(("ignored", "onboarded")), r.status), else_="discovered"),
         literal(None),
         cast(literal(None), Uuid),
         r.device,

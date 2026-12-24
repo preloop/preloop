@@ -1013,6 +1013,7 @@ def _failure_entries(
             run.id,
             run.flow_id,
             flow.name,
+            flow.builtin_agent,
             cause.label("cause"),
             run.start_time,
             func.row_number()
@@ -1039,8 +1040,9 @@ def _failure_entries(
             func.max(ranked.start_time),
             func.min(ranked.start_time),
             func.array_agg(ranked.id).filter(ranked.position == 1)[1],
+            ranked.builtin_agent,
         )
-        .group_by(ranked.flow_id, ranked.name, ranked.cause)
+        .group_by(ranked.flow_id, ranked.name, ranked.cause, ranked.builtin_agent)
         .order_by(func.max(ranked.start_time).desc())
         .limit(GROUP_LIMIT + 1)
     ).all()
@@ -1059,9 +1061,8 @@ def _failure_entries(
         )
     }
     entries = []
-    for flow_id, name, category, count, newest, oldest, newest_run in bounded(
-        rows, GROUP_LIMIT, coverage
-    ):
+    for row in bounded(rows, GROUP_LIMIT, coverage):
+        flow_id, name, category, count, newest, oldest, newest_run, builtin = row
         label = cause_label(category)
         entries.append(
             InboxEntry(
@@ -1084,6 +1085,9 @@ def _failure_entries(
                     "first_at": _iso(oldest),
                     "newest_at": _iso(newest),
                     "execution_id": str(newest_run),
+                    # Runs leaves the built-in agents out, so a link to that
+                    # list would show none of these.
+                    "builtin": bool(builtin),
                     "limit": stopped.get(newest_run),
                     "can_edit_limits": access.view_cost and access.manage_budgets,
                 },

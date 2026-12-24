@@ -1,3 +1,4 @@
+import { failedRunsHref } from '../utils/failure-category';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, state } from 'lit/decorators.js';
@@ -1849,7 +1850,13 @@ export class InboxNeedsYou extends LitElement {
     });
     const flows = new Map<
       string,
-      { name: string; causes: string[]; runs: number }
+      {
+        name: string;
+        causes: string[];
+        keys: string[];
+        runs: number;
+        latest?: string;
+      }
     >();
     const budgets: InboxRow[] = [];
     for (const row of rows) {
@@ -1859,9 +1866,14 @@ export class InboxNeedsYou extends LitElement {
         const entry = flows.get(id) ?? {
           name: String(flow),
           causes: [],
+          keys: [],
+          latest: row.evidence.builtin
+            ? `/console/runs/${encodeURIComponent(String(row.evidence.execution_id))}`
+            : undefined,
           runs: 0,
         };
         entry.causes.push(row.detail.toLowerCase());
+        entry.keys.push(String(row.evidence.cause ?? ''));
         entry.runs += Number(row.evidence.count) || 0;
         flows.set(id, entry);
       } else if (row.kind === 'limits' && policy_id && !test) budgets.push(row);
@@ -1880,7 +1892,7 @@ export class InboxNeedsYou extends LitElement {
               .map(
                 ([id, flow], i) =>
                   html`${i ? ', ' : ''}<a
-                      href=${`/console/runs?group=cause&status=failed&range=7d&flow_id=${encodeURIComponent(id)}`}
+                      href=${flow.latest ?? failedRunsHref(id, flow.keys.length === 1 ? flow.keys[0] : '')}
                       >${flow.name}</a
                     >
                     (${flow.causes.slice(0, 2).join(', ')})`

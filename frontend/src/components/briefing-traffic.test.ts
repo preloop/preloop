@@ -358,6 +358,10 @@ describe('Home Usage and Gateway bodies', () => {
     expect(causes.querySelector('a')!.textContent).to.equal(
       'Open failed requests'
     );
+    // The list covers the period the number on Home covers.
+    expect(causes.querySelector('a')!.getAttribute('href')).to.equal(
+      `/console/spend/gateway?result=failed&range=${gateway({}).range}`
+    );
     causes = (
       await show([failure(true), failure(false)])
     ).shadowRoot!.querySelector('.causes')!;

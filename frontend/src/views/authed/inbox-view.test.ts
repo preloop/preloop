@@ -78,7 +78,12 @@ const failure: InboxRow = {
   eligible: true,
   title: 'Review pull requests failed 3 times',
   detail: 'Tool error',
-  evidence: { flow_id: 'flow-1', flow: 'Review pull requests', count: 3 },
+  evidence: {
+    flow_id: 'flow-1',
+    flow: 'Review pull requests',
+    cause: 'tool_error',
+    count: 3,
+  },
   fingerprint: 'tool_error:123',
 };
 
@@ -1391,7 +1396,7 @@ describe('Inbox, the routed queue', () => {
       const notice = root(first).querySelector('inbox-notice')!;
       await notice.updateComplete;
       const link = notice.shadowRoot!.querySelector<HTMLAnchorElement>(
-        'a[href="/console/flows/executions?flow_id=flow-1&status=failed"]'
+        'a[href="/console/runs?group=cause&status=failed&range=7d&flow_id=flow-1&cause=tool_error"]'
       )!;
       link.addEventListener('click', (event) => event.preventDefault());
       link.focus();
@@ -1403,7 +1408,8 @@ describe('Inbox, the routed queue', () => {
         () =>
           root(back).activeElement?.shadowRoot?.activeElement?.getAttribute(
             'href'
-          ) === '/console/flows/executions?flow_id=flow-1&status=failed'
+          ) ===
+          '/console/runs?group=cause&status=failed&range=7d&flow_id=flow-1&cause=tool_error'
       );
     } finally {
       history.replaceState(old, '');
