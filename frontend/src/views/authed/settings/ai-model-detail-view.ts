@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../../styles/page-frame';
 import { disclose } from '../../../console-motion';
 import { ActivityRefresh } from '../../../utils/activity-refresh';
 import {
@@ -902,6 +903,7 @@ export class AIModelDetailView extends LitElement {
         width: 100%;
       }
     `,
+    pageFrameStyles,
   ];
   private renderModelDialogs() {
     return html`
@@ -1511,6 +1513,10 @@ export class AIModelDetailView extends LitElement {
     const budget =
       '/console/spend/budgets?subject_type=ai_model&subject_id=' +
       encodeURIComponent(this.modelId);
+    const open = (label: string, href: string) =>
+      html`<sl-menu-item @click=${() => Router.go(href)}
+        >${label}</sl-menu-item
+      >`;
     if (this.denied)
       return html`<p role="alert">
         You cannot view this model here. <a href="/console/models">Models</a>
@@ -1518,20 +1524,26 @@ export class AIModelDetailView extends LitElement {
     return html`<div class="new-model">
       <view-header
         .headerText=${m?.name || this.cachedTitle || 'Model'}
+        .crumbs=${[back]}
         .description=${[state, label, m?.updated_at ? 'Updated ' + this.formatDate(m.updated_at) : ''].filter(Boolean).join(' · ')}
       >
-        <a slot="top" href=${back.href}>${back.label}</a>
         <div slot="main-column" class="tools">
           ${
-            m && !m.is_built_in
-              ? html`<sl-dropdown
+            m
+              ? html`<sl-dropdown hoist placement="bottom-end"
                   ><sl-button size="small" slot="trigger" caret>More</sl-button>
                   <sl-menu>
-                    ${this.allowed('edit_ai_models') && !m.read_only ? html`<sl-menu-item @click=${this.openEditModal}>Edit model</sl-menu-item>` : nothing}
+                    ${!m.is_built_in && this.allowed('edit_ai_models') && !m.read_only ? html`<sl-menu-item @click=${this.openEditModal}>Edit model</sl-menu-item>` : nothing}
                     <sl-menu-item @click=${() => this.loadData()}
                       >Refresh</sl-menu-item
                     >
-                    ${this.allowed('delete_ai_models') && !m.read_only ? html`<sl-divider></sl-divider><sl-menu-item variant="danger" @click=${this.openDeleteConfirm}>Delete model</sl-menu-item>` : nothing}
+                    <sl-divider></sl-divider>
+                    ${this.allowed('manage_budgets') ? open('Set a budget', budget + '&dialog=set') : nothing}
+                    ${this.allowed('view_cost') ? open('Spend of this model', '/console/spend?' + new URLSearchParams({ range: this.selectedRange, ...(this.gatewayModelAlias ? { model: this.gatewayModelAlias } : {}) })) : nothing}
+                    ${open('Providers', '/console/models/providers')}
+                    ${this.allowed('view_agents') ? open('Agents', '/console/agents') : nothing}
+                    ${this.allowed('view_flows') ? open('Flows', '/console/flows') : nothing}
+                    ${!m.is_built_in && this.allowed('delete_ai_models') && !m.read_only ? html`<sl-divider></sl-divider><sl-menu-item variant="danger" @click=${this.openDeleteConfirm}>Delete model</sl-menu-item>` : nothing}
                   </sl-menu></sl-dropdown
                 >`
               : nothing
@@ -1554,22 +1566,16 @@ export class AIModelDetailView extends LitElement {
                 >`
           }
         </div>
+        <nav slot="tabs" class="page-tabs" aria-label="Model sections">
+          ${['Pricing', 'Usage', 'Activity'].map((t) => html`<a href=${this.tabLink(t.toLowerCase())} aria-current=${this.tab === t.toLowerCase() ? 'page' : nothing}>${t}</a>`)}
+        </nav>
       </view-header>
-      <nav class="model-tabs" aria-label="Model sections">
-        ${['Pricing', 'Usage', 'Activity'].map((t) => html`<a href=${this.tabLink(t.toLowerCase())} aria-current=${this.tab === t.toLowerCase() ? 'page' : nothing}>${t}</a>`)}
-      </nav>
-      <nav class="neighbours">
-        <a href="/console/models/providers">Providers</a>
-        ${this.allowed('view_agents') ? html`<a href="/console/agents">Agents</a>` : nothing}
-        ${this.allowed('view_flows') ? html`<a href="/console/flows">Flows</a>` : nothing}
-        ${this.allowed('view_cost') ? html`<a href=${'/console/spend?' + new URLSearchParams({ range: this.selectedRange, ...(this.gatewayModelAlias ? { model: this.gatewayModelAlias } : {}) })}>Spend</a>` : nothing}
-        ${this.allowed('manage_budgets') ? html`<a href=${budget + '&dialog=set'}>Set a budget</a>` : nothing}
-      </nav>
       ${this.error ? html`<p role="alert">${this.error} <sl-button size="small" @click=${() => this.loadData()}>Retry</sl-button></p>` : nothing}
       ${
         this.tab !== 'pricing'
-          ? html`<div class="bar">
+          ? html`<div class="bar page-bar">
               <time-range-select
+                size="medium"
                 ariaLabel="Model usage range"
                 .value=${this.selectedRange}
                 .options=${[...DATE_RANGE_OPTIONS, { value: 'last-90', label: '90d' }]}
@@ -4653,10 +4659,7 @@ export class AIModelDetailView extends LitElement {
       const path = legacyConsolePath(new URL(target, location.origin).pathname);
       return {
         href: target,
-        label:
-          path === '/console/cost/gateway'
-            ? 'Back to Gateway traffic'
-            : 'Back to case',
+        label: path === '/console/cost/gateway' ? 'Gateway traffic' : 'Case',
       };
     }
     const back = new URLSearchParams(location.search).get('back');
@@ -4671,13 +4674,13 @@ export class AIModelDetailView extends LitElement {
           href: consoleHref(url.pathname + url.search + url.hash),
           label:
             url.pathname === '/console/models/providers'
-              ? 'Back to providers'
+              ? 'Providers'
               : path === '/console/ai-models'
-                ? 'Back to models'
-                : 'Back to Spend',
+                ? 'Models'
+                : 'Spend',
         };
     }
-    return { href: consoleHref('/console/ai-models'), label: 'Back to models' };
+    return { href: consoleHref('/console/ai-models'), label: 'Models' };
   }
 
   render() {
@@ -4696,7 +4699,7 @@ export class AIModelDetailView extends LitElement {
             style="margin-left: -12px;"
           >
             <sl-icon slot="prefix" name="arrow-left"></sl-icon>
-            ${back.label}
+            ${'Back to ' + (['Spend', 'Gateway traffic'].includes(back.label) ? back.label : back.label.toLowerCase())}
           </sl-button>
         </div>
         <div

@@ -1,3 +1,5 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import '../../components/conversation-activity';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -293,17 +295,6 @@ const SPEND_PARTS: Record<SpendPart, readonly [string, string]> = {
     'Imports and reconciliation',
     'Usage that did not pass the gateway, and what providers say they charged. Not included in Spend.',
   ],
-};
-
-const BREAKDOWN_NAMES: Record<string, string> = {
-  agents: 'agent',
-  models: 'model',
-  tools: 'tool',
-  sessions: 'session',
-  users: 'user',
-  'work-items': 'work item',
-  issues: 'issue',
-  teams: 'team',
 };
 
 /** The part this address names in the new console. */
@@ -748,6 +739,28 @@ export class CostView extends AuthedElement {
           width: 100%;
         }
 
+        /* Breakdowns picks one in the toolbar, not in a second row of tabs. */
+        sl-tab-group.chosen-above::part(nav) {
+          display: none;
+        }
+        /* Room for a few rows, so the totals below stay where they are. */
+        .chosen-above [data-section][aria-busy='true'] {
+          min-height: 23rem;
+        }
+        @media (min-width: 768px) {
+          .analytics-card:has(.chosen-above) {
+            position: relative;
+          }
+          .analytics-card:has(.chosen-above) .main-column-actions {
+            position: absolute;
+            inset: var(--sl-spacing-medium) var(--sl-spacing-medium) auto auto;
+            z-index: 1;
+          }
+          .chosen-above .tab-panel-body > :first-child {
+            padding-inline-end: 9rem;
+          }
+        }
+
         sl-tab-group::part(base) {
           --track-color: var(--sl-color-neutral-200);
         }
@@ -1047,6 +1060,7 @@ export class CostView extends AuthedElement {
           background: var(--console-page);
         }
       `,
+      pageFrameStyles,
     ],
   ];
 
@@ -3547,7 +3561,8 @@ export class CostView extends AuthedElement {
     };
     if (this.copilotTabShown) options.copilot = 'Copilot and Claude Code';
     if (this.teamBudgetsEnabled) options.teams = 'Teams';
-    if (this.reconciliationEnabled) options.reconciliation = 'Reconciliation';
+    if (this.reconciliationEnabled && !this.section)
+      options.reconciliation = 'Reconciliation';
     return html`<h2
         data-breakdown
         tabindex="-1"
@@ -3567,11 +3582,15 @@ export class CostView extends AuthedElement {
           ${Object.entries(options).map(([key, label]) => html`<sl-option value=${key}>${label}</sl-option>`)}
         </sl-select>
       </h2>
-      <sl-button
-        size="small"
-        @click=${() => this.renderRoot.querySelector('.analytics-card')?.scrollIntoView({ block: 'start' })}
-        >View breakdown</sl-button
-      >`;
+      ${
+        this.section
+          ? nothing
+          : html`<sl-button
+              size="small"
+              @click=${() => this.renderRoot.querySelector('.analytics-card')?.scrollIntoView({ block: 'start' })}
+              >View breakdown</sl-button
+            >`
+      }`;
   }
 
   private renderBreakdown() {
@@ -3592,6 +3611,7 @@ export class CostView extends AuthedElement {
           </sl-button>
         </div>
         <sl-tab-group
+          class=${this.section ? 'chosen-above' : ''}
           @sl-tab-show=${(event: CustomEvent<{ name: string }>) =>
             void this.handleTabShow(event)}
         >
@@ -3658,22 +3678,24 @@ export class CostView extends AuthedElement {
                 >`
               : nothing
           }
-          <sl-tab-panel name="agents"
+          <sl-tab-panel name="agents" ?active=${this.activeTab === 'agents'}
             >${this.renderTab('agents', () => this.renderAgentsTab())}</sl-tab-panel
           >
-          <sl-tab-panel name="models"
+          <sl-tab-panel name="models" ?active=${this.activeTab === 'models'}
             >${this.renderTab('models', () => this.renderModelsTab())}</sl-tab-panel
           >
-          <sl-tab-panel name="tools"
+          <sl-tab-panel name="tools" ?active=${this.activeTab === 'tools'}
             >${this.renderTab('tools', () => this.renderToolsTab())}</sl-tab-panel
           >
-          <sl-tab-panel name="sessions"
+          <sl-tab-panel name="sessions" ?active=${this.activeTab === 'sessions'}
             >${this.renderTab('sessions', () => this.renderSessionsTab())}</sl-tab-panel
           >
-          <sl-tab-panel name="users"
+          <sl-tab-panel name="users" ?active=${this.activeTab === 'users'}
             >${this.renderTab('users', () => this.renderUsersTab())}</sl-tab-panel
           >
-          <sl-tab-panel name="work-items"
+          <sl-tab-panel
+            name="work-items"
+            ?active=${this.activeTab === 'work-items'}
             >${this.renderTab(
               'work-items',
               () =>
@@ -3683,7 +3705,7 @@ export class CostView extends AuthedElement {
                 ></work-item-cost-view>`
             )}</sl-tab-panel
           >
-          <sl-tab-panel name="issues"
+          <sl-tab-panel name="issues" ?active=${this.activeTab === 'issues'}
             >${this.renderTab(
               'issues',
               () =>
@@ -3697,21 +3719,27 @@ export class CostView extends AuthedElement {
           >
           ${
             this.copilotTabShown
-              ? html`<sl-tab-panel name="copilot"
+              ? html`<sl-tab-panel
+                  name="copilot"
+                  ?active=${this.activeTab === 'copilot'}
                   >${this.renderTab('copilot', () => this.renderCopilotTab())}</sl-tab-panel
                 >`
               : nothing
           }
           ${
             this.teamBudgetsEnabled
-              ? html`<sl-tab-panel name="teams"
+              ? html`<sl-tab-panel
+                  name="teams"
+                  ?active=${this.activeTab === 'teams'}
                   >${this.renderTab('teams', () => this.renderTeamsTab())}</sl-tab-panel
                 >`
               : nothing
           }
           ${
             this.reconciliationEnabled && !this.section
-              ? html`<sl-tab-panel name="reconciliation"
+              ? html`<sl-tab-panel
+                  name="reconciliation"
+                  ?active=${this.activeTab === 'reconciliation'}
                   >${this.renderTab('reconciliation', () => this.renderReconciliationTab())}</sl-tab-panel
                 >`
               : nothing
@@ -5270,8 +5298,10 @@ export class CostView extends AuthedElement {
 
   private renderToolbar() {
     return html`
-      <div class="toolbar">
+      <div class="toolbar ${this.section ? 'page-bar' : ''}">
+        ${this.section === 'breakdowns' ? this.renderPicker() : nothing}
         <time-range-select
+          size=${this.section ? 'medium' : 'small'}
           ariaLabel="Cost date range"
           .value=${this.digestPeriod ? 'digest' : this.selectedRange}
           .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
@@ -5610,9 +5640,6 @@ export class CostView extends AuthedElement {
   private renderBreakdownsPart() {
     const period = this.currentPeriod ?? this.requestedPeriod;
     return html`
-      <h2 data-breakdown tabindex="-1">
-        Spend by ${BREAKDOWN_NAMES[this.activeTab] ?? this.activeTab}
-      </h2>
       <div class="main-column ${this.mainExpanded ? 'expanded' : ''}">
         ${this.renderBreakdown()}
       </div>

@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -178,7 +184,17 @@ describe('Audit evidence in the new console', () => {
       connection(ConnectionState.RECONNECTING);
       await view.updateComplete;
       expect(line()).to.contain('Not live.');
+      // What happened meanwhile is unknown: say so, and do not move the list.
+      startLive();
+      dropLive();
+      returnLive();
+      connection(ConnectionState.CONNECTED);
+      await clock.tickAsync(20);
+      await view.updateComplete;
+      expect(line()).to.contain('Events may be missing. Refresh');
+      expect(reads()).to.equal(2);
     } finally {
+      endLive();
       clock.restore();
     }
   });

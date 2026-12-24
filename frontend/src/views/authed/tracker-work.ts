@@ -1,3 +1,6 @@
+import '../../components/page-filters';
+import { pageCrumb } from '../../components/page-crumb';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { statusBadge } from '../../utils/status-badge';
 import { pinControl } from '../../components/pin-view';
@@ -610,6 +613,7 @@ const styles = [
       }
     }
   `,
+  pageFrameStyles,
 ];
 
 /** The key today's Trackers page uses for List or Cards. */
@@ -2178,6 +2182,7 @@ export class TrackerWork extends LitElement {
           : 2;
     if (this.page === 'tracker')
       return html`<nav
+        class="page-tabs"
         role="tablist"
         aria-label="Tracker views"
         @keydown=${this.tabKey}
@@ -2210,7 +2215,7 @@ export class TrackerWork extends LitElement {
             >`
         )}
       </nav>`;
-    return html`<nav aria-label="Sections">
+    return html`<nav class="page-tabs" aria-label="Sections">
       ${links.map(([label, href], i) => html`<a href=${href} aria-current=${i === index ? 'page' : 'false'}>${label}</a>`)}
     </nav>`;
   }
@@ -2320,13 +2325,14 @@ export class TrackerWork extends LitElement {
     const row = this.detail;
     const [heading, sub] = pages[this.page];
     const unavailable = this.denied || (!!this.error && !row);
-    return html`${this.page !== 'trackers' ? html`<div class="crumb"><a href=${root}>Trackers</a><sl-icon name="chevron-right"></sl-icon>${this.issue ? 'Issue' : this.analysis ? 'Issues' : 'Tracker'}</div>` : nothing}
-      <header>
+    return html`<div class="page-top">
+      ${this.page !== 'trackers' ? pageCrumb([{ label: 'Trackers', href: root }], this.issue ? row?.key || 'Issue' : this.analysis ? 'Issues' : row?.name || 'Tracker') : nothing}
+      <header class="page-head">
         <div class="grow">
           <h1 tabindex="-1">
             ${this.missing ? 'Tracker not found' : row?.title || row?.name || heading}
           </h1>
-          <div class="sub">
+          <div class="page-state">
             ${
               this.issue && row
                 ? html`${chip(row.status)} · ${row.key} · ${row.project} ·
@@ -2342,9 +2348,12 @@ export class TrackerWork extends LitElement {
             }
           </div>
         </div>
-        ${unavailable ? nothing : this.headerAction()}
+        <div class="page-actions">
+          ${unavailable ? nothing : this.headerAction()}
+        </div>
       </header>
-      ${unavailable ? nothing : this.tabs()}`;
+      ${unavailable ? nothing : this.tabs()}
+    </div>`;
   }
   private pin(): unknown {
     const list = this.listing;
@@ -2386,7 +2395,7 @@ export class TrackerWork extends LitElement {
     const project = !trackers && this.listing !== 'projects';
     const current =
       this.project && this.projects.find((p) => p.id.startsWith(this.project));
-    return html`<div class="tools">
+    return html`<div class="tools page-bar">
         ${this.listing === 'pull-requests' ? html`<button @click=${() => this.refresh()}>Refresh</button>` : html`<label class="search"><sl-icon name="search"></sl-icon><input type="search" aria-label="Search" placeholder=${trackers ? 'Find a tracker' : project ? 'Find an issue' : 'Find a project'} .value=${this.search} @input=${(e: Event) => this.change(textInput(e))} /></label>`}
         ${trackers && can('view_issues') ? html`<a class="btn" href=${root + '/issues'}>Issues</a>` : nothing}
         ${this.analysis && current ? html`<a class="btn" href=${root + '/' + current.tracker_id}>Tracker</a>` : nothing}
@@ -2414,7 +2423,7 @@ export class TrackerWork extends LitElement {
         this.filters ||
         this.listing === 'issues' ||
         this.listing === 'pull-requests'
-          ? html`<div class="tools">
+          ? html`<div class="tools page-bar">
               ${this.tracker ? this.actions(this.tracker) : nothing}
               ${
                 project

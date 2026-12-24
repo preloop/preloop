@@ -83,7 +83,7 @@ export class FleetMapLauncher extends LitElement {
       }
       :host([activity]) [data-testid='fleet-map-open'] {
         --sl-input-height-small: var(--home-control-height, 2rem);
-        --sl-button-font-size-small: var(--console-text-body);
+        --sl-button-font-size-small: var(--console-text-meta);
       }
       dialog {
         position: fixed;

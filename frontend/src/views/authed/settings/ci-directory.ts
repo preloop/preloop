@@ -933,7 +933,7 @@ export class CiDirectory extends AgentCollection<Identity> {
               <sl-button size="small" @click=${this.authorize}>Retry</sl-button>
             </p>`
           : !this.caps
-            ? html`<div class="bar" inert>
+            ? html`<div class="bar page-bar" inert>
                   <sl-input
                     disabled
                     size="small"
@@ -956,7 +956,7 @@ export class CiDirectory extends AgentCollection<Identity> {
                   <a href="/console">Return Home</a>
                 </p>`
               : html`${!this.manage ? html`<small>View only. An account admin can manage CI identities.</small>` : nothing}
-                  <div class="bar">
+                  <div class="bar page-bar">
                     ${this.search(ciRoute.filters[0])}${this.pick(
                       'state',
                       'All states',

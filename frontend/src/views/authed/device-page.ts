@@ -1,3 +1,5 @@
+import { pageCrumb } from '../../components/page-crumb';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -121,47 +123,28 @@ export class DevicePage extends LitElement {
     css`
       :host {
         display: block;
-        max-width: 90rem;
-        margin: 0 auto;
-        padding: var(--sl-spacing-large);
         overflow-wrap: anywhere;
-      }
-      .crumbs {
-        display: flex;
-        gap: var(--sl-spacing-x-small);
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
       }
       a {
         color: var(--console-link-color);
       }
-      header {
-        display: flex;
-        gap: var(--sl-spacing-medium);
-        align-items: flex-start;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        margin: var(--sl-spacing-x-small) 0 var(--sl-spacing-medium);
-      }
-      h1 {
-        margin: 0;
-        font-size: var(--console-text-h1, 1.75rem);
+      .page-top {
+        margin-bottom: var(--sl-spacing-medium);
       }
       .facts {
         display: flex;
         flex-wrap: wrap;
         gap: 0 var(--sl-spacing-x-small);
         color: var(--console-meta-color);
-        margin-top: var(--sl-spacing-2x-small);
+      }
+      .report-line {
+        margin: 0 0 var(--sl-spacing-small);
+        color: var(--console-meta-color);
+        font-size: var(--console-text-meta);
       }
       .facts > *:not(:last-child)::after {
         content: ' ·';
         color: var(--console-meta-color);
-      }
-      .head-actions {
-        display: flex;
-        gap: var(--sl-spacing-small);
-        align-items: center;
       }
       details.more {
         position: relative;
@@ -201,25 +184,6 @@ export class DevicePage extends LitElement {
         margin-top: var(--sl-spacing-small);
         border-top: 1px solid var(--console-hairline);
         color: var(--sl-color-danger-600);
-      }
-      nav.tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: var(--sl-spacing-large);
-        border-bottom: 1px solid var(--console-hairline);
-        margin-bottom: var(--sl-spacing-large);
-      }
-      nav.tabs a {
-        color: var(--console-meta-color);
-        text-decoration: none;
-        padding: var(--sl-spacing-x-small) 0;
-        min-height: var(--target, 2.25rem);
-        display: inline-flex;
-        align-items: center;
-      }
-      nav.tabs a[aria-current='page'] {
-        color: inherit;
-        box-shadow: inset 0 -2px 0 var(--console-action);
       }
       section.panel {
         border: 1px solid var(--console-hairline);
@@ -298,17 +262,12 @@ export class DevicePage extends LitElement {
       }
       @media (max-width: 767px) {
         :host {
-          padding: var(--sl-spacing-medium);
-        }
-        header {
-          flex-direction: column;
+          padding: 0;
         }
         .line {
           flex-wrap: wrap;
           padding-inline: var(--sl-spacing-medium);
         }
-        nav.tabs a,
-        .facts a,
         details.more summary,
         details.more .menu > * {
           min-height: 44px;
@@ -325,6 +284,7 @@ export class DevicePage extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   private get live(): boolean {
@@ -855,7 +815,7 @@ export class DevicePage extends LitElement {
           >Discovery rule</a
         >`
       );
-    return html`<div class="facts" data-testid="device-facts">
+    return html`<div class="facts page-state" data-testid="device-facts">
       ${facts.map((f) => html`<span>${f}</span>`)}
     </div>`;
   }
@@ -1144,50 +1104,77 @@ export class DevicePage extends LitElement {
         : this.device
           ? deviceName(this.device)
           : 'Device';
-    const crumbs = html`<nav class="crumbs" aria-label="Breadcrumb">
-      ${this.can('view_device_fleet') ? html`<a href="/console/devices" @pointerdown=${pressConsoleLink}>Devices</a>` : html`<a href="/console/agents" @pointerdown=${pressConsoleLink}>Agents</a>`}
-      <span aria-hidden="true">›</span><span>${title}</span>
-    </nav>`;
+    const crumbs = pageCrumb(
+      [
+        this.can('view_device_fleet')
+          ? { label: 'Devices', href: '/console/devices' }
+          : { label: 'Agents', href: '/console/agents' },
+      ],
+      title
+    );
     if (this.summaryState === 'denied')
-      return html`${crumbs}
-        <header>
-          <div><h1 tabindex="-1" data-device-heading>Device</h1></div>
-        </header>
+      return html`<div class="page-top">
+          ${crumbs}
+          <header class="page-head">
+            <h1 tabindex="-1" data-device-heading>Device</h1>
+          </header>
+        </div>
         <p role="alert">
           You cannot check evidence here. An account admin can review your
           access. <a href="/console">Home</a>
         </p>`;
     if (this.summaryState === 'missing' && !this.device)
-      return html`${crumbs}
-        <header>
-          <div><h1 tabindex="-1" data-device-heading>Device</h1></div>
-        </header>
+      return html`<div class="page-top">
+          ${crumbs}
+          <header class="page-head">
+            <h1 tabindex="-1" data-device-heading>Device</h1>
+          </header>
+        </div>
         <p role="status" data-testid="not-found">
           No device with this identifier reports to this account.
           <a href="/console/devices">Devices</a>
         </p>`;
     const loading = this.summaryState === 'loading' && !s;
-    return html`${crumbs}
-      <header>
-        <div>
-          <h1 tabindex="-1" data-device-heading>
-            ${title}${this.pendingLabel !== undefined ? html` <small>Saving…</small>` : nothing}
-          </h1>
-          ${loading ? html`<div class="skeleton" aria-busy="true"><sl-skeleton effect="none"></sl-skeleton></div>` : this.renderFacts(s)}
-          <small
-            >${this.stateSentence(s)}${s ? html` · <code>${maskFingerprint(this.fingerprint)}</code>` : nothing}</small
-          >
-        </div>
-        <div class="head-actions">
-          ${this.renderMore()}
-          <sl-button
-            variant="primary"
-            ?loading=${this.busy}
-            @click=${() => this.check()}
-            >Check evidence</sl-button
-          >
-        </div>
-      </header>
+    return html`<div class="page-top">
+        ${crumbs}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1" data-device-heading>
+              ${title}${this.pendingLabel !== undefined ? html` <small>Saving…</small>` : nothing}
+            </h1>
+            ${loading ? html`<div class="page-state" aria-busy="true"><sl-skeleton effect="none"></sl-skeleton></div>` : this.renderFacts(s)}
+          </div>
+          <div class="head-actions page-actions">
+            ${this.renderMore()}
+            <sl-button
+              variant="primary"
+              ?loading=${this.busy}
+              @click=${() => this.check()}
+              >Check evidence</sl-button
+            >
+          </div>
+        </header>
+        <nav class="page-tabs" aria-label="Device">
+          ${DEVICE_TABS.filter(
+            (tab) => tab !== 'findings' || this.findingsVisible
+          ).map(
+            (tab) =>
+              html`<a
+                href=${tab === 'agents' ? this.root : this.root + '?tab=' + tab}
+                aria-current=${this.tab === tab ? 'page' : 'false'}
+                @click=${(e: MouseEvent) => this.tabClick(e, tab)}
+                >${TAB_LABEL[tab]}${
+                  tab === 'findings' && this.summary?.open_findings
+                    ? ` · ${this.summary.open_findings}`
+                    : ''
+                }</a
+              >`
+          )}
+        </nav>
+      </div>
+      <p class="report-line">
+        ${this.stateSentence(s)}${s ? html` · <code>${maskFingerprint(this.fingerprint)}</code>` : nothing}
+      </p>
       ${
         this.summaryState === 'failed'
           ? html`<p role="alert">
@@ -1199,23 +1186,6 @@ export class DevicePage extends LitElement {
             </p>`
           : nothing
       }
-      <nav class="tabs" aria-label="Device">
-        ${DEVICE_TABS.filter(
-          (tab) => tab !== 'findings' || this.findingsVisible
-        ).map(
-          (tab) =>
-            html`<a
-              href=${tab === 'agents' ? this.root : this.root + '?tab=' + tab}
-              aria-current=${this.tab === tab ? 'page' : 'false'}
-              @click=${(e: MouseEvent) => this.tabClick(e, tab)}
-              >${TAB_LABEL[tab]}${
-                tab === 'findings' && this.summary?.open_findings
-                  ? ` · ${this.summary.open_findings}`
-                  : ''
-              }</a
-            >`
-        )}
-      </nav>
       ${this.renderRename()}
       ${
         loading

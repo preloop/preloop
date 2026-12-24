@@ -1,4 +1,6 @@
 /** The reserved agent and its human-only policy editors share one scoped read. */
+import { pageCrumb } from './page-crumb';
+import { pageFrameStyles } from '../styles/page-frame';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { statusBadge } from '../utils/status-badge';
@@ -231,9 +233,8 @@ export class BuiltinAgentSettings extends LitElement {
       header {
         margin-bottom: var(--sl-spacing-large);
       }
-      header > a {
-        display: inline-block;
-        margin-bottom: var(--sl-spacing-small);
+      .page-top {
+        margin-bottom: var(--sl-spacing-medium);
       }
       .row,
       footer,
@@ -471,10 +472,6 @@ export class BuiltinAgentSettings extends LitElement {
         footer {
           padding: var(--sl-spacing-small) var(--sl-spacing-medium);
         }
-        header .row {
-          align-items: flex-start;
-          flex-direction: column;
-        }
         .facts,
         nav {
           gap: var(--sl-spacing-medium);
@@ -484,6 +481,7 @@ export class BuiltinAgentSettings extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   connectedCallback(): void {
@@ -904,7 +902,7 @@ export class BuiltinAgentSettings extends LitElement {
       </h2>
       ${
         this.page === 'conversations'
-          ? html`<div class="filters">
+          ? html`<div class="filters page-bar">
               <input
                 type="search"
                 aria-label="Search sessions"
@@ -1315,71 +1313,77 @@ export class BuiltinAgentSettings extends LitElement {
         : 'Preloop agent';
     if (this.disabledHere)
       return html`<main>
-        <header><h1>${rule ? 'Built-in rule' : title}</h1></header>
+        <div class="page-top">
+          <header class="page-head">
+            <h1>${rule ? 'Built-in rule' : title}</h1>
+          </header>
+        </div>
         <section role="status">${reasons.instance_off}</section>
       </main>`;
     const changed = data?.actions.some(
       (a) => this.held.has(a.id) !== data.held.includes(a.id)
     );
     return html`<main>
-      <header>
-        ${sessions || !data || (rule && !data.can_rules) ? nothing : html`<a href=${rule ? '/console/rules' : '/console/agents'}>${rule ? 'Rules' : 'Agents'}</a>`}
-        <div class="row">
+      <div class="page-top">
+        ${sessions || (rule && !data?.can_rules) ? nothing : pageCrumb([rule ? { label: 'Rules', href: '/console/rules' } : { label: 'Agents', href: '/console/agents' }], rule ? 'Built-in rule' : title)}
+        <header class="page-head">
           <div>
             <h1>${title}</h1>
-            <p>
+            <p class="page-state">
               ${rule ? 'Only a person can change this rule.' : sessions ? 'Only you can see your conversations with the Preloop agent.' : 'Built in. Acts within the signed-in person’s access.'}
             </p>
           </div>
-          ${
-            rule
-              ? data?.can_rules
-                ? html`<sl-button
-                    variant="primary"
-                    ?disabled=${!changed}
-                    data-rule
-                    @click=${() => this.open('rule')}
-                    >Save held changes</sl-button
-                  >`
-                : nothing
-              : data?.available
-                ? html`<sl-button
-                    variant="primary"
-                    @click=${() => this.open('ask')}
-                    >Ask the Preloop agent</sl-button
-                  >`
-                : nothing
-          }
-        </div>
+          <div class="page-actions">
+            ${
+              rule
+                ? data?.can_rules
+                  ? html`<sl-button
+                      variant="primary"
+                      ?disabled=${!changed}
+                      data-rule
+                      @click=${() => this.open('rule')}
+                      >Save held changes</sl-button
+                    >`
+                  : nothing
+                : data?.available
+                  ? html`<sl-button
+                      variant="primary"
+                      @click=${() => this.open('ask')}
+                      >Ask the Preloop agent</sl-button
+                    >`
+                  : nothing
+            }
+          </div>
+        </header>
+        ${data && this.page === 'agent' ? html`<nav class="page-tabs" aria-label="Agent sections">${tabs.map((title) => html`<a href=${agentPath + '?tab=' + title.toLowerCase()} aria-current=${this.tab === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}</nav>` : nothing}
+      </div>
+      <header>
         ${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
         ${this.error && !this.dialog?.open ? html`<div class="info" role="alert">${this.error} ${this.retryRead ? html`<sl-button @click=${this.load}>Retry</sl-button>` : nothing}</div>` : nothing}
         ${data && !data.available ? html`<div class="info">${data.reason === 'no_model' ? setup : reasons[data.reason]} ${!data.model && data.can_models && ['no_model', 'account_off'].includes(data.reason) ? html`<a href="/console/models">Open Models</a>` : nothing}</div>` : nothing}
         ${
           data && this.page === 'agent'
-            ? html`<nav aria-label="Agent sections">
-                  ${tabs.map((title) => html`<a href=${agentPath + '?tab=' + title.toLowerCase()} aria-current=${this.tab === title.toLowerCase() ? 'page' : 'false'}>${title}</a>`)}
-                </nav>
-                <div class="facts">
-                  <div><small>Identity</small><strong>Built in</strong></div>
-                  <div>
-                    <small>Account</small
-                    >${statusBadge(data.enabled ? 'On' : 'Off', data.enabled ? 'success' : 'neutral')}
-                  </div>
-                  <div>
-                    <small>Connection</small
-                    ><strong>${data.hosted ? 'Hosted' : 'Unavailable'}</strong>
-                  </div>
-                  <div>
-                    <small>Model</small
-                    ><strong>${data.model ?? 'Unavailable'}</strong>
-                  </div>
-                  <div>
-                    <small>Daily cap per person</small
-                    ><strong
-                      >${data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
-                    >
-                  </div>
-                </div>`
+            ? html`<div class="facts">
+                <div><small>Identity</small><strong>Built in</strong></div>
+                <div>
+                  <small>Account</small
+                  >${statusBadge(data.enabled ? 'On' : 'Off', data.enabled ? 'success' : 'neutral')}
+                </div>
+                <div>
+                  <small>Connection</small
+                  ><strong>${data.hosted ? 'Hosted' : 'Unavailable'}</strong>
+                </div>
+                <div>
+                  <small>Model</small
+                  ><strong>${data.model ?? 'Unavailable'}</strong>
+                </div>
+                <div>
+                  <small>Daily cap per person</small
+                  ><strong
+                    >${data.daily_usd ? formatUsd(Number(data.daily_usd)) : 'Not set'}</strong
+                  >
+                </div>
+              </div>`
             : nothing
         }
       </header>

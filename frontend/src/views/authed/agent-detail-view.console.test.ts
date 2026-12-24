@@ -334,7 +334,7 @@ describe('AgentDetailView in the new console', () => {
     expect($(el, '[data-testid="agent-rules-link"]')!.textContent).to.match(
       /3\s+rules/
     );
-    expect($(el, '.ap-crumb a')!.getAttribute('href')).to.equal(
+    expect($(el, '.page-crumb a')!.getAttribute('href')).to.equal(
       '/console/agents'
     );
     expect(document.title).to.contain('Example Agent');
@@ -486,6 +486,27 @@ describe('AgentDetailView in the new console', () => {
       /742|26\.84|86|99|16/
     );
     expect($(el, '[data-tab="cost"]')).to.equal(null);
+    expect(el['pageTab']).to.equal('activity');
+  });
+
+  it('opens Cost on a reload, when permissions arrive after the address', async () => {
+    const scope = currentConsoleSession()!.cache.scope;
+    setConsoleSession(null);
+    const el = document.createElement('agent-detail-view') as AgentDetailView;
+    window.history.replaceState(null, '', '/console/agents/agent-1?tab=cost');
+    el.onBeforeEnter({ params: { agentId: 'agent-1' }, search: '?tab=cost' });
+    setConsoleSession({
+      enabled: true,
+      permissions: null,
+      cache: new ConsoleReadCache(scope),
+    });
+    await fixture(el);
+    await waitUntil(
+      () =>
+        $(el, '[data-tab="cost"]')?.getAttribute('aria-current') === 'page' ||
+        $(el, '[data-tab="cost"]')?.getAttribute('aria-selected') === 'true'
+    );
+    expect(new URL(location.href).searchParams.get('tab')).to.equal('cost');
   });
 
   it('keeps the original tab free of return markers on modified clicks', async () => {

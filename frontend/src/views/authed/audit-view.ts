@@ -1,5 +1,8 @@
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose } from '../../console-motion';
 import { callLabel } from '../../utils/tool-label';
+import { onLiveReturn } from '../../utils/live-return';
 import { pinControl } from '../../components/pin-view';
 import {
   type ConsoleSession,
@@ -408,6 +411,8 @@ export class AuditView extends AuthedElement {
   @state() private newEvents = new Set<string>();
   /** Something else arrived whose event is not named. */
   @state() private moreNewEvents = false;
+  /** Live updates were away, so events may have been missed. */
+  @state() private missedEvents = false;
   @state() private socket = unifiedWebSocketManager.getState();
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
@@ -459,7 +464,7 @@ export class AuditView extends AuthedElement {
 
   private readEvents(): void {
     this.newEvents = new Set();
-    this.moreNewEvents = false;
+    this.moreNewEvents = this.missedEvents = false;
     const params = this._timelineParams(0, 50);
     const selection: Selection = {};
     for (const key of [
@@ -1005,7 +1010,7 @@ export class AuditView extends AuthedElement {
                   </div>`
                 : nothing
             }
-            <div class="record-tools">
+            <div class="record-tools page-bar">
               <input
                 type="search"
                 aria-label="Search audit log"
@@ -1023,45 +1028,50 @@ export class AuditView extends AuthedElement {
                   );
                 }}
               />
-              <select
-                aria-label="Outcome"
-                .value=${this._outcomeFilters[0] ?? ''}
-                @change=${(e: Event) => {
-                  const v = (e.target as HTMLSelectElement).value;
-                  this._outcomeFilters = v ? [v] : [];
-                  this._applyFilters();
-                }}
+              <page-filters
+                @open-change=${(e: CustomEvent<boolean>) => (this.moreFilters = e.detail)}
               >
-                <option value="">Any state</option>
-                ${OUTCOME_OPTIONS.map((o) => html`<option value=${o.value}>${o.label}</option>`)}
-              </select>
-              <select
-                aria-label="Time range"
-                .value=${this.range}
-                @change=${(e: Event) => {
-                  this.changeRange((e.target as HTMLSelectElement).value);
-                }}
-              >
-                <option value="24h">24 hours</option>
-                <option value="night">Last night</option>
-                <option value="7d">7 days</option>
-                <option value="30d">30 days</option>
-                <option value="custom">Custom</option>
-                <option value="all">Any time</option>
-              </select>
-              <button
-                aria-pressed=${!!this.extra.via_agent}
-                @click=${() => this.changeRecord('via_agent', this.extra.via_agent ? '' : '1')}
-              >
-                ${this.extra.via_agent ? '✓ ' : ''}Via Preloop agent
-              </button>
-              <button
-                aria-expanded=${this.moreFilters}
-                @click=${() => (this.moreFilters = !this.moreFilters)}
-              >
-                Filters
-              </button>
-              ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
+                <select
+                  aria-label="Outcome"
+                  .value=${this._outcomeFilters[0] ?? ''}
+                  @change=${(e: Event) => {
+                    const v = (e.target as HTMLSelectElement).value;
+                    this._outcomeFilters = v ? [v] : [];
+                    this._applyFilters();
+                  }}
+                >
+                  <option value="">Any state</option>
+                  ${OUTCOME_OPTIONS.map((o) => html`<option value=${o.value}>${o.label}</option>`)}
+                </select>
+                <select
+                  aria-label="Time range"
+                  .value=${this.range}
+                  @change=${(e: Event) => {
+                    this.changeRange((e.target as HTMLSelectElement).value);
+                  }}
+                >
+                  <option value="24h">24 hours</option>
+                  <option value="night">Last night</option>
+                  <option value="7d">7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="custom">Custom</option>
+                  <option value="all">Any time</option>
+                </select>
+                <button
+                  aria-pressed=${!!this.extra.via_agent}
+                  @click=${() => this.changeRecord('via_agent', this.extra.via_agent ? '' : '1')}
+                >
+                  ${this.extra.via_agent ? '✓ ' : ''}Via Preloop agent
+                </button>
+                <button
+                  class="wide-only"
+                  aria-expanded=${this.moreFilters}
+                  @click=${() => (this.moreFilters = !this.moreFilters)}
+                >
+                  Filters
+                </button>
+                ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
+              </page-filters>
               ${empty ? nothing : html`${list.count()} ${this.renderWider()}`}
             </div>
             ${disclose(
@@ -1224,10 +1234,15 @@ export class AuditView extends AuthedElement {
     const unwatch = unifiedWebSocketManager.onStateChange((state) => {
       this.socket = state;
     });
+    const unlisten = onLiveReturn(() => {
+      if (this.timeline) this.missedEvents = true;
+      else onAuditEvent();
+    });
     const unsubscribe = this._unsubscribeRealtime;
     this._unsubscribeRealtime = () => {
       unsubscribe();
       unwatch();
+      unlisten();
     };
     void unifiedWebSocketManager.connect();
   }
@@ -1287,11 +1302,14 @@ export class AuditView extends AuthedElement {
               ${n ? n.toLocaleString() + (n === 1 ? ' new event' : ' new events') : 'New events'}
               in this account · Show
             </button>`
-          : this.socket === ConnectionState.CONNECTED
-            ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
-                events are announced here.`
-            : html`Not live.
+          : this.missedEvents
+            ? html`Live updates were away. Events may be missing.
                 <button @click=${this.showNewEvents}>Refresh</button>`
+            : this.socket === ConnectionState.CONNECTED
+              ? html`<span class="live-dot" aria-hidden="true"></span> Live. New
+                  events are announced here.`
+              : html`Not live.
+                  <button @click=${this.showNewEvents}>Refresh</button>`
       }
     </div>`;
   }
@@ -4161,5 +4179,6 @@ export class AuditView extends AuthedElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

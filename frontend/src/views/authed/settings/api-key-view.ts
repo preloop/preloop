@@ -957,9 +957,13 @@ export class ApiKeyView extends LitElement {
   }
 
   render() {
+    const crumbs = [
+      { label: 'API keys', href: consoleHref('/console/settings/api-keys') },
+    ];
     if (this.loading && isNewConsole())
       return html` <view-header
           headerText=${this.apiKey?.name || 'API key'}
+          .crumbs=${crumbs}
         ></view-header>
         <section class="settings-panel settings-body" aria-busy="true">
           ${this.apiKey ? html`Your key · ${this.apiKey.activity_status} · Expires ${this.apiKey.expires_at || 'Never'}` : nothing}
@@ -975,7 +979,7 @@ export class ApiKeyView extends LitElement {
 
     if (this.assignmentTarget)
       return html`<div class="container">
-        <view-header headerText="API key"></view-header>
+        <view-header headerText="API key" .crumbs=${crumbs}></view-header>
         ${this.renderRecovery()}
         <sl-button href=${consoleHref('/console/settings/api-keys')}
           >Back to API keys</sl-button
@@ -985,6 +989,7 @@ export class ApiKeyView extends LitElement {
     if (this.error) {
       return html`
         <div class="container">
+          ${isNewConsole() ? html`<view-header headerText="API key" .crumbs=${crumbs}></view-header>` : nothing}
           <sl-alert variant="danger" open>
             <sl-icon slot="icon" name="exclamation-triangle"></sl-icon>
             <strong>Error loading API key</strong><br />
@@ -1010,7 +1015,7 @@ export class ApiKeyView extends LitElement {
     const displayName = apiKeyDisplayName(this.apiKey.name);
     return html`
       <div class="container">
-        <view-header headerText=${displayName.name}>
+        <view-header headerText=${displayName.name} .crumbs=${crumbs}>
           ${
             displayName.fullId
               ? html`<span slot="meta">Run ${displayName.fullId}</span>`

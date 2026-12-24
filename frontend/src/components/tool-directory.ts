@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../styles/page-frame';
 import { motionSettled } from '../console-motion';
 import { css, html, nothing, unsafeCSS, type LitElement } from 'lit';
 import { customElement } from 'lit/decorators.js';
@@ -895,6 +896,7 @@ export const toolsStyles = [
       }
     }
   `,
+  pageFrameStyles,
 ];
 
 export function filter(

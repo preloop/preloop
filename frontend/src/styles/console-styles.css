@@ -25,7 +25,9 @@
       'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
     /* The page box. One width and one side inset for every console page. */
-    --console-page-max-width: 80rem; /* 1280px */
+    /* 1280px, or what the shell says while its navigation is hidden. Every
+       view declares this again, so the shell sets the inner name. */
+    --console-page-max-width: var(--console-page-width, 80rem);
     --console-page-padding-x: 2rem;
     --console-page-padding-x-compact: 1rem; /* Phones, under 768px */
     --console-page-padding-top: 1rem;

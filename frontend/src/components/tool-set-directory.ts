@@ -1521,9 +1521,16 @@ export class ToolSetDirectory extends LitElement {
       !hasPermission(this.session.permissions, 'view_tools')
     )
       return html`<div class="page">
-        <h1>Tool sets</h1>
+        <div class="page-top">
+          <header class="page-head">
+            <h1 tabindex="-1">Tool sets</h1>
+            <div class="page-state">
+              Limit tools by purpose. Every assigned limit applies.
+            </div>
+          </header>
+          ${tabs('Tool sets', undefined, this.directoryHref)}
+        </div>
         ${hasPermission(this.session.permissions, 'view_tools') ? continueSetup(this.params) : nothing}
-        ${tabs('Tool sets', undefined, this.directoryHref)}
         ${this.assignments()}
         <p role="alert">
           You cannot manage tool sets here. An account admin can review your
@@ -1531,50 +1538,52 @@ export class ToolSetDirectory extends LitElement {
         </p>
       </div>`;
     return html`<div class="page">
-      ${continueSetup(this.params)}
-      <header>
-        <div>
-          <h1 tabindex="-1">Tool sets</h1>
-          <div class="state">
-            Limit tools by purpose. Every assigned limit applies.
+      <div class="page-top">
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Tool sets</h1>
+            <div class="page-state">
+              Limit tools by purpose. Every assigned limit applies.
+            </div>
           </div>
-        </div>
-        <div class="actions set-actions">
-          ${
-            this.list?.pager.ready && count && this.mine?.can_manage
-              ? html`<sl-button
-                    data-give
-                    size="small"
-                    href="/console/tools?setup=access"
-                    @click=${(event: MouseEvent) => {
-                      if (
-                        event.button ||
-                        event.metaKey ||
-                        event.ctrlKey ||
-                        event.shiftKey ||
-                        event.altKey
-                      )
-                        return;
-                      history.replaceState(
-                        { ...history.state, returnToGiveAccess: true },
-                        '',
-                        location.href
-                      );
-                    }}
-                    >Give access</sl-button
-                  >
-                  <sl-button
-                    data-create
-                    variant="primary"
-                    size="small"
-                    @click=${() => this.open('', 'edit')}
-                    >Create tool set</sl-button
-                  >`
-              : pendingSetActions
-          }
-        </div>
-      </header>
-      ${tabs('Tool sets', undefined, this.directoryHref)} ${this.assignments()}
+          <div class="page-actions set-actions">
+            ${
+              this.list?.pager.ready && count && this.mine?.can_manage
+                ? html`<sl-button
+                      data-give
+                      size="small"
+                      href="/console/tools?setup=access"
+                      @click=${(event: MouseEvent) => {
+                        if (
+                          event.button ||
+                          event.metaKey ||
+                          event.ctrlKey ||
+                          event.shiftKey ||
+                          event.altKey
+                        )
+                          return;
+                        history.replaceState(
+                          { ...history.state, returnToGiveAccess: true },
+                          '',
+                          location.href
+                        );
+                      }}
+                      >Give access</sl-button
+                    >
+                    <sl-button
+                      data-create
+                      variant="primary"
+                      size="small"
+                      @click=${() => this.open('', 'edit')}
+                      >Create tool set</sl-button
+                    >`
+                : pendingSetActions
+            }
+          </div>
+        </header>
+        ${tabs('Tool sets', undefined, this.directoryHref)}
+      </div>
+      ${continueSetup(this.params)} ${this.assignments()}
       ${
         this.accessFailed
           ? html`<p role="alert">
@@ -1606,7 +1615,7 @@ export class ToolSetDirectory extends LitElement {
           ? html`<div class="empty">
               Create a tool set to limit a connection.
             </div>`
-          : html` <div class="bar">
+          : html` <div class="bar page-bar">
                 <sl-input
                   size="small"
                   clearable

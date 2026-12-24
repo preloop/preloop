@@ -86,6 +86,8 @@ function child(id: NavEntryId, href: string): string {
   }
 }
 
+const AUDIT_LOG = '/console/audit';
+
 /** Intersect the locally mounted links with the effective membership's mask. */
 function permitted(entry: NavEntry, mask: NavigationMask): NavEntry | null {
   const allowed = mask.children?.[entry.id];
@@ -99,7 +101,13 @@ function permitted(entry: NavEntry, mask: NavigationMask): NavEntry | null {
   const href =
     links.find((link) => link.href === entry.href)?.href ??
     (entry.id === 'settings' ? '/console/settings/personal' : links[0].href);
-  return { ...entry, href, links };
+  // Records and Artifacts have their own permissions. Without the audit log
+  // itself, the entry carries the name of the page it opens.
+  const label =
+    entry.id === 'audit' && !links.some((link) => link.href === AUDIT_LOG)
+      ? links[0].label
+      : entry.label;
+  return { ...entry, label, href, links };
 }
 
 /** Find and Add include permitted entries even when the sidebar puts them in More. */

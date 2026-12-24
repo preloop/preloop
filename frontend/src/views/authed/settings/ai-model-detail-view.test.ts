@@ -753,7 +753,7 @@ describe('AIModelDetailView', () => {
         );
         const root = el.shadowRoot!;
         await waitUntil(() => !!root.querySelector('[data-model-route]'));
-        expect(root.querySelector('.model-tabs')).to.exist;
+        expect(root.querySelector('.page-tabs')).to.exist;
         const hint = root.querySelector('[data-private-review]');
         if (Object.keys(changes).length) expect(!!hint).to.equal(false);
         else
@@ -1891,11 +1891,10 @@ describe('AIModelDetailView', () => {
         const element = await mountIn(modern);
         await waitUntil(() => element['pricingEditOpen']);
         await element.updateComplete;
-        return element.shadowRoot!.querySelector<HTMLElement>(
-          modern
-            ? 'view-header a[slot="top"]'
-            : 'view-header [slot="top"] sl-button'
-        )!;
+        const header = element.shadowRoot!.querySelector('view-header')!;
+        return modern
+          ? header.shadowRoot!.querySelector<HTMLElement>('.page-crumb a')!
+          : header.querySelector<HTMLElement>('[slot="top"] sl-button')!;
       }
 
       for (const path of ['/console/spend/gateway', '/console/cost/gateway']) {
@@ -1904,7 +1903,7 @@ describe('AIModelDetailView', () => {
             '?range=last-7&result=unpriced&q=sample%2Fmodel#request-1';
           const link = await returnLink(path + filters);
           const href = '/console/spend/gateway' + filters;
-          expect(link.textContent!.trim()).to.equal('Back to Gateway traffic');
+          expect(link.textContent!.trim()).to.equal('Gateway traffic');
           expect(link.getAttribute('href')).to.equal(href);
           expect(link.tabIndex).to.equal(0);
           let activated = false;
@@ -1923,7 +1922,7 @@ describe('AIModelDetailView', () => {
       it('keeps the case label for a run with Gateway in its query', async () => {
         const back = '/console/runs/run-1?q=/console/spend/gateway#step-2';
         const link = await returnLink(back);
-        expect(link.textContent!.trim()).to.equal('Back to case');
+        expect(link.textContent!.trim()).to.equal('Case');
         expect(link.getAttribute('href')).to.equal(back);
       });
 
@@ -1935,7 +1934,7 @@ describe('AIModelDetailView', () => {
       ]) {
         it(`falls back to Models for ${back ?? 'a missing return'}`, async () => {
           const link = await returnLink(back);
-          expect(link.textContent!.trim()).to.equal('Back to models');
+          expect(link.textContent!.trim()).to.equal('Models');
           expect(link.getAttribute('href')).to.equal('/console/models');
         });
       }

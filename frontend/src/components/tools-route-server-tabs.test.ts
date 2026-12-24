@@ -4,14 +4,13 @@ import { serverTabs } from './tools-route';
 describe('server page navigation (#3357)', () => {
   it('names each destination once', async () => {
     const el = await fixture(
-      html`<div>
-        ${serverTabs(new URLSearchParams(), 'srv-1', 'tools', true)}
-      </div>`
+      html`<div>${serverTabs(new URLSearchParams(), 'srv-1', 'tools')}</div>`
     );
     const labels = Array.from(el.querySelectorAll('a')).map((a) =>
       a.textContent!.trim()
     );
     expect(new Set(labels).size).to.equal(labels.length);
-    expect(labels).to.include('All rules');
+    // Pages about more than this server are in the header's More menu.
+    expect(labels).to.deep.equal(['Tools', 'Rules', 'Connections']);
   });
 });

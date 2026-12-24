@@ -1,4 +1,5 @@
 import { approvalRouteLabel } from '../../utils/approval-route-label';
+import { onLiveReturn } from '../../utils/live-return';
 import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
@@ -981,17 +982,41 @@ export class ApprovalView extends AuthedElement {
   };
 
   private connectWebSocket() {
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'approvals',
       (message: any) => this.handleWebSocketMessage(message),
       // Filter to only receive messages for this approval request
       (message: any) => message.approval_request_id === this.requestId
     );
+    const unlisten = onLiveReturn(() => void this.catchUp());
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
+  }
 
-    // Track connection state
-    unifiedWebSocketManager.onStateChange((state) => {
-      debugLog(`Approval view WebSocket state: ${state}`);
-    });
+  /**
+   * Somebody may have decided while live updates were away. Only the request
+   * is replaced: a typed reason and an open confirmation stay.
+   */
+  private async catchUp(): Promise<void> {
+    const known = this.approvalRequest;
+    if (!known || this.publicOnly || this.submitting || this.loading) return;
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/approval-requests/${known.id}`
+      );
+      if (!response.ok) return;
+      const now = normalizeApprovalRequest(await response.json());
+      if (this.approvalRequest !== known || this.submitting) return;
+      this.approvalRequest = now;
+      if (now.status !== known.status) {
+        if (!this.isLive) this.heldContent = null;
+        void this.loadHistory();
+      }
+    } catch {
+      // What is on screen stays. The server refuses an outdated decision.
+    }
   }
 
   private handleWebSocketMessage(message: any) {

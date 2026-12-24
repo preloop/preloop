@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { disclose, motionSettled } from '../../console-motion';
 import '../../components/browser-alerts';
 import '../../components/pin-view';
@@ -120,6 +121,7 @@ import {
 } from '../../console-session';
 import { enterConsolePage } from '../../console-transition';
 import { hasPermission, type UserPermissions } from '../../permissions';
+import { onLiveReturn } from '../../utils/live-return';
 import { ActivityRefresh } from '../../utils/activity-refresh';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import consoleStyles from '../../styles/console-styles.css?inline';
@@ -549,12 +551,7 @@ export class InboxView extends LitElement {
       /* Title and count on the left, actions on the right. The header stays
          at the top of the page while the list scrolls under it, so Review
          next is in reach however far a press has moved down the list. */
-      header {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr);
-        grid-auto-columns: auto;
-        align-items: start;
-        column-gap: var(--sl-spacing-medium);
+      header.page-head.page-head.page-head {
         position: sticky;
         /* The page scroller pins sticky boxes inside its top padding; the
            view sets this to minus that padding so the header meets the
@@ -562,8 +559,19 @@ export class InboxView extends LitElement {
         top: var(--inbox-header-top, 0);
         z-index: 2;
         margin-top: calc(-1 * var(--sl-spacing-x-small));
-        padding: var(--sl-spacing-x-small) 0;
+        padding-top: var(--sl-spacing-x-small);
+        padding-bottom: 12px;
         background: var(--console-page);
+      }
+      .page-tabs.page-tabs.page-tabs {
+        margin-top: 0;
+      }
+      @media (max-width: 767px) {
+        /* The title may scroll off. The action row stays in reach. */
+        header.page-head.page-head.page-head {
+          top: calc(var(--inbox-header-top, 0px) - 60px);
+          padding-bottom: var(--sl-spacing-x-small);
+        }
       }
       .fold {
         display: flex;
@@ -644,20 +652,6 @@ export class InboxView extends LitElement {
         outline: none;
         box-shadow: none;
       }
-      h1 {
-        margin: 0;
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-        outline: none;
-      }
-      .state {
-        grid-area: 2 / 1;
-        margin-top: 4px;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
-        min-height: 1.5em;
-        min-inline-size: min(21ch, 100%);
-      }
       @media (prefers-reduced-motion: reduce) {
         /* The words carry the busy state; the spinner would keep turning. */
         .review-shown sl-spinner {
@@ -670,54 +664,20 @@ export class InboxView extends LitElement {
         vertical-align: -0.125em;
         margin-inline-end: var(--sl-spacing-x-small);
       }
-      /* Reserve the right edge for the secondary link while the first
-         page determines whether there is a primary action. */
-      .header-actions {
-        display: contents;
-      }
-      .header-actions > * {
-        flex-shrink: 0;
-        grid-row: 1 / span 2;
-      }
-      h1 {
-        grid-area: 1 / 1;
+      .header-actions a {
+        display: inline-flex;
+        align-items: center;
+        min-height: var(--page-control);
+        color: var(--console-link-color);
+        font-size: var(--console-text-meta);
       }
       .header-actions sl-dropdown {
         display: none;
       }
-      header a {
-        display: inline-flex;
-        align-items: center;
-        min-height: var(--sl-input-height-medium);
-        color: var(--console-link-color);
-      }
       @media (max-width: 767px), (pointer: coarse) {
-        .finding sl-button::part(base),
-        nav.tabs a,
-        header a {
+        .finding sl-button::part(base) {
           min-height: 44px;
         }
-      }
-      nav.tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0 var(--sl-spacing-large);
-        margin-top: var(--sl-spacing-large);
-        border-bottom: 1px solid var(--console-hairline);
-      }
-      nav.tabs a {
-        display: inline-flex;
-        align-items: center;
-        box-sizing: border-box;
-        padding: var(--sl-spacing-x-small) 0;
-        color: var(--console-meta-color);
-        text-decoration: none;
-        border-bottom: 2px solid transparent;
-        margin-bottom: -1px;
-      }
-      nav.tabs a[aria-current='page'] {
-        color: var(--sl-color-neutral-1000);
-        border-bottom-color: var(--sl-color-primary-600);
       }
       .filters {
         display: flex;
@@ -1168,6 +1128,7 @@ export class InboxView extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   connectedCallback(): void {
@@ -1273,6 +1234,14 @@ export class InboxView extends LitElement {
         })
       );
     }
+    // Nobody was told about a request raised while the connection was down.
+    this.cleanup.push(
+      onLiveReturn(() => {
+        this.cache?.expire('console.inbox.count');
+        this.recount = true;
+        this.activity.prompt();
+      })
+    );
   }
 
   disconnectedCallback(): void {
@@ -1733,10 +1702,20 @@ export class InboxView extends LitElement {
       const before = revision();
       await pager.revalidate();
       if (pager !== this.pager || this.cache?.disposed) return;
-      if (pager.hasMore || this.countFailed || before !== revision())
+      if (
+        pager.hasMore ||
+        this.countFailed ||
+        this.recount ||
+        before !== revision()
+      ) {
+        this.recount = false;
         await this.loadCounts(true);
+      }
     });
   }
+
+  /** The next passive read renews the counts even if no row moved. */
+  private recount = false;
 
   private async loadCounts(passive = false): Promise<void> {
     this.countAbort?.abort();
@@ -2569,9 +2548,9 @@ export class InboxView extends LitElement {
             ? 'Try again'
             : 'Keep looking'
           : 'Review next';
-    return html`<header class=${this.stuck ? 'stuck' : ''}>
+    return html`<header class=${this.stuck ? 'page-head stuck' : 'page-head'}>
       <h1 tabindex="-1">Inbox</h1>
-      <div class="state">
+      <div class="state page-state">
         <span role="status" class=${shown ? 'sr-only' : ''}
           >${shown ? nothing : this.sentence()}</span
         >${
@@ -2585,7 +2564,7 @@ export class InboxView extends LitElement {
       <div class="review-said sr-only" role="status" aria-live="polite">
         ${this.reviewSaid}
       </div>
-      <div class="header-actions">
+      <div class="page-actions header-actions">
         ${
           actionable
             ? html`<sl-button
@@ -2643,7 +2622,7 @@ export class InboxView extends LitElement {
       >`;
     };
     const toMe = this.counts?.routed_to_me;
-    return html`<nav class="tabs" aria-label="Inbox">
+    return html`<nav class="tabs page-tabs" aria-label="Inbox">
       ${tab('waiting', 'Waiting')}
       ${tab('waiting', toMe ? `Routed to me (${toMe.toLocaleString()})` : 'Routed to me', true)}
       ${tab('decided', 'Decided')}
@@ -2798,7 +2777,7 @@ export class InboxView extends LitElement {
       >
         ${choices.map(([key, text]) => html`<sl-option value=${encodeURIComponent(key)}>${text}</sl-option>`)}
       </sl-select>`;
-    return html`<div class="filters">
+    return html`<div class="filters page-bar">
       ${
         hold
           ? html`<sl-button size="small" @click=${() => this.set('q', '')}

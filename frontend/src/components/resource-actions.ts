@@ -67,6 +67,8 @@ export class ResourceActions extends LitElement {
 
   /** Render all actions behind the overflow menu, useful inside clickable cards. */
   @property({ type: Boolean, attribute: 'menu-only' }) menuOnly = false;
+  /** Words on the menu button, in a page header where every page says More. */
+  @property({ attribute: 'menu-label' }) menuLabel = '';
 
   /**
    * Button size, passed straight to Shoelace. Medium is the row and detail
@@ -264,13 +266,16 @@ export class ResourceActions extends LitElement {
           slot="trigger"
           size=${this.size}
           variant="default"
-          ?caret=${!this.menuOnly}
-          aria-label=${trailing ? 'More actions' : 'Resource actions'}
+          ?caret=${!this.menuOnly || !!this.menuLabel}
+          aria-label=${this.menuLabel ? nothing : trailing ? 'More actions' : 'Resource actions'}
           data-testid=${trailing ? 'more-actions' : nothing}
         >
-          <sl-icon
-            name=${this.menuOnly ? 'three-dots-vertical' : 'three-dots'}
-          ></sl-icon>
+          ${
+            this.menuLabel ||
+            html`<sl-icon
+              name=${this.menuOnly ? 'three-dots-vertical' : 'three-dots'}
+            ></sl-icon>`
+          }
         </sl-button>
         <sl-menu>
           ${actions.map((action) => this.renderMenuItem(action))}

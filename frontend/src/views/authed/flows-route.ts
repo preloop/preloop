@@ -157,6 +157,7 @@ export function decisionRoute(
       }
     : {
         heading: 'Flow settings',
+        crumbs: [{ label: 'Flows', href: '/console/flows' }],
         state: 'Only flows using the governor follow these checks.',
         reader: true,
         filters: ['Participating flows'],

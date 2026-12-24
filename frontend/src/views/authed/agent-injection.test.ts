@@ -331,7 +331,7 @@ describe('Hosted agent owner controls', () => {
       can_manage: false,
     });
     const root = await mount();
-    await waitUntil(() => !!root.querySelector('nav'));
+    await waitUntil(() => !!root.querySelector('.page-tabs'));
     expect(root.querySelector('header sl-button,[data-settings]')).to.equal(
       null
     );

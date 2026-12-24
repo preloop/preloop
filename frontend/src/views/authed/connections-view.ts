@@ -566,7 +566,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
       </div>
       ${disclose(this.providers, () => html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>`)}
       ${this.recoverAssignment()}
-      <div class="bar">
+      <div class="bar page-bar">
         ${this.search(connectionsRoute.filters[0])}
         ${this.filterButton([this.filters.kind, this.filters.seen, this.filters.state !== 'active'].filter(Boolean).length, true)}
         <div class="quick" ?data-open=${this.filtersOpen}>

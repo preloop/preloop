@@ -142,7 +142,7 @@ const noteAction = (event: Event): void => {
 };
 
 /** Counts nested shadow trees too, and stops as soon as it is too many. */
-function tooMany(elements: readonly Element[]): boolean {
+export function tooMany(elements: readonly Element[]): boolean {
   let left = MOTION_NODE_LIMIT;
   const count = (element: Element): void => {
     const inside = element.getElementsByTagName('*');

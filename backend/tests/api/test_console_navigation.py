@@ -428,6 +428,33 @@ def test_permitted_children(
     assert api.permitted_children(db_session, test_user)[entry] == expected
 
 
+def test_refused_audit_log_leaves_the_menu(
+    db_session: Session,
+    test_user: models.User,
+    features: dict[str, bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The role grants the audit log, but the account authorizer refuses it."""
+    monkeypatch.setattr(api, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        api, "get_user_permissions", lambda *_: ["view_audit_logs", "view_policies"]
+    )
+    assert api.permitted_children(db_session, test_user)["audit"] == [
+        "events",
+        "records",
+    ]
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        if action == "view_audit_logs":
+            return account_hooks.Decision("deny")
+        return account_hooks.ALLOW
+
+    monkeypatch.setattr(account_hooks, "_authorizer", authorize)
+    assert api.permitted_children(db_session, test_user)["audit"] == ["records"]
+
+
 def test_roles_without_user_management(
     db_session: Session,
     test_user: models.User,

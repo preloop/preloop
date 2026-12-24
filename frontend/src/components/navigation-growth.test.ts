@@ -245,6 +245,29 @@ describe('sidebar growth', () => {
     expect(inbox(noApprovals).href).to.equal('/console/inbox');
   });
 
+  for (const [children, label, href] of [
+    [['events', 'records', 'artifacts'], 'Audit log', '/console/audit'],
+    [['records', 'artifacts'], 'Records', '/console/audit/records'],
+    [['artifacts'], 'Artifacts', '/console/audit/artifacts'],
+  ] as const)
+    it(`names the audit entry ${label} with ${children.join(', ')} allowed`, () => {
+      const entry = permittedEntries(tree, {
+        ...mask,
+        children: { ...mask.children, audit: [...children] },
+      }).find(({ id }) => id === 'audit')!;
+      expect(entry.label).to.equal(label);
+      expect(entry.href).to.equal(href);
+      expect(entry.links).to.have.length(children.length);
+    });
+
+  it('has no audit entry when none of its pages is allowed', () => {
+    const entries = permittedEntries(tree, {
+      ...mask,
+      children: { ...mask.children, audit: [] },
+    });
+    expect(ids(entries)).not.to.include('audit');
+  });
+
   it('checks the matched child before highlighting or visiting a group', () => {
     for (const [id, allowed, denied, target] of [
       ['people', 'roles', '/console/people', '/console/people/roles'],

@@ -282,7 +282,7 @@ describe('Rollout plan', () => {
       expect(row.querySelector('.owner')!.textContent).to.contain('Jane Doe');
     }
     expect(
-      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+      view.shadowRoot!.querySelector('.page-state')!.textContent!.trim()
     ).to.equal('1 of 6 verified · First flow, code review next · Jane Doe');
     // Done steps show a check; the rest keep their number.
     expect(items[0].querySelector('.mark.done')).to.exist;
@@ -449,7 +449,7 @@ describe('Rollout plan', () => {
     );
     expect(rows(view).querySelector('sl-dropdown')).to.equal(null);
     expect(
-      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+      view.shadowRoot!.querySelector('.page-state')!.textContent!.trim()
     ).to.equal('You own 1 of 6 steps · Onboard agents · Waiting');
   });
 
@@ -657,7 +657,7 @@ describe('Rollout plan', () => {
     expect(button.textContent!.trim()).to.equal('Continue');
     expect(button.getAttribute('href')).to.equal('/console?outcome=review');
     expect(
-      view.shadowRoot!.querySelector('.state')!.textContent!.trim()
+      view.shadowRoot!.querySelector('.page-state')!.textContent!.trim()
     ).to.equal('0 of 2 verified · First flow, code review next · Jane Doe');
     const menu = items[0].querySelector('sl-menu')!;
     expect(menu.querySelector('[value="plan-skip"]')).to.equal(null);

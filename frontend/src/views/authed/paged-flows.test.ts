@@ -897,6 +897,13 @@ describe('Flows shared list behind the personal switch', () => {
         i.textContent!.trim()
       );
       expect(items).to.deep.equal(['Presets', 'Runs']);
+      if (width === 390) {
+        // A phone keeps them with the filters, behind one button.
+        expect(trigger.checkVisibility()).to.be.false;
+        view['filterPanel'] = true;
+        await view.updateComplete;
+        expect(trigger.checkVisibility()).to.be.true;
+      }
       // Presets opens over the page and Escape returns to More.
       trigger.click();
       await nextFrame();
@@ -916,6 +923,8 @@ describe('Flows shared list behind the personal switch', () => {
         'focus returns to More'
       );
       if (width === 390) {
+        view['filterPanel'] = false;
+        await view.updateComplete;
         // The first row starts close under the header, not two rows down.
         const first = list(view)!.getBoundingClientRect().top;
         expect(first).to.be.below(400);

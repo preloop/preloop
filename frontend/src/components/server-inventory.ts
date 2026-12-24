@@ -1,3 +1,8 @@
+import type { ConsoleColumn } from './console-windowed-list';
+import { sortChoices } from './page-filters';
+import './page-filters';
+import '@shoelace-style/shoelace/dist/components/divider/divider.js';
+import { pageCrumb } from './page-crumb';
 import { disclose } from '../console-motion';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import {
@@ -409,6 +414,11 @@ export class ServerInventory extends LitElement {
   static styles = [
     ...toolsStyles,
     css`
+      @media (max-width: 767px) {
+        .page {
+          --console-narrow-sort: none;
+        }
+      }
       .scan-result {
         display: flex;
         align-items: center;
@@ -1308,6 +1318,7 @@ export class ServerInventory extends LitElement {
                 ? root + '?setup=mcp'
                 : root + '?editor=advanced' + (row ? '&server=' + row.id : '')
             );
+          else if (action.startsWith('/')) Router.go(action);
           else if (['import', 'export', 'agent'].includes(action))
             this.toolsAction(action);
           else if (row) void this.act(row, action);
@@ -1340,9 +1351,24 @@ export class ServerInventory extends LitElement {
         }
         ${this.list ? nothing : html`<sl-menu-item value="agent">Connect an agent</sl-menu-item>`}
         <sl-menu-item value="setup">Connection setup</sl-menu-item>
-        <sl-menu-item value="advanced">Bulk actions and usage</sl-menu-item>
+        <sl-menu-item value="advanced"
+          >What you can call, bulk actions and usage</sl-menu-item
+        >
         ${canConfigureTool(this.session.permissions) ? html`<sl-menu-item value="import">Import</sl-menu-item>` : nothing}
         <sl-menu-item value="export">Export</sl-menu-item>
+        ${
+          this.server
+            ? html`<sl-divider></sl-divider>
+                <sl-menu-item value="/console/tools/tool-sets"
+                  >Tool sets</sl-menu-item
+                >
+                ${this.can('view_agents') ? html`<sl-menu-item value="/console/agents">Agents</sl-menu-item>` : nothing}
+                <sl-menu-item value="/console/rules">All rules</sl-menu-item>
+                <sl-menu-item value="/console/agents/connections"
+                  >Agent connections</sl-menu-item
+                >`
+            : nothing
+        }
         ${row && this.canChange(row, 'delete_mcp_servers') ? html`<sl-menu-item class="danger" value="delete">Delete server</sl-menu-item>` : nothing}
       </sl-menu></sl-dropdown
     >`;
@@ -1446,7 +1472,10 @@ export class ServerInventory extends LitElement {
           'Could not load approval routes. Reopen filters to retry.';
       }
   }
-  private toolbar(): unknown {
+  private toolbar(
+    sortable: readonly ConsoleColumn[],
+    sort: (value: string) => void
+  ): unknown {
     const f = this.filters;
     const count = (this.tools ?? this.list)?.totals;
     const global = this.list?.totals;
@@ -1455,7 +1484,7 @@ export class ServerInventory extends LitElement {
       ? serverHref(this.server) +
         (this.panel === 'rules' ? '&section=rules' : '')
       : root;
-    return html` <div class="bar">
+    return html` <div class="bar page-bar">
         <sl-input
           clearable
           size="small"
@@ -1472,18 +1501,28 @@ export class ServerInventory extends LitElement {
             );
           }}
         ></sl-input>
-        ${this.list ? filter('All states', f.state, states, (v) => this.updateFilter('state', v)) : nothing}
-        ${this.tools ? filter('All outcomes', f.outcome.includes(',') ? '' : f.outcome, outcomeFilter, (v) => this.updateFilter('mcp_outcome', v)) : nothing}
-        ${this.panel !== 'rules' ? filter('All rules', f.coverage, coverage, (v) => this.updateFilter('mcp_rule', v)) : nothing}
-        <sl-button
-          size="small"
-          aria-expanded=${this.advanced}
-          @click=${this.loadWorkflows}
-          >Filters</sl-button
+        <page-filters
+          .sorts=${sortChoices(sortable)}
+          .sort=${this.listFilters.sort}
+          @sort-change=${(e: CustomEvent<string>) => sort(e.detail)}
+          @open-change=${(e: CustomEvent<boolean>) => {
+            if (e.detail !== this.advanced) this.loadWorkflows();
+          }}
         >
-        <span class="pin-slot">
-          ${Object.keys(this.many()).length ? nothing : pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort, ...(this.tools ? { mcp_outcome: f.outcome, mcp_kind: f.kind } : {}) })}
-        </span>
+          ${this.list ? filter('All states', f.state, states, (v) => this.updateFilter('state', v)) : nothing}
+          ${this.tools ? filter('All outcomes', f.outcome.includes(',') ? '' : f.outcome, outcomeFilter, (v) => this.updateFilter('mcp_outcome', v)) : nothing}
+          ${this.panel !== 'rules' ? filter('All rules', f.coverage, coverage, (v) => this.updateFilter('mcp_rule', v)) : nothing}
+          <sl-button
+            class="wide-only"
+            size="small"
+            aria-expanded=${this.advanced}
+            @click=${this.loadWorkflows}
+            >Filters</sl-button
+          >
+          <span class="pin-slot">
+            ${Object.keys(this.many()).length ? nothing : pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort, ...(this.tools ? { mcp_outcome: f.outcome, mcp_kind: f.kind } : {}) })}
+          </span>
+        </page-filters>
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
         ${
@@ -1516,7 +1555,7 @@ export class ServerInventory extends LitElement {
       ${disclose(
         this.advanced,
         () =>
-          html`<div class="bar">
+          html`<div class="bar page-bar">
             ${
               this.list
                 ? filter(
@@ -1561,8 +1600,7 @@ export class ServerInventory extends LitElement {
     return serverTabs(
       new URLSearchParams(location.search),
       this.server,
-      this.panel,
-      this.can('view_agents')
+      this.panel
     );
   }
   private connections(): unknown {
@@ -1884,86 +1922,77 @@ export class ServerInventory extends LitElement {
         @outcomes-changed=${this.outcomesChanged}
         @test-call=${(event: CustomEvent<ToolRoute>) => void this.openTest(event.detail)}
       >
-        ${this.server || all ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
-        <header>
-          <div>
-            <h1 tabindex="-1">
-              ${this.server ? row?.name || 'Server' : uncovered ? 'Tools without a rule' : all ? 'All tools' : 'Tools'}
-            </h1>
-            <div class="state">
-              ${
-                row
-                  ? html`${issue ? this.discoveryNotice(row) : (row.connection_mode === 'per_member' ? 'Server · ' : '') + serverState(row) + ' ·'}
-                    ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
-                    · Last scan ${stamp(row.last_scan_at)} ·
-                    ${row.connection_mode === 'per_member' && !row.shared && row.status !== 'disabled' ? html`Your connection · ${this.personal(row)}` : html`${row.auth_type === 'none' ? 'No' : signin(row)} sign-in`}`
-                  : this.server && !missing
-                    ? html`<sl-skeleton effect="none"></sl-skeleton>`
-                    : this.server
-                      ? 'Check the tools and sign-in for this server.'
-                      : uncovered
-                        ? 'No enabled explicit rule applies. Account defaults still matter.'
-                        : 'Check the rules and sign-in for each server.'
-              }
+        <div class="page-top">
+          ${this.server || all ? pageCrumb([{ label: 'Tools', href: root }], this.server ? row?.name || 'Server' : uncovered ? 'Tools without a rule' : 'All tools') : nothing}
+          <header class="page-head">
+            <div>
+              <h1 tabindex="-1">
+                ${this.server ? row?.name || 'Server' : uncovered ? 'Tools without a rule' : all ? 'All tools' : 'Tools'}
+              </h1>
+              <div class="page-state">
+                ${
+                  row
+                    ? html`${issue ? this.discoveryNotice(row) : (row.connection_mode === 'per_member' ? 'Server · ' : '') + serverState(row) + ' ·'}
+                      ${row.no_rule == null && !row.tools ? 'Tool count unknown' : row.tools + ' tools'}
+                      · Last scan ${stamp(row.last_scan_at)} ·
+                      ${row.connection_mode === 'per_member' && !row.shared && row.status !== 'disabled' ? html`Your connection · ${this.personal(row)}` : html`${row.auth_type === 'none' ? 'No' : signin(row)} sign-in`}`
+                    : this.server && !missing
+                      ? html`<sl-skeleton effect="none"></sl-skeleton>`
+                      : this.server
+                        ? 'Check the tools and sign-in for this server.'
+                        : uncovered
+                          ? 'No enabled explicit rule applies. Account defaults still matter.'
+                          : 'Check the rules and sign-in for each server.'
+                }
+              </div>
             </div>
-          </div>
-          <div class="actions">
-            ${this.more()}
-            ${
-              this.list
-                ? html`<sl-button
-                    size="small"
-                    data-connect-agent
-                    @click=${() => this.toolsAction('agent')}
-                    >Connect an agent</sl-button
-                  >`
-                : nothing
-            }
-            ${row && !this.scanned ? this.presetAction(row) : nothing}
-            ${this.server && !row && canWrite && !missing ? html`<sl-skeleton class="reserve primary" effect="none"></sl-skeleton>` : nothing}
-            ${
-              this.server
-                ? row && canWrite && !row.shared
+            <div class="page-actions">
+              ${this.more()}
+              ${
+                this.list
                   ? html`<sl-button
-                      data-primary
                       size="small"
-                      variant="primary"
-                      href=${ruleHref(row.id)}
-                      >Write a rule</sl-button
+                      data-connect-agent
+                      @click=${() => this.toolsAction('agent')}
+                      >Connect an agent</sl-button
                     >`
                   : nothing
-                : this.can('create_mcp_servers')
-                  ? html`<sl-button
-                      data-primary
-                      size="small"
-                      variant="primary"
-                      @click=${() => this.openForm()}
-                      >Connect a server</sl-button
-                    >`
-                  : html`<sl-button
-                      data-primary
-                      size="small"
-                      variant="primary"
-                      @click=${() => (this.asking = true)}
-                      >Ask for a server</sl-button
-                    >`
-            }
-          </div>
-        </header>
-        ${this.server ? this.detailTabs() : tabs('Servers', this.warmSets)}
+              }
+              ${row && !this.scanned ? this.presetAction(row) : nothing}
+              ${this.server && !row && canWrite && !missing ? html`<sl-skeleton class="reserve primary" effect="none"></sl-skeleton>` : nothing}
+              ${
+                this.server
+                  ? row && canWrite && !row.shared
+                    ? html`<sl-button
+                        data-primary
+                        size="small"
+                        variant="primary"
+                        href=${ruleHref(row.id)}
+                        >Write a rule</sl-button
+                      >`
+                    : nothing
+                  : this.can('create_mcp_servers')
+                    ? html`<sl-button
+                        data-primary
+                        size="small"
+                        variant="primary"
+                        @click=${() => this.openForm()}
+                        >Connect a server</sl-button
+                      >`
+                    : html`<sl-button
+                        data-primary
+                        size="small"
+                        variant="primary"
+                        @click=${() => (this.asking = true)}
+                        >Ask for a server</sl-button
+                      >`
+              }
+            </div>
+          </header>
+          ${this.server ? this.detailTabs() : all ? nothing : tabs('Servers', this.warmSets)}
+        </div>
         <slot name="connection-status"></slot>
         ${!this.server && !all && !this.can('create_mcp_servers') ? html`<server-asks></server-asks>` : nothing}
-        ${
-          !this.server && !all
-            ? html`<div class="links">
-                <a href="/console/tools?editor=advanced">What you can call</a>
-                <a href="/console/tools?setup=mcp">Connection setup</a>
-                <a href="/console/tools?editor=advanced"
-                  >Bulk actions and usage</a
-                >
-              </div>`
-            : nothing
-        }
         ${this.message ? html`<div role="status" class=${this.scanned ? 'scan-result' : ''}>${this.message} ${this.recoveryActions()} ${this.scanned ? this.presetAction(this.scanned) : nothing}</div>` : nothing}
         ${this.pending ? html`<div role="status">Waiting for the server…</div>` : nothing}
         ${
@@ -1995,27 +2024,17 @@ export class ServerInventory extends LitElement {
                             </p>
                             <sl-button
                               size="small"
-                              @click=${() => this.openForm()}
-                              >Connect a server</sl-button
-                            >
-                            <sl-button
-                              size="small"
                               data-sample
                               @click=${() => this.openForm(undefined, true)}
                               >Try the sample server</sl-button
                             >`
                         : html`<p>
-                              No servers yet. Ask an admin for the one you need.
-                            </p>
-                            <sl-button
-                              size="small"
-                              @click=${() => (this.asking = true)}
-                              >Ask for a server</sl-button
-                            >`
+                            No servers yet. Ask an admin for the one you need.
+                          </p>`
                     }
                   </div>`
                 : html` ${this.server && this.panel === 'tools' && !waitingForSignIn && totals?.total !== 0 ? this.toolGroups(totals) : nothing}
-                  ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}
+                  ${waitingForSignIn && !this.selected ? nothing : this.toolbar(this.list ? columns : recent, sort)}
                   ${this.list?.render('Servers', columns, (r) => this.serverRow(r), sort, noMatches)}
                   ${this.tools?.render(
                     'Tools',

@@ -1,3 +1,6 @@
+import { sortChoices } from '../../components/page-filters';
+import '../../components/page-filters';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
@@ -798,7 +801,17 @@ export class BudgetsView extends LitElement {
       await this.verify(id, signal);
     } catch (e) {
       if (signal.aborted) return;
-      if ([401, 403].includes((e as { status: number }).status)) {
+      const { status } = e as { status: number };
+      if (status === 403 && !this.verifyId) {
+        // The account may refuse the change and still allow reading. The
+        // entries stay; the list asks again whether it may be shown.
+        this.review = undefined;
+        this.error =
+          'Your access does not allow this change. Nothing was saved. Your entries stay here until you close this. An account admin can change your access.';
+        void this.pager?.refresh();
+        return;
+      }
+      if ([401, 403].includes(status)) {
         this.revoke();
         return;
       }
@@ -1387,7 +1400,7 @@ export class BudgetsView extends LitElement {
     ${!pager.ready && !failure ? html`<div class="summary" aria-hidden="true"><i></i><i></i><i></i></div>` : account ? this.summary(account) : nothing}
     ${
       !empty || filtered
-        ? html`<div class="tools">
+        ? html`<div class="tools page-bar">
             <input
               type="search"
               placeholder="Search budgets"
@@ -1396,13 +1409,20 @@ export class BudgetsView extends LitElement {
               .value=${this.filters.q ?? ''}
               @input=${(e: Event) => this.filter({ q: (e.target as HTMLInputElement).value }, true)}
             />
-            ${this.pick('State', this.filters.state ?? '', { '': 'Any state', Active: 'Active', Warning: 'Warning', Refused: 'Refused', Unchecked: 'Unchecked', 'At limit': 'At limit', Inactive: 'Inactive' }, (v) => this.filter({ state: v }))}
-            ${this.subjectType ? nothing : this.pick('Scope', this.filters.subject_type ?? '', { '': 'Any scope', ...scopes }, (v) => this.filter({ subject_type: v, subject_id: '' }))}
-            ${this.pick('Period', this.filters.period ?? '', { '': 'Any period', ...periods }, (v) => this.filter({ period: v }))}
-            ${pinControl('budgets', { ...this.filters, q: undefined, state: this.filters.state?.replace(' ', '_'), sort: this.filters.sort || 'scope' })}
+            <page-filters
+              .active=${Object.keys(this.filters).filter((k) => ['state', 'period', ...(this.subjectType ? [] : ['subject_type'])].includes(k)).length}
+              .sorts=${sortChoices(columns)}
+              .sort=${this.filters.sort ?? 'scope'}
+              @sort-change=${(e: CustomEvent<string>) => this.filter({ sort: e.detail })}
+            >
+              ${this.pick('State', this.filters.state ?? '', { '': 'Any state', Active: 'Active', Warning: 'Warning', Refused: 'Refused', Unchecked: 'Unchecked', 'At limit': 'At limit', Inactive: 'Inactive' }, (v) => this.filter({ state: v }))}
+              ${this.subjectType ? nothing : this.pick('Scope', this.filters.subject_type ?? '', { '': 'Any scope', ...scopes }, (v) => this.filter({ subject_type: v, subject_id: '' }))}
+              ${this.pick('Period', this.filters.period ?? '', { '': 'Any period', ...periods }, (v) => this.filter({ period: v }))}
+              ${pinControl('budgets', { ...this.filters, q: undefined, state: this.filters.state?.replace(' ', '_'), sort: this.filters.sort || 'scope' })}
+            </page-filters>
             <small
               role="status"
-              slot="count"
+              class="count"
               ?data-skeleton-count=${!pager.count}
               >${pager.count && first ? `${pager.rows.length} of ${pager.count.matched.toLocaleString()} budgets` + (pager.count.total !== pager.count.matched ? ' · ' + pager.count.total.toLocaleString() + ' total' : '') : ''}</small
             >
@@ -1654,9 +1674,6 @@ export class BudgetsView extends LitElement {
           min-height: 44px;
           align-items: center;
         }
-        .tools input {
-          width: 100%;
-        }
         .tools label {
           flex: 1;
         }
@@ -1687,10 +1704,11 @@ export class BudgetsView extends LitElement {
         .summary {
           gap: var(--sl-spacing-medium);
         }
-        .tools small {
-          width: 100%;
+        console-windowed-list {
+          --console-narrow-sort: none;
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

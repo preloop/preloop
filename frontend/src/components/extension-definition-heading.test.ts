@@ -103,9 +103,11 @@ describe('Extension detail header', () => {
       ></extension-definition>`
     );
     const root = el.shadowRoot!;
-    await waitUntil(() => !root.querySelector('header .state sl-skeleton'));
+    await waitUntil(
+      () => !root.querySelector('header .page-state sl-skeleton')
+    );
     return root
-      .querySelector('header .state')!
+      .querySelector('header .page-state')!
       .textContent!.replace(/\s+/g, ' ');
   }
 
@@ -133,7 +135,8 @@ describe('Extension detail header', () => {
     );
     const h1 = el.shadowRoot!.querySelector('h1')!;
     await waitUntil(() => el.shadowRoot!.activeElement === h1);
-    expect(el.shadowRoot!.querySelector('header .state sl-skeleton')).to.exist;
+    expect(el.shadowRoot!.querySelector('header .page-state sl-skeleton')).to
+      .exist;
   });
 
   it('keeps focus a person already moved', async () => {

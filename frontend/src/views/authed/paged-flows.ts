@@ -2,6 +2,7 @@ import { flowGroups, type FlowGroupBy } from '../../run-groups-api';
 import type { FlowGroupVisit } from './grouped-flows';
 import { flowTriggerSummary } from '../../utils/flow-trigger';
 import { ActivityRefresh } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
 import { RUNNING_STATUSES } from '../../utils/execution';
 import { readPagedList } from '../../utils/console-snapshot';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
@@ -759,6 +760,11 @@ export class PagedFlows {
     );
     this.cleanup.push(
       unsubscribe,
+      onLiveReturn(() => {
+        this.activeUnknown = true;
+        this.cache.expire('flow.summary', 'home');
+        this.activity.request();
+      }),
       this.cache.onDispose(() => this.disconnect())
     );
     void this.host.updateComplete.then(async () => {

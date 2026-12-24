@@ -1,3 +1,5 @@
+import { Router } from '../router';
+import { pageCrumb } from './page-crumb';
 import { LitElement, html, css, nothing } from 'lit';
 import { customElement, state, property } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -54,12 +56,6 @@ export class ExtensionDefinition extends LitElement {
       }
       .page {
         gap: var(--sl-spacing-medium);
-      }
-      header .state {
-        margin-top: var(--sl-spacing-2x-small);
-      }
-      header h1 {
-        margin-bottom: 0;
       }
       .line:last-child {
         padding-bottom: 0;
@@ -302,62 +298,71 @@ export class ExtensionDefinition extends LitElement {
       k = this.identity,
       name = r?.latest?.details?.name || k.extension_id;
     return html`<div class="page">
-      <div class="links crumbs">
-        <a
-          href=${inventory}
-          @pointerdown=${pressConsoleLink}
-          @click=${(e: MouseEvent) => {
-            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && hasInAppHistory()) {
-              e.preventDefault();
-              history.back();
-            }
-          }}
-          >Extensions</a
-        >
-        › ${name}
-      </div>
-      <header>
-        <div>
-          <h1 tabindex="-1" data-extension-heading>${name}</h1>
-          <div class="state">
-            ${label(k)} · ${agentKindLabel(k.agent_kind)} ·
-            ${r ? html`${decisionLabel(r)} · ${plural(r.devices.length, 'device')}${r.delivered ? ' · ' + plural(r.delivered, 'current settings receipt') : ''}` : html`<sl-skeleton effect="none"></sl-skeleton>`}
+      <div class="page-top">
+        ${pageCrumb(
+          [
+            {
+              label: 'Extensions',
+              href: inventory,
+              open: (e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || !hasInAppHistory())
+                  return;
+                e.preventDefault();
+                history.back();
+              },
+            },
+          ],
+          name
+        )}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1" data-extension-heading>${name}</h1>
+            <div class="page-state">
+              ${label(k)} · ${agentKindLabel(k.agent_kind)} ·
+              ${r ? html`${decisionLabel(r)} · ${plural(r.devices.length, 'device')}${r.delivered ? ' · ' + plural(r.delivered, 'current settings receipt') : ''}` : html`<sl-skeleton effect="none"></sl-skeleton>`}
+            </div>
           </div>
-        </div>
-        <sl-button
-          id="review"
-          variant="primary"
-          size="small"
-          ?disabled=${!r?.decidable || this.failed}
-          @click=${() => this.dialog(true)}
-          >Review decision</sl-button
-        >
-      </header>
-      <nav aria-label="Extension">
-        ${['Content', 'Devices', 'History'].map((t) => {
-          const tab = t.toLowerCase();
-          return html`<a
-            href=${this.link(tab)}
-            aria-current=${this.tab === tab ? 'page' : 'false'}
-            @click=${(e: MouseEvent) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
-              e.preventDefault();
-              this.tab = tab;
-              history.replaceState(history.state, '', this.link(tab));
-            }}
-            >${t}</a
-          >`;
-        })}
-      </nav>
-      <div class="links">
-        <a href=${'/console/agents?kinds=' + encodeURIComponent(k.agent_kind)}
-          >Agents</a
-        >
-        ${hasPermission(this.session.permissions, 'view_device_fleet') ? html`<a href="/console/devices">Devices</a>` : nothing}
-        ${this.manage ? html`<a href="/console/rules?discovery=1">New extensions need approval</a>` : nothing}<a
-          href="/console/inbox"
-          >Inbox</a
-        >
+          <div class="page-actions">
+            <sl-dropdown hoist placement="bottom-end">
+              <sl-button slot="trigger" size="small" caret>More</sl-button>
+              <sl-menu
+                @sl-select=${(event: CustomEvent) => Router.go(event.detail.item.value)}
+              >
+                <sl-menu-item
+                  value=${'/console/agents?kinds=' + encodeURIComponent(k.agent_kind)}
+                  >${agentKindLabel(k.agent_kind)} agents</sl-menu-item
+                >
+                ${hasPermission(this.session.permissions, 'view_device_fleet') ? html`<sl-menu-item value="/console/devices">Devices</sl-menu-item>` : nothing}
+                ${this.manage ? html`<sl-menu-item value="/console/rules?discovery=1">New extensions need approval</sl-menu-item>` : nothing}
+                <sl-menu-item value="/console/inbox">Inbox</sl-menu-item>
+              </sl-menu>
+            </sl-dropdown>
+            <sl-button
+              id="review"
+              variant="primary"
+              size="small"
+              ?disabled=${!r?.decidable || this.failed}
+              @click=${() => this.dialog(true)}
+              >Review decision</sl-button
+            >
+          </div>
+        </header>
+        <nav class="page-tabs" aria-label="Extension">
+          ${['Content', 'Devices', 'History'].map((t) => {
+            const tab = t.toLowerCase();
+            return html`<a
+              href=${this.link(tab)}
+              aria-current=${this.tab === tab ? 'page' : 'false'}
+              @click=${(e: MouseEvent) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                e.preventDefault();
+                this.tab = tab;
+                history.replaceState(history.state, '', this.link(tab));
+              }}
+              >${t}</a
+            >`;
+          })}
+        </nav>
       </div>
       ${
         this.failed

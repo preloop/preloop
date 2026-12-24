@@ -1,4 +1,6 @@
 import { callLabel } from '../utils/tool-label';
+import { onLiveReturn } from '../utils/live-return';
+import './live-notice';
 import { tabPoll } from '../services/tab-poll';
 import { ActivityRefresh } from '../utils/activity-refresh';
 import { currentConsoleSession } from '../console-session';
@@ -520,7 +522,10 @@ export class ConsoleHeader extends LitElement {
     :host([new-frame]) .header-container {
       height: 56px;
       box-sizing: border-box;
-      padding: 0 24px;
+      /* The shell makes room for its button while the navigation is hidden. */
+      padding: 0 24px 0 var(--console-bar-start, 24px);
+      transition: padding-left var(--console-nav-motion, 0ms)
+        var(--console-motion-easing, ease-out);
       gap: 12px;
       justify-content: flex-start;
     }
@@ -1440,25 +1445,30 @@ export class ConsoleHeader extends LitElement {
     );
 
     // Track connection state
-    this.unsubscribeConnectionState = unifiedWebSocketManager.onStateChange(
-      (state) => {
-        if (state === ConnectionState.CONNECTED && this.newFrame) {
-          // The first connection follows the count this bar has just asked
-          // for. Look once more later for what fell between the two.
-          const first = !this.wasConnected;
-          this.wasConnected = true;
-          if (first) this.activity.request();
-          else this.refreshLiveCounts();
-        } else if (state === ConnectionState.CONNECTED) {
-          // A reconnect means the gap is unknown: both counts are re-read
-          // rather than waited on, since the updates missed are gone. This
-          // is also the first read when the header mounted mid-connect.
-          clearTimeout(this.initialLiveCountsTimer);
-          this.initialLiveCountsTimer = undefined;
-          this.refreshLiveCounts();
-        }
+    const unwatch = onLiveReturn(() => {
+      if (this.newFrame) this.refreshLiveCounts();
+    });
+    const unsubscribe = unifiedWebSocketManager.onStateChange((state) => {
+      if (state === ConnectionState.CONNECTED && this.newFrame) {
+        // The first connection follows the count this bar has just asked
+        // for. Look once more later for what fell between the two.
+        const first = !this.wasConnected;
+        this.wasConnected = true;
+        // A later one is a return: `onLiveReturn` spreads those reads.
+        if (first) this.activity.request();
+      } else if (state === ConnectionState.CONNECTED) {
+        // A reconnect means the gap is unknown: both counts are re-read
+        // rather than waited on, since the updates missed are gone. This
+        // is also the first read when the header mounted mid-connect.
+        clearTimeout(this.initialLiveCountsTimer);
+        this.initialLiveCountsTimer = undefined;
+        this.refreshLiveCounts();
       }
-    );
+    });
+    this.unsubscribeConnectionState = () => {
+      unwatch();
+      unsubscribe();
+    };
   }
 
   private connectToApprovalUpdates() {
@@ -2345,6 +2355,7 @@ export class ConsoleHeader extends LitElement {
           <slot name="account-switcher"></slot>
           <slot name="find"></slot>
           <span class="grow"></span>
+          ${this.newFrame ? html`<live-notice></live-notice>` : nothing}
           <slot name="add"></slot>
           <!-- Open talk windows, left of the bell: they belong to the
                operator's current work, not to the notification history. -->

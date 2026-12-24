@@ -246,6 +246,8 @@ export class WhatThisAllows extends LitElement {
   @property({ attribute: false }) samples: AccessSample[] | null = null;
   @property({ type: Boolean, attribute: 'allow-custom' }) allowCustom = true;
   @property() heading = 'What this allows';
+  /** The host shows more below: keep the room of a full answer for it. */
+  @property({ type: Boolean, reflect: true }) reserve = false;
 
   @state() private loaded: AccessSample[] = [];
   @state() private loading = false;
@@ -369,6 +371,20 @@ export class WhatThisAllows extends LitElement {
         background: var(--console-hover-tint);
         margin-block: var(--sl-spacing-small);
       }
+      /* Five rows, the most the server answers, and Test a call. */
+      :host([reserve]) .pending {
+        display: grid;
+        box-sizing: border-box;
+        min-height: 287px;
+      }
+      header .waiting {
+        visibility: hidden;
+      }
+      @media (max-width: 1199px) {
+        :host([reserve]) .pending {
+          min-height: 337px;
+        }
+      }
       .empty,
       .error {
         padding-block: var(--sl-spacing-small);
@@ -384,6 +400,9 @@ export class WhatThisAllows extends LitElement {
         .row {
           flex-direction: column;
           gap: var(--sl-spacing-2x-small);
+        }
+        :host([reserve]) .pending {
+          min-height: 560px;
         }
       }
       @media (max-width: 767px), (pointer: coarse) {
@@ -631,8 +650,12 @@ export class WhatThisAllows extends LitElement {
         You cannot test a call here. An account admin can review your access.
       </p>`;
     if (this.loading && !this.loaded.length)
-      return html`<div aria-busy="true" aria-label="Loading preview">
-        ${[0, 1, 2].map(() => html`<div class="placeholder"></div>`)}
+      return html`<div
+        class="pending"
+        aria-busy="true"
+        aria-label="Loading preview"
+      >
+        ${(this.reserve ? [0, 1, 2, 3, 4] : [0, 1, 2]).map(() => html`<div class="placeholder"></div>`)}
       </div>`;
     if (!this.loaded.length && !this.error && !this.allowCustom && this.samples)
       return nothing;
@@ -652,10 +675,11 @@ export class WhatThisAllows extends LitElement {
       <header>
         <h3>${this.heading}</h3>
         ${
-          this.subject && !this.samples && this.fresh
+          this.subject && !this.samples && (this.fresh || this.loading)
             ? html`<sl-button
                 size="small"
                 variant="text"
+                class=${this.fresh ? '' : 'waiting'}
                 @click=${() => this.refresh()}
                 >Refresh</sl-button
               >`

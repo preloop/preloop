@@ -1515,7 +1515,7 @@ describe('ToolsView (approvals + conditions)', () => {
       const shadow = head.shadowRoot!;
       expect(shadow.querySelector('h1')!.textContent).to.equal('Native tools');
       expect(document.title).to.equal(pageTitle('Native tools'));
-      expect(shadow.querySelector('.state')!.textContent).to.equal(
+      expect(shadow.querySelector('.page-state')!.textContent).to.equal(
         'See which native calls ask for approval.'
       );
       expect(

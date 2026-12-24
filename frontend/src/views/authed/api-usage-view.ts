@@ -250,6 +250,7 @@ export class ApiUsageView extends LitElement {
       }
 
       .page.console-page-body {
+        --page-top-gap: 0px;
         gap: var(--sl-spacing-medium);
       }
 

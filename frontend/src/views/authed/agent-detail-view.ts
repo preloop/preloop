@@ -1,4 +1,7 @@
 import { approvalRouteLabel } from '../../utils/approval-route-label';
+import { onLiveReturn } from '../../utils/live-return';
+import { pageCrumb } from '../../components/page-crumb';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { canReviewToolRule } from '../../utils/rule-authority';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
@@ -1025,11 +1028,10 @@ export class AgentDetailView extends LitElement {
     // New console agent page (ap-*): header, six facts, five tabs, cards.
     css`
       .ap-page {
-        max-width: var(--console-page-max-width);
-        margin: 0 auto;
-        padding: var(--console-page-padding-top) var(--console-page-padding-x)
-          var(--console-page-padding-bottom);
         color: var(--console-body-color);
+      }
+      .ap-page > .page-top {
+        margin-bottom: var(--sl-spacing-medium);
       }
       .ap-page a {
         color: var(--console-link-color);
@@ -1044,58 +1046,17 @@ export class AgentDetailView extends LitElement {
         outline: var(--sl-focus-ring);
         outline-offset: var(--sl-focus-ring-offset);
       }
-      .ap-crumb {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: var(--console-text-meta);
-        color: var(--console-meta-color);
-        margin-bottom: 12px;
-      }
-      .ap-crumb sl-icon {
-        font-size: 0.75rem;
-      }
-      .ap-head {
-        display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 16px;
-        margin-bottom: 20px;
-      }
-      .ap-head-text {
-        min-width: 0;
-      }
-      .ap-head h1 {
-        font-size: var(--console-text-h1);
-        font-weight: 600;
-        line-height: 1.25;
-        margin: 0 0 6px;
-        overflow-wrap: anywhere;
-      }
-      .ap-head h1:focus {
-        outline: none;
-      }
       .ap-head-facts a,
       .ap-head-facts span {
         white-space: nowrap;
       }
-      .ap-head-facts {
-        margin: 0;
-        font-size: var(--console-text-body);
-        color: var(--console-meta-color);
-        overflow-wrap: anywhere;
+      .ap-wait {
+        width: 9rem;
+        height: var(--page-control);
       }
       .ap-problem {
         color: var(--sl-color-warning-700);
         font-weight: 600;
-      }
-      .ap-head-actions {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 10px;
-        flex-shrink: 0;
       }
       .ap-range {
         display: inline-flex;
@@ -1109,26 +1070,13 @@ export class AgentDetailView extends LitElement {
         align-items: center;
       }
       .ap-custom input,
-      .ap-select {
-        height: 2.5rem;
-        padding: 0 10px;
-        border-radius: var(--sl-border-radius-medium);
-        border: 1px solid var(--console-button-border);
-        background: var(--console-button-face);
-        color: var(--console-body-color);
-        font: inherit;
-        font-size: var(--console-text-body);
-      }
-      .ap-card-tools .ap-select {
-        height: 2.25rem;
-      }
       .ap-button {
         display: inline-flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
-        min-height: 2.5rem;
-        padding: 0 16px;
+        min-height: var(--page-control);
+        padding: 0 12px;
         border-radius: var(--sl-border-radius-medium);
         border: 1px solid var(--console-button-border);
         background: var(--console-button-face);
@@ -1206,27 +1154,6 @@ export class AgentDetailView extends LitElement {
       }
       .ap-fact sl-skeleton {
         width: 4rem;
-      }
-      .ap-tabs {
-        display: flex;
-        gap: 22px;
-        border-bottom: 1px solid var(--console-hairline);
-        margin-bottom: 18px;
-        overflow-x: auto;
-        scrollbar-width: none;
-      }
-      .ap-tab {
-        padding: 10px 0;
-        font-size: var(--console-text-body);
-        color: var(--console-meta-color) !important;
-        border-bottom: 2px solid transparent;
-        white-space: nowrap;
-        text-decoration: none !important;
-      }
-      .ap-tab[aria-selected='true'] {
-        color: var(--console-body-color) !important;
-        border-bottom-color: var(--console-action);
-        font-weight: 600;
       }
       .ap-count {
         color: var(--console-meta-color);
@@ -1354,37 +1281,14 @@ export class AgentDetailView extends LitElement {
         color: var(--sl-color-danger-600);
       }
       @media (max-width: 1099px) {
-        .ap-head {
-          flex-direction: column;
-        }
-        .ap-head-actions {
-          justify-content: flex-start;
-        }
       }
       @media (max-width: 767px) {
-        .ap-page {
-          padding-left: var(--console-page-padding-x-compact);
-          padding-right: var(--console-page-padding-x-compact);
-        }
-        .ap-head-actions {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          width: 100%;
-        }
-        .ap-head-actions .ap-primary {
-          order: 1;
-        }
-        .ap-head-actions [data-testid='agent-talk-window'] {
-          order: 2;
-        }
-        .ap-range,
-        .ap-range .ap-select,
-        .ap-more,
-        .ap-more .ap-button {
-          width: 100%;
-        }
         .ap-facts dl {
           grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+        /* The facts take two lines here; the placeholder holds both. */
+        .ap-page .page-head .page-state {
+          min-height: 40px;
         }
         .ap-row,
         .ap-card-head {
@@ -1409,6 +1313,7 @@ export class AgentDetailView extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 
   @state()
@@ -1444,6 +1349,8 @@ export class AgentDetailView extends LitElement {
   @state() private assignmentStatus: 'checking' | 'ready' | 'unavailable' =
     'checking';
   private newestGeneration = 0;
+  /** Cost came from the address before the permissions did. */
+  private costUnchecked = false;
   private pagePermission(name: string): boolean {
     const session = currentConsoleSession();
     return (
@@ -1502,10 +1409,10 @@ export class AgentDetailView extends LitElement {
         return;
       }
       const place = agentPagePlace(params.get('tab'));
-      this.activeTab =
-        place.tab === 'cost' && !this.pagePermission('view_cost')
-          ? 'sessions'
-          : place.classic;
+      // On a reload this runs before the permissions are known. Keep the tab
+      // the address names; `willUpdate` drops Cost if they rule it out.
+      this.costUnchecked = place.tab === 'cost';
+      this.activeTab = place.classic;
       this.pageIdentity = false;
       this.pageRange = readAgentRange(params.toString());
       const status = params.get('status');
@@ -1579,6 +1486,11 @@ export class AgentDetailView extends LitElement {
       this.extensionsOpened = false;
       this.credentialsOpened = false;
       this.manualSetupPinnedFor = null;
+    }
+    if (this.costUnchecked && currentConsoleSession()) {
+      this.costUnchecked = false;
+      if (this.activeTab === 'models' && !this.pagePermission('view_cost'))
+        this.activeTab = 'sessions';
     }
     // Mount each inventory on first use and retain it between tab switches.
     // This also preserves one-time keys and an in-progress setup on this page.
@@ -1720,6 +1632,7 @@ export class AgentDetailView extends LitElement {
       unifiedWebSocketManager.subscribe('audit', (message) =>
         this.handleResourceEvent(message, false)
       ),
+      onLiveReturn(() => this.scheduleRefresh()),
     ];
     this.unsubscribeRealtime = () => {
       for (const unsubscribe of unsubscribers) {
@@ -5966,82 +5879,84 @@ export class AgentDetailView extends LitElement {
       );
     const canTalk = this.canTalk;
     const session = this.newestSession;
-    return html`<nav class="ap-crumb" aria-label="Breadcrumb">
-        <a href=${consoleHref('/console/agents')}>Agents</a>
-        <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
-        <span aria-current="page">${agent.display_name}</span>
-      </nav>
-      <header class="ap-head">
-        <div class="ap-head-text">
-          <h1 tabindex="-1" data-agent-heading>${agent.display_name}</h1>
-          <p class="ap-head-facts" data-testid="agent-header-facts">
-            <span class=${state.problem ? 'ap-problem' : ''}
-              >${state.label}</span
-            >${links.map((link) => html`<span class="ap-dot" aria-hidden="true"> · </span>${link}`)}
+    return html`<div class="page-top">
+        ${pageCrumb([{ label: 'Agents', href: consoleHref('/console/agents') }], agent.display_name)}
+        <header class="ap-head page-head">
+          <div class="ap-head-text">
+            <h1 tabindex="-1" data-agent-heading>${agent.display_name}</h1>
+            <p
+              class="ap-head-facts page-state"
+              data-testid="agent-header-facts"
+            >
+              <span class=${state.problem ? 'ap-problem' : ''}
+                >${state.label}</span
+              >${links.map((link) => html`<span class="ap-dot" aria-hidden="true"> · </span>${link}`)}
+              ${
+                state.problem && canResumeSetup(this.setupSummary(agent))
+                  ? html`<span class="ap-dot" aria-hidden="true"> · </span
+                      ><a
+                        data-manual-setup-link
+                        href=${setupUrl(agent.id)}
+                        @click=${(event: MouseEvent) =>
+                          this.followTab(event, 'access')}
+                        >Finish setup</a
+                      >`
+                  : nothing
+              }
+              ${
+                agent.is_shared
+                  ? html`<span class="ap-dot" aria-hidden="true"> · </span
+                      ><span
+                        >Shared by ${agent.owner_name || 'another account'},
+                        read only</span
+                      >`
+                  : nothing
+              }
+            </p>
+          </div>
+          <div class="ap-head-actions page-actions">
+            ${this.renderRangeSelect()}
+            <capability-extension
+              name="resource-access"
+              style="display: contents;"
+              .context=${{
+                kind: 'managed_agent',
+                resourceId: agent.id,
+                sharedFrom: agent.is_shared ? agent.owner_name : undefined,
+                readOnly: agent.read_only || agent.is_shared,
+              }}
+            ></capability-extension>
+            ${this.renderMoreMenu()}
             ${
-              state.problem && canResumeSetup(this.setupSummary(agent))
-                ? html`<span class="ap-dot" aria-hidden="true"> · </span
-                    ><a
-                      data-manual-setup-link
-                      href=${setupUrl(agent.id)}
-                      @click=${(event: MouseEvent) =>
-                        this.followTab(event, 'access')}
-                      >Finish setup</a
-                    >`
+              session
+                ? html`<a
+                    class="ap-button"
+                    data-testid="agent-talk-window"
+                    href=${sessionCaseHref(session.id, {
+                      mode: 'live',
+                      popup: true,
+                      compose: canTalk,
+                    })}
+                    @click=${(event: MouseEvent) => this.onTalkWindow(event)}
+                    >Open in window</a
+                  >`
                 : nothing
             }
             ${
-              agent.is_shared
-                ? html`<span class="ap-dot" aria-hidden="true"> · </span
-                    ><span
-                      >Shared by ${agent.owner_name || 'another account'}, read
-                      only</span
-                    >`
+              canTalk
+                ? html`<a
+                    class="ap-button ap-primary"
+                    data-testid="agent-talk"
+                    href=${this.talkHref()}
+                    @click=${(event: MouseEvent) => void this.onTalk(event)}
+                    >Talk</a
+                  >`
                 : nothing
             }
-          </p>
-        </div>
-        <div class="ap-head-actions">
-          ${this.renderRangeSelect()}
-          <capability-extension
-            name="resource-access"
-            style="display: contents;"
-            .context=${{
-              kind: 'managed_agent',
-              resourceId: agent.id,
-              sharedFrom: agent.is_shared ? agent.owner_name : undefined,
-              readOnly: agent.read_only || agent.is_shared,
-            }}
-          ></capability-extension>
-          ${this.renderMoreMenu()}
-          ${
-            session
-              ? html`<a
-                  class="ap-button"
-                  data-testid="agent-talk-window"
-                  href=${sessionCaseHref(session.id, {
-                    mode: 'live',
-                    popup: true,
-                    compose: canTalk,
-                  })}
-                  @click=${(event: MouseEvent) => this.onTalkWindow(event)}
-                  >Open in window</a
-                >`
-              : nothing
-          }
-          ${
-            canTalk
-              ? html`<a
-                  class="ap-button ap-primary"
-                  data-testid="agent-talk"
-                  href=${this.talkHref()}
-                  @click=${(event: MouseEvent) => void this.onTalk(event)}
-                  >Talk</a
-                >`
-              : nothing
-          }
-        </div>
-      </header>
+          </div>
+        </header>
+        ${this.renderPageTabs()}
+      </div>
       ${
         this.pageNotice
           ? html`<p
@@ -6073,7 +5988,7 @@ export class AgentDetailView extends LitElement {
     const draft = this.pageCustomDraft;
     return html`<span class="ap-range">
       <select
-        class="ap-select"
+        class="ap-select page-select"
         aria-label="Range"
         data-testid="agent-range"
         @change=${(event: Event) => {
@@ -6393,7 +6308,7 @@ export class AgentDetailView extends LitElement {
   private renderPageTabs(): TemplateResult {
     const active = this.pageTab;
     return html`<div
-      class="ap-tabs"
+      class="ap-tabs page-tabs"
       role="tablist"
       aria-label="Agent"
       @keydown=${(event: KeyboardEvent) => this.onTabKey(event)}
@@ -6402,7 +6317,6 @@ export class AgentDetailView extends LitElement {
         (tab) =>
           html`<a
             role="tab"
-            class="ap-tab"
             data-tab=${tab.id}
             id=${'ap-tab-' + tab.id}
             href=${this.tabHref(tab.id)}
@@ -6591,21 +6505,28 @@ export class AgentDetailView extends LitElement {
       aria-busy="true"
       data-testid="agent-skeleton"
     >
-      <nav class="ap-crumb" aria-label="Breadcrumb">
-        <a href=${consoleHref('/console/agents')}>Agents</a>
-      </nav>
-      <header class="ap-head">
-        <div class="ap-head-text">
-          <sl-skeleton
-            effect="pulse"
-            style="width: 14rem; height: 1.6rem"
-          ></sl-skeleton>
-          <sl-skeleton
-            effect="pulse"
-            style="width: 20rem; margin-top: 8px"
-          ></sl-skeleton>
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Agents', href: consoleHref('/console/agents') }], 'Agent')}
+        <header class="ap-head page-head">
+          <div>
+            <h1 aria-label="Agent">
+              <sl-skeleton
+                effect="pulse"
+                style="display: inline-block; width: 14rem; height: 1.6rem; max-width: 100%"
+              ></sl-skeleton>
+            </h1>
+            <div class="page-state">
+              <sl-skeleton effect="pulse" style="width: 20rem"></sl-skeleton>
+            </div>
+          </div>
+          <div class="page-actions" aria-hidden="true">
+            <span class="ap-wait"></span>
+          </div>
+        </header>
+        <div class="page-tabs" role="presentation">
+          ${this.pageTabs.map((tab) => html`<a>${tab.label}</a>`)}
         </div>
-      </header>
+      </div>
       <section class="ap-facts">
         <dl>
           ${[
@@ -6624,9 +6545,6 @@ export class AgentDetailView extends LitElement {
           )}
         </dl>
       </section>
-      <div class="ap-tabs" role="presentation">
-        ${this.pageTabs.map((tab) => html`<span class="ap-tab">${tab.label}</span>`)}
-      </div>
       <section class="ap-card">
         <header class="ap-card-head"><h2>Recent cases</h2></header>
         ${[0, 1].map(() => html`<div class="ap-row"><sl-skeleton effect="pulse" style="width: 60%"></sl-skeleton></div>`)}
@@ -6638,9 +6556,10 @@ export class AgentDetailView extends LitElement {
     if (this.loading && !this.agent) return this.renderPageSkeleton();
     if (this.error || !this.agent)
       return html`<div class="ap-page">
-        <nav class="ap-crumb" aria-label="Breadcrumb">
-          <a href=${consoleHref('/console/agents')}>Agents</a>
-        </nav>
+        <div class="page-top">
+          ${pageCrumb([{ label: 'Agents', href: consoleHref('/console/agents') }], 'Agent')}
+          <header class="page-head"><h1 tabindex="-1">Agent</h1></header>
+        </div>
         ${
           this.error
             ? html`<p class="ap-notice" role="alert" data-agent-error>
@@ -6660,7 +6579,7 @@ export class AgentDetailView extends LitElement {
       </div>`;
     return html`<div class="ap-page">
         ${this.renderPageHeader()} ${this.renderPageFacts()}
-        ${this.renderDesktopEnable()} ${this.renderPageTabs()}
+        ${this.renderDesktopEnable()}
         <div
           id="ap-panel"
           role="tabpanel"

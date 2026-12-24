@@ -129,6 +129,15 @@ also perform a bounded authoritative status check after their idle deadline.
 A socket event does not substitute for the separately authenticated terminal
 webhook or validated result read.
 
+Console pages with live data use `onLiveReturn` from
+`frontend/src/utils/live-return.ts` to read again after a gap. It calls the page
+once after a lost connection is back, and when a tab that was hidden for at least
+30 seconds is opened. The call waits a random part of three seconds, because every
+open console reconnects at once after a deploy, and comes at most every ten
+seconds while a connection keeps dropping. The read must take the path of the
+page's live messages, so that scroll, selection and typed text stay. Do not add a
+separate `onStateChange` listener for this.
+
 ### Bounded flow lifecycle startup
 
 For clients with a small parser limit, use

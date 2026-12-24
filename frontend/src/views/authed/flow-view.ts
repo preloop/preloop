@@ -1,11 +1,10 @@
+import { pageCrumb, type CrumbLink } from '../../components/page-crumb';
+import { pageFrameStyles } from '../../styles/page-frame';
 import { ActivityRefresh } from '../../utils/activity-refresh';
+import { onLiveReturn } from '../../utils/live-return';
 import { readReviewCost, type ReviewCost } from '../../repair-api';
 import { estimated } from '../../pull-request-cost';
-import {
-  flowDetailLayout,
-  pendingCaseRows,
-  pendingCaseLinks,
-} from './flow-detail-route';
+import { flowDetailLayout, pendingCaseRows } from './flow-detail-route';
 import { consoleHref } from '../../console-route-aliases';
 import '../../components/review-setup';
 import '../../components/flow-creation';
@@ -657,6 +656,7 @@ export class FlowView extends LitElement {
       flowDetailLayout,
       flowStepsStyles,
     ],
+    pageFrameStyles,
   ];
 
   @property()
@@ -1990,7 +1990,7 @@ export class FlowView extends LitElement {
 
   private connectToFlowUpdates() {
     // Connect to WebSocket for real-time flow execution updates
-    this.unsubscribe = unifiedWebSocketManager.subscribe(
+    const unsubscribe = unifiedWebSocketManager.subscribe(
       'flow_executions',
       (message) => {
         if (this.runsRefused) return;
@@ -2052,6 +2052,13 @@ export class FlowView extends LitElement {
         }
       }
     );
+    const unlisten = onLiveReturn(() => {
+      if (!this.runsRefused) this.runActivity.prompt();
+    });
+    this.unsubscribe = () => {
+      unsubscribe();
+      unlisten();
+    };
   }
 
   /**
@@ -3139,24 +3146,23 @@ export class FlowView extends LitElement {
   }
 
   private renderCrumb(current: string) {
-    return html`<nav class="flow-crumb" aria-label="Breadcrumb">
-      <a
-        href=${consoleHref('/console/flows')}
-        @click=${(event: MouseEvent) => backToFlows(event, this.flowId || '')}
-        >Flows</a
-      >
-      <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
-      ${
-        current === 'Flow'
-          ? html`<span aria-current="page">Flow</span>`
-          : html`<a
-                href=${`/console/flows/${encodeURIComponent(this.flowId || '')}`}
-                >${this.flow.name || 'Flow'}</a
-              >
-              <sl-icon name="chevron-right" aria-hidden="true"></sl-icon>
-              <span aria-current="page">${current}</span>`
-      }
-    </nav>`;
+    const flows: CrumbLink = {
+      label: 'Flows',
+      href: consoleHref('/console/flows'),
+      open: (event) => backToFlows(event, this.flowId || ''),
+    };
+    return current === 'Flow'
+      ? pageCrumb([flows], this.flow.name || 'Flow')
+      : pageCrumb(
+          [
+            flows,
+            {
+              label: this.flow.name || 'Flow',
+              href: `/console/flows/${encodeURIComponent(this.flowId || '')}`,
+            },
+          ],
+          current
+        );
   }
 
   /**
@@ -3172,72 +3178,76 @@ export class FlowView extends LitElement {
     const runsHref = consoleHref(
       `/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`
     );
-    return html`<header class="flow-head">
-      <div class="flow-title">
-        ${this.renderCrumb('Flow')}
-        <h1 tabindex="-1" data-testid="flow-title">
-          ${loading ? html`Flow ${stroke}` : this.flow.name}
-        </h1>
-        <p class="flow-sentence" data-testid="flow-sentence">
+    return html`<div class="page-top">
+      ${this.renderCrumb('Flow')}
+      <header class="flow-head page-head">
+        <div class="flow-title">
+          <h1 tabindex="-1" data-testid="flow-title">
+            ${loading ? html`Flow ${stroke}` : this.flow.name}
+          </h1>
+          <p class="flow-sentence page-state" data-testid="flow-sentence">
+            ${
+              loading
+                ? stroke
+                : html`<span data-testid="flow-state"
+                      >${statusBadge(state, flowStateVariant(state))}</span
+                    >
+                    ·
+                    ${flowHeaderSentence(this.flow, this.getTriggerSummary().label)}`
+            }
+          </p>
+        </div>
+        <div class="flow-actions page-actions">
           ${
-            loading
-              ? stroke
-              : html`<span data-testid="flow-state"
-                    >${statusBadge(state, flowStateVariant(state))}</span
-                  >
-                  ·
-                  ${flowHeaderSentence(this.flow, this.getTriggerSummary().label)}`
+            loading || !this.permissionsKnown
+              ? html`<sl-button disabled caret aria-hidden="true"
+                  >More</sl-button
+                >`
+              : html`<resource-actions
+                  menu-only
+                  menu-label="More"
+                  data-testid="flow-more"
+                  .actions=${this.permittedFlowActions()}
+                ></resource-actions>`
           }
-        </p>
-      </div>
-      <div class="flow-actions">
-        ${
-          this.isInteractive && this.canRunFlows && !loading
-            ? html`<sl-button
-                @click=${() => {
-                  this.showConversationStart = true;
-                }}
-                >Start conversation</sl-button
-              >`
-            : nothing
-        }
-        ${
-          canEdit
-            ? html`<sl-button
-                variant="primary"
-                data-testid="flow-primary"
-                ?disabled=${loading || !this.permissionsKnown}
-                href=${`/console/flows/${encodeURIComponent(this.flowId || '')}?edit=true`}
-                >Edit flow</sl-button
-              >`
-            : this.flow.execution_stats === null
-              ? nothing
-              : html`<sl-button
+          ${
+            this.isInteractive && this.canRunFlows && !loading
+              ? html`<sl-button
+                  @click=${() => {
+                    this.showConversationStart = true;
+                  }}
+                  >Start conversation</sl-button
+                >`
+              : nothing
+          }
+          ${
+            canEdit
+              ? html`<sl-button
                   variant="primary"
                   data-testid="flow-primary"
-                  href=${runsHref}
-                  >Open runs</sl-button
+                  ?disabled=${loading || !this.permissionsKnown}
+                  href=${`/console/flows/${encodeURIComponent(this.flowId || '')}?edit=true`}
+                  >Edit flow</sl-button
                 >`
-        }
-        ${
-          loading || !this.permissionsKnown
-            ? html`<sl-button disabled aria-hidden="true">
-                <sl-icon name="three-dots-vertical"></sl-icon>
-              </sl-button>`
-            : html`<resource-actions
-                menu-only
-                data-testid="flow-more"
-                .actions=${this.permittedFlowActions()}
-              ></resource-actions>`
-        }
-      </div>
-    </header>`;
+              : this.flow.execution_stats === null
+                ? nothing
+                : html`<sl-button
+                    variant="primary"
+                    data-testid="flow-primary"
+                    href=${runsHref}
+                    >Open runs</sl-button
+                  >`
+          }
+        </div>
+      </header>
+      ${this.renderConsoleTabs()}
+    </div>`;
   }
 
   private renderConsoleTabs() {
     const current = this.consoleTab;
     return html`<nav
-      class="flow-tabs"
+      class="flow-tabs page-tabs"
       role="tablist"
       aria-label="Flow views"
       @keydown=${this.onTabKey}
@@ -3297,6 +3307,30 @@ export class FlowView extends LitElement {
                   ><sl-icon name="chevron-right" aria-hidden="true"></sl-icon
                 ></a>`
             )
+      }
+      ${
+        loading
+          ? nothing
+          : html`<a
+              class="related-row"
+              data-neighbour="runs"
+              href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`)}
+              ><sl-icon name="play" aria-hidden="true"></sl-icon
+              ><span class="grow">All runs of this flow</span
+              ><sl-icon name="chevron-right" aria-hidden="true"></sl-icon
+            ></a>`
+      }
+      ${
+        !loading && this.flow.execution_stats?.first_execution_id
+          ? html`<a
+              class="related-row"
+              data-first-case
+              href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.flow.execution_stats.first_execution_id)}`)}
+              ><sl-icon name="clock-history" aria-hidden="true"></sl-icon
+              ><span class="grow">First run</span
+              ><sl-icon name="chevron-right" aria-hidden="true"></sl-icon
+            ></a>`
+          : nothing
       }
       ${
         this.isInteractive && !loading && this.flow.execution_stats !== null
@@ -3488,19 +3522,6 @@ export class FlowView extends LitElement {
       <div class="cases-head">
         <div>
           <h2 id="cases-title" tabindex="-1">Recent cases</h2>
-          ${!loading ? html`<a class="fact-link" href=${consoleHref(`/console/flows/executions?flow_id=${encodeURIComponent(this.flowId || '')}&range=all`)}>Open in Runs</a>` : nothing}
-          ${
-            loading
-              ? pendingCaseLinks()
-              : this.flow.execution_stats?.first_execution_id
-                ? html`<a
-                    class="fact-link"
-                    data-first-case
-                    href=${consoleHref(`/console/flows/executions/${encodeURIComponent(this.flow.execution_stats.first_execution_id)}`)}
-                    >First run</a
-                  >`
-                : nothing
-          }
         </div>
         <div class="case-filters" role="group" aria-label="Filter by result">
           ${CASE_FILTERS.map(
@@ -3789,12 +3810,10 @@ export class FlowView extends LitElement {
   private renderConsoleProblem() {
     const noAccess = this.loadProblem === 'no-access';
     return html`<div class="flow-page">
-      <header class="flow-head">
-        <div class="flow-title">
-          ${this.renderCrumb('Flow')}
-          <h1 tabindex="-1">Flow</h1>
-        </div>
-      </header>
+      <div class="page-top">
+        ${this.renderCrumb('Flow')}
+        <header class="page-head"><h1 tabindex="-1">Flow</h1></header>
+      </div>
       <section class="flow-card" role="alert" data-flow-load-error>
         ${
           noAccess
@@ -3840,7 +3859,6 @@ export class FlowView extends LitElement {
       ${keyed(this.costScope, this.renderFlowDialogs())}
       <div class="flow-page" aria-busy=${loading ? 'true' : 'false'}>
         ${this.renderConsoleHeader(loading)} ${this.renderFacts(loading)}
-        ${this.renderConsoleTabs()}
         <div class="flow-grid">
           <div
             class="flow-main"
@@ -4149,12 +4167,10 @@ export class FlowView extends LitElement {
       this.editStep === 2 && this.editDraft === draft && !this.editSaving;
     const flowHref = `/console/flows/${encodeURIComponent(this.flowId || '')}`;
     return html`<div class="flow-page flow-edit">
-      <header class="flow-head">
-        <div class="flow-title">
-          ${this.renderCrumb('Edit')}
-          <h1 tabindex="-1">Edit flow</h1>
-        </div>
-      </header>
+      <div class="page-top">
+        ${this.renderCrumb('Edit')}
+        <header class="page-head"><h1 tabindex="-1">Edit flow</h1></header>
+      </div>
       ${renderFlowSteps(['Change', 'Review', 'Saved'], step)}
       ${
         loading

@@ -1,3 +1,4 @@
+import { pageCrumb } from './page-crumb';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import {
@@ -475,17 +476,19 @@ export class ConnectionSetupPage extends LitElement {
       service?.status === 'disabled' ? '' : serviceQuery(service?.id ?? null);
     const setsHref = '/console/tools/tool-sets?setup_return=mcp' + selected;
     return html`<div class="page">
-      <div class="links">
-        <a href="/console/tools">← Tools</a>
-        ${this.can('view_tools') && !this.denied ? html`<a href="/console/tools?editor=advanced">What you can call</a>` : nothing}
+      <div class="page-top">
+        ${pageCrumb([{ label: 'Tools', href: '/console/tools' }], 'Connection setup')}
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Connection setup</h1>
+            <div class="page-state">${setupState}</div>
+          </div>
+          <div class="page-actions">
+            <sl-button size="small" href=${setsHref}>Tool sets</sl-button>
+            ${this.can('view_tools') && !this.denied ? html`<sl-button size="small" href="/console/tools?editor=advanced">What you can call</sl-button>` : nothing}
+          </div>
+        </header>
       </div>
-      <header>
-        <div>
-          <h1 tabindex="-1">Connection setup</h1>
-          <div class="state">${setupState}</div>
-        </div>
-      </header>
-      ${tabs('Servers', undefined, setsHref)}
       ${id && !service && this.ready && !this.loading ? html`<p role="status">This service is unavailable. Choose a service to continue.</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${

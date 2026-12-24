@@ -811,116 +811,109 @@ export class GovernorSettings extends LitElement {
   render(): unknown {
     const draft = this.draft;
     const disabled = !this.edit || this.saving;
-    return html`<a
-        class="crumb"
-        href="/console/flows"
-        @pointerdown=${pressConsoleLink}
-        >Flows <sl-icon name="chevron-right"></sl-icon>
-        <span class="meta">Flow settings</span></a
-      >
-      <console-route-skeleton
-        .shape=${{ ...decisionRoute(false, this.session.permissions), filters: undefined }}
-        .busy=${false}
-      >
-        ${this.edit ? html`<button slot="actions" class="primary" data-save ?disabled=${!this.dirty || this.saving || this.conflict || (this.checking && !this.reviewed)} @click=${this.save}>${this.saving ? 'Saving…' : 'Save changes'}</button>` : nothing}
-        ${
-          this.denied
-            ? html`<p role="alert">
-                Flow settings are outside your access. Ask an admin for access.
-              </p>`
-            : html` ${this.stale ? html`<p role="alert">${this.stale} <button @click=${() => this.load(this.conflict)}>Retry</button></p>` : nothing}
-                <div class="layout">
-                  <div class="surface stack" aria-busy=${!draft && !this.stale}>
-                    <div class="line">
-                      <h2>Flow governor</h2>
-                      ${draft ? html`<span class="meta">Revision ${draft.revision} ${this.dirty ? '· Draft' : ''}</span>` : nothing}
-                    </div>
-                    ${this.conflict ? this.compare() : nothing}
-                    ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
-                    ${this.problem ? html`<p role="alert">${this.problem}</p>` : nothing}
-                    ${
-                      draft
-                        ? html`
-                            ${!this.edit ? html`<small>You can read settings without editing.</small>` : nothing}
-                            <fieldset ?disabled=${disabled} class="stack">
-                              <label class="check"
-                                ><input
-                                  type="checkbox"
-                                  data-field="enabled"
-                                  .checked=${draft.enabled}
-                                  @change=${(e: Event) => this.change({ enabled: (e.target as HTMLInputElement).checked })}
-                                />Hold flows when a condition matches</label
-                              >
-                              ${draft.rules.length ? draft.rules.map((rule, i) => this.rule(rule, i)) : html`<p>Hold participating flows when a condition matches.</p>`}
-                              ${
-                                this.edit
-                                  ? html`<button
-                                      data-add
-                                      ?disabled=${draft.rules.length >= MAX_GOVERNOR_RULES}
-                                      @click=${() => {
-                                        this.change({
-                                          rules: [
-                                            ...draft.rules,
-                                            newRule('default_branch_ci'),
-                                          ],
-                                        });
-                                        void this.updateComplete.then(() =>
-                                          Array.from(
-                                            this.renderRoot.querySelectorAll<HTMLInputElement>(
-                                              '[data-field=id]'
-                                            )
-                                          )
-                                            .pop()
-                                            ?.focus()
-                                        );
-                                      }}
-                                    >
-                                      <sl-icon name="plus-lg"></sl-icon>Add
-                                      condition
-                                    </button>`
-                                  : nothing
-                              }
-                              ${this.number('Show in Inbox after (hours)', 'escalate_after_hours', draft.escalate_after_hours, (v) => this.change({ escalate_after_hours: v }), 8760, 'Leave blank for no escalation.')}
-                            </fieldset>
+    return html`<console-route-skeleton
+      .shape=${{ ...decisionRoute(false, this.session.permissions), filters: undefined }}
+      .busy=${false}
+    >
+      ${this.edit ? html`<button slot="actions" class="primary" data-save ?disabled=${!this.dirty || this.saving || this.conflict || (this.checking && !this.reviewed)} @click=${this.save}>${this.saving ? 'Saving…' : 'Save changes'}</button>` : nothing}
+      ${
+        this.denied
+          ? html`<p role="alert">
+              Flow settings are outside your access. Ask an admin for access.
+            </p>`
+          : html` ${this.stale ? html`<p role="alert">${this.stale} <button @click=${() => this.load(this.conflict)}>Retry</button></p>` : nothing}
+              <div class="layout">
+                <div class="surface stack" aria-busy=${!draft && !this.stale}>
+                  <div class="line">
+                    <h2>Flow governor</h2>
+                    ${draft ? html`<span class="meta">Revision ${draft.revision} ${this.dirty ? '· Draft' : ''}</span>` : nothing}
+                  </div>
+                  ${this.conflict ? this.compare() : nothing}
+                  ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
+                  ${this.problem ? html`<p role="alert">${this.problem}</p>` : nothing}
+                  ${
+                    draft
+                      ? html`
+                          ${!this.edit ? html`<small>You can read settings without editing.</small>` : nothing}
+                          <fieldset ?disabled=${disabled} class="stack">
+                            <label class="check"
+                              ><input
+                                type="checkbox"
+                                data-field="enabled"
+                                .checked=${draft.enabled}
+                                @change=${(e: Event) => this.change({ enabled: (e.target as HTMLInputElement).checked })}
+                              />Hold flows when a condition matches</label
+                            >
+                            ${draft.rules.length ? draft.rules.map((rule, i) => this.rule(rule, i)) : html`<p>Hold participating flows when a condition matches.</p>`}
                             ${
-                              this.dirty && this.edit && !this.conflict
+                              this.edit
                                 ? html`<button
-                                    ?disabled=${this.saving}
+                                    data-add
+                                    ?disabled=${draft.rules.length >= MAX_GOVERNOR_RULES}
                                     @click=${() => {
-                                      this.draft = this.saved;
-                                      this.reviewed = false;
-                                      this.message = this.problem = '';
-                                      this.resetChecks();
-                                      this.participants();
+                                      this.change({
+                                        rules: [
+                                          ...draft.rules,
+                                          newRule('default_branch_ci'),
+                                        ],
+                                      });
                                       void this.updateComplete.then(() =>
-                                        this.renderRoot
-                                          .querySelector<HTMLInputElement>(
-                                            '[data-field=enabled]'
+                                        Array.from(
+                                          this.renderRoot.querySelectorAll<HTMLInputElement>(
+                                            '[data-field=id]'
                                           )
+                                        )
+                                          .pop()
                                           ?.focus()
                                       );
                                     }}
                                   >
-                                    Discard changes
+                                    <sl-icon name="plus-lg"></sl-icon>Add
+                                    condition
                                   </button>`
                                 : nothing
                             }
-                            <p class="meta">
-                              Matching flows will wait on their next check.
-                              Running jobs continue.
-                            </p>
-                            ${this.run ? html`<button data-check ?disabled=${this.saving || this.conflict || (this.pager?.loading && this.checking)} @click=${this.check}>Check now</button>` : html`<small>Check now requires run access.</small>`}
-                          `
-                        : this.stale
-                          ? nothing
-                          : html`<span class="placeholder short"></span
-                              >${[1, 2, 3, 4].map(() => html`<span class="placeholder" data-skeleton-row></span>`)}`
-                    }
-                  </div>
-                  ${this.side()}
-                </div>`
-        }
-      </console-route-skeleton>`;
+                            ${this.number('Show in Inbox after (hours)', 'escalate_after_hours', draft.escalate_after_hours, (v) => this.change({ escalate_after_hours: v }), 8760, 'Leave blank for no escalation.')}
+                          </fieldset>
+                          ${
+                            this.dirty && this.edit && !this.conflict
+                              ? html`<button
+                                  ?disabled=${this.saving}
+                                  @click=${() => {
+                                    this.draft = this.saved;
+                                    this.reviewed = false;
+                                    this.message = this.problem = '';
+                                    this.resetChecks();
+                                    this.participants();
+                                    void this.updateComplete.then(() =>
+                                      this.renderRoot
+                                        .querySelector<HTMLInputElement>(
+                                          '[data-field=enabled]'
+                                        )
+                                        ?.focus()
+                                    );
+                                  }}
+                                >
+                                  Discard changes
+                                </button>`
+                              : nothing
+                          }
+                          <p class="meta">
+                            Matching flows will wait on their next check.
+                            Running jobs continue.
+                          </p>
+                          ${this.run ? html`<button data-check ?disabled=${this.saving || this.conflict || (this.pager?.loading && this.checking)} @click=${this.check}>Check now</button>` : html`<small>Check now requires run access.</small>`}
+                        `
+                      : this.stale
+                        ? nothing
+                        : html`<span class="placeholder short"></span
+                            >${[1, 2, 3, 4].map(() => html`<span class="placeholder" data-skeleton-row></span>`)}`
+                  }
+                </div>
+                ${this.side()}
+              </div>`
+      }
+    </console-route-skeleton>`;
   }
   static styles = [
     unsafeCSS(consoleStyles),

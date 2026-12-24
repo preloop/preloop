@@ -173,6 +173,9 @@ export class WorkerResultsView extends LitElement {
       max-width: 1080px;
       margin: auto;
     }
+    :host([data-enhanced]) section {
+      max-width: none;
+    }
     nav,
     header,
     footer {
@@ -266,7 +269,14 @@ export class WorkerResultsView extends LitElement {
       min-width: 32px;
       min-height: 32px;
     }
+    :host([data-enhanced]) .search :is(input, select) {
+      height: 32px;
+      font-size: var(--console-text-meta);
+    }
     @media (max-width: 767px), (pointer: coarse) {
+      :host([data-enhanced]) .search :is(input, select) {
+        height: 44px;
+      }
       .search input,
       .search select,
       .chip button {
@@ -604,6 +614,7 @@ export class WorkerResultsView extends LitElement {
 
   protected render() {
     const detail = Boolean(this.sessionId);
+    this.toggleAttribute('data-enhanced', this.enhanced && !detail);
     this.hidden = detail && !this.spawnId && !this.rows.length && !this.error;
     return html`<section aria-label="Worker results">
       ${

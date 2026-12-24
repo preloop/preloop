@@ -1,3 +1,4 @@
+import { pageFrameStyles } from '../../styles/page-frame';
 import { pinControl } from '../../components/pin-view';
 import {
   LitElement,
@@ -16,6 +17,7 @@ import {
 } from '../../api';
 import { focusConsoleHeading } from '../../console-transition';
 import { Router } from '../../router';
+import { onLiveReturn } from '../../utils/live-return';
 import { randomUuid } from '../../utils/random-uuid';
 import { type ConsoleSession } from '../../console-session';
 import { ConsolePager, type CursorPage } from '../../console-paging';
@@ -191,7 +193,8 @@ export class SessionsCollection extends LitElement {
           this.requestUpdate();
         }),
         unifiedWebSocketManager.subscribe('runtime_sessions', this.changed),
-        unifiedWebSocketManager.subscribe('managed_agents', this.changed)
+        unifiedWebSocketManager.subscribe('managed_agents', this.changed),
+        onLiveReturn(this.changed)
       );
       window.addEventListener('keydown', this.shortcut);
       this.load(!!back);
@@ -604,7 +607,9 @@ export class SessionsCollection extends LitElement {
 
   render(): unknown {
     if (!this.allowed)
-      return html`<h1>Sessions</h1>
+      return html`<div class="page-top">
+          <header class="page-head"><h1 tabindex="-1">Sessions</h1></header>
+        </div>
         <p role="alert">
           This account has not given you session visibility. Ask an admin for
           access.
@@ -614,29 +619,31 @@ export class SessionsCollection extends LitElement {
     const text = !!this.criteria.query.trim();
     const busy = !this.pager?.ready && !this.pager?.pageFailed;
     return html`
-      <header>
-        <div>
-          <h1 tabindex="-1">Sessions</h1>
-          <div class="meta">${sessionsShape.state}</div>
-        </div>
-        <div class="actions">
-          ${
-            this.canStartSession
-              ? html`<button
-                  class="new-session"
-                  @click=${this.startSession}
-                  aria-disabled=${this.starting ? 'true' : 'false'}
-                >
-                  ${this.starting ? 'Loading runners…' : 'New session'}
-                </button>`
-              : nothing
-          }
-          <a class="button" href="/console/sessions/worker-results"
-            >Worker results</a
-          >
-          <button @click=${() => this.dialogs.show('save')}>Save view</button>
-        </div>
-      </header>
+      <div class="page-top">
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Sessions</h1>
+            <div class="page-state">${sessionsShape.state}</div>
+          </div>
+          <div class="page-actions">
+            ${
+              this.canStartSession
+                ? html`<button
+                    class="new-session"
+                    @click=${this.startSession}
+                    aria-disabled=${this.starting ? 'true' : 'false'}
+                  >
+                    ${this.starting ? 'Loading runners…' : 'New session'}
+                  </button>`
+                : nothing
+            }
+            <a class="button" href="/console/sessions/worker-results"
+              >Worker results</a
+            >
+            <button @click=${() => this.dialogs.show('save')}>Save view</button>
+          </div>
+        </header>
+      </div>
       ${
         this.runnerError
           ? html`<p class="runner-error" role="alert" tabindex="-1">
@@ -644,7 +651,7 @@ export class SessionsCollection extends LitElement {
             </p>`
           : nothing
       }
-      <div class="toolbar">
+      <div class="toolbar page-bar">
         <label class="search"
           ><sl-icon name="search"></sl-icon>
           <input
@@ -752,7 +759,6 @@ export class SessionsCollection extends LitElement {
         min-width: 0;
         -webkit-font-smoothing: antialiased;
       }
-      header,
       .toolbar,
       .actions,
       .search,
@@ -762,21 +768,10 @@ export class SessionsCollection extends LitElement {
         gap: 8px;
         flex-wrap: wrap;
       }
-      header {
-        padding-top: 4px;
-        justify-content: space-between;
-        margin-bottom: 18px;
-        gap: 14px;
-      }
-      h1 {
-        font-size: var(--console-text-h1);
-        line-height: 1.25;
-        font-weight: 600;
-        margin: 0 0 8px;
-      }
+      .page-top,
       .toolbar,
       .chips {
-        margin-bottom: 14px;
+        margin-bottom: 16px;
       }
       .meta {
         line-height: 20px;
@@ -843,9 +838,6 @@ export class SessionsCollection extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        header {
-          margin-bottom: 16px;
-        }
         .search,
         .count {
           flex-basis: 100%;
@@ -859,5 +851,6 @@ export class SessionsCollection extends LitElement {
         }
       }
     `,
+    pageFrameStyles,
   ];
 }

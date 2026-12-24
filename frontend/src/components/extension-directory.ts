@@ -768,7 +768,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       ${
         empty
           ? nothing
-          : html`<div class="bar">
+          : html`<div class="bar page-bar">
               ${this.search('Search extensions')}${this.pick('state', 'All states', states)}
               <sl-button
                 size="small"
@@ -798,7 +798,7 @@ export class ExtensionDirectory extends AgentCollection<Row> {
       ${disclose(
         this.extra,
         () =>
-          html`<div class="bar extra">
+          html`<div class="bar extra page-bar">
             ${this.pick('extension_kind', 'All kinds', Object.entries(EXTENSION_KIND_LABELS))}
             ${this.pick('source_kind', 'All sources', Object.entries(SOURCE_LABELS))}
             ${this.pick('scope', 'All scopes', [

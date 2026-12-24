@@ -14,6 +14,7 @@ import type { PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { statusBadge, type StatusTone } from '../../utils/status-badge';
+import { onLiveReturn } from '../../utils/live-return';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/drawer/drawer.js';
 import {
@@ -391,6 +392,8 @@ export class ConsoleRunsPage extends LitElement {
   @state() private filtersOpen = false;
   @state() private narrow = false;
   @state() private fresh = false;
+  /** Live updates were away, so runs may have changed unseen. */
+  @state() private missed = false;
   @state() private refusal?: { id: string; message: string };
   @state() private runnerChoices: Array<{ id: string; name: string }> = [];
   @state() private trackerChoices: Array<{ id: string; name: string }> = [];
@@ -745,6 +748,11 @@ export class ConsoleRunsPage extends LitElement {
       unifiedWebSocketManager.onStateChange((state) => {
         this.live = state === ConnectionState.CONNECTED;
         this.wasLive ||= this.live;
+      }),
+      onLiveReturn(() => {
+        if (this.fresh) return;
+        this.missed = true;
+        this.cache.expire(...RESOURCES);
       }),
       this.cache.onDispose(() => {
         visits.delete(this.cache);
@@ -1185,7 +1193,7 @@ export class ConsoleRunsPage extends LitElement {
   /** Drop the snapshot and read again from now. */
   private refreshAll(): void {
     this.cache.invalidate(...RESOURCES);
-    this.fresh = false;
+    this.fresh = this.missed = false;
     const open = this.open;
     const pages = this.members?.pages ?? 1;
     this.state = {
@@ -2166,9 +2174,11 @@ export class ConsoleRunsPage extends LitElement {
   protected render(): unknown {
     if (!this.allowed || this.cache.disposed)
       return html`<section class="page">
-        <header class="page-head">
-          <div><h1 tabindex="-1">Runs</h1></div>
-        </header>
+        <div class="page-top">
+          <header class="page-head">
+            <div><h1 tabindex="-1">Runs</h1></div>
+          </header>
+        </div>
         <div class="card">
           <div class="empty" role="alert">
             You cannot see runs in this scope. Ask an admin for access.
@@ -2236,56 +2246,59 @@ export class ConsoleRunsPage extends LitElement {
       @focusin=${this.rememberFocus}
       aria-busy=${!!list?.loading && !list.ready}
     >
-      <header class="page-head">
-        <div>
-          <h1 tabindex="-1">Runs</h1>
-          <p class="sentence">
-            ${sentence ?? html`<span class="stroke wide"></span>`}
-          </p>
-        </div>
-        <div class="head-actions">
-          <button
-            type="button"
-            class="btn primary"
-            @click=${() => this.reviewFailures()}
-          >
-            ${this.reviewing ? 'Show all runs' : 'Review failures'}
-          </button>
-        </div>
-      </header>
-      <div class="tabs" role="tablist" aria-label="Run views">
-        ${TABS.map(
-          ([by, label]) =>
-            html`<button
+      <div class="page-top">
+        <header class="page-head">
+          <div>
+            <h1 tabindex="-1">Runs</h1>
+            <p class="page-state">
+              ${sentence ?? html`<span class="stroke wide"></span>`}
+            </p>
+          </div>
+          <div class="page-actions">
+            <button
               type="button"
-              role="tab"
-              aria-selected=${state.by === by}
-              tabindex=${state.by === by ? 0 : -1}
-              @click=${() => state.by !== by && this.change({ by })}
-              @keydown=${(event: KeyboardEvent) => {
-                if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft')
-                  return;
-                const at = TABS.findIndex(([value]) => value === state.by);
-                const next =
-                  TABS[
-                    (at + (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) %
-                      TABS.length
-                  ][0];
-                this.change({ by: next });
-                void this.updateComplete.then(() =>
-                  this.renderRoot
-                    .querySelector<HTMLElement>(
-                      '[role=tab][aria-selected=true]'
-                    )
-                    ?.focus()
-                );
-              }}
+              class="btn primary"
+              @click=${() => this.reviewFailures()}
             >
-              ${label}
-            </button>`
-        )}
+              ${this.reviewing ? 'Show all runs' : 'Review failures'}
+            </button>
+          </div>
+        </header>
+        <div class="page-tabs" role="tablist" aria-label="Run views">
+          ${TABS.map(
+            ([by, label]) =>
+              html`<button
+                type="button"
+                role="tab"
+                aria-selected=${state.by === by}
+                tabindex=${state.by === by ? 0 : -1}
+                @click=${() => state.by !== by && this.change({ by })}
+                @keydown=${(event: KeyboardEvent) => {
+                  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft')
+                    return;
+                  const at = TABS.findIndex(([value]) => value === state.by);
+                  const next =
+                    TABS[
+                      (at +
+                        (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) %
+                        TABS.length
+                    ][0];
+                  this.change({ by: next });
+                  void this.updateComplete.then(() =>
+                    this.renderRoot
+                      .querySelector<HTMLElement>(
+                        '[role=tab][aria-selected=true]'
+                      )
+                      ?.focus()
+                  );
+                }}
+              >
+                ${label}
+              </button>`
+          )}
+        </div>
       </div>
-      <div class="tools">
+      <div class="tools page-bar">
         <label class="search">
           ${searchIcon()}
           <span class="visually-hidden">Find a flow or subject</span>
@@ -2371,15 +2384,15 @@ export class ConsoleRunsPage extends LitElement {
           : nothing
       }
       ${
-        this.fresh
+        this.fresh || this.missed
           ? html`<div class="notice" role="status">
-              New runs arrived.
+              ${this.fresh ? 'New runs arrived.' : 'Live updates were away. Runs may have changed.'}
               <button
                 type="button"
                 class="btn"
                 @click=${() => this.refreshAll()}
               >
-                Show new runs
+                ${this.fresh ? 'Show new runs' : 'Refresh'}
               </button>
             </div>`
           : nothing
@@ -2401,19 +2414,13 @@ export class ConsoleRunsPage extends LitElement {
         text-align: end;
       }
       @media (max-width: 767px) {
-        .sentence {
-          min-height: 2lh;
+        .page-state {
+          min-height: 40px;
         }
       }
       :host {
         --column-picker-target: var(--hit);
         font-weight: 400;
-      }
-      .page-head {
-        align-items: center;
-      }
-      .sentence {
-        line-height: 1.5;
       }
       .group {
         padding: 0;
@@ -2427,10 +2434,6 @@ export class ConsoleRunsPage extends LitElement {
       }
       .toggle .right .meta {
         white-space: normal;
-      }
-      .tabs button {
-        min-width: var(--hit);
-        justify-content: center;
       }
       .search {
         flex: 1 1 12rem;

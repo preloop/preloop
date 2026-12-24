@@ -1,3 +1,5 @@
+import { pageCrumb, type CrumbLink } from './page-crumb';
+import { pageFrameStyles } from '../styles/page-frame';
 import {
   focusConsoleHeading,
   navigateConsoleOutlet,
@@ -28,6 +30,8 @@ interface Link {
 /** Lightweight metadata available before the route module or any reads. */
 export interface ConsoleRouteShape {
   heading: string;
+  /** The pages above a detail page. */
+  crumbs?: readonly CrumbLink[];
   state?: string;
   action?: Link;
   tabs?: readonly Link[];
@@ -68,6 +72,7 @@ export class ConsoleRouteSkeleton extends LitElement {
     adoptStyles(root, [
       unsafeCSS(consoleStyles),
       ...layout.styles,
+      pageFrameStyles,
       reducedMotionStyles,
     ]);
     return root;
@@ -109,33 +114,36 @@ export class ConsoleRouteSkeleton extends LitElement {
     const singular =
       this.count?.total === 1 ? this.shape.singularNoun : undefined;
     return html`<section aria-busy=${this.busy && !this.retry}>
-      <header>
-        <div>
-          <h1 part="heading" tabindex="-1">${heading || skeletonStroke()}</h1>
-          <div class="state">${state ?? skeletonStroke()}</div>
-        </div>
-        <div class="actions">
-          ${
-            more?.length
-              ? html`<details class="more">
-                  <summary class="tool">More</summary>
-                  <div class="menu">
-                    ${more.map((link) => html`<a href=${link.href}>${link.label}</a>`)}
-                  </div>
-                </details>`
-              : nothing
-          }
-          <slot name="actions"></slot>
-          ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
-        </div>
-      </header>
-      ${
-        tabs?.length
-          ? html`<nav aria-label=${heading}>
-              ${tabs.map((tab) => html`<a href=${tab.href} @pointerdown=${pressConsoleLink} aria-current=${tab.label === current ? 'page' : 'false'}>${tab.label}</a>`)}
-            </nav>`
-          : nothing
-      }
+      <div class="page-top">
+        ${this.shape.crumbs ? pageCrumb(this.shape.crumbs, heading || skeletonStroke()) : nothing}
+        <header class="page-head">
+          <div>
+            <h1 part="heading" tabindex="-1">${heading || skeletonStroke()}</h1>
+            <div class="page-state">${state ?? skeletonStroke()}</div>
+          </div>
+          <div class="page-actions">
+            ${
+              more?.length
+                ? html`<details class="more">
+                    <summary class="tool">More</summary>
+                    <div class="menu">
+                      ${more.map((link) => html`<a href=${link.href}>${link.label}</a>`)}
+                    </div>
+                  </details>`
+                : nothing
+            }
+            <slot name="actions"></slot>
+            ${action ? html`<a class="primary" href=${action.href}>${action.label}</a>` : nothing}
+          </div>
+        </header>
+        ${
+          tabs?.length
+            ? html`<nav class="page-tabs" aria-label=${heading}>
+                ${tabs.map((tab) => html`<a href=${tab.href} @pointerdown=${pressConsoleLink} aria-current=${tab.label === current ? 'page' : 'false'}>${tab.label}</a>`)}
+              </nav>`
+            : nothing
+        }
+      </div>
       ${
         this.retry
           ? html`<div role="alert">
@@ -146,7 +154,7 @@ export class ConsoleRouteSkeleton extends LitElement {
               <slot name="lead"></slot>
               ${
                 !this.empty && (filters || columns || tools)
-                  ? html`<div part="toolbar" class="toolbar">
+                  ? html`<div part="toolbar" class="toolbar page-bar">
                       <slot name="filters"
                         >${filters?.map((label) => html`<span class="placeholder" aria-hidden="true">${label}</span>`)}</slot
                       >
@@ -222,26 +230,10 @@ export class ConsoleRouteSkeleton extends LitElement {
         color: var(--console-body-color);
         --hit: 32px;
       }
-      .actions,
-      header,
-      nav,
       .toolbar {
         display: flex;
         align-items: center;
-        gap: var(--sl-spacing-medium);
         flex-wrap: wrap;
-      }
-      .actions {
-        gap: var(--sl-spacing-small);
-      }
-      header {
-        justify-content: space-between;
-        margin-bottom: var(--sl-spacing-medium);
-      }
-      .actions {
-        display: flex;
-        gap: var(--sl-spacing-small);
-        align-items: center;
       }
       .more {
         position: relative;
@@ -273,35 +265,9 @@ export class ConsoleRouteSkeleton extends LitElement {
         padding-inline: var(--sl-spacing-small);
         color: inherit;
       }
-      h1 {
-        margin: 0;
-        font-size: var(--console-text-h1);
-        line-height: 1.25;
-      }
-      .state,
       .count {
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
-      }
-      .state {
-        margin-top: var(--sl-spacing-x-small);
-        min-height: 1.25rem;
-      }
-      nav {
-        border-bottom: 1px solid var(--console-hairline);
-        gap: var(--sl-spacing-small);
-      }
-      nav a {
-        color: var(--console-meta-color);
-        min-width: var(--hit);
-        border-bottom: 2px solid transparent;
-      }
-      nav a.pending {
-        background: var(--console-hover-tint);
-      }
-      nav a[aria-current='page'] {
-        color: var(--console-body-color);
-        border-color: var(--console-action);
       }
       a,
       button,
@@ -333,17 +299,7 @@ export class ConsoleRouteSkeleton extends LitElement {
         border: none;
         font-weight: var(--sl-font-weight-semibold);
       }
-      :host([directory]) header {
-        align-items: flex-start;
-      }
-      :host([directory]) header .tool,
-      :host([directory]) header .primary {
-        font-size: var(--sl-button-font-size-small);
-        font-weight: var(--sl-font-weight-semibold);
-        line-height: 1;
-        padding-inline: var(--sl-spacing-small);
-      }
-      :host([directory]) header .more summary::after {
+      .page-actions .more summary::after {
         content: '';
         height: var(--sl-spacing-2x-small);
         width: var(--sl-spacing-2x-small);
@@ -352,24 +308,11 @@ export class ConsoleRouteSkeleton extends LitElement {
         border-block-end: 1px solid;
         transform: rotate(45deg);
       }
-      :host([directory]) nav {
-        flex-wrap: nowrap;
-        overflow-x: auto;
-      }
-      :host([directory]) nav a {
-        flex: none;
-        font-size: var(--console-text-body);
-      }
-      :host([directory]) nav a[aria-current='page'] {
-        color: var(--console-link-color);
-        border-color: currentColor;
-        font-weight: 600;
-      }
       @media (max-width: 767px) {
-        :host([directory]) .more .menu {
+        .more .menu {
           inset-inline: 0 auto;
         }
-        :host([directory]) .count {
+        .count {
           margin-inline-start: 0;
           text-align: left;
         }
@@ -401,16 +344,8 @@ export class ConsoleRouteSkeleton extends LitElement {
           --hit: 44px;
         }
       }
-      @media (max-width: 767px) {
-        header {
-          flex-direction: column;
-          align-items: flex-start;
-        }
-        nav {
-          font-size: var(--console-text-meta);
-        }
-      }
     `,
+    pageFrameStyles,
     reducedMotionStyles,
   ];
 }
