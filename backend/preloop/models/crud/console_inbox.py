@@ -16,11 +16,23 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Iterable, Sequence
 from uuid import UUID
 
-from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
+from sqlalchemy import (
+    Text,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    not_,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Query, Session
+from sqlalchemy.orm import Query, Session, aliased
 
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
@@ -1043,6 +1055,46 @@ def _pending_agent_kinds(
     return entries
 
 
+def _settled_failure(account_id: Any, since: datetime) -> Any:
+    """Match a failed run that needs nobody any more.
+
+    Either a retry of it succeeded, or the flow runs without an event and has
+    succeeded since. A flow that reviews many pull requests keeps the failure
+    of one of them when another succeeds. Only indexed columns are read: the
+    Inbox count runs on every page.
+    """
+    run = models.FlowExecution
+    good, parent, later = aliased(run), aliased(run), aliased(run)
+    retried = (
+        select(good.retry_of_execution_id.label("id"))
+        .join(models.Flow, models.Flow.id == good.flow_id)
+        .where(
+            models.Flow.account_id == account_id,
+            good.status == "SUCCEEDED",
+            good.retry_of_execution_id.is_not(None),
+            good.start_time >= since,
+        )
+        .cte("settled_failure", recursive=True)
+    )
+    retried = retried.union(
+        select(parent.retry_of_execution_id)
+        .join(retried, parent.id == retried.c.id)
+        .where(parent.retry_of_execution_id.is_not(None))
+    )
+    source = models.Flow.trigger_event_source
+    return or_(
+        run.id.in_(select(retried.c.id)),
+        and_(
+            or_(source.is_(None), source == "schedule"),
+            exists().where(
+                later.flow_id == run.flow_id,
+                later.status == "SUCCEEDED",
+                later.start_time > run.start_time,
+            ),
+        ),
+    )
+
+
 def _failure_entries(
     db: Session,
     user: models.User,
@@ -1050,7 +1102,7 @@ def _failure_entries(
     now: datetime,
     coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
-    """Failed runs of the last week grouped by flow and cause."""
+    """Failed runs of the last week that still need someone, by flow and cause."""
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
@@ -1098,6 +1150,7 @@ def _failure_entries(
             *allowed,
             run.status.in_(FAILURE_STATUSES),
             started >= since,
+            not_(_settled_failure(user.account_id, since)),
         )
         .subquery()
     ).c

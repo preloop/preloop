@@ -112,6 +112,45 @@ def test_failures_group_by_cause_with_count(
     assert crud.read_counts(db_session, test_user, ADVISORY)["by_kind"]["failures"] == 4
 
 
+def test_failures_leave_once_a_later_run_settles_them(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A retry settles its own chain; an event flow keeps its other failures."""
+
+    def shown(target: models.Flow) -> int:
+        return sum(
+            row["evidence"]["count"]
+            for row in items(db_session, test_user, kind="failures")
+            if row["evidence"]["flow_id"] == str(target.id)
+        )
+
+    def succeed(target: models.Flow, **fields: object) -> None:
+        run = fail(db_session, target, None, status="SUCCEEDED", ago=timedelta())
+        for name, value in fields.items():
+            setattr(run, name, value)
+        db_session.flush()
+
+    nightly = flow(db_session, test_user)
+    nightly.trigger_event_source = "schedule"
+    fail(db_session, nightly, "tool_error")
+    reviews = flow(db_session, test_user)
+    reviews.trigger_event_source = str(uuid4())
+    first = fail(db_session, reviews, "tool_error", ago=timedelta(hours=2))
+    again = fail(db_session, reviews, "tool_error", ago=timedelta(hours=1))
+    again.retry_of_execution_id = first.id
+    fail(db_session, reviews, "tool_error")
+    db_session.flush()
+    assert (shown(nightly), shown(reviews)) == (1, 3)
+
+    succeed(nightly)
+    succeed(reviews)
+    assert (shown(nightly), shown(reviews)) == (0, 3)
+    succeed(reviews, retry_of_execution_id=again.id)
+    assert shown(reviews) == 1
+    fail(db_session, nightly, "tool_error", ago=timedelta(seconds=-5))
+    assert shown(nightly) == 1
+
+
 def test_failures_need_flow_access(db_session: Session, test_user: models.User) -> None:
     """A person without flow access gets no failure rows and no count."""
     fail(db_session, flow(db_session, test_user), "tool_error")
