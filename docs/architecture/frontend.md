@@ -411,6 +411,10 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   moves a shown entry to More; Pin brings it back. Home, Inbox and Audit log
   always stay. Writes made while impersonating are refused, and those changes
   last only for the session.
+- `GET /api/v1/console/me/agent-work` counts the person's own open built-in
+  agent conversations and unapplied changes in all their accounts. A switch to
+  Classic ends them, so the switch asks first when there are any, or when this
+  read fails.
 - `GET /api/v1/console/navigation` returns the permitted destinations,
   content indicators, saved account outcomes and a `basis`. A person who can
   set the account up reads `account` evidence; anyone else reads `personal`

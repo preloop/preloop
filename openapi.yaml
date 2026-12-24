@@ -26161,7 +26161,8 @@ paths:
       tags:
       - Console
       summary: Read Agent Work
-      description: Read the person's own open built-in agent work, in all their accounts.
+      description: Say what switching to Classic would end, in all of the person's
+        accounts.
       operationId: read_agent_work_api_v1_console_me_agent_work_get
       responses:
         '200':
@@ -26169,7 +26170,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AgentWork'
+                $ref: '#/components/schemas/ConsoleAgentWork'
         '401':
           description: Invalid or expired credential
         '403':
@@ -62165,16 +62166,6 @@ components:
       - device_count
       title: AgentVersionUse
       description: One version of an agent type in use, with its verdict.
-    AgentWork:
-      properties:
-        active:
-          type: boolean
-          title: Active
-      type: object
-      required:
-      - active
-      title: AgentWork
-      description: Whether switching back to Classic would stop anything.
     AnthropicActorUsage:
       properties:
         actor:
@@ -72773,6 +72764,20 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleAgentWork:
+      properties:
+        conversations:
+          type: integer
+          title: Conversations
+        changes:
+          type: integer
+          title: Changes
+      type: object
+      required:
+      - conversations
+      - changes
+      title: ConsoleAgentWork
+      description: The person's own built-in agent work that a switch to Classic ends.
     ConsoleMapOut:
       properties:
         scope:

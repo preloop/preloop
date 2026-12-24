@@ -364,14 +364,8 @@ async function prepareSession(
             r.request().method() === 'PATCH' &&
             r.ok()
         ),
-        (async () => {
-          await change.click();
-          // Switching back asks first: it stops this person's built-in agent work.
-          if (frame !== 'new')
-            await page
-              .getByRole('button', { name: 'Stop my work and switch back' })
-              .click();
-        })(),
+        // No agent work is running here, so switching back asks nothing.
+        change.click(),
       ]);
       await page
         .getByText('Sign out', { exact: true })

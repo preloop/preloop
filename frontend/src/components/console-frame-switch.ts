@@ -9,9 +9,33 @@ import {
   setNewConsole,
   subscribeConsolePreferences,
 } from '../utils/console-preferences';
-import { fetchWithAuth } from '../api';
-import { REST_API_PREFIX } from '../api-path';
+import {
+  fetchConsoleAgentWork,
+  type ConsoleAgentWork,
+} from '../console-preferences-api';
 import { confirmDialog, showToast } from './confirm-dialog';
+
+const counted = (count: number, one: string, many: string): string[] =>
+  count > 0 ? [`${count} ${count === 1 ? one : many}`] : [];
+
+/** Name what ends. Without an answer from the server, say what may end. */
+function whatEnds(work: ConsoleAgentWork | null): string {
+  if (!work)
+    return (
+      'We could not check whether the built-in Preloop agent is working for ' +
+      'you. If it is, switching ends its open conversations and drops the ' +
+      'changes it has not applied yet.'
+    );
+  const parts = [
+    ...counted(work.conversations, 'open conversation', 'open conversations'),
+    ...counted(
+      work.changes,
+      'change that is not applied yet',
+      'changes that are not applied yet'
+    ),
+  ];
+  return `Switching ends your work with the built-in Preloop agent: ${parts.join(' and ')}.`;
+}
 
 /** A direct menu item so Shoelace's roving focus and selection work in both frames. */
 @customElement('console-frame-switch')
@@ -79,7 +103,7 @@ export class ConsoleFrameSwitch extends LitElement {
     this.click();
   };
 
-  /** Set while the switch-back question is open, so clicks do not stack. */
+  /** Set from the check until the question is answered: clicks do not stack. */
   private asking = false;
 
   private selectFrame = async (): Promise<void> => {
@@ -89,22 +113,9 @@ export class ConsoleFrameSwitch extends LitElement {
     this.dispatchEvent(
       new CustomEvent('console-frame-select', { bubbles: true, composed: true })
     );
-    // Turning a saved choice off stops this person's built-in agent work in
-    // every account they belong to. A delegated view saves nothing.
-    if (!on && !impersonating) {
-      this.asking = true;
-      const working = await this.hasAgentWork();
-      this.asking = false;
-      // The person, account or view may have changed during the read.
-      if (
-        !this.isConnected ||
-        scope !== getConsolePreferences().scope ||
-        !isNewConsole() ||
-        consoleSwitchState() !== 'ready'
-      )
-        return;
-      if (working && !(await this.confirmSwitchBack())) return;
-    }
+    // Going back ends this person's built-in agent work in every account they
+    // belong to. A delegated view saves nothing.
+    if (!on && !impersonating && !(await this.confirmSwitchBack())) return;
     try {
       // The shell announces a successful switch in its live region.
       await setNewConsole(on);
@@ -127,24 +138,10 @@ export class ConsoleFrameSwitch extends LitElement {
     }
   };
 
-  /** Whether anything would stop. A slow or failed read asks, to be safe. */
-  private async hasAgentWork(): Promise<boolean> {
-    try {
-      const response = await fetchWithAuth(
-        `${REST_API_PREFIX}/console/me/agent-work`,
-        { signal: AbortSignal.timeout(2000) }
-      );
-      if (!response.ok) return true;
-      const body = (await response.json()) as { active?: boolean };
-      return body.active !== false;
-    } catch {
-      return true;
-    }
-  }
-
   /**
-   * Ask before switching back. The answer only counts for the person, account,
-   * revision and choice it was asked about, and while this switch is mounted.
+   * Ask before switching back, if that ends anything. The answer only counts
+   * for the person, account, revision and choice it was asked about, and while
+   * this switch is mounted.
    */
   private async confirmSwitchBack(): Promise<boolean> {
     const asked = getConsolePreferences();
@@ -174,16 +171,17 @@ export class ConsoleFrameSwitch extends LitElement {
     const root = this.getRootNode() as Document | ShadowRoot;
     this.asking = true;
     try {
+      const work = await fetchConsoleAgentWork();
+      if (stale.signal.aborted || !matches()) return false;
+      if (work && !work.conversations && !work.changes) return true;
       const confirmed = await confirmDialog({
-        title: 'Switch back to Classic?',
-        message:
-          'This stops your built-in agent work in all your accounts. ' +
-          'Live conversations end, running work is stopped and pending ' +
-          'changes are cancelled.',
+        title: 'Switch to Classic?',
+        message: whatEnds(work),
         detail:
-          'Your history stays. Work started by other people is not affected.',
-        confirmLabel: 'Stop my work and switch back',
-        cancelLabel: 'Keep the new console',
+          'This counts all your accounts. Your history stays, and other ' +
+          "people's work goes on.",
+        confirmLabel: 'Switch and end it',
+        cancelLabel: 'Stay in New',
         variant: 'danger',
         consoleForm: true,
         signal: stale.signal,

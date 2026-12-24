@@ -218,7 +218,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, adding an agent: **Treat as read** lists the tools a server does
   not mark, so you can let the ones you know run without approval.
 - New console: going back to **Classic** asks only when you have work that would
-  stop, and Classic pages load their list after the switch.
+  stop, and says what ends. Classic pages load their list after the switch.
 - New console: **Map** opens from **Agents**, and the name of a discovered agent
   opens its details.
 - Approving an extension names the version and the devices behind each content.

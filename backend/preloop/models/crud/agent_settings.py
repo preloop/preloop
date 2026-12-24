@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, String, cast, select, update
+from sqlalchemy import ColumnElement, Select, String, cast, func, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -225,42 +225,70 @@ def deny(db: Session, hold: models.AgentHold, reason: str | None = None) -> UUID
     return event.id
 
 
-def person_has_open_work(db: Session, person_id: UUID) -> bool:
-    """Whether ``cancel`` would stop anything for this person, in any account.
+def _open_work(
+    account_id: UUID,
+    flow_id: UUID,
+    owner_id: UUID | None,
+    thread_id: UUID | None = None,
+) -> tuple[Select[tuple[models.FlowConversation]], list[ColumnElement[bool]]]:
+    """Select the live conversations and unapplied changes that ``cancel`` ends."""
+    thread, hold = models.FlowConversation, models.AgentHold
+    active = (
+        select(thread)
+        .filter_by(account_id=account_id, flow_id=flow_id, end_requested=False)
+        .where(thread.state.notin_(("failed", "ended")))
+    )
+    pending = [
+        hold.account_id == account_id,
+        hold.status.in_(("ready", "held")),
+        hold.payload["agent_id"].astext == "preloop_agent",
+    ]
+    if owner_id:
+        active = active.filter_by(owner_user_id=owner_id)
+        pending.append(hold.user_id == owner_id)
+    if thread_id:
+        active = active.filter_by(id=thread_id)
+        pending.append(hold.payload["conversation_id"].astext == str(thread_id))
+    return active, pending
+
+
+def count_open_work(db: Session, person_id: UUID) -> tuple[int, int]:
+    """Count what leaving the new console would end for one person.
 
     Args:
         db: Request session.
-        person_id: The signed-in person, across every membership.
+        person_id: The person, whose memberships are all counted.
 
     Returns:
-        True while a built-in agent conversation is open or a change waits.
+        Live conversations with the built-in agent, and its changes that can
+        still be applied. An expired change is left out: nothing is lost.
     """
-    thread, hold, policy = (
-        models.FlowConversation,
-        models.AgentHold,
-        models.AgentSettings,
-    )
-    members = select(models.User.id).where(models.User.person_id == person_id)
-    conversation = (
-        select(thread.id)
+    conversations = changes = 0
+    memberships = db.execute(
+        select(models.User.id, models.User.account_id, models.AgentSettings.flow_id)
         .join(
-            policy,
-            (policy.account_id == thread.account_id)
-            & (policy.flow_id == thread.flow_id),
+            models.AgentSettings,
+            models.AgentSettings.account_id == models.User.account_id,
         )
         .where(
-            thread.owner_user_id.in_(members),
-            thread.end_requested.is_(False),
-            thread.state.notin_(("failed", "ended")),
+            models.User.person_id == person_id,
+            models.AgentSettings.flow_id.is_not(None),
         )
-    )
-    change = select(hold.request_id).where(
-        hold.user_id.in_(members),
-        hold.status.in_(("ready", "held")),
-        hold.expires_at > datetime.now(UTC),
-        hold.payload["agent_id"].astext == "preloop_agent",
-    )
-    return bool(db.scalar(select(conversation.exists() | change.exists())))
+    ).all()
+    for user_id, account_id, flow_id in memberships:
+        active, pending = _open_work(account_id, flow_id, user_id)
+        conversations += (
+            db.scalar(select(func.count()).select_from(active.subquery())) or 0
+        )
+        changes += (
+            db.scalar(
+                select(func.count(models.AgentHold.id)).where(
+                    *pending, models.AgentHold.expires_at > datetime.now(UTC)
+                )
+            )
+            or 0
+        )
+    return conversations, changes
 
 
 def cancel(
@@ -276,26 +304,12 @@ def cancel(
     if not policy or not policy.flow_id:
         return
     thread, hold = models.FlowConversation, models.AgentHold
-    pending = update(hold).where(
-        hold.account_id == account_id,
-        hold.status.in_(("ready", "held")),
-        hold.payload["agent_id"].astext == "preloop_agent",
-    )
-    active = (
-        select(thread)
-        .filter_by(account_id=account_id, flow_id=policy.flow_id, end_requested=False)
-        .where(thread.state.notin_(("failed", "ended")))
-    )
-    if owner_id:
-        active = active.filter_by(owner_user_id=owner_id)
-        pending = pending.where(hold.user_id == owner_id)
-    if thread_id:
-        active = active.filter_by(id=thread_id)
-        pending = pending.where(
-            hold.payload["conversation_id"].astext == str(thread_id)
-        )
+    active, pending = _open_work(account_id, policy.flow_id, owner_id, thread_id)
     db.execute(
-        pending.values(status="cancelled").execution_options(synchronize_session=False)
+        update(hold)
+        .where(*pending)
+        .values(status="cancelled")
+        .execution_options(synchronize_session=False)
     )
     for row in db.scalars(active.order_by(thread.id).with_for_update()):
         row.end_requested = True

@@ -80,6 +80,13 @@ class ConsolePreferences(BaseModel):
     pin_scope: str | None
 
 
+class ConsoleAgentWork(BaseModel):
+    """The person's own built-in agent work that a switch to Classic ends."""
+
+    conversations: int
+    changes: int
+
+
 def view_scope(scope: str, owner: UUID | None) -> str:
     """A personal filter must never reopen against everyone else's work."""
     return sha256(f"{scope}:{owner}".encode()).hexdigest()
@@ -266,22 +273,18 @@ def read_preferences(
     return _response(db, user, state, operator is not None, allowed)
 
 
-class AgentWork(BaseModel):
-    """Whether switching back to Classic would stop anything."""
-
-    active: bool
-
-
 @router.get("/me/agent-work")
 def read_agent_work(
     user: models.User = Depends(get_current_active_user),
     operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
-) -> AgentWork:
-    """Read the person's own open built-in agent work, in all their accounts."""
-    if operator is not None:
-        raise HTTPException(403, "Changes during impersonation are session-only.")
-    return AgentWork(active=agent_settings.person_has_open_work(db, user.person_id))
+) -> ConsoleAgentWork:
+    """Say what switching to Classic would end, in all of the person's accounts."""
+    # A delegated switch saves nothing, and the operator must not learn of it.
+    if operator is not None or user.person_id is None:
+        return ConsoleAgentWork(conversations=0, changes=0)
+    conversations, changes = agent_settings.count_open_work(db, user.person_id)
+    return ConsoleAgentWork(conversations=conversations, changes=changes)
 
 
 @router.patch("/me")

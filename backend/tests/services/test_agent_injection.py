@@ -991,9 +991,9 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
 def test_open_agent_work_follows_the_switch_back(rig: Fixture) -> None:
     """The console asks before a switch only while something would stop."""
     path = "/api/v1/console/me/agent-work"
-    assert rig.client.get(path).json() == {"active": False}
+    assert rig.client.get(path).json() == {"conversations": 0, "changes": 0}
     row = rig.start()
-    assert rig.client.get(path).json() == {"active": True}
+    assert rig.client.get(path).json() == {"conversations": 1, "changes": 0}
     # Another person in the same account has nothing to stop.
     other = crud_user.create(
         rig.db,
@@ -1005,14 +1005,14 @@ def test_open_agent_work_follows_the_switch_back(rig: Fixture) -> None:
             "is_active": True,
         },
     )
-    assert not agent_settings.person_has_open_work(rig.db, other.person_id)
+    assert agent_settings.count_open_work(rig.db, other.person_id) == (0, 0)
     console_preference.update(
         rig.db,
         rig.user,
         revision=console_preference.get(rig.db, rig.user).revision,
         changes={"new_console": False},
     )
-    assert rig.client.get(path).json() == {"active": False}
+    assert rig.client.get(path).json() == {"conversations": 0, "changes": 0}
 
 
 def test_private_attempt_outside_grouped_work(rig: Fixture) -> None:
