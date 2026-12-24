@@ -1377,6 +1377,8 @@ describe('FlowView in the new console', () => {
     const facts = text(q(el, '.flow-facts'));
     expect(facts).to.include('Failure rate, last 30 days');
     expect(facts).to.include('30%');
+    // The run count is over the same period, with the whole history beside it.
+    expect(facts).to.match(/Runs, last 30 days\s*20\s*130 in all/);
     expect(facts).not.to.include('7.7%');
     expect(text(q(el, '[data-testid="flow-last-runs"]'))).to.match(
       /1 of the last 2 finished runs failed/

@@ -76465,6 +76465,10 @@ components:
           type: integer
           title: Unpriced
           default: 0
+        needs_price:
+          type: boolean
+          title: Needs Price
+          default: false
         requests:
           anyOf:
           - type: integer
@@ -112051,6 +112055,11 @@ components:
             $ref: '#/components/schemas/SpendPriceGap'
           type: array
           title: Price Gaps
+        can_set_prices:
+          type: boolean
+          title: Can Set Prices
+          description: Whether the reader can price these models.
+          default: false
       type: object
       title: SpendAttentionResponse
       description: Budget warnings and price gaps, combined into one sentence.
@@ -112489,7 +112498,7 @@ components:
       - requests
       - fix_href
       title: SpendPriceGap
-      description: A model whose usage in the window has no rate.
+      description: A model whose usage in the window had no price.
     SpendSeriesResponse:
       properties:
         window:
@@ -112524,7 +112533,7 @@ components:
           - type: string
           - type: 'null'
           title: Limit Note
-          description: Why no limit line is drawn, when none matches the window.
+          description: Why no limit line is drawn, or how the limit's count differs.
       type: object
       required:
       - window

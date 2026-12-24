@@ -48,6 +48,8 @@ export interface RowRights {
   budgets?: boolean;
   /** Set model prices. */
   prices?: boolean;
+  /** Open the Pricing page, which names the models. */
+  pricing?: boolean;
 }
 
 /** Models without a price, with the form of the first one open. */
@@ -200,7 +202,9 @@ export function usageText(
       sentence: `${plural(unpriced, 'request')} ${unpriced === 1 ? 'has' : 'have'} no price, so spend reads low.`,
       action: rights.prices
         ? { label: 'Set prices', href: MISSING_PRICES_HREF }
-        : undefined,
+        : rights.pricing
+          ? { label: 'See models', href: MISSING_PRICES_HREF }
+          : undefined,
     };
   return text;
 }

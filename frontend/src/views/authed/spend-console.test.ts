@@ -464,6 +464,10 @@ describe('spend-console', () => {
     expect(missing.querySelector('a')!.getAttribute('href')).to.equal(
       '/console/spend/pricing?show=missing'
     );
+    // Nothing here says prices can be entered, so the link does not either.
+    expect(missing.querySelector('a')!.textContent!.trim()).to.equal(
+      'See which'
+    );
     const buttons = strips[0].querySelectorAll('sl-button');
     expect(buttons).to.have.length(1);
     (buttons[0] as HTMLElement).click();
@@ -479,11 +483,48 @@ describe('spend-console', () => {
     ).to.be.true;
   });
 
+  it('says what the limit counted when that is not the estimate', async () => {
+    const note =
+      'The limit has counted $0.00: it uses the price known when each request ran.';
+    const base = routes['/cost/spend/series'];
+    routes['/cost/spend/series'] = async (...args: any[]) => {
+      const body = await (await (base as any)(...args)).json();
+      return json({
+        ...body,
+        remaining_usd: 400,
+        limit_note: note,
+        limit: {
+          policy_id: 'b',
+          period: 'monthly',
+          limit_usd: 400,
+          threshold_usd: null,
+          label: 'Monthly limit',
+        },
+      });
+    };
+    const element = await mount();
+    await waitUntil(() =>
+      element
+        .shadowRoot!.querySelector('.headline')!
+        .textContent!.includes('$400.00 left · Monthly limit $400.00. ' + note)
+    );
+  });
+
   it('shows no strip for a missing price alone', async () => {
     routes['/cost/spend/attention'] = () =>
-      json({ ...ATTENTION, message: 'One model needs a price.', budgets: [] });
+      json({
+        ...ATTENTION,
+        message: 'One model needs a price.',
+        budgets: [],
+        can_set_prices: true,
+      });
     const element = await mount();
     await waitUntil(() => element.shadowRoot!.querySelector('.missing-prices'));
+    expect(
+      element
+        .shadowRoot!.querySelector('.missing-prices a')!
+        .textContent!.trim()
+    ).to.equal('Set missing prices');
     expect(element.shadowRoot!.querySelector('.strip') === null).to.equal(true);
   });
 

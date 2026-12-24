@@ -121,6 +121,9 @@ describe('Home row words', () => {
       expect(text.sub).to.equal('48.2M tokens');
       // The button is only for someone who can set a price.
       expect(text.action).to.equal(undefined);
+      expect(
+        usageText(data, 'dollars', { pricing: true }).action?.label
+      ).to.equal('See models');
       expect(usageText(data, 'dollars', { prices: true }).action).to.deep.equal(
         {
           label: 'Set prices',
