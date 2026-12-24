@@ -2,6 +2,7 @@ import { invalidateApiCaches } from '../../api';
 import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
+import { LOCATION_CHANGED } from '../../router';
 import { memberToken } from '../../test-helpers/member-token';
 import { pageTitle } from '../../utils/page-title';
 import type { LitElement } from 'lit';
@@ -887,6 +888,23 @@ describe('members-view', () => {
     window.history.replaceState({}, '', '/console/people?dialog=invite');
     const el = await mount();
     expect(el.shadowRoot!.querySelector('invite-person')!.open).to.equal(true);
+    localStorage.removeItem('accessToken');
+  });
+
+  it('opens the form from a link to the page that is already shown', async () => {
+    localStorage.setItem('accessToken', 't');
+    session();
+    sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input) => invitationRead(input));
+    history.replaceState({}, '', '/console/people/invitations');
+    const el = await mount();
+    const invite = el.shadowRoot!.querySelector('invite-person')!;
+    expect(invite.open).to.be.false;
+    history.pushState({}, '', '/console/people/invitations?dialog=invite');
+    window.dispatchEvent(new CustomEvent(LOCATION_CHANGED));
+    await el.updateComplete;
+    expect(invite.open).to.be.true;
     localStorage.removeItem('accessToken');
   });
 

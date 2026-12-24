@@ -4,7 +4,7 @@ import { setConsoleSession, type ConsoleSession } from '../console-session';
 import { ConsoleReadCache } from '../console-read-cache';
 import './rule-matches';
 
-describe('The approval workflow a new rule starts with', () => {
+describe('The approval route a new rule starts with', () => {
   let session: ConsoleSession;
   let items: object[];
   let nextCursor: string | null;

@@ -2,6 +2,7 @@ import './capability-extension';
 import './upstream-connections';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
+import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import { scanMCPServer, type CatalogServer } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
@@ -875,8 +876,6 @@ export class ConnectServer extends MCPServerForm {
         @sl-input=${(e: Event) => {
           this.serverUrl = value(e);
           this.privateImpact = undefined;
-          // Filled in while the person types here. Moving on then selects the
-          // whole suggestion, so typing a name replaces it.
           if (
             !this.server &&
             !this._catalogEntry &&
@@ -894,6 +893,18 @@ export class ConnectServer extends MCPServerForm {
         maxlength="255"
         .value=${this.serverName}
         @sl-input=${(e: Event) => this.rename(value(e))}
+        @sl-focus=${(e: Event) => {
+          // Typing replaces a suggestion instead of adding to it. A click sets
+          // the cursor after this event, so select once more when it has,
+          // unless the person has begun to type.
+          const field = e.target as SlInput;
+          const select = (): void => {
+            if (this.serverName && this.serverName === this.suggestedName)
+              field.select();
+          };
+          select();
+          requestAnimationFrame(select);
+        }}
       ></sl-input>
       <sl-input
         name="tool_prefix"
@@ -1020,7 +1031,7 @@ export class ConnectServer extends MCPServerForm {
               ${this.presetAction()}`
           : html`
               <p role="status">
-                ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the first scan failed.' : 'Server saved, discovery unverified.'}
+                ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}
               </p>
               ${this.scanFailure ? html`<p class="reason">${this.scanFailure}</p>` : nothing}
               ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}

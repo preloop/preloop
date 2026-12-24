@@ -1,5 +1,6 @@
-import { expect, fixture, html, waitUntil } from '@open-wc/testing';
+import { aTimeout, expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
 import './connect-server';
 import type { ConnectServer } from './connect-server';
 import { setConsoleSession } from '../console-session';
@@ -173,7 +174,7 @@ describe('Connecting a server by its address', () => {
       auth_type: 'none',
       connection_mode: 'shared',
     });
-    expect(words(el)).to.contain('Server saved, but the first scan failed.');
+    expect(words(el)).to.contain('Server saved, but the scan failed.');
     expect(words(el)).to.contain(FAILURE);
     // A new scan shows its own reason.
     saved = { ...saved, last_error: 'The server asked for a sign-in.' };
@@ -219,18 +220,40 @@ describe('Connecting a server by its address', () => {
     const el = await custom();
     type(el, 'url', ADDRESS);
     await el.updateComplete;
-    // Filled in before the person leaves the field, so Tab selects all of it.
     expect(find<HTMLInputElement>(el, '[name="name"]').value).to.equal(
       '10.0.0.5'
     );
     expect(find<HTMLInputElement>(el, '[name="tool_prefix"]').value).to.equal(
       '10_0_0_5'
     );
+    // Coming to the field selects the suggestion, so typing replaces it.
+    const field = find<SlInput>(el, '[name="name"]');
+    const selected = (): string => {
+      const { value, selectionStart, selectionEnd } = field.input;
+      return value.slice(selectionStart!, selectionEnd!);
+    };
+    // The test page has no focus of its own, so send the event.
+    const arrive = (): boolean =>
+      field.dispatchEvent(new CustomEvent('sl-focus'));
+    arrive();
+    await waitUntil(() => selected() === '10.0.0.5');
     type(el, 'name', 'Billing tools');
     await el.updateComplete;
     expect(find<HTMLInputElement>(el, '[name="tool_prefix"]').value).to.equal(
       'billing_tools'
     );
+    arrive();
+    await aTimeout(50);
+    expect(selected()).to.equal('');
+    // Someone who types at once keeps every letter.
+    type(el, 'name', '');
+    type(el, 'url', ADDRESS + '/');
+    await el.updateComplete;
+    arrive();
+    field.input.value = 'Desk';
+    type(el, 'name', 'Desk');
+    await aTimeout(50);
+    expect(selected()).to.equal('');
     // A typed name or prefix is theirs from then on.
     type(el, 'url', 'https://mcp.example.com/mcp');
     type(el, 'tool_prefix', 'bill');

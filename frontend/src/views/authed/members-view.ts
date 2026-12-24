@@ -6,7 +6,7 @@ import {
 } from './people-controls';
 import { pinControl } from '../../components/pin-view';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
-import { Router } from '../../router';
+import { LOCATION_CHANGED, Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -408,6 +408,7 @@ export class MembersView extends LitElement {
     const params = new URLSearchParams(location.search);
     this.accessLost = false;
     this.directoryDenied = false;
+    window.addEventListener(LOCATION_CHANGED, this.followLink);
     const activation = ++this.activation;
     this.pending = location.pathname.endsWith('/invitations');
     this.query = {
@@ -469,6 +470,7 @@ export class MembersView extends LitElement {
 
   disconnectedCallback(): void {
     ++this.activation;
+    window.removeEventListener(LOCATION_CHANGED, this.followLink);
     this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
@@ -597,6 +599,16 @@ export class MembersView extends LitElement {
     this.launch = undefined;
     this.initialEmail = undefined;
     this.inviting = false;
+  };
+
+  /** The menu link can lead to the page that is already shown. */
+  private readonly followLink = (): void => {
+    const people = location.pathname.replace(/\/invitations\/?$/, '');
+    if (
+      people === '/console/people' &&
+      new URLSearchParams(location.search).get('dialog') === 'invite'
+    )
+      this.openInvite();
   };
 
   private openInvite(): void {
