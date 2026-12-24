@@ -514,6 +514,9 @@ describe('agent-talk-view', () => {
 
   it('picks the live session when the url does not name one', async () => {
     const el = await mount();
+    // The agent renders first; the session is picked by a later read.
+    await waitUntil(() => (el as any).sessionId);
+    await el.updateComplete;
     expect(
       el.shadowRoot!.querySelector('[data-testid="talk-session-subject"]')!
         .textContent
@@ -560,9 +563,12 @@ describe('agent-talk-view', () => {
       return original(input);
     });
     const el = await mount();
-    await waitUntil(() => (el as any).sessionResolved === true);
+    // sessionResolved flips before the lookup it guards has answered.
+    await waitUntil(
+      () => (el as any).awaitingNewSession,
+      'the empty lookup opens a fresh start'
+    );
     expect((el as any).sessionId).to.equal(null);
-    expect((el as any).awaitingNewSession).to.equal(true);
     el.remove();
   });
 
