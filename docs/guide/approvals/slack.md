@@ -166,6 +166,8 @@ the post shows the outcome and removes the decision buttons.
 
 ![A sample Slack channel selected in the route editor](../../assets/screenshots/approvals/slack-channel-setup.png)
 
+<a id="use-a-standard-workflow-and-send-private-messages"></a>
+
 ### Use a standard route and send private messages
 
 Use personal chat when each named approver should receive their own prompt.

@@ -472,10 +472,10 @@ def test_sql_statements_before_query() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("provider", "delivery"), DELIVERIES)
 @pytest.mark.parametrize("tool", ["update_record", "ask_user"])
-async def test_same_client_different_members(
+async def test_shared_or_restricted_chat_hides_signed_in_member(
     provider: str, delivery: str, tool: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Distinguish two callers of one client in each approval surface."""
+    """Filter the composite before formatting headlines, facts and fallback text."""
     for member in ("Member A", "Member B"):
         caller = f"Example client, signed in as {member}"
         message = await render(
@@ -496,9 +496,8 @@ async def test_same_client_different_members(
             },
             monkeypatch,
         )
-        assert caller in body(provider, delivery, message)
-        if provider == "slack":
-            assert caller in message["text"]
+        assert "Example client" in body(provider, delivery, message)
+        assert member not in str(message)
 
 
 def test_private_review_keeps_the_signed_in_member_once() -> None:
@@ -515,6 +514,6 @@ def test_private_review_keeps_the_signed_in_member_once() -> None:
         approval_workflow=models.ApprovalWorkflow(approval_type="standard"),
     )
     message, _ = approval_message(request, REQUEST_ID, [], requester="Member A")
-    modal = review_modal(request, "receipt", None, None)
+    modal = review_modal(request, "receipt", None, "Member A")
     assert f"Asked by {label}" in message["text"]
     assert f"Asked by {label}" in str(modal["blocks"])

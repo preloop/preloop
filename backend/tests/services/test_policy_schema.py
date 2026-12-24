@@ -167,7 +167,7 @@ class TestPolicyDocumentReferenceErrors:
         data = _minimal_doc(
             approval_workflows=[_approval_workflow("dup"), _approval_workflow("dup")],
         )
-        with pytest.raises(ValueError, match="Duplicate approval route name"):
+        with pytest.raises(ValueError, match="Duplicate approval workflow name"):
             PolicyDocument(**data)
 
     def test_cross_references_are_not_resolved_at_schema_level(self):

@@ -104,7 +104,7 @@ async def observe(
         return PolicyDecision(
             "deny",
             None,
-            "Registry approval route is unavailable",
+            "Registry approval workflow is unavailable",
             matched=False,
             source="registry",
         )

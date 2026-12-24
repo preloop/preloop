@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { canReviewToolRule } from '../../utils/rule-authority';
 import '../../components/builtin-agent-settings';
 import '../../components/agent-page-activity';
@@ -7028,7 +7029,7 @@ export class AgentDetailView extends LitElement {
                           ${this.approvalWorkflows.map(
                             (workflow: any) => html`
                               <sl-option value=${workflow.id}>
-                                ${workflow.name}${
+                                ${approvalRouteLabel(workflow.name)}${
                                   workflow.is_default
                                     ? ' (account default)'
                                     : ''

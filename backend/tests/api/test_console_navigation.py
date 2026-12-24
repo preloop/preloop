@@ -711,7 +711,7 @@ def _signup_workflow(db: Session, user: models.User) -> models.ApprovalWorkflow:
     return crud_approval_workflow.create(
         db,
         obj_in={
-            "name": "Default Approval Route",
+            "name": "Default Approval Workflow",
             "approval_type": "standard",
             "approval_mode": "standard",
             "is_default": True,

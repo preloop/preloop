@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from './approval-route-label';
 /**
  * Who sees an approval request, in words, from an approval route.
  *
@@ -79,7 +80,7 @@ export function joinWords(words: readonly string[]): string {
 
 /** "Approvals go to Default Approval Route: the console and email." */
 export function approvalDestinationSentence(workflow: WorkflowLike): string {
-  return `Approvals go to ${workflow.name}: ${joinWords(
+  return `Approvals go to ${approvalRouteLabel(workflow.name)}: ${joinWords(
     approvalDestinations(workflow)
   )}.`;
 }

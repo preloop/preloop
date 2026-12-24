@@ -430,13 +430,13 @@ describe('PolicyGenerateDialog', () => {
         server_label: 'Stripe',
         tool: 'stripe_api_write',
         sentences: [
-          'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Route.',
+          'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
         ],
         rules: [
           {
             expression: 'args.stripe_api_operation_id in ["PostRefunds"]',
             action: 'require_approval',
-            approval_workflow: 'Default Approval Route',
+            approval_workflow: 'Default Approval Workflow',
             new: true,
             summary: '',
           },
@@ -480,6 +480,7 @@ describe('PolicyGenerateDialog', () => {
     ).to.include(
       'Require approval for matching calls to stripe_api_write on Stripe'
     );
+    expect(plain.textContent).to.contain('using Default Approval Route.');
     expect(plain.textContent).to.contain(
       'When any agent calls Stripe stripe_api_write for a refund'
     );
@@ -727,7 +728,7 @@ describe('PolicyGenerateDialog', () => {
         tool: 'stripe_api_write',
         sentences: [
           'Changes: refunds up to 50.00 no longer need approval.',
-          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Route.",
+          "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Workflow.",
         ],
         rules: [],
       },
@@ -806,7 +807,7 @@ describe('PolicyGenerateDialog', () => {
             {
               expression: 'args.parameters.amount > 5000',
               action: 'require_approval',
-              approval_workflow: 'Default Approval Route',
+              approval_workflow: 'Default Approval Workflow',
               new: true,
               summary: '',
             },
@@ -821,7 +822,7 @@ describe('PolicyGenerateDialog', () => {
         .workflows=${[
           {
             id: 'wf-1',
-            name: 'Default Approval Route',
+            name: 'Default Approval Workflow',
             approval_type: 'standard',
             is_default: true,
             notification_channels: ['email'],
@@ -882,7 +883,7 @@ describe('PolicyGenerateDialog', () => {
       warnings: [],
       changes: [],
       already: [
-        'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Route.',
+        'When any agent calls Stripe stripe_api_write for a refund: ask for approval using Default Approval Workflow.',
       ],
       unchanged_elsewhere: true,
     });

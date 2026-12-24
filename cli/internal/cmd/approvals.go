@@ -164,11 +164,11 @@ func runApprovalsList(cmd *cobra.Command, args []string) error {
 
 	var policies []ApprovalWorkflow
 	if err := client.Get(approvalPoliciesPath, &policies); err != nil {
-		return fmt.Errorf("failed to list approval routes: %w", err)
+		return fmt.Errorf("failed to list approval workflows: %w", err)
 	}
 
 	if len(policies) == 0 {
-		fmt.Println("No approval routes configured")
+		fmt.Println("No approval workflows configured")
 		return nil
 	}
 

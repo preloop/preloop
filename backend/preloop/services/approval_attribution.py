@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from preloop.models import models
 from preloop.models.models.api_key import ApiKey
 from preloop.models.crud import crud_flow_execution
 from preloop.models.models.managed_agent import ManagedAgent
@@ -53,6 +54,68 @@ from preloop.models.schemas.approval_request import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _permitted_requester(
+    db: Session, actor: models.User, request: models.ApprovalRequest
+) -> str | None:
+    """Apply case visibility after attribution has resolved the request owner."""
+    from preloop.services.member_scope import own_work_user_id
+
+    if (
+        own_work_user_id(db, actor) is None
+        or getattr(request, "requester_user_id", None) == actor.id
+    ):
+        return getattr(request, "requester_name", None)
+    return None
+
+
+def visible_requester(
+    db: Session, request: models.ApprovalRequest, actor: models.User | None
+) -> str | None:
+    """Use the case naming policy for an authorized private recipient."""
+    if actor is None:
+        return None
+    attach_attribution(db, [request])
+    return _permitted_requester(db, actor, request)
+
+
+def notification_caller(name: str | None, requester: str | None = None) -> str | None:
+    """Keep the client, disclosing a signed-in name only to a matching recipient."""
+    if not name:
+        return name
+    client, separator, member = name.partition(", signed in as ")
+    return (
+        name
+        if not separator or (requester and member == requester)
+        else client or "Unidentified agent"
+    )
+
+
+def notification_callers(
+    db: Session, request: models.ApprovalRequest, user_ids: Iterable[uuid.UUID]
+) -> dict[str, str | None]:
+    """Resolve composite labels once per recipient, before building private messages."""
+    from preloop.models.crud import crud_approval_request, crud_user
+
+    name = request.managed_agent_name
+    if not name or ", signed in as " not in name:
+        return {}
+    current = crud_approval_request.get(
+        db, id=request.id, account_id=str(request.account_id)
+    )
+    if current is None:
+        return {}
+    attach_attribution(db, [current])
+    return {
+        str(actor.id): notification_caller(
+            name,
+            _permitted_requester(db, actor, current),
+        )
+        for actor in crud_user.get_by_ids(
+            db, account_id=str(request.account_id), user_ids=list(user_ids)
+        )
+    }
 
 
 @dataclass

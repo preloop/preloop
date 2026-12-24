@@ -112,7 +112,7 @@ sequenceDiagram
         Policy-->>Preloop: Deny with message
         Preloop-->>Client: Error
     else require approval
-        Rule->>Workflow: Create approval request
+        Policy->>Workflow: Create approval request
         Workflow-->>Preloop: Pending / approved / declined
         Preloop-->>Client: Blocking or async response
     end

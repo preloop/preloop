@@ -135,7 +135,7 @@ describe('rule words', () => {
         serverLabel: 'Stripe',
         toolName: 'stripe_api_write',
         action: 'require_approval',
-        workflowName: 'Default Approval Route',
+        workflowName: 'Default Approval Workflow',
         conditions: [
           {
             field: 'stripe_api_operation_id',

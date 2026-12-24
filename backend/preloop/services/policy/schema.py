@@ -1689,7 +1689,7 @@ class PolicyDocument(BaseModel):
         workflow_names: set[str] = set()
         for workflow in self.approval_workflows or []:
             if workflow.name in workflow_names:
-                raise ValueError(f"Duplicate approval route name: '{workflow.name}'")
+                raise ValueError(f"Duplicate approval workflow name: '{workflow.name}'")
             workflow_names.add(workflow.name)
 
         known_sensitive_types = (

@@ -360,7 +360,7 @@ def load_policy_from_string(
             if requires_approval and not tool.approval_workflow:
                 warnings.append(
                     f"Tool '{tool.name}' has a 'require_approval' condition but no "
-                    "approval_workflow set. It uses the account default route; without one the call is blocked."
+                    "approval_workflow set. It uses the account default workflow; without one the call is blocked."
                 )
 
     if policy.model_io:
@@ -827,7 +827,7 @@ class MissingWorkflowError:
     def to_message(self) -> str:
         """Format as a user-friendly error message."""
         return (
-            f"Tool '{self.tool_name}' references approval route '{self.workflow_name}' "
+            f"Tool '{self.tool_name}' references approval workflow '{self.workflow_name}' "
             f"which is not defined. {self.suggestion}"
         )
 
@@ -1233,7 +1233,7 @@ class PolicyApplier:
                         and condition.approval_workflow not in all_available_workflows
                     ):
                         errors.append(
-                            f"Unknown approval route '{condition.approval_workflow}'"
+                            f"Unknown approval workflow '{condition.approval_workflow}'"
                         )
                 # Check approval workflow references
                 if tool.approval_workflow:
@@ -1278,7 +1278,7 @@ class PolicyApplier:
                         )
                         errors.append(
                             f"model_io rule '{rule.id}' references approval "
-                            f"route '{rule.approval_workflow}' which is "
+                            f"workflow '{rule.approval_workflow}' which is "
                             f"not defined. {suggestion}"
                         )
 
@@ -1293,7 +1293,7 @@ class PolicyApplier:
                     )
                     errors.append(
                         f"sensitive_data rule '{sensitive_rule.id}' references "
-                        f"approval route '{sensitive_rule.approval_workflow}' "
+                        f"approval workflow '{sensitive_rule.approval_workflow}' "
                         f"which is not defined. {suggestion}"
                     )
 
@@ -1339,8 +1339,8 @@ class PolicyApplier:
                     workflow.escalation_workflow, all_available_workflows
                 )
                 errors.append(
-                    f"Approval route '{workflow.name}' references escalation "
-                    f"route '{workflow.escalation_workflow}' which is not "
+                    f"Approval workflow '{workflow.name}' references escalation "
+                    f"workflow '{workflow.escalation_workflow}' which is not "
                     f"defined. {suggestion}"
                 )
 
@@ -1462,12 +1462,12 @@ class PolicyApplier:
         if available_workflows:
             available_list = ", ".join(sorted(available_workflows))
             return (
-                f"Either add the route to your policy file under 'approval_workflows', "
+                f"Either add the policy to your policy file under 'approval_workflows', "
                 f"or configure it in the console first. "
-                f"Available approval routes: [{available_list}]"
+                f"Available policies: [{available_list}]"
             )
         return (
-            "Add the route to your policy file under 'approval_workflows', "
+            "Add the policy to your policy file under 'approval_workflows', "
             "or configure it in the console first."
         )
 
@@ -1711,7 +1711,7 @@ class PolicyApplier:
                     )
                     if target is None:
                         raise ValueError(
-                            f"Unknown escalation route: {item.escalation_workflow}"
+                            f"Unknown escalation workflow: {item.escalation_workflow}"
                         )
                     escalation_id = target.id
             elif existing is not None:
@@ -1853,7 +1853,7 @@ class PolicyApplier:
                         approval_workflow_id = policy.id
                     else:
                         self._result.warnings.append(
-                            f"Approval route '{tool_def.approval_workflow}' not found "
+                            f"Approval workflow '{tool_def.approval_workflow}' not found "
                             f"for tool '{tool_def.name}'"
                         )
 
@@ -2042,7 +2042,7 @@ class PolicyApplier:
             self.db, account_id=self.account_id, name=name
         )
         if workflow is None:
-            raise ValueError(f"Unknown approval route '{name}'")
+            raise ValueError(f"Unknown approval workflow '{name}'")
         return workflow.id
 
     def _apply_defaults(

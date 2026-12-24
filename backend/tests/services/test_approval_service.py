@@ -1300,7 +1300,9 @@ class TestPostWebhookNotification:
             assert mock_update.called
             call_args = mock_update.call_args
             update = call_args[0][1]
-            assert "webhook_error" in update.model_dump(exclude_unset=True)
+            assert (
+                update.webhook_error == "No webhook URL configured in approval workflow"
+            )
 
     async def test_post_webhook_no_config(
         self, approval_service, sample_approval_request, sample_approval_workflow
@@ -1350,7 +1352,9 @@ class TestPostWebhookNotification:
             )
 
         assert result is False
-        assert mock_update.called
+        assert mock_update.call_args.args[1].webhook_error == (
+            "Failed to queue webhook: approval workflow webhook endpoint unavailable"
+        )
 
     async def test_post_webhook_chat_message_offers_one_review_link(
         self,
@@ -3613,7 +3617,8 @@ class TestSendEscalationNotifications:
         assert "token" in mock_send_fcm.await_args.kwargs
         assert "device_token" not in mock_send_fcm.await_args.kwargs
         assert mock_send_fcm.await_args.kwargs["token"] == "fcm-token-abc"
-        assert caller in mock_send_fcm.await_args.kwargs["title"]
+        assert "Example client" in mock_send_fcm.await_args.kwargs["title"]
+        assert "Member A" not in str(mock_send_fcm.await_args.kwargs)
 
         # A failed send must count as failed, not delivered.
         assert result["push_sent"] == 0

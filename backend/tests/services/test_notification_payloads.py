@@ -29,20 +29,6 @@ class TestNewApprovalRequestPayload:
         assert "amount 80.00 (sent as 8000 cents)" in alert["body"]
         assert caller in alert["subtitle"]
 
-    @pytest.mark.parametrize("member", ["Member A", "Member B"])
-    def test_caller_survives_delivery_without_subtitles(self, member: str) -> None:
-        """Both native and proxied alerts distinguish users of the same client."""
-        from preloop.services.approval_service import _approval_push_title
-
-        caller = f"Example client, signed in as {member}"
-        payload = NotificationPayloadBuilder.new_approval_request(
-            request_id="example", tool_name="update_record", agent_name=caller
-        )
-        alert = payload["aps"]["alert"]
-        assert caller in alert["subtitle"]
-        assert caller in _approval_push_title(alert["title"], caller)
-        assert _approval_push_title(alert["title"], None) == alert["title"]
-
     def test_basic_payload_structure(self):
         """Test basic payload structure for new approval request."""
         payload = NotificationPayloadBuilder.new_approval_request(

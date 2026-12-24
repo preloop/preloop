@@ -258,8 +258,10 @@ def _approval_prompt(
     data: dict[str, Any],
     *,
     presentation: dict[str, Any] | None = None,
+    requester: str | None = None,
 ) -> str:
     """Format the authorized approval or question for private chat."""
+    from preloop.services.approval_attribution import notification_caller
     from preloop.services.chat_approval_context import (
         approval_context,
         chat_requester,
@@ -274,10 +276,8 @@ def _approval_prompt(
         and not provider_config(connection).verification_secret
     )
     recorded = data.get("managed_agent_name") or ""
-    agent_name = (
-        recorded
-        if ", signed in as " in recorded
-        else (data.get("agent") or {}).get("name") or recorded
+    agent_name = notification_caller(
+        recorded or (data.get("agent") or {}).get("name"), requester
     )
     caller = chat_requester(agent_name)
     if connection.provider in {"mattermost", "discord", "teams"}:
@@ -590,10 +590,25 @@ async def process_one(db: Session, app: Any) -> bool:
                         approval_data["chat_recipient_context"] = row.payload.get(
                             "chat_recipient_context", ""
                         )
+                        requester = None
+                        if ", signed in as " in (
+                            approval_data.get("managed_agent_name") or ""
+                        ):
+                            from preloop.models.crud import crud_approval_request
+                            from preloop.services.approval_attribution import (
+                                visible_requester,
+                            )
+
+                            request = crud_approval_request.get(
+                                db, id=request_id, account_id=str(user.account_id)
+                            )
+                            if request:
+                                requester = visible_requester(db, request, user)
                         reply = _approval_prompt(
                             connection,
                             request_id,
                             approval_data,
+                            requester=requester,
                             presentation=presentation,
                         )
                     elif text.startswith("/"):

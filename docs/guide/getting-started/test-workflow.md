@@ -1,3 +1,5 @@
+<a id="testing-your-approval-workflow"></a>
+
 # Testing Your Approval Route
 
 Editions: Preloop (open source), Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page is in open-source Preloop.
@@ -16,6 +18,8 @@ These tests use the hosted demo MCP server at `https://example-mcp.preloop.ai/mc
 - At least one tool prelooped
 
 ---
+
+<a id="test-1-basic-approval-workflow"></a>
 
 ## Test 1: Basic Approval Route
 
@@ -104,6 +108,8 @@ In the dashboard, the request moves to **History** under **Audit > Approvals**.
 **Fail if:** no notification, tool executes immediately without approval, or no audit log entry.
 
 ---
+
+<a id="test-2-decline-workflow"></a>
 
 ## Test 2: Decline Route
 

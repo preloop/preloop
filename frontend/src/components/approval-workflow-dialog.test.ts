@@ -142,7 +142,7 @@ describe('ApprovalWorkflowDialog', () => {
         .policy=${
           {
             id: 'wf-legacy',
-            name: 'Default Approval Route',
+            name: 'Default Approval Workflow',
             approval_type: 'manual',
             is_default: true,
           } as any
@@ -151,6 +151,7 @@ describe('ApprovalWorkflowDialog', () => {
     )) as ApprovalWorkflowDialog;
     await el.updateComplete;
 
+    expect((el as any)._name).to.equal('Default Approval Workflow');
     // The dialog dropdown only knows "standard" / "slack" / "mattermost" /
     // "webhook" / "ai_driven", so the legacy "manual" value (the older
     // synonym for in-UI human approval) must be coerced to "standard" or

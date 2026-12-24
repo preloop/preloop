@@ -15,6 +15,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.orm import Session
+
+from preloop.models import models
 
 from preloop.tools.builtin_defs import ASK_USER_TOOL, REQUEST_APPROVAL_TOOL
 
@@ -326,6 +329,7 @@ class TestRequestApprovalForm:
             )
 
         assert result.startswith("Approval granted for operation: waive findings")
+        assert "Workflow used: default" in result.splitlines()
         payload = json.loads(result.splitlines()[-1])
         assert payload["status"] == "approved"
         assert payload["answer"] == answer
@@ -380,7 +384,7 @@ class TestRequestApprovalForm:
         assert result == (
             "Approval granted for operation: deploy\n"
             "Caller: User: tester\n"
-            "Route used: default"
+            "Workflow used: default"
         )
 
 
@@ -622,3 +626,124 @@ class TestApprovedReplay:
         assert set(args) == {"operation", "caller", "context", "reasoning"}
         result = await _replay("request_approval", args, None)
         assert "Approval granted" in _result_text(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("upgraded", [False, True], ids=["fresh", "upgraded"])
+async def test_default_workflow_round_trip(
+    db_session: Session, test_user: models.User, upgraded: bool
+) -> None:
+    """Resolve the same stored default from a file, an export and an MCP call."""
+    from preloop.models.crud import crud_approval_workflow
+    from preloop.services import approval_workflow_service as seeds
+    from preloop.services.policy.loader import (
+        PolicyApplier,
+        export_current_policy,
+        export_policy_to_yaml,
+        load_policy_from_string,
+    )
+
+    account = str(test_user.account_id)
+    name = "Default Approval Workflow"
+    description = (
+        "Default workflow for tool approval requests. "
+        "Approval requests will be shown in the Preloop UI."
+    )
+    if upgraded:
+        existing = crud_approval_workflow.create(
+            db_session,
+            account_id=account,
+            obj_in={
+                "name": name,
+                "description": description,
+                "is_default": True,
+                "approver_user_ids": [str(test_user.id)],
+            },
+        )
+
+    with (
+        patch.object(seeds, "get_session_factory", return_value=lambda: db_session),
+        patch.object(db_session, "close"),
+    ):
+        seeds.create_default_approval_workflow_for_account(
+            test_user.account_id, test_user.id
+        )
+
+    seed = crud_approval_workflow.get_default(db_session, account_id=account)
+    assert seed and seed.name == name and seed.description == description
+    seed_id = seed.id
+    if upgraded:
+        assert seed_id == existing.id
+
+    source = f"""
+version: "1.0"
+metadata: {{name: Example}}
+defaults:
+  unknown_tools: require_approval
+  default_approval_workflow: {name}
+tools:
+  - name: create_issue
+    source: builtin
+    approval_workflow: {name}
+"""
+    for reapply in (False, True):
+        if reapply:
+            crud_approval_workflow.create(
+                db_session,
+                account_id=account,
+                obj_in={
+                    "name": "Secondary review",
+                    "approver_user_ids": [str(test_user.id)],
+                    "escalation_workflow_id": seed_id,
+                },
+            )
+            exported = export_current_policy(db_session, account)
+            secondary = next(
+                row
+                for row in exported.approval_workflows or []
+                if row.name == "Secondary review"
+            )
+            assert secondary.escalation_workflow == name
+            assert [row.name for row in exported.approval_workflows or []].count(
+                name
+            ) == 1
+            assert any(tool.approval_workflow == name for tool in exported.tools or [])
+            source = export_policy_to_yaml(exported)
+        policy, validation = load_policy_from_string(source)
+        assert policy and validation.is_valid, validation.errors
+        result = PolicyApplier(db_session, account, actor_id=test_user.id).apply(policy)
+        assert result.success, result.errors
+        assert result.policies_created == 0
+        if reapply:
+            assert result.policies_updated >= 1
+    stored = crud_approval_workflow.get_by_name(db_session, account, name)
+    assert stored and stored.id == seed_id and stored.is_default
+    target = crud_approval_workflow.get_by_name(db_session, account, "Secondary review")
+    assert target and target.escalation_workflow_id == seed_id
+
+    fn = await _tool_fn("request_approval")
+    ctx = _user_ctx()
+    ctx.account_id = account
+    with (
+        patch(
+            "preloop.services.dynamic_fastmcp_http.get_current_user_context",
+            return_value=ctx,
+        ),
+        patch(
+            "preloop.models.db.session.get_db_session", return_value=iter([db_session])
+        ),
+        patch.object(db_session, "close"),
+        patch(
+            "preloop.services.initialize_mcp.require_approval",
+            new=AsyncMock(return_value=(True, None)),
+        ) as approve,
+    ):
+        reply = await fn(
+            operation="create issue",
+            context="example",
+            reasoning="review",
+            approval_workflow=name,
+        )
+    assert f"Workflow used: {name}" in reply.splitlines()
+    assert approve.await_args is not None
+    assert approve.await_args.kwargs["workflow_id"] == str(seed_id)

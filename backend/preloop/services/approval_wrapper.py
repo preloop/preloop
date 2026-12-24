@@ -147,9 +147,7 @@ def with_approval(tool_func: Callable) -> Callable:
                         logger.warning(
                             f"Tool {tool_name} requires approval but no workflow configured - failing closed"
                         )
-                        return (
-                            "Tool requires approval but no approval route is configured"
-                        )
+                        return "Tool requires approval but no approval workflow is configured"
 
                     # Get approval workflow using CRUD
                     workflow = await get_approval_workflow_async(
@@ -160,7 +158,9 @@ def with_approval(tool_func: Callable) -> Callable:
                         logger.error(
                             f"Approval workflow {workflow_id} not found for tool {tool_name}"
                         )
-                        return f"Error: Approval route not found for tool '{tool_name}'"
+                        return (
+                            f"Error: Approval workflow not found for tool '{tool_name}'"
+                        )
 
                     # Tool requires approval - handle it with streaming
                     logger.info(

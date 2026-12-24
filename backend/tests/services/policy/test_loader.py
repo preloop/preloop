@@ -174,7 +174,7 @@ tools:
         assert result.is_valid is True
         assert policy is not None
         assert len(result.warnings) > 0
-        assert "account default route" in result.warnings[0]
+        assert "account default workflow" in result.warnings[0]
 
 
 class TestExportPolicy:

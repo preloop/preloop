@@ -372,7 +372,9 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                     str(account.primary_user_id) if account.primary_user_id else None
                 )
             if actor_id is None:
-                raise ValueError("A human approval route requires an account approver")
+                raise ValueError(
+                    "A human approval workflow requires an account approver"
+                )
             resolved["approver_user_ids"] = [str(actor_id)]
         self.validate_configuration_references(db, account_id=account_id, data=resolved)
         return resolved
@@ -479,7 +481,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
     ) -> None:
         """Only account members and workflows may receive approval routing."""
         if data.get("workflow_type") == MEMBER_RULE:
-            raise ValueError("Choose a supported approval route type.")
+            raise ValueError("Choose a supported workflow type.")
         destination = (data.get("channel_configs") or {}).get("slack_bot")
         if destination is not None:
             if not isinstance(destination, dict):
@@ -525,7 +527,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
                 raise ValueError("Approval recipients must belong to this account")
         escalation = data.get("escalation_workflow_id")
         if escalation and self.get(db, id=escalation, account_id=account_id) is None:
-            raise ValueError("Escalation route must belong to this account")
+            raise ValueError("Escalation workflow must belong to this account")
 
     def create(
         self,
@@ -554,7 +556,7 @@ class CRUDApprovalWorkflow(CRUDBase[models.ApprovalWorkflow]):
             obj_data = obj_in.copy()
 
         if obj_data.get("workflow_type") == MEMBER_RULE:
-            raise ValueError("Choose a supported approval route type.")
+            raise ValueError("Choose a supported workflow type.")
 
         # Ensure account_id is set
         obj_data["account_id"] = account_id

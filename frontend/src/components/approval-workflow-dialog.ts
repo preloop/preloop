@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { focusTitle } from './tool-directory';
 import {
   send,
@@ -1064,7 +1065,9 @@ DENY if:
                           >
                             ${standardPolicies.map(
                               (p) => html`
-                                <sl-option value=${p.id}>${p.name}</sl-option>
+                                <sl-option value=${p.id}
+                                  >${approvalRouteLabel(p.name)}</sl-option
+                                >
                               `
                             )}
                           </sl-select>`
@@ -1299,7 +1302,7 @@ DENY if:
         ${
           this.route
             ? html`<section class="routing-preview">
-                <h3 tabindex="-1">${this.route.name}</h3>
+                <h3 tabindex="-1">${approvalRouteLabel(this.route.name)}</h3>
                 <p>${routeText(this.route)}</p>
                 <p>
                   ${this.route.required} required. Requesters cannot approve

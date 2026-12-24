@@ -226,7 +226,7 @@ def _plan_exact_scope(
             db, id=data.workflow_id, account_id=str(current_user.account_id)
         )
         if workflow is None:
-            raise HTTPException(status_code=404, detail="Approval route not found")
+            raise HTTPException(status_code=404, detail="Approval workflow not found")
     try:
         digest = crud_user_invitation.scope_digest(
             db,

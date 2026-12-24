@@ -45,7 +45,7 @@ class TestCreateDefaultApprovalWorkflowForAccount:
         assert call_args.kwargs["account_id"] == str(account_id)
 
         obj_in = call_args.kwargs["obj_in"]
-        assert obj_in["name"] == "Default Approval Route"
+        assert obj_in["name"] == "Default Approval Workflow"
         # The dialog dropdown labels this value as "Standard Human Approval".
         # Storing the dropdown's canonical value (rather than the legacy
         # "manual" synonym) keeps the type field populated when the account

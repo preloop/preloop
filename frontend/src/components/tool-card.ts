@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import './tool-description';
@@ -1728,7 +1729,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${policy.name}</sl-option
+                                                >${approvalRouteLabel(policy.name)}</sl-option
                                               >
                                             `
                                           )}
@@ -1773,7 +1774,7 @@ export class ToolCard extends LitElement {
                                           ${this.policies.map(
                                             (policy) => html`
                                               <sl-option value=${policy.id}
-                                                >${policy.name}</sl-option
+                                                >${approvalRouteLabel(policy.name)}</sl-option
                                               >
                                             `
                                           )}
@@ -1888,7 +1889,7 @@ export class ToolCard extends LitElement {
                                   >
                                     <div class="policy-info">
                                       <h5 class="policy-name">
-                                        ${policy.name}
+                                        ${approvalRouteLabel(policy.name)}
                                         ${
                                           policy.is_default
                                             ? html`<span class="default-badge">
@@ -1987,7 +1988,7 @@ export class ToolCard extends LitElement {
                       <label class="form-label">Route name *</label>
                       <sl-input
                         aria-label="Route name"
-                        placeholder="e.g., Default Approval Route"
+                        placeholder="e.g., Refund review"
                         value=${this.newPolicyName}
                         @sl-input=${(e: any) => {
                           e.stopPropagation();
@@ -2191,7 +2192,7 @@ DENY if:
                                             .map(
                                               (p) => html`
                                                 <sl-option value=${p.id}
-                                                  >${p.name}</sl-option
+                                                  >${approvalRouteLabel(p.name)}</sl-option
                                                 >
                                               `
                                             )}

@@ -73,7 +73,7 @@ class ApprovalWindow:
         names = {
             "tool_argument": "requested by the agent",
             "flow": "this flow's approval_window_seconds",
-            "workflow": "the approval route timeout",
+            "workflow": "the approval workflow timeout",
             "default": "the deployment default approval window",
         }
         label = names.get(self.source, self.source)
@@ -189,13 +189,13 @@ def validate_timeout_decision(
     if value("timeout_decision") != "approve":
         return
     if sensitive_binding:
-        raise ValueError("This route is assigned to a sensitive tool")
+        raise ValueError("This workflow is assigned to a sensitive tool")
     if (value("approvals_required") or 1) != 1 or value("workflow_type") not in (
         None,
         "simple",
         "standard",
     ):
-        raise ValueError("Approval on timeout requires a single-approver route")
+        raise ValueError("Approval on timeout requires a single-approver workflow")
     config = value("approval_config") or {}
     if (
         value("approval_mode") not in (None, "standard")
@@ -205,7 +205,7 @@ def validate_timeout_decision(
             for key in ("external_approval_link", "note_caller_user_id", "sensitive")
         )
     ):
-        raise ValueError("Approval on timeout requires a standard approval route")
+        raise ValueError("Approval on timeout requires a standard approval workflow")
     floor = settings.approval_timeout_auto_approve_min_seconds
     configured = value("timeout_seconds") or settings.approval_default_window_seconds
     if min(account_window_cap(account), configured) < floor:

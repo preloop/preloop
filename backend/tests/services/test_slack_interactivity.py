@@ -511,8 +511,7 @@ def test_slack_display_names_oauth_caller_and_catalog_amount() -> None:
     message, _ = approval_message(approval, uuid4(), [])
     body = str(message["blocks"])
     assert "Asked by Claude Code" in body
-    assert "Claude Code, signed in as Example member" in body
-    assert "Claude Code, signed in as Example member" in message["text"]
+    assert "Example member" not in str(message)
     assert body.count("amount 80.00 (sent as 8000 cents)") == 1
     assert "omit me" not in body
 

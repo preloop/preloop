@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -107,5 +108,50 @@ func TestPendingInputLabelPrefersSummary(t *testing.T) {
 	long := pendingInputLabel(ApprovalRequest{ToolInput: "0123456789012345678901234567890123456789extra"})
 	if len(long) != 40 || long[37:] != "..." {
 		t.Fatalf("tool input not truncated to 40: %q", long)
+	}
+}
+
+func TestApprovalsListCompatibility(t *testing.T) {
+	testenv.SetTempHome(t)
+	t.Setenv("PRELOOP_DISABLE_TELEMETRY", "true")
+	for _, format := range []string{"table", "json", "yaml"} {
+		t.Run(format, func(t *testing.T) {
+			cmd := &cobra.Command{}
+			cmd.Flags().String("format", format, "")
+			previousToken, previousURL := FlagToken, FlagURL
+			t.Cleanup(func() { FlagToken, FlagURL = previousToken, previousURL })
+			for _, body := range []string{"[]", `[{"name":"Default Approval Workflow"}]`, ""} {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if body == "" {
+						http.Error(w, "unavailable", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(body))
+				}))
+				FlagToken, FlagURL = "fixture", server.URL
+				var listErr error
+				output := captureStdout(t, func() error {
+					listErr = runApprovalsList(cmd, nil)
+					return nil
+				})
+				server.Close()
+				if body == "" {
+					if listErr == nil || !strings.HasPrefix(listErr.Error(), "failed to list approval workflows: ") {
+						t.Fatalf("unexpected error %v", listErr)
+					}
+					continue
+				}
+				if listErr != nil {
+					t.Fatal(listErr)
+				}
+				if body == "[]" && output != "No approval workflows configured\n" {
+					t.Fatalf("empty output = %q", output)
+				}
+				if body != "[]" && !strings.Contains(output, "Default Approval Workflow") {
+					t.Fatalf("missing stored name in %q", output)
+				}
+			}
+		})
 	}
 }

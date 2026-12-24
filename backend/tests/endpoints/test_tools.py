@@ -961,7 +961,10 @@ class TestApprovalWorkflowEndpoints:
             )
 
         assert exc_info.value.status_code == status.HTTP_400_BAD_REQUEST
-        assert "already exists" in exc_info.value.detail
+        assert (
+            exc_info.value.detail
+            == f"Approval workflow with name '{unassigned_workflow.name}' already exists"
+        )
 
     async def test_get_approval_workflow_success(
         self, mock_db, mock_user, mock_account, mocker
@@ -1070,7 +1073,9 @@ class TestApprovalWorkflowEndpoints:
         )
 
         assert "message" in result
-        assert "2 tool(s)" in result["message"]
+        assert result["message"] == (
+            "Approval workflow deleted successfully. 2 tool(s) were using this workflow."
+        )
 
 
 class TestApprovalWorkflowEndpointsErrorHandling:
@@ -1096,7 +1101,7 @@ class TestApprovalWorkflowEndpointsErrorHandling:
             )
 
         assert exc_info.value.status_code == status.HTTP_404_NOT_FOUND
-        assert "not found" in exc_info.value.detail.lower()
+        assert exc_info.value.detail == "Approval workflow not found or access denied"
 
     async def test_update_approval_workflow_not_found(
         self, mock_db, mock_user, mock_account, mocker

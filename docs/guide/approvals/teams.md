@@ -1,3 +1,5 @@
+<a id="teams-in-approval-workflows"></a>
+
 # Teams In Approval Routes
 
 Editions: Preloop (open source) for team membership; Preloop Cloud and Preloop Enterprise for team approval routing.
@@ -126,6 +128,8 @@ form. Each person gets that role plus any permissions inherited from the teams.
 
 ---
 
+<a id="using-teams-in-approval-workflows"></a>
+
 ## Using Teams In Approval Routes
 
 Teams earn their keep as approver groups.
@@ -201,9 +205,13 @@ For notification-channel details, see [Multi-Channel Notifications](notification
 
 Use a team like `Support` or `Finance` as the approver group for a route that many tools share.
 
+<a id="pattern-2-group-permissions-plus-workflow-routing"></a>
+
 ### Pattern 2: Group Permissions Plus Route Routing
 
 Assign the team a role for the permissions they need in the console, then reuse the same team inside approval routes.
+
+<a id="pattern-3-multiple-teams-one-workflow"></a>
 
 ### Pattern 3: Multiple Teams, One Route
 

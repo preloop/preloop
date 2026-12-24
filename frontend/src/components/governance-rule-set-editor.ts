@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, html, css } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -459,7 +460,7 @@ export class GovernanceRuleSetEditor extends LitElement {
                 ? html` <a
                     href=${consoleHref(`/console/inbox/approval-routes?edit_workflow=${encodeURIComponent(workflow.id)}`)}
                     style="font-weight: normal; font-size: var(--sl-font-size-x-small);"
-                    >(${workflow.name})</a
+                    >(${approvalRouteLabel(workflow.name)})</a
                   >`
                 : ''
             }

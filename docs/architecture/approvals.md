@@ -1,3 +1,5 @@
+<a id="tool-configuration-and-approval-workflow"></a>
+
 # Tool Configuration and Approval Routes
 
 Editions: Preloop (open source). Contributor documentation for this repository.

@@ -1,3 +1,7 @@
+import {
+  approvalRouteLabel,
+  approvalRouteSentence,
+} from '../utils/approval-route-label';
 import { callerIntent } from '../utils/caller-intent';
 import { openRuleEditor } from '../utils/rule-motion';
 import { currentConsoleSession } from '../console-session';
@@ -810,7 +814,7 @@ export class PolicyGenerateDialog extends LitElement {
                   </h4>
                   ${toolMatchPreview(this._matches)}
                   <ul class="plain">
-                    ${this._already.map((s) => html`<li>${s}</li>`)}
+                    ${this._already.map((s) => html`<li>${approvalRouteSentence(s)}</li>`)}
                   </ul>
                   <p class="unchanged">Nothing to save.</p>
                 </section>
@@ -1013,7 +1017,7 @@ export class PolicyGenerateDialog extends LitElement {
     }
     return html`
       <ul class="plain" data-testid="generate-plain">
-        ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
+        ${sentences.map((sentence) => html`<li>${approvalRouteSentence(sentence)}</li>`)}
       </ul>
       ${
         this._unchangedElsewhere
@@ -1184,7 +1188,9 @@ export class PolicyGenerateDialog extends LitElement {
               <div>
                 <span class="label">Then</span
                 >${actionLabel[rule.action] || rule.action}${
-                  rule.approval_workflow ? ` (${rule.approval_workflow})` : ''
+                  rule.approval_workflow
+                    ? ` (${approvalRouteLabel(rule.approval_workflow)})`
+                    : ''
                 }
               </div>
             </li>`

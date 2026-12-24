@@ -122,9 +122,9 @@ def create_default_approval_workflow_for_account(
 
         # Create the default workflow with the user as the approver
         workflow_data = {
-            "name": "Default Approval Route",
+            "name": "Default Approval Workflow",
             "description": (
-                "Default route for tool approval requests. "
+                "Default workflow for tool approval requests. "
                 "Approval requests will be shown in the Preloop UI."
             ),
             "approval_type": DEFAULT_APPROVAL_TYPE,

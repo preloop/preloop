@@ -241,6 +241,9 @@ POST /api/v1/policies/generate-from-audit
 
 ### Response
 
+This example assumes the account has a route named `Refund review`. Use the exact
+name of a route defined in your policy or account.
+
 ```json
 {
   "yaml": "version: \"1.0\"\nmetadata:\n  name: ...",
@@ -252,13 +255,13 @@ POST /api/v1/policies/generate-from-audit
       "tool": "stripe_api_write",
       "sentences": [
         "Changes: refunds up to 50.00 no longer need approval.",
-        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Default Approval Route."
+        "When any agent calls Stripe stripe_api_write for a refund when the amount is over 50.00 in the payment's currency (5000 cents): ask for approval using Refund review."
       ],
       "rules": [
         {
           "expression": "args.stripe_api_operation_id in [\"PostRefunds\", ...] && args.parameters.amount > 5000",
           "action": "require_approval",
-          "approval_workflow": "Default Approval Route",
+          "approval_workflow": "Refund review",
           "new": true,
           "summary": "When any agent calls Stripe stripe_api_write for a refund when ..."
         }

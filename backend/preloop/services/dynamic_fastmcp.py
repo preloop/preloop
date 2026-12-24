@@ -4354,8 +4354,8 @@ async def proxied_tool_wrapper({params_str}):
                     )
                     return await _refuse(
                         f"Tool '{name}' requires approval but no "
-                        "approval route is configured for this "
-                        "account. Configure an approval route "
+                        "approval workflow is configured for this "
+                        "account. Configure an approval workflow "
                         "(or mark one as default) and retry."
                     )
             elif args_outcome is not None and args_outcome.action == "require_approval":
@@ -4379,8 +4379,8 @@ async def proxied_tool_wrapper({params_str}):
                     )
                     return await _refuse(
                         f"Tool '{name}' requires approval but no "
-                        "approval route is configured for this "
-                        "account. Configure an approval route "
+                        "approval workflow is configured for this "
+                        "account. Configure an approval workflow "
                         "(or mark one as default) and retry."
                     )
                 _rule_workflow_id_var.set(str(workflow_id))
@@ -4812,7 +4812,7 @@ async def proxied_tool_wrapper({params_str}):
             )
             return _wrapper_tool_error(
                 f"Result withheld: tool '{client_tool_name}' requires approval "
-                "but no approval route is configured for this account.",
+                "but no approval workflow is configured for this account.",
                 status=TOOL_CALL_STATUS_REFUSED,
             )
         from preloop.services.approval_helper import require_approval
@@ -6144,7 +6144,7 @@ async def proxied_tool_wrapper({params_str}):
                 if decision.action == "require_approval" and str(
                     decision.approval_workflow_id
                 ) != str(request.approval_workflow_id):
-                    return "Access denied: approval route changed"
+                    return "Access denied: approval workflow changed"
                 _approved_identity.set(approved_identity)
                 _approved_mcp_route.set((server_id, config.upstream_name))
         except Exception:

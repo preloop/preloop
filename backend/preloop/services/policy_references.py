@@ -715,7 +715,7 @@ def _action(condition: ToolCondition) -> str:
 def describe_action(action: str, workflow: Optional[str]) -> str:
     """Plain words for a rule action."""
     if action == "require_approval":
-        return f"ask for approval using {workflow or 'the default approval route'}"
+        return f"ask for approval using {workflow or 'the default approval workflow'}"
     if action == "deny":
         return "block the call"
     return "let it run without approval"
@@ -777,7 +777,9 @@ def describe_native_rule(
     outcome = {
         "deny": "block it",
         "allow": "let it run",
-    }.get(action, f"ask for approval using {workflow or 'the default approval route'}")
+    }.get(
+        action, f"ask for approval using {workflow or 'the default approval workflow'}"
+    )
     head = f"When an agent {verb}"
     if phrase:
         head = f"{head} {phrase}"

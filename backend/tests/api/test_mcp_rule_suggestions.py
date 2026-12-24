@@ -111,7 +111,7 @@ def _server(
     db.add(
         models.ApprovalWorkflow(
             account_id=user.account_id,
-            name="Default Approval Route",
+            name="Default Approval Workflow",
             is_default=True,
         )
     )
@@ -173,7 +173,7 @@ def test_model_rule_that_passes_every_check_is_offered_unticked(
     assert rule["ticked"] is False
     assert rule["sentence"] == (
         "When any agent calls billing create_refund when amount is over 5000: "
-        "ask for approval using Default Approval Route."
+        "ask for approval using Default Approval Workflow."
     )
     outcomes = {
         c["label"]: (c["matches"][0]["action"] if c["matches"] else "allow")
@@ -407,7 +407,9 @@ def test_server_with_catalog_tools_added_manually_gets_curated_rules(
         r for r in body["rules"] if r["description"] == "Refunds need approval"
     )
     assert refund["sentence"].startswith("When any agent calls Stripe")
-    assert refund["sentence"].endswith("ask for approval using Default Approval Route.")
+    assert refund["sentence"].endswith(
+        "ask for approval using Default Approval Workflow."
+    )
     by_label = {c["label"]: c for c in body["checks"]}
     assert by_label["an $80.00 refund"]["matches"][0]["action"] == "require_approval"
 

@@ -855,7 +855,7 @@ actions:
 
 - id: workflow.create
   title: Create approval route
-  phrases: [create route, add an approval route]
+  phrases: [create route, add an approval route, create workflow, add an approval workflow]
   permission: manage_approval_workflows
   requires: [manage_approval_workflows]
   sources: [approval-workflows, write-rule]
@@ -889,7 +889,7 @@ actions:
 
 - id: workflow.edit
   title: Edit approval route
-  phrases: [edit route, change who approves]
+  phrases: [edit route, edit workflow, change who approves]
   permission: manage_approval_workflows
   requires: [manage_approval_workflows]
   sources: [approval-workflows, roles, rule-editor]

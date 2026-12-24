@@ -42,7 +42,7 @@ REASONS = {
     "client_policy_denied": "The agent's native policy denied this tool call.",
     "tool_blocked": "The tool is blocked in Preloop.",
     "access_rule_invalid": "The native access rule has an unsupported action.",
-    "approval_unavailable": "The required approval route is unavailable.",
+    "approval_unavailable": "The required approval workflow is unavailable.",
     "approval_denied": "The approval was declined, cancelled or could not be granted.",
     "approval_expired": "The approval expired or the permission check timed out.",
     "approval_pending": "The execution is paused pending approval.",

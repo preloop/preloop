@@ -464,7 +464,7 @@ class CRUDUserInvitation(CRUDBase[UserInvitation]):
             .one_or_none()
         )
         if workflow is None:
-            raise LookupError("Approval route unavailable")
+            raise LookupError("Approval workflow unavailable")
         approvers = list(workflow.approver_user_ids or [])
         if user_id not in approvers:
             workflow.approver_user_ids = [*approvers, user_id]

@@ -2782,7 +2782,7 @@ async def update_account_governance_defaults_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid approval route id",
+                detail="Invalid approval workflow id",
             )
         workflow = crud_approval_workflow.get(
             db, id=workflow_id, account_id=str(account.id)
@@ -2790,7 +2790,7 @@ async def update_account_governance_defaults_endpoint(
         if workflow is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Approval route not found in this account",
+                detail="Approval workflow not found in this account",
             )
 
     def save_defaults() -> Account:
@@ -2824,7 +2824,7 @@ def _validate_governance_workflow(
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid approval route id",
+            detail="Invalid approval workflow id",
         )
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
@@ -2832,7 +2832,7 @@ def _validate_governance_workflow(
     if workflow is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Approval route not found in this account",
+            detail="Approval workflow not found in this account",
         )
 
 

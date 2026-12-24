@@ -243,12 +243,19 @@ def approval_context(
 
 
 def approval_context_for_request(
-    request: models.ApprovalRequest, *, api_key_name: str | None = None
+    request: models.ApprovalRequest,
+    *,
+    api_key_name: str | None = None,
+    requester: str | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """Adapt a stored approval to the same builder used for API responses."""
+    from preloop.services.approval_attribution import notification_caller
     from preloop.services.approval_review import policy_review
 
-    review = policy_review(request)
+    caller = notification_caller(
+        getattr(request, "managed_agent_name", None), requester
+    )
+    review = policy_review(request, caller=caller)
     if review:
         # A held-content question already starts with the recorded requester.
         return shorten(review.question, 500), [
@@ -262,7 +269,7 @@ def approval_context_for_request(
         rule_context=getattr(request, "rule_context", None),
         tool_args=request.tool_args,
         server_name=getattr(request, "server_name", None),
-        agent_name=getattr(request, "managed_agent_name", None),
+        agent_name=caller,
         api_key_name=api_key_name,
     )
 

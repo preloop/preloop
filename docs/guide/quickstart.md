@@ -69,9 +69,14 @@ Preloop connects only to MCP servers that use the Streamable HTTP transport.
 
 ---
 
+<a id="step-3-create-approval-workflows-access-rules"></a>
+<a id="step-3-create-approval-workflows--access-rules"></a>
+
 ## Step 3: Create Approval Routes & Access Rules
 
 Preloop lets you layer multiple rules on each tool. In this demo we create two approval routes and four rules that together implement a tiered payment policy.
+
+<a id="create-approval-workflows"></a>
 
 ### Create Approval Routes
 

@@ -2,39 +2,114 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { parsers } from 'prettier/plugins/typescript';
 
-// Whitespace distinguishes prose (including wrapped Lit templates) from
-// approval_workflow, ApprovalWorkflow, /approval-workflows and similar IDs.
 const retired = /\bapproval\s+(?:workflows?|polic(?:y|ies))\b/giu;
+const labelFile = 'src/utils/approval-route-label.ts';
 
-test('only matches retired display names, including line breaks', () => {
+async function displayHits(file, source) {
+  const hits = [];
+  if (!source.match(retired)) return hits;
+  const check = (text, line) => {
+    for (const match of text.matchAll(retired)) {
+      const offset = text.slice(0, match.index).split('\n').length - 1;
+      hits.push(`${file}:${line + offset} ${match[0]}`);
+    }
+  };
+
+  if (/\.[cm]?[jt]sx?$/u.test(file)) {
+    // Inspect string literals and Lit template text, excluding comments,
+    // type annotations, object keys and the exact stored seed constant.
+    const tree = await parsers.typescript.parse(source, { filepath: file });
+    function visit(node, parent) {
+      if (!node?.type || node.type === 'TSLiteralType') return;
+      if (node.type === 'Literal' && typeof node.value === 'string') {
+        if (
+          parent.key === node ||
+          parent.type === 'SwitchCase' ||
+          (parent.type === 'BinaryExpression' &&
+            ['===', '!=='].includes(parent.operator))
+        )
+          return;
+        if (
+          file === labelFile &&
+          parent.type === 'VariableDeclarator' &&
+          parent.id.name === 'DEFAULT_WORKFLOW_NAME' &&
+          node.value === 'Default Approval Workflow'
+        )
+          return;
+        check(node.value, node.loc.start.line);
+      } else if (node.type === 'TemplateElement') {
+        check(node.value.raw, node.loc.start.line);
+      } else {
+        for (const [key, child] of Object.entries(node)) {
+          if (key === 'tokens' || key === 'comments') continue;
+          if (Array.isArray(child)) child.forEach((item) => visit(item, node));
+          else if (child?.type) visit(child, node);
+        }
+      }
+    }
+    visit(tree);
+  } else {
+    const prose = source.replace(
+      /<!--[\s\S]*?-->|^```[^\n]*\n[\s\S]*?^```|`[^`\n]*`/gmu,
+      (block) => block.replace(/[^\n]/gu, ' ')
+    );
+    check(prose, 1);
+  }
+  return hits;
+}
+
+test('flags retired labels in headings, controls and wrapped Lit text', async () => {
   const copy =
-    'Approval Workflow, approval workflows, Approval\nPolicy, approval policies';
-  assert.equal([...copy.matchAll(retired)].length, 4);
-  const identifiers =
-    'manage_approval_workflows ApprovalWorkflow /approval-workflows approval_policy';
-  assert.equal([...identifiers.matchAll(retired)].length, 0);
+    "const title = 'Approval Workflow'; html`<p>approval workflows</p><b>Approval\nPolicy</b>`";
+  assert.equal((await displayHits('view.ts', copy)).length, 3);
+  assert.equal(
+    (await displayHits('guide.md', '# Approval policies')).length,
+    1
+  );
+  assert.equal(
+    (await displayHits(labelFile, 'html`Default Approval Workflow`')).length,
+    1
+  );
 });
 
-test('frontend copy uses approval routes', () => {
-  const hits = [];
+test('allows identifiers, comments, examples and only the scoped seed literal', async () => {
+  const seed = "const DEFAULT_WORKFLOW_NAME = 'Default Approval Workflow';";
+  assert.deepEqual(await displayHits(labelFile, seed), []);
+  assert.equal((await displayHits('view.ts', seed)).length, 1);
+  assert.deepEqual(
+    await displayHits(
+      'view.ts',
+      `// Approval workflow
+    const approval_workflow: ApprovalWorkflow = {
+      'Approval workflow not found': 'Approval route not found',
+      path: '/approval-workflows', permission: 'manage_approval_workflows',
+    };
+    const missing = detail === 'Approval workflow not found';`
+    ),
+    []
+  );
+  assert.deepEqual(
+    await displayHits('guide.md', 'Use `Default Approval Workflow`.'),
+    []
+  );
+});
+
+test('frontend display copy uses approval routes', async () => {
   const files = ['index.html', 'brands.yaml'];
   for (const dir of ['src', 'content', 'public']) {
     for (const file of readdirSync(dir, { recursive: true })) {
       if (
-        /\.(?:[cm]?[jt]sx?|html|md|json|ya?ml)$/u.test(file) &&
-        !/(?:^vendor\/|\.(?:test|spec)\.)/u.test(file)
+        /\.(?:[cm]?[jt]sx?|html|md)$/u.test(file) &&
+        !/(?:^|\/)(?:vendor|generated)\/|\.(?:test|spec)\./u.test(file)
       )
         files.push(join(dir, file));
     }
   }
+  const hits = [];
   for (const file of files) {
-    const source = readFileSync(file, 'utf8');
-    for (const match of source.matchAll(retired)) {
-      hits.push(
-        `${file}:${source.slice(0, match.index).split('\n').length} ${match[0]}`
-      );
-    }
+    hits.push(...(await displayHits(file, readFileSync(file, 'utf8'))));
   }
   assert.deepEqual(hits, []);
 });

@@ -644,7 +644,9 @@ async def send_approval_request_email(
     """
     ask_text = (summary or "").strip() or None
     asker = " ".join((agent_name or "").split()) or None
-    if ask_text:
+    if policy_review:
+        subject = " ".join(policy_review.question.split())[:80]
+    elif ask_text:
         subject = f"{asker} · {ask_text[:80]}" if asker else ask_text[:80]
     elif asker:
         subject = f"{asker} needs approval: {tool_name}"

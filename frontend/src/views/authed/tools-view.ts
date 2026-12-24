@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { observeToolLabels } from '../../utils/tool-label';
 import { EditorSession } from '../../utils/editor-session';
 import { editorIdentity } from '../../utils/rule-editor-review';
@@ -3513,7 +3514,7 @@ export class ToolsView extends LitElement {
     ).length;
     const confirmed = await confirmDialog({
       title: 'Delete this approval route?',
-      message: `"${policy.name}" will be deleted. This cannot be undone.`,
+      message: `"${approvalRouteLabel(policy.name)}" will be deleted. This cannot be undone.`,
       detail:
         usedBy > 0
           ? `${usedBy} ${usedBy === 1 ? 'tool uses' : 'tools use'} it for approvals. Their rules are unlinked from it, so check that each still routes approvals where you expect.`
@@ -3741,7 +3742,7 @@ export class ToolsView extends LitElement {
         remove: () => this._setFilterValues({ rules: without(rules, value) }),
       })),
       ...workflows.map((value) => ({
-        label: `Route: ${workflowName(value)}`,
+        label: `Route: ${approvalRouteLabel(workflowName(value))}`,
         remove: () =>
           this._setFilterValues({ workflows: without(workflows, value) }),
       })),
@@ -4068,7 +4069,7 @@ export class ToolsView extends LitElement {
                       .map(
                         (workflow) => html`
                           <sl-option value=${workflow.id}>
-                            ${workflow.name}
+                            ${approvalRouteLabel(workflow.name)}
                           </sl-option>
                         `
                       )}
@@ -4286,7 +4287,7 @@ export class ToolsView extends LitElement {
     if (!this.can('manage_approval_workflows'))
       return html`<section aria-label="Approval routes" class="workflows-list">
         <p>Editing requires permission to manage approval routes.</p>
-        ${this.approvalPolicies.map((policy) => html`<div class="workflow-row">${policy.name} ${policy.timeout_decision === 'approve' ? ' · Approves on timeout' : ''}</div>`)}
+        ${this.approvalPolicies.map((policy) => html`<div class="workflow-row">${approvalRouteLabel(policy.name)} ${policy.timeout_decision === 'approve' ? ' · Approves on timeout' : ''}</div>`)}
       </section>`;
     return html` <section aria-label="Approval routes" class="workflows-list">
       <sl-button data-workflow-new @click=${() => this._openPolicyDialog(null)}
@@ -4299,7 +4300,7 @@ export class ToolsView extends LitElement {
               variant="text"
               data-workflow-edit=${policy.id}
               @click=${() => this._openPolicyDialog(policy)}
-              >${policy.name}</sl-button
+              >${approvalRouteLabel(policy.name)}</sl-button
             >
             ${policy.timeout_decision === 'approve' ? html`<span>Approves on timeout</span>` : nothing}
             ${
@@ -4317,7 +4318,7 @@ export class ToolsView extends LitElement {
                       slot="trigger"
                       size="small"
                       caret
-                      aria-label=${`Actions for ${policy.name}`}
+                      aria-label=${`Actions for ${approvalRouteLabel(policy.name)}`}
                       >Actions</sl-button
                     >
                     <sl-menu>
@@ -4424,7 +4425,9 @@ export class ToolsView extends LitElement {
             >
               ${this.approvalPolicies.map(
                 (policy) =>
-                  html`<sl-option value=${policy.id}>${policy.name}</sl-option>`
+                  html`<sl-option value=${policy.id}
+                    >${approvalRouteLabel(policy.name)}</sl-option
+                  >`
               )}
             </sl-select>
             ${this._renderSortSelect('mcp')}
@@ -4841,7 +4844,9 @@ export class ToolsView extends LitElement {
         >
           ${this.approvalPolicies.map(
             (workflow) =>
-              html`<sl-option value=${workflow.id}>${workflow.name}</sl-option>`
+              html`<sl-option value=${workflow.id}
+                >${approvalRouteLabel(workflow.name)}</sl-option
+              >`
           )}
         </sl-select>
         ${this.approvalPolicies.length ? nothing : html`<p>Create a route in Approvals first.</p>`}

@@ -1315,7 +1315,7 @@ def _validate_tool_references(
 ) -> None:
     """Require each supplied tool reference to belong to the caller's account."""
     for reference_id, crud, detail in (
-        (approval_workflow_id, crud_approval_workflow, "Approval route not found"),
+        (approval_workflow_id, crud_approval_workflow, "Approval workflow not found"),
         (mcp_server_id, crud_mcp_server, "MCP server not found"),
     ):
         if reference_id is None:
@@ -1774,10 +1774,10 @@ def _slack_test_target(
         db, id=payload.workflow_id, account_id=str(current_user.account_id)
     )
     if workflow is None:
-        raise HTTPException(404, "Approval route not found")
+        raise HTTPException(404, "Approval workflow not found")
     target = resolve_webhook_target(workflow)
     if not target or target[0] != "slack":
-        raise HTTPException(422, "This route has no active Slack webhook")
+        raise HTTPException(422, "This workflow has no active Slack webhook")
     return SlackTestRequest(webhook_url=target[1])
 
 
@@ -2080,7 +2080,7 @@ async def create_approval_workflow(
     if existing_workflow:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Approval route with name '{workflow_data.name}' already exists",
+            detail=f"Approval workflow with name '{workflow_data.name}' already exists",
         )
 
     try:
@@ -2113,7 +2113,7 @@ async def create_approval_workflow(
         logger.error(f"Error creating approval workflow: {type(e).__name__}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error creating approval route: {str(e)}",
+            detail=f"Error creating approval workflow: {str(e)}",
         )
 
 
@@ -2147,7 +2147,7 @@ def get_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval route not found or access denied",
+            detail="Approval workflow not found or access denied",
         )
 
     return ApprovalWorkflowResponse.model_validate(workflow)
@@ -2185,7 +2185,7 @@ async def update_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval route not found or access denied",
+            detail="Approval workflow not found or access denied",
         )
 
     # Update fields
@@ -2247,7 +2247,7 @@ async def update_approval_workflow(
             if existing_workflow and existing_workflow.id != workflow_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Approval route with name '{update_data['name']}' already exists",
+                    detail=f"Approval workflow with name '{update_data['name']}' already exists",
                 )
 
         _restore_workflow_urls(update_data, workflow)
@@ -2325,7 +2325,7 @@ async def update_approval_workflow(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error updating approval route: {str(e)}",
+            detail=f"Error updating approval workflow: {str(e)}",
         )
 
 
@@ -2367,12 +2367,12 @@ def rotate_approval_workflow_webhook_secret(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval route not found or access denied",
+            detail="Approval workflow not found or access denied",
         )
     if resolve_webhook_target(workflow) is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Approval route has no webhook configured",
+            detail="Approval workflow has no webhook configured",
         )
 
     secret = rotate_webhook_secret(workflow)
@@ -2430,7 +2430,7 @@ async def delete_approval_workflow(
     if not workflow:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Approval route not found or access denied",
+            detail="Approval workflow not found or access denied",
         )
 
     try:
@@ -2447,7 +2447,7 @@ async def delete_approval_workflow(
         if not deleted_workflow:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail="Approval route not found or already deleted",
+                detail="Approval workflow not found or already deleted",
             )
 
         log_config_change(
@@ -2464,7 +2464,7 @@ async def delete_approval_workflow(
         )
 
         return {
-            "message": f"Approval route deleted successfully. {tool_count} tool(s) were using this route."
+            "message": f"Approval workflow deleted successfully. {tool_count} tool(s) were using this workflow."
         }
 
     except HTTPException:
@@ -2477,7 +2477,7 @@ async def delete_approval_workflow(
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Error deleting approval route: {str(e)}",
+            detail=f"Error deleting approval workflow: {str(e)}",
         )
 
 

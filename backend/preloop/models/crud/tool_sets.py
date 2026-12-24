@@ -467,7 +467,7 @@ def agent_limit(
                 workflow.timeout_decision == "decline",
             )
         ):
-            raise LookupError("Approval route unavailable")
+            raise LookupError("Approval workflow unavailable")
         workflows = {identity: workflow_id for identity in writes}
     # A disappearing hint can never turn a reviewed read into a write.
     tool = models.MCPTool
@@ -1312,7 +1312,7 @@ def review_selection(
     if (
         surface.approve_changes or "require_approval" in rules.values()
     ) and not workflow:
-        raise ValueError("Set a default approval route before requiring approval.")
+        raise ValueError("Set a default approval workflow before requiring approval.")
     assignments = []
     if set_id:
         callers = _callers(account_id)

@@ -42,7 +42,7 @@ def _stripe_server(db: Session, user: Any, prefix: str | None = None) -> Any:
         )
     workflow = models.ApprovalWorkflow(
         account_id=user.account_id,
-        name="Default Approval Route",
+        name="Default Approval Workflow",
         is_default=True,
     )
     db.add(workflow)
@@ -214,7 +214,7 @@ def test_starter_rules_gate_refunds_and_live_writes_only(
     assert [r["status"] for r in results] == ["created", "created", "created"]
     assert results[0]["summary"] == (
         "When any agent calls Stripe stripe_api_write for a refund: ask for "
-        "approval using Default Approval Route."
+        "approval using Default Approval Workflow."
     )
 
     assert (
@@ -318,7 +318,7 @@ def test_generated_rule_without_source_is_applied_to_the_mcp_tool(
         "metadata:\n  name: proposal\n"
         "tools:\n"
         "  - name: stripe_api_write\n"
-        "    approval_workflow: Default Approval Route\n"
+        "    approval_workflow: Default Approval Workflow\n"
         "    conditions:\n"
         "      - expression: 'args.stripe_api_operation_id in [\"PostRefunds\"]'\n"
         "        action: require_approval\n"

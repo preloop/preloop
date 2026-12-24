@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
 import { canonicalRulesAddress } from '../../components/rule-navigation';
 import { pageTitle } from '../../utils/page-title';
@@ -2114,7 +2115,7 @@ export class ToolRulePage extends LitElement {
     return this.draft.action === 'require_approval'
       ? (this.draft.approval_behavior
           ? approvalLabels[this.draft.approval_behavior] + ' · '
-          : 'Ask ') + (this.workflow?.name || 'for approval')
+          : 'Ask ') + approvalRouteLabel(this.workflow?.name || 'for approval')
       : ruleActionLabel(this.draft.action);
   }
 
@@ -2741,7 +2742,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
                 >
                   <option value="">Choose a route</option>
                   ${d.caller?.kind === 'member' ? html`<option value="member" ?selected=${this.memberDecides}>${memberDestination}</option>` : nothing}
-                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${w.name}</option>`)}
+                  ${this.workflows.map((w) => html`<option value=${w.id} ?selected=${w.id === d.workflow}>${approvalRouteLabel(w.name)}</option>`)}
                 </select></label
               >
               ${this.memberDecides ? html`<p class="help">Sent to this member’s Inbox and personal notifications according to their preferences.</p>` : nothing}

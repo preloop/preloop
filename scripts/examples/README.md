@@ -107,9 +107,13 @@ curl -X POST https://preloop.ai/api/v1/mcp-servers \
 4. Click "Save"
 5. Server will be scanned automatically for available tools
 
+<a id="testing-approval-workflows"></a>
+
 ### Testing Approval Routes
 
 The example server is designed to test approval routes in flows:
+
+<a id="create-approval-workflow"></a>
 
 #### Create Approval Route
 

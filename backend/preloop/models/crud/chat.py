@@ -561,7 +561,7 @@ class CRUDChat:
                 )
                 if workflows and not can_move_workflows:
                     raise PermissionError(
-                        "Approval route management permission is required to replace "
+                        "Approval workflow management permission is required to replace "
                         "this Slack connection"
                     )
                 for row in workflows:

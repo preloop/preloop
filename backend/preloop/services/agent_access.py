@@ -39,7 +39,7 @@ class Selection(BaseModel):
         if not self.display_name.isprintable() or len(set(tools)) != len(tools):
             raise ValueError("Choose a printable name and distinct tools.")
         if bool(self.writes) != bool(self.workflow_id):
-            raise ValueError("Choose a route only for selected writes.")
+            raise ValueError("Choose a workflow only for selected writes.")
         for value in tools:
             server, name = access.parse_tool_id(value)
             if (
@@ -162,7 +162,7 @@ def review(
         if route["unanswered"] != "Refuse" or any(
             w.timeout_decision != "decline" for w in flows
         ):
-            raise ValueError("Choose a route that refuses unanswered calls.")
+            raise ValueError("Choose a workflow that refuses unanswered calls.")
     name = draft.display_name[:75] + (
         " · Reviewed writes" if writes else " · Read only"
     )

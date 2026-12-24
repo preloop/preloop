@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { consoleHref } from '../console-route-aliases';
 import { LitElement, css, html, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -147,7 +148,7 @@ export class ApprovalReadiness extends LitElement {
           >${this.requestId ? 'Waiting in' : 'Requests that need review go to'}</strong
         >
         ${data.external ? 'the external approval service' : html`<a href=${consoleHref('/console/approvals')}>Approvals</a>`}
-        ${data.workflow_name ? html` via ${data.workflow_name}.` : '.'}
+        ${data.workflow_name ? html` via ${approvalRouteLabel(data.workflow_name)}.` : '.'}
       </p>
       ${data.ai_fallback && !this.requestId ? html`<p>AI approval is enabled. When uncertain: ${data.ai_fallback === 'escalate' ? 'send for human review' : data.ai_fallback}.</p>` : nothing}
       ${

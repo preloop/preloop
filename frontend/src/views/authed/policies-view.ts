@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { toolLabel } from '../../utils/tool-label';
 import { focusConsoleHeading } from '../../console-transition';
 import { pageTitle } from '../../utils/page-title';
@@ -2048,7 +2049,7 @@ export class PoliciesView extends LitElement {
               ?disabled=${disabled}
               @sl-change=${(event: Event) => this._setDefaults('default_approval_workflow', decodeURIComponent((event.target as HTMLSelectElement).value))}
             >
-              ${this._approvalPolicies.map((workflow) => html`<sl-option value=${encodeURIComponent(workflow.name)}>${workflow.name}</sl-option>`)}
+              ${this._approvalPolicies.map((workflow) => html`<sl-option value=${encodeURIComponent(workflow.name)}>${approvalRouteLabel(workflow.name)}</sl-option>`)}
             </sl-select>`
           : nothing
       }
@@ -3042,11 +3043,12 @@ export class PoliciesView extends LitElement {
     );
     if (!workflow) return nothing;
     if (action !== 'require_approval') {
-      if (!this._canManageWorkflows) return html`${workflow.name}`;
+      if (!this._canManageWorkflows)
+        return html`${approvalRouteLabel(workflow.name)}`;
       return html`<a
         href=${this._workflowEditorHref(workflow)}
         @click=${(event: Event) => event.stopPropagation()}
-        >${workflow.name}</a
+        >${approvalRouteLabel(workflow.name)}</a
       >`;
     }
     const expanded = this._expandedWorkflowRule === key;
@@ -3064,7 +3066,7 @@ export class PoliciesView extends LitElement {
     >
       <summary>
         Who decides? ·
-        ${workflow.name}${
+        ${approvalRouteLabel(workflow.name)}${
           workflow.timeout_seconds
             ? ` · ${formatCallDuration(workflow.timeout_seconds * 1000)} route window`
             : ''

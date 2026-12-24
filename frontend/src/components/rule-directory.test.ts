@@ -708,6 +708,18 @@ describe('Reviewed console rules', () => {
       expect(writes).to.be.empty;
     });
 
+  it('displays the stored seed as a route without writing a rename', async () => {
+    sinon.stub(flow, 'name').value('Default Approval Workflow');
+    const root = await mount('workflows');
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === 1);
+    await list.updateComplete;
+    expect(list.shadowRoot!.textContent).to.contain('Default Approval Route');
+    expect(list.rows[0].name).to.equal('Default Approval Workflow');
+    expect(list.rows[0].id).to.equal(flow.id);
+    expect(writes).to.be.empty;
+  });
+
   it('keeps workflow editing but withholds rebinding from tools-only managers', async () => {
     session.permissions = [
       'manage_tools',

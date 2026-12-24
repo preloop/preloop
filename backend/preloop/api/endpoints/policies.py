@@ -507,8 +507,8 @@ async def validate_policy(
                 PolicyValidationError(
                     path=path,
                     message=(
-                        f"{owner} references approval route '{name}' which "
-                        f"is not defined. Either add the route to your "
+                        f"{owner} references approval workflow '{name}' which "
+                        f"is not defined. Either add the workflow to your "
                         f"policy file under 'approval_workflows', or configure "
                         f"it in the console first."
                     ),
@@ -602,7 +602,7 @@ async def validate_policy(
             ):
                 _workflow_error(
                     f"$.approval_workflows[{idx}].escalation_workflow",
-                    f"Approval route '{wf.name}'",
+                    f"Approval workflow '{wf.name}'",
                     wf.escalation_workflow,
                 )
 
@@ -620,7 +620,7 @@ async def validate_policy(
             )
         if missing_workflow_seen and all_available_workflows:
             result.warnings.append(
-                "Available approval routes: "
+                "Available approval workflows: "
                 f"[{', '.join(sorted(all_available_workflows))}]"
             )
 

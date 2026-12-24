@@ -8,6 +8,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
+from functools import cache
 from datetime import UTC, datetime, timedelta
 from typing import Optional, Dict, Any, List, Set
 from urllib.parse import urljoin
@@ -42,6 +43,10 @@ from preloop.models.crud.approval_request import (
     get_approval_request_for_update_async,
 )
 from preloop.models.crud.approval_scope_grant import find_scope_grant_async
+from preloop.services.approval_attribution import (
+    notification_caller,
+    notification_callers,
+)
 from preloop.services.approval_rule_context import (
     asked_by_argument_rule,
     keeps_original_call,
@@ -552,12 +557,6 @@ async def _send_delayed_approval_email(
         logger.error(
             "Failed delayed email for approval %s: %s", request_id, type(exc).__name__
         )
-
-
-def _approval_push_title(title: str, caller: Optional[str]) -> str:
-    """Keep the caller visible on transports without an APNs subtitle."""
-    label = " ".join((caller or "").split())
-    return f"{title} · {label}" if label else title
 
 
 async def _send_android_push_transport(
@@ -2335,7 +2334,7 @@ class ApprovalService:
                 detail=(
                     "Approval request declined before automatic approval"
                     if timeout_veto
-                    else "One decline closes this request"
+                    else "One decline closes this workflow"
                     if single_decline
                     else f"Approval request declined (quorum cannot be reached: {decline_count} decline(s))"
                 ),
@@ -2819,7 +2818,7 @@ class ApprovalService:
         target = resolve_webhook_target(approval_workflow)
 
         if target is None:
-            error_msg = "No webhook URL configured in approval route"
+            error_msg = "No webhook URL configured in approval workflow"
             await self.update_approval_request(
                 approval_request.id,
                 ApprovalRequestUpdate(webhook_error=error_msg),
@@ -2893,7 +2892,9 @@ class ApprovalService:
 
         if chat_webhook and not external and rows is None:
             caller = chat_requester(
-                getattr(approval_request, "managed_agent_name", None)
+                notification_caller(
+                    getattr(approval_request, "managed_agent_name", None)
+                )
             )
             if caller:
                 headline = f"{caller} · {headline}"
@@ -3057,7 +3058,7 @@ class ApprovalService:
         try:
             endpoint = await sync_shim_endpoint_async(self.db, approval_workflow)
             if endpoint is None:
-                raise RuntimeError("approval route webhook endpoint unavailable")
+                raise RuntimeError("approval workflow webhook endpoint unavailable")
             result = await outbox.enqueue_raw_delivery_async(
                 self.db,
                 endpoint=endpoint,
@@ -4353,11 +4354,16 @@ class ApprovalService:
         from preloop.models.db.session import get_db_session
 
         # Batch fetch notification preferences in executor to avoid blocking event loop
+        callers: dict[str, str | None] = {}
+
         def _get_email_disabled_users(user_ids: List[uuid.UUID]) -> Set[uuid.UUID]:
             """Fetch users with email notifications disabled (runs in thread pool)."""
             disabled_users: Set[uuid.UUID] = set()
             sync_db = next(get_db_session())
             try:
+                callers.update(
+                    notification_callers(sync_db, approval_request, user_ids)
+                )
                 for uid in user_ids:
                     prefs = notification_preferences.get_by_user(sync_db, uid)
                     if prefs and not prefs.enable_email:
@@ -4417,6 +4423,11 @@ class ApprovalService:
                 # Send email (redact tool_args for display)
                 from preloop.utils.redaction import redact_dict
 
+                caller = callers.get(
+                    str(user_id),
+                    notification_caller(approval_request.managed_agent_name),
+                )
+                recipient_review = policy_review(approval_request, caller=caller)
                 outcome = await send_approval_request_email(
                     user_email=email_address,
                     tool_name=approval_request.tool_name,
@@ -4428,8 +4439,11 @@ class ApprovalService:
                     agent_reasoning=None
                     if review
                     else approval_request.agent_reasoning,
-                    summary=review.question if review else approval_request.summary,
-                    **({"policy_review": review, "excerpt": excerpt} if review else {}),
+                    summary=recipient_review.question
+                    if recipient_review
+                    else approval_request.summary,
+                    policy_review=recipient_review,
+                    excerpt=excerpt,
                     **(
                         {"escalation_notice": escalation_notice}
                         if escalation_notice
@@ -4443,7 +4457,7 @@ class ApprovalService:
                     ),
                     # Who asked, in the subject: an approver triaging an inbox
                     # decides on the caller as much as on the tool.
-                    agent_name=approval_request.managed_agent_name,
+                    agent_name=caller,
                     runtime_session_id=(
                         str(approval_request.runtime_session_id)
                         if approval_request.runtime_session_id
@@ -4552,6 +4566,7 @@ class ApprovalService:
         )
 
         review = policy_review(approval_request)
+        callers: dict[str, str | None] = {}
         content_devices: set[tuple[uuid.UUID, str]] = set()
         excerpt = None
         from preloop.services.push_notifications import (
@@ -4597,6 +4612,9 @@ class ApprovalService:
                 if not approver_user_ids:
                     return [], [], []
 
+                callers.update(
+                    notification_callers(sync_db, approval_request, approver_user_ids)
+                )
                 # Collect user tokens for both iOS and Android
                 ios_tokens_list = []
                 android_tokens_list = []
@@ -4707,8 +4725,6 @@ class ApprovalService:
             expires_at=approval_request.expires_at,
             agent_reasoning=approval_request.agent_reasoning,
             tool_args={} if review else redact_dict(approval_request.tool_args or {}),
-            summary=review.question if review else approval_request.summary,
-            **({"policy_review": review} if review else {}),
             **({"escalated": True} if escalated else {}),
             rule_context=approval_request.rule_context,
             **(
@@ -4721,7 +4737,6 @@ class ApprovalService:
                 if not review and external_url(approval_request)
                 else {}
             ),
-            agent_name=approval_request.managed_agent_name,
             account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
@@ -4730,14 +4745,24 @@ class ApprovalService:
             ),
         )
 
-        payload = NotificationPayloadBuilder.new_approval_request(**payload_kwargs)
-        content_payload = (
-            NotificationPayloadBuilder.new_approval_request(
-                **payload_kwargs, excerpt=excerpt
+        @cache
+        def push_payload(
+            caller: str | None, with_content: bool, native: bool
+        ) -> dict[str, Any]:
+            """Keep direct APNs and each recipient's permitted copy separate."""
+            recipient_review = policy_review(approval_request, caller=caller)
+            return NotificationPayloadBuilder.new_approval_request(
+                **payload_kwargs,
+                agent_name=caller,
+                summary=recipient_review.question
+                if recipient_review
+                else approval_request.summary,
+                policy_review=recipient_review,
+                excerpt=excerpt if with_content else None,
+                include_caller_in_title=not native,
             )
-            if excerpt
-            else payload
-        )
+
+        default_caller = notification_caller(approval_request.managed_agent_name)
 
         apns_priority = 10 if priority_str in ["urgent", "high"] else 5
         fcm_priority = "high" if priority_str in ["urgent", "high"] else "normal"
@@ -4799,10 +4824,8 @@ class ApprovalService:
         # Send to iOS devices
         for user_id, token, apns_env in ios_tokens:
             token = (token or "").strip()
-            device_payload = (
-                content_payload if (user_id, token) in content_devices else payload
-            )
-            alert = device_payload["aps"]["alert"]
+            caller = callers.get(str(user_id), default_caller)
+            with_content = (user_id, token) in content_devices
             if not token:
                 logger.warning(
                     "Skipping blank iOS push token for approval %s (user=%s)",
@@ -4820,6 +4843,10 @@ class ApprovalService:
                 continue
             try:
                 token_apns_service = select_apns_service(apns_service, apns_env)
+                device_payload = push_payload(
+                    caller, with_content, bool(token_apns_service)
+                )
+                alert = device_payload["aps"]["alert"]
                 if token_apns_service:
                     # Use native APNs, routed to the environment that issued
                     # the token (sandbox for Xcode builds, production for
@@ -4886,9 +4913,7 @@ class ApprovalService:
                     result = await send_push_via_proxy(
                         platform="ios",
                         device_token=token,
-                        title=_approval_push_title(
-                            alert["title"], approval_request.managed_agent_name
-                        ),
+                        title=alert["title"],
                         body=alert["body"],
                         data=device_payload["data"],
                         priority="high" if apns_priority == 10 else "normal",
@@ -4917,10 +4942,8 @@ class ApprovalService:
         # Send to Android devices
         for user_id, token in android_tokens:
             token = (token or "").strip()
-            device_payload = (
-                content_payload if (user_id, token) in content_devices else payload
-            )
-            alert = device_payload["aps"]["alert"]
+            caller = callers.get(str(user_id), default_caller)
+            with_content = (user_id, token) in content_devices
             if not token:
                 logger.warning(
                     "Skipping blank Android push token for approval %s (user=%s)",
@@ -4936,11 +4959,11 @@ class ApprovalService:
                 )
                 continue
             try:
+                device_payload = push_payload(caller, with_content, False)
+                alert = device_payload["aps"]["alert"]
                 result = await _send_android_push_transport(
                     token=token,
-                    title=_approval_push_title(
-                        alert["title"], approval_request.managed_agent_name
-                    ),
+                    title=alert["title"],
                     body=alert["body"],
                     data=device_payload["data"],
                     priority=fcm_priority,
@@ -5367,7 +5390,8 @@ class ApprovalService:
         request_id = str(approval_request.id)
         tool_name = approval_request.tool_name
         approval_token = approval_request.approval_token
-        agent_name = approval_request.managed_agent_name
+        default_caller = notification_caller(approval_request.managed_agent_name)
+        callers: dict[str, str | None] = {}
         base_url = self.base_url
         escalation_users = tuple(approval_workflow.escalation_user_ids or ())
         escalation_teams = tuple(approval_workflow.escalation_team_ids or ())
@@ -5389,14 +5413,19 @@ class ApprovalService:
                 if not escalation_user_ids:
                     return set(), [], []
 
-                emails: list[str] = []
+                callers.update(
+                    notification_callers(sync_db, approval_request, escalation_user_ids)
+                )
+                emails: list[tuple[str, str | None]] = []
                 ios_tokens_list = []
                 android_tokens_list = []
 
                 for user_id in escalation_user_ids:
                     user = crud_user.get(sync_db, id=user_id)
                     if user and user.email:
-                        emails.append(user.email)
+                        emails.append(
+                            (user.email, callers.get(str(user_id), default_caller))
+                        )
 
                     # Get device tokens
                     prefs = notification_preferences.get_by_user(sync_db, user_id)
@@ -5413,7 +5442,7 @@ class ApprovalService:
                 sync_db.close()
 
             emails_sent = 0
-            for email in emails:
+            for email, agent_name in emails:
                 try:
                     send_escalation_email(
                         user_email=email,
@@ -5455,7 +5484,7 @@ class ApprovalService:
         from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
-        payload = NotificationPayloadBuilder.new_approval_request(
+        payload_kwargs = dict(
             request_id=request_id,
             tool_name=tool_name,
             priority="high",  # Escalations are always high priority
@@ -5465,7 +5494,6 @@ class ApprovalService:
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
             external_url=external_url(approval_request),
-            agent_name=agent_name,
             account_id=str(approval_request.account_id),
             runtime_session_id=(
                 str(approval_request.runtime_session_id)
@@ -5477,21 +5505,20 @@ class ApprovalService:
         sent_count = 0
         failed_count = 0
 
-        # Extract notification details for FCM
-        notification_title = _approval_push_title(
-            payload["aps"]["alert"]["title"], agent_name
-        )
-        notification_body = (
-            payload.get("aps", {})
-            .get("alert", {})
-            .get("body", "Original approvers did not respond")
-        )
-        notification_data = payload.get("data", {})
+        @cache
+        def escalation_payload(caller: str | None, native: bool) -> dict[str, Any]:
+            """Use the same transport-specific title as the initial alert."""
+            return NotificationPayloadBuilder.new_approval_request(
+                **payload_kwargs, agent_name=caller, include_caller_in_title=not native
+            )
 
         # Send to iOS devices
-        for _user_id, token, apns_env in ios_tokens:
+        for user_id, token, apns_env in ios_tokens:
             try:
                 token_apns_service = select_apns_service(apns_service, apns_env)
+                payload = escalation_payload(
+                    callers.get(str(user_id), default_caller), bool(token_apns_service)
+                )
                 if token_apns_service:
                     (
                         success,
@@ -5511,9 +5538,9 @@ class ApprovalService:
                     result = await send_push_via_proxy(
                         device_token=token,
                         platform="ios",
-                        title=notification_title,
-                        body=notification_body,
-                        data=notification_data,
+                        title=payload["aps"]["alert"]["title"],
+                        body=payload["aps"]["alert"]["body"],
+                        data=payload["data"],
                         apns_environment=apns_env,
                         category=payload["aps"].get("category"),
                     )
@@ -5531,13 +5558,16 @@ class ApprovalService:
         # parameter), which is how escalation pushes came to fail silently.
         # Dead tokens are not pruned here; the main path prunes them on the
         # next regular send.
-        for _user_id, token in android_tokens:
+        for user_id, token in android_tokens:
             try:
+                payload = escalation_payload(
+                    callers.get(str(user_id), default_caller), False
+                )
                 result = await _send_android_push_transport(
                     token=token,
-                    title=notification_title,
-                    body=notification_body,
-                    data=notification_data,
+                    title=payload["aps"]["alert"]["title"],
+                    body=payload["aps"]["alert"]["body"],
+                    data=payload["data"],
                     priority="high",
                     fcm_available=fcm_available,
                     use_proxy=use_proxy,

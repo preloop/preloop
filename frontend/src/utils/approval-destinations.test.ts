@@ -9,7 +9,7 @@ import {
 
 const standard = {
   id: 'wf-1',
-  name: 'Default Approval Route',
+  name: 'Default Approval Workflow',
   approval_type: 'standard',
   is_default: true,
   notification_channels: ['email'],
@@ -23,6 +23,10 @@ const slack = {
 
 describe('approval destinations', () => {
   it('picks the named route, else the default', () => {
+    expect(
+      workflowForRule([slack, standard], 'Default Approval Workflow')
+    ).to.equal(standard);
+    expect(standard.name).to.equal('Default Approval Workflow');
     expect(workflowForRule([standard, slack], 'Finance')?.id).to.equal('wf-2');
     expect(workflowForRule([standard, slack], null)?.id).to.equal('wf-1');
     expect(workflowForRule([standard, slack], 'Gone')?.id).to.equal('wf-1');

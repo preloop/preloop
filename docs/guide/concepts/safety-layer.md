@@ -45,6 +45,8 @@ This is the main shift from older approval-only framing: Preloop is not just ask
 
 ---
 
+<a id="access-rules-vs-approval-workflows"></a>
+
 ## Access Rules vs Approval Routes
 
 Rules determine what an agent may do. An approval route determines who decides a held request, in what order, how many votes it needs, and when to escalate. A Flow is an automation that Preloop runs. Calls made by a Flow still follow the applicable rules.
@@ -60,6 +62,8 @@ Access rules live on a tool and answer:
 - when should this action be allowed?
 - when should it be denied?
 - when should it require approval?
+
+<a id="approval-workflows"></a>
 
 ### Approval Routes
 

@@ -56,7 +56,7 @@ before renaming a role they reference.
 | Edit, connect, rescan or delete servers they created | `manage_own_mcp_servers` |
 | Read rules and see approval routes | `view_tools`, `view_policies`, `view_approvals` |
 
-To let someone edit routes, select **Manage approval routes** (`manage_approval_workflows`) in **Approvals**.
+To let someone edit routes, grant both `view_approvals` and **Manage approval routes** (`manage_approval_workflows`) in **Approvals**.
 
 Leave account-wide server and agent management permissions unchecked.
 Servers created before ownership was recorded, or whose creator has left,

@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from './approval-route-label';
 /**
  * Plain words for tool rules, and the argument paths a rule can test.
  *
@@ -178,7 +179,7 @@ export function describeCondition(
 /** Plain words for a rule action. */
 export function describeAction(action: string, workflowName?: string | null) {
   if (action === 'require_approval') {
-    return `ask for approval using ${workflowName || 'the default approval route'}`;
+    return `ask for approval using ${workflowName ? approvalRouteLabel(workflowName) : 'the default approval route'}`;
   }
   if (action === 'deny') return 'block the call';
   return 'let it run without approval';

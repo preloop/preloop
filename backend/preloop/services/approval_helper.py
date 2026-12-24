@@ -624,7 +624,7 @@ async def require_approval(
                     logger.error(f"Provided approval workflow {workflow_id} not found")
                     return (
                         False,
-                        f"Error: Approval route with ID '{workflow_id}' not found",
+                        f"Error: Approval workflow with ID '{workflow_id}' not found",
                     )
 
                 # If no config exists, this is a standalone approval request
@@ -808,7 +808,7 @@ async def require_approval(
                     )
                     return (
                         False,
-                        f"Error: Approval route not found for tool '{tool_name}'",
+                        f"Error: Approval workflow not found for tool '{tool_name}'",
                     )
 
             # Tool requires approval - handle it with streaming
@@ -1148,7 +1148,7 @@ async def require_approval(
                         "status": "pending_approval",
                         "request_id": str(approval_request_id),
                         "message": (
-                            f"This tool call triggered approval route '{workflow_name}'. "
+                            f"This tool call triggered approval workflow '{workflow_name}'. "
                             f"Approval request has been sent to {', '.join(approver_display) if approver_display else 'configured approvers'} "
                             f"via {channels_display}. "
                             + (f"{timeout_notice} " if timeout_notice else "")

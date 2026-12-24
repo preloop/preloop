@@ -3981,7 +3981,7 @@ func runAgentsStarterPolicy(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Printf("  Policy: %s\n", applyResult.PolicyName)
 	fmt.Printf("  MCP servers: %d created, %d updated\n", applyResult.MCPServersCreated, applyResult.MCPServersUpdated)
-	fmt.Printf("  Approval routes: %d created, %d updated\n", applyResult.PoliciesCreated, applyResult.PoliciesUpdated)
+	fmt.Printf("  Approval workflows: %d created, %d updated\n", applyResult.PoliciesCreated, applyResult.PoliciesUpdated)
 	fmt.Printf("  Tools: %d created, %d updated", applyResult.ToolsCreated, applyResult.ToolsUpdated)
 	if applyResult.ToolsSkipped > 0 {
 		fmt.Printf(", %d skipped", applyResult.ToolsSkipped)
@@ -4057,12 +4057,12 @@ func buildStarterPolicyPrompt(serverName string, tools []starterPolicyTool) stri
 	b.WriteString("Requirements:\n")
 	b.WriteString("- Preserve the current account configuration.\n")
 	b.WriteString("- Scope changes to this MCP server and its tools.\n")
-	b.WriteString("- Do not modify unrelated MCP servers, tool rules, approval routes, or defaults unless needed for safe onboarding.\n")
-	b.WriteString("- Reuse existing approval routes from the current configuration when they already fit.\n")
+	b.WriteString("- Do not modify unrelated MCP servers, tool rules, approval workflows, or defaults unless needed for safe onboarding.\n")
+	b.WriteString("- Reuse existing approval workflows from the current configuration when they already fit.\n")
 	b.WriteString("- Prefer allow rules for clearly read-only/query/list/get/search tools.\n")
 	b.WriteString("- Prefer require_approval for mutating, write-capable, privileged, destructive, or otherwise high-impact tools.\n")
 	b.WriteString("- If a tool is ambiguous, prefer require_approval.\n")
-	b.WriteString("- If a new approval route is required, keep it minimal and reusable.\n")
+	b.WriteString("- If a new approval workflow is required, keep it minimal and reusable.\n")
 	b.WriteString("- Preserve any existing tool rules for this server unless they conflict with the safe starter posture.\n\n")
 	b.WriteString("Discovered tools for this server:\n")
 

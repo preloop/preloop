@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { openRuleEditor } from '../utils/rule-motion';
@@ -696,7 +697,7 @@ export class RuleDirectory extends LitElement {
         title: 'Rotate webhook secret?',
         message:
           'The next delivery for ' +
-          row.name +
+          approvalRouteLabel(row.name) +
           ' will use a new signing secret. Update the receiver immediately.',
         confirmLabel: 'Rotate secret',
         variant: 'danger',
@@ -788,7 +789,7 @@ export class RuleDirectory extends LitElement {
     const href = flowLink(row.id);
     return {
       id: row.id,
-      name: row.name,
+      name: approvalRouteLabel(row.name),
       href: this.manage
         ? href
         : workflowPage + '?tool=' + encodeURIComponent(row.id),
@@ -806,7 +807,7 @@ export class RuleDirectory extends LitElement {
           <p>
             ${row.default ? 'Account default · ' : ''}${row.required} required ·
             ${row.channel === 'Inbox and Slack' ? 'Reply in Slack or Inbox.' : 'Open the case to decide.'}
-            ${row.fallback ? 'Fallback · ' + row.fallback : ''}
+            ${row.fallback ? 'Fallback · ' + approvalRouteLabel(row.fallback) : ''}
           </p>
           <p>
             Notice preview · An agent requested a tool call. Review the matching
@@ -916,7 +917,9 @@ export class RuleDirectory extends LitElement {
         row.adapters.map(nativeAdapterGroupName).join(', ') ||
           'Seen from agents',
         row.rule || 'Account default',
-        this.can('view_approvals') ? row.workflow || 'Inherited' : '—',
+        this.can('view_approvals')
+          ? approvalRouteLabel(row.workflow || 'Inherited')
+          : '—',
       ],
       actions: html`<section>
         ${
@@ -949,7 +952,8 @@ export class RuleDirectory extends LitElement {
       return 'Unavailable';
     const inherited =
       row.workflow_source === 'tool' || row.workflow_source === 'account';
-    const name = inherited ? 'Default: ' + row.workflow : row.workflow;
+    const name =
+      (inherited ? 'Default: ' : '') + approvalRouteLabel(row.workflow);
     if (!row.workflow_id) return name;
     const href = this.can('manage_approval_workflows')
       ? flowLink(row.workflow_id)
@@ -1295,7 +1299,7 @@ export class RuleDirectory extends LitElement {
                 <code>${this.secret}</code>`
             : removing && row
               ? html`<p>
-                    ${row.name} · ${workflowUsage(row.used)}
+                    ${approvalRouteLabel(row.name)} · ${workflowUsage(row.used)}
                     ${row.rules?.join(', ')}
                   </p>
                   ${

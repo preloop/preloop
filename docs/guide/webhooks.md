@@ -387,6 +387,8 @@ The payload stays far below GitHub's 10 top-level key and 64 KB limits; a
 delivery that would exceed them fails instead of being truncated. Setup is
 in [Completion by GitHub repository_dispatch](flows/restricted-ci.md#completion-by-github-repository_dispatch).
 
+<a id="approval-workflow-webhooks"></a>
+
 ## Approval route webhooks
 
 An approval route sends its approval requests to a webhook configured in

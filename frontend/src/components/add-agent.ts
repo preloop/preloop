@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 /**
  * Add an agent: a production identity with its own key and a small explicit
  * tool list, created in one server operation and verified by its first read.
@@ -1419,7 +1420,7 @@ export class AddAgent extends LitElement {
                         value=${flow.id}
                         ?selected=${flow.id === this.workflowId}
                       >
-                        ${flow.name}
+                        ${approvalRouteLabel(flow.name)}
                       </option>`
                   )}
                 </select>
@@ -1541,7 +1542,7 @@ export class AddAgent extends LitElement {
       ${
         review.workflow
           ? html`<div class="line" data-workflow>
-              <span>${review.workflow.name}</span>
+              <span>${approvalRouteLabel(review.workflow.name)}</span>
               <span class="meta"
                 >${review.workflow.reviewers} ·
                 ${review.workflow.ready ? 'Ready' : 'Not ready'}</span

@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { EditorSession, sameEditorGrants } from '../utils/editor-session';
 import { html, nothing, type TemplateResult } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
@@ -493,7 +494,9 @@ export class ServerRuleReview {
             >`;
     const { server, tools, workflow } = review;
     const warning = workflow
-      ? html`<p>Default approval route · ${workflow.name}</p>`
+      ? html`<p>
+          Default approval route · ${approvalRouteLabel(workflow.name)}
+        </p>`
       : approvalWarning([]);
     const preset =
       tools.length <= 5000 &&

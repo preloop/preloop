@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import {
   approvalChoice,
@@ -1212,7 +1213,7 @@ export class WriteRule extends LitElement {
                 >
                 ${this.caller ? html`<small>${scopedPrecedence}</small>` : nothing}
                 ${this.data.member_decides && this.data.action === 'require_approval' ? html`<small>Decided by ${this.caller?.label === 'Me' ? review.route?.reviewers || 'you' : this.caller?.label}</small>` : nothing}
-                ${review.route ? html`<small>${review.route.name} · ${routeText(review.route)}</small>` : nothing}
+                ${review.route ? html`<small>${approvalRouteLabel(review.route.name)} · ${routeText(review.route)}</small>` : nothing}
                 <rule-matches
                   .draft=${this.data}
                   .review=${review}

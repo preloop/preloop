@@ -37,9 +37,7 @@ def validate_scope_approval_config(value: dict | None) -> dict | None:
         try:
             UUID(str(value.get("approval_workflow", "")))
         except ValueError:
-            raise ValueError(
-                "approval_workflow must be an approval route UUID"
-            ) from None
+            raise ValueError("approval_workflow must be a workflow UUID") from None
     return value
 
 

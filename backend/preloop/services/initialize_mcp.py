@@ -732,7 +732,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, account_id=account_id, name=approval_workflow
                 )
                 if not workflow:
-                    return f"Error: Approval route '{approval_workflow}' not found for your account"
+                    return f"Error: Approval workflow '{approval_workflow}' not found for your account"
                 workflow_id = str(workflow.id)
             else:
                 # No workflow specified, use the default workflow
@@ -740,7 +740,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, account_id=account_id
                 )
                 if not default_workflow:
-                    return "Error: No default approval route found for your account. Please create an approval route first."
+                    return "Error: No default approval workflow found for your account. Please create an approval workflow first."
                 workflow_id = str(default_workflow.id)
         finally:
             db.close()
@@ -813,7 +813,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         granted = (
             f"Approval granted for operation: {operation}\n"
             f"Caller: {caller}\n"
-            f"Route used: {approval_workflow or 'default'}"
+            f"Workflow used: {approval_workflow or 'default'}"
         )
         if not normalized_schema:
             return granted
@@ -1279,7 +1279,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     "ok": False,
                     "error": {
                         "code": "note_scope_grant_unavailable",
-                        "message": "The note rule requires approval but has no route.",
+                        "message": "The note rule requires approval but has no workflow.",
                     },
                 }
             from preloop.services.dynamic_fastmcp import (

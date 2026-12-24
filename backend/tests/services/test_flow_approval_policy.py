@@ -468,7 +468,7 @@ async def test_request_agent_permission_records_flow_policy_approval() -> None:
         == models.AutoApprovedReason.FLOW_APPROVAL_POLICY
     )
     assert kwargs["standing_bypass_text"] == (
-        "Auto-approved by the approval rule of flow Nightly"
+        "Auto-approved by the approval policy of flow Nightly"
     )
 
 

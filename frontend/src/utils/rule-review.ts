@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from './approval-route-label';
 import { html } from 'lit';
 import '@shoelace-style/shoelace/dist/components/radio-group/radio-group.js';
 import '@shoelace-style/shoelace/dist/components/radio/radio.js';
@@ -38,7 +39,9 @@ export function reviewToolRule(
       ? 'Require approval for'
       : ruleActionLabel(action);
   const route =
-    action === 'require_approval' && workflow ? ` using ${workflow}` : '';
+    action === 'require_approval' && workflow
+      ? ` using ${approvalRouteLabel(workflow)}`
+      : '';
   return `${verb} ${subject} to ${tool} on ${server}${route}.${subject === 'every call' ? ' No condition limits this rule.' : ''}`;
 }
 
@@ -64,7 +67,7 @@ export function reviewModelRule(
           ? 'Rewrite the provider request and redact stored copies.'
           : 'Redact stored copies only.';
       case 'require_approval':
-        return `Use ${rule.approval_workflow || defaultWorkflow || 'the default route'}.`;
+        return `Use ${approvalRouteLabel(rule.approval_workflow || defaultWorkflow || 'the default route')}.`;
       case 'deny':
         return rule.target === 'model.request'
           ? 'Stop the prompt before it reaches the provider.'

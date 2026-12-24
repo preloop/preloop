@@ -27,7 +27,7 @@ func (r policyRemoval) String() string {
 		return fmt.Sprintf("REMOVES configuration and rules for tool %s", r.Tool)
 	}
 	if r.Workflow != "" {
-		return fmt.Sprintf("REMOVES approval route %q from tool %s", r.Workflow, r.Tool)
+		return fmt.Sprintf("REMOVES approval workflow %q from tool %s", r.Workflow, r.Tool)
 	}
 	return fmt.Sprintf("REMOVES condition from tool %s: %s", r.Tool, r.Condition)
 }
@@ -139,7 +139,7 @@ func confirmPolicyRemovals(cmd *cobra.Command, out io.Writer, removals []policyR
 		return nil
 	}
 	if !nonInteractiveAutoConfirm() && !stdinIsTerminal() {
-		return fmt.Errorf("policy would remove %d approval route(s) or condition(s); nothing was applied. Re-run with --yes to apply anyway", len(removals))
+		return fmt.Errorf("policy would remove %d approval workflow(s) or condition(s); nothing was applied. Re-run with --yes to apply anyway", len(removals))
 	}
 	confirmed, err := confirmAction(cmd.InOrStdin(), out, fmt.Sprintf("Apply this policy and make %d removal(s)? (y/N): ", len(removals)))
 	if err != nil {

@@ -196,6 +196,7 @@ class NotificationPayloadBuilder:
         policy_review: Optional[Review] = None,
         excerpt: Optional[Excerpt] = None,
         escalated: bool = False,
+        include_caller_in_title: bool = False,
     ) -> Dict[str, Any]:
         """Build payload for new approval request.
 
@@ -223,6 +224,7 @@ class NotificationPayloadBuilder:
             policy_review: Question, rule, and reason for a policy hold.
             excerpt: Held-content excerpt for an eligible device.
             escalated: Whether the original approval window elapsed.
+            include_caller_in_title: Use the title for transports without subtitles.
 
         Returns:
             APNs payload dictionary.
@@ -357,6 +359,10 @@ class NotificationPayloadBuilder:
 
         if escalated:
             title = "Escalated Approval"
+        if include_caller_in_title and asker:
+            # FCM questions display data.title. Build both copies before fitting.
+            title = f"{title} · {_clip(' '.join(asker.split()), 120)}"
+            subtitle = tool_display
         if policy_review:
             body = "\n".join(
                 [
