@@ -2,7 +2,7 @@ import './capability-extension';
 import './upstream-connections';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { scanMCPServer } from '../api';
+import { scanMCPServer, type CatalogServer } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
 import type { PresetDiscovery } from './plan-rule-review';
@@ -19,6 +19,15 @@ import {
   rememberRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { formatLocalDateTime } from '../utils/date';
+import { prefixFrom, serverNameFrom } from '../utils/server-catalog';
+import {
+  answerServerRequest,
+  forgetServerRequest,
+  keepServerRequest,
+  keptServerRequest,
+  readServerRequest,
+  type ServerRequest,
+} from '../utils/server-requests';
 import { keepPlanReturn, planOf, withPlan } from '../utils/plan-return';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
@@ -76,6 +85,10 @@ export class ConnectServer extends MCPServerForm {
   ) => void;
   @property() resume = '';
   @property() resumeMode?: Receipt['connection_mode'];
+  /** The waiting request this dialog answers; its server is filled in. */
+  @property() request = '';
+  @state() private asked?: ServerRequest;
+  @state() private askedNotice = '';
   @state() private step = 0;
   @state() private impact?: Impact;
   @state() private saved?: Receipt;
@@ -180,6 +193,13 @@ export class ConnectServer extends MCPServerForm {
       .catalog-card {
         overflow-wrap: anywhere;
       }
+      .facts {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+      }
+      .facts small {
+        color: var(--console-meta-color);
+      }
     `,
   ];
 
@@ -193,6 +213,65 @@ export class ConnectServer extends MCPServerForm {
       void this.verify(false);
     }
     void focusTitle(this);
+  }
+  protected willUpdate(): void {
+    if (this.request && this._catalogLoaded && !this.askStarted) {
+      this.askStarted = true;
+      void this.fillFromRequest();
+    }
+  }
+  private askStarted = false;
+  /** Start with the server a member asked for, not with the list. */
+  private async fillFromRequest(): Promise<void> {
+    try {
+      const asked = await readServerRequest(this.request, this.lifetime.signal);
+      if (this.lifetime.signal.aborted || !this._choosing || this.step) return;
+      if (asked.state !== 'pending') {
+        this.askedNotice = 'This request already has an answer.';
+        return;
+      }
+      this.asked = asked;
+      const entry = this._catalog.find((item) => item.id === asked.catalog_id);
+      this._pickCatalog(entry ?? null);
+      if (!entry) {
+        this.serverName = asked.name;
+        this.serverUrl = asked.url ?? '';
+        this.toolPrefix = prefixFrom(asked.name);
+      }
+    } catch {
+      if (!this.lifetime.signal.aborted)
+        this.askedNotice =
+          'Could not load the request. Choose the server here.';
+    }
+  }
+  /** The server works now, so the people who asked for it can know. */
+  private async answerRequest(server: string): Promise<void> {
+    const request = this.asked?.id ?? keptServerRequest(server);
+    if (!request) return;
+    try {
+      await answerServerRequest(
+        request,
+        { server_id: server },
+        this.lifetime.signal
+      );
+      forgetServerRequest();
+      this.asked = undefined;
+      this.askedNotice = 'The people who asked for this server can see it now.';
+    } catch {
+      if (!this.lifetime.signal.aborted)
+        this.askedNotice =
+          'The server works, but the request still waits. Answer it in the Inbox.';
+    }
+  }
+
+  protected _pickCatalog(entry: CatalogServer | null): void {
+    super._pickCatalog(entry);
+    // Nothing to fill in and no sign-in to choose: go and look at it.
+    if (
+      entry?.auth_type === 'none' &&
+      !Object.keys(entry.endpoint_options ?? {}).length
+    )
+      void this.check();
   }
   private async loadConnections(): Promise<void> {
     // The filtered inventory page cannot establish whether a server is connected.
@@ -242,7 +321,7 @@ export class ConnectServer extends MCPServerForm {
       return;
     }
     this.serverUrl = url.href;
-    this.serverName = this.serverName.trim() || url.hostname.split('.')[0];
+    this.serverName = this.serverName.trim() || serverNameFrom(url.href);
     const prefix = normalizeToolPrefix(this.toolPrefix);
     if (prefix && !/^[a-z0-9_]{1,32}$/.test(prefix)) {
       this.errorMessage =
@@ -276,18 +355,28 @@ export class ConnectServer extends MCPServerForm {
       ) {
         this.agentKeyHeader = this.server?.agent_key_header || 'Authorization';
         this.bearerToken = this.oauthClientSecret = '';
-        this.authType = result.oauth
-          ? 'oauth'
-          : this._catalogEntry?.auth_type === 'bearer' || result.required
-            ? 'bearer'
-            : 'none';
+        // A server that answers without sign-in may still offer one.
+        const open =
+          this._catalogEntry?.auth_type === 'none' && !result.required;
+        this.authType = open
+          ? 'none'
+          : result.oauth
+            ? 'oauth'
+            : this._catalogEntry?.auth_type === 'bearer' || result.required
+              ? 'bearer'
+              : 'none';
         this.connectionMode =
           result.can_manage && this.authType !== 'none'
             ? 'per_member'
             : 'shared';
       }
+      const first = this.checkedUrl !== this.serverUrl;
       this.checkedUrl = this.serverUrl;
-      this.go(1);
+      this.go(
+        first && this._catalogEntry?.auth_type === 'none' && !result.required
+          ? 2
+          : 1
+      );
     } catch (error) {
       this.errorMessage = (error as Error).message;
     } finally {
@@ -457,6 +546,7 @@ export class ConnectServer extends MCPServerForm {
     if (!this.saved || !this.isConnected) return;
     rememberRuleSuggestions(this.saved.id);
     keepPlanReturn();
+    if (this.asked) keepServerRequest(this.asked.id, this.saved.id);
     await this._startOAuthFlow(this.saved.id, this.switching);
     if (this.errorMessage) {
       clearRuleSuggestions();
@@ -509,6 +599,7 @@ export class ConnectServer extends MCPServerForm {
         tools: first.items,
         time: server.last_scan_at,
       };
+      void this.answerRequest(id);
       this.dispatchEvent(new CustomEvent('inventory-change'));
     } catch {
       this.errorMessage =
@@ -668,6 +759,8 @@ export class ConnectServer extends MCPServerForm {
   private serverFields(): unknown {
     const entry = this._catalogEntry;
     return html` ${entry ? html`<p>${entry.description} <a href=${entry.docs_url} target="_blank" rel="noopener noreferrer">Setup guide</a></p>` : nothing}
+      ${this.asked ? html`<p>Asked for: “${this.asked.reason}”</p>` : nothing}
+      ${entry && !this.server ? html`<div class="facts">${this._toolFacts(entry)}</div>` : nothing}
       ${
         entry && Object.keys(entry.endpoint_options || {}).length
           ? html`<sl-select
@@ -688,13 +781,10 @@ export class ConnectServer extends MCPServerForm {
         .value=${this.serverUrl}
         @sl-input=${(e: Event) => (this.serverUrl = value(e))}
         @sl-change=${() => {
-          const host = URL.parse(this.serverUrl)?.hostname.split('.')[0];
-          if (host && !this.server && !this.serverName) {
-            this.serverName = host;
-            this.toolPrefix = host
-              .toLowerCase()
-              .replace(/[^a-z0-9_]/g, '_')
-              .slice(0, 32);
+          const name = serverNameFrom(this.serverUrl);
+          if (name && !this.server && !this.serverName) {
+            this.serverName = name;
+            this.toolPrefix = prefixFrom(name);
           }
         }}
       ></sl-input>
@@ -779,6 +869,7 @@ export class ConnectServer extends MCPServerForm {
         >${this.serverName} · ${this.serverUrl.split('?')[0]} ·
         ${this._prefixPreview()}</small
       >
+      ${this._catalogEntry && !this.server ? html`<div class="facts">${this._toolFacts(this._catalogEntry)}</div>` : nothing}
       <h2>What this allows</h2>
       ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? (!this.headerSupported ? html`<p>Header unavailable. This change leaves any saved agent key header in place.</p>` : html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>`) : nothing}
       ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}
@@ -837,6 +928,17 @@ export class ConnectServer extends MCPServerForm {
         >
       </div>`;
   }
+  /** What the wait is for; the button alone only shows a spinner. */
+  private get progress(): string {
+    if (!this.isLoading) return '';
+    const host = URL.parse(this.serverUrl)?.host || 'the server';
+    if (this.step === 0)
+      return `Asking ${host} how to sign in. This can take a few seconds.`;
+    if (this.step === 2)
+      return `Connecting to ${this.serverName} and reading its tools.`;
+    return '';
+  }
+
   render(): TemplateResult<1> {
     // Keep the verified state with only one focus trap and Escape handler.
     if (this.reviewing) return html``;
@@ -888,6 +990,9 @@ export class ConnectServer extends MCPServerForm {
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
       ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      <p role="status" ?hidden=${!this.progress && !this.askedNotice}>
+        ${this.progress || this.askedNotice}
+      </p>
       <footer slot="footer">
         <sl-button
           size="small"

@@ -1314,6 +1314,24 @@ describe('console-add-menu', () => {
     ...root(el).querySelectorAll<HTMLElement>('[role="menuitem"]'),
   ];
 
+  /** The three agent forms stand behind one entry. */
+  const agentForms = [
+    'agent.add',
+    'agent.create',
+    'agent.onboard',
+    'agent.connect',
+  ];
+  const grouped = () => {
+    const { actions } = launchers(access());
+    return [
+      {
+        label: 'Add an agent',
+        consequence: 'An app you use, or an agent you run.',
+      },
+      ...actions.filter((a) => !agentForms.includes(a.id)),
+    ];
+  };
+
   async function open(el: ConsoleAddMenu) {
     (root(el).querySelector('button.add') as HTMLElement).click();
     await el.updateComplete;
@@ -1350,7 +1368,7 @@ describe('console-add-menu', () => {
     expect(
       root(el).querySelector('[role="menu"]')!.getAttribute('aria-label')
     ).to.equal('Add');
-    const expected = launchers(access()).actions;
+    const expected = grouped();
     expect(
       items(el).map((item) => item.querySelector('.label')!.textContent)
     ).to.eql(expected.map((row) => row.label));
@@ -1382,7 +1400,7 @@ describe('console-add-menu', () => {
     await el.updateComplete;
     press('Backspace');
     await el.updateComplete;
-    expect(items(el)).to.have.length(launchers(access()).actions.length);
+    expect(items(el)).to.have.length(grouped().length);
     press('End');
     expect(root(el).activeElement).to.equal(items(el)[items(el).length - 1]);
     press('ArrowDown');
@@ -1400,14 +1418,73 @@ describe('console-add-menu', () => {
     const expected = launchers(access()).actions.map((a) => a.id);
     const launch = sinon.spy();
     el.launch = launch;
-    for (let i = 0; i < expected.length; i++) {
+    for (const id of expected) {
       await open(el);
-      items(el)[i].click();
+      if (agentForms.includes(id)) {
+        root(el).querySelector<HTMLElement>('[data-agents]')!.click();
+        await el.updateComplete;
+      }
+      root(el).querySelector<HTMLElement>(`[data-id="${id}"]`)!.click();
       await el.updateComplete;
       expect(go.called).to.be.false;
-      expect(launch.lastCall.args[0]).to.equal(expected[i]);
+      expect(launch.lastCall.args[0]).to.equal(id);
       expect(root(el).querySelector('[role="menu"]')).to.equal(null);
     }
+  });
+
+  it('asks which agent behind one entry, and Escape goes one step back', async () => {
+    const el = await render();
+    await open(el);
+    const entry = items(el)[0];
+    expect(entry.getAttribute('aria-haspopup')).to.equal('menu');
+    entry.click();
+    await waitUntil(() => items(el).length === 3);
+    await el.updateComplete;
+    expect(
+      items(el).map((item) => item.querySelector('.label')!.textContent)
+    ).to.include.members([
+      'An app I use',
+      'Agents on a computer',
+      'An agent I build or host',
+    ]);
+    expect(root(el).activeElement).to.equal(items(el)[0]);
+    const escape = () =>
+      (root(el).activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          composed: true,
+        })
+      );
+    escape();
+    await waitUntil(() => items(el).length === grouped().length);
+    await el.updateComplete;
+    expect((root(el).activeElement as HTMLElement).dataset.id).to.equal(
+      'agent'
+    );
+    escape();
+    await el.updateComplete;
+    expect(root(el).querySelector('[role="menu"]')).to.equal(null);
+  });
+
+  it('still finds each agent form by typing its own name', async () => {
+    const el = await render();
+    await open(el);
+    for (const key of 'onb') {
+      (root(el).activeElement as HTMLElement).dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, composed: true })
+      );
+      await el.updateComplete;
+      await el.updateComplete;
+    }
+    expect(items(el).map((item) => item.dataset.id)).to.eql(['agent.onboard']);
+  });
+
+  it('needs no second step when only one agent form is allowed', async () => {
+    const el = await render(access(['view_tools', 'view_agents']));
+    await open(el);
+    expect(root(el).querySelector('[data-agents]')).to.equal(null);
+    expect(items(el).map((item) => item.dataset.id)).to.eql(['agent.connect']);
   });
 
   it('closes on a tap outside', async () => {

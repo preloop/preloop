@@ -65322,6 +65322,13 @@ components:
         email_verified:
           type: boolean
           title: Email Verified
+        email_verification_required:
+          type: boolean
+          title: Email Verification Required
+          description: True in the registration response when this address must be
+            verified before the first sign-in. A client that would sign in right after
+            registering should ask for the verification instead.
+          default: false
         is_superuser:
           type: boolean
           title: Is Superuser

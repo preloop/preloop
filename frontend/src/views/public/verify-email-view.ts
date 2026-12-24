@@ -2,6 +2,7 @@ import { REST_API_PREFIX } from '../../api-path';
 import { LitElement, html } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { Router } from '../../router';
+import { consumeLoginReturn } from '../../utils/login-return';
 import { formStyles } from '../../styles/form-styles';
 import { ApiError, post } from '../../api';
 import { setPendingMfaChallenge } from '../../services/mfa';
@@ -17,10 +18,6 @@ export class VerifyEmailView extends LitElement {
 
   @state()
   private error = '';
-
-  /** True when the link also signed the user in, so the console is one click. */
-  @state()
-  private signedIn = false;
 
   static styles = [formStyles];
 
@@ -40,7 +37,8 @@ export class VerifyEmailView extends LitElement {
       });
       // The link is the only thing an unverified user can act on, so it is
       // also the sign-in. Storing the tokens the endpoint returns turns
-      // "verify, then go and find the login page" into one click. An older
+      // "verify, then go and find the login page" into nothing at all: the
+      // console opens, or whatever the person was on the way to. An older
       // server returns only a message, and then this stays a plain
       // confirmation.
       if (data?.access_token) {
@@ -48,10 +46,11 @@ export class VerifyEmailView extends LitElement {
         if (data.refresh_token) {
           localStorage.setItem('refreshToken', data.refresh_token);
         }
-        this.signedIn = true;
         window.dispatchEvent(
           new CustomEvent('auth-change', { bubbles: true, composed: true })
         );
+        Router.go(consumeLoginReturn() || '/console');
+        return;
       }
       this.isLoading = false;
     } catch (error) {
@@ -68,11 +67,6 @@ export class VerifyEmailView extends LitElement {
       this.isLoading = false;
       console.error('Email verification failed', error);
     }
-  }
-
-  private _goToConsole(event: Event) {
-    event.preventDefault();
-    Router.go('/console');
   }
 
   render() {
@@ -125,23 +119,10 @@ export class VerifyEmailView extends LitElement {
           <h2>Email Verified</h2>
           <sl-alert variant="success" open>
             <sl-icon slot="icon" name="check-circle"></sl-icon>
-            ${
-              this.signedIn
-                ? 'Your email is verified and you are signed in.'
-                : 'Your email has been successfully verified. You can now sign in.'
-            }
+            Your email has been successfully verified. You can now sign in.
           </sl-alert>
           <div class="form-links">
-            ${
-              this.signedIn
-                ? html`<a
-                    href="/console"
-                    @click=${this._goToConsole}
-                    id="go-to-console"
-                    >Go to the console</a
-                  >`
-                : html`<a href="/login">Proceed to Sign in</a>`
-            }
+            <a href="/login">Proceed to Sign in</a>
           </div>
         </div>
       </div>

@@ -12485,6 +12485,14 @@ export interface CatalogServer {
   bearer_auth_note?: string | null;
   endpoint_options?: Record<string, string>;
   docs_url: string;
+  /** Who runs the server. */
+  publisher?: string | null;
+  category?: string | null;
+  /** A public server without sign-in, run by its publisher, to try with. */
+  sample?: boolean;
+  /** The main tools the vendor documents, compared on `tools_as_of`. */
+  tools?: { name: string; access: 'read' | 'change' }[];
+  tools_as_of?: string | null;
   starter_rules: CatalogStarterRule[];
   /** Only on an account server's entry, with the server's tool names. */
   hints?: import('./utils/rule-words').RuleHint[] | null;
