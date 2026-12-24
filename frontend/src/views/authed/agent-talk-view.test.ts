@@ -1461,7 +1461,7 @@ describe('agent-talk-view live reply', () => {
     const bubble = chat.shadowRoot!.querySelector(
       '[data-testid="live-reply"] .bubble-text'
     );
-    return bubble ? (bubble.textContent ?? '') : null;
+    return bubble ? (bubble.textContent ?? '').trim() : null;
   }
 
   async function mount(): Promise<AgentTalkView> {
