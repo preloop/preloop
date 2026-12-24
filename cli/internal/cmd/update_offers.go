@@ -18,6 +18,9 @@ type updateOffer struct {
 	missing     []string
 	selection   onboardSelection
 	controlOnly bool
+	// targeted offers add only what is missing. The agent keeps its key,
+	// model and MCP setup, so running sessions are not cut off.
+	targeted bool
 }
 
 func updateAgentOffer(agent AgentConfig, baseURL string, controlHandled bool) updateOffer {
@@ -95,7 +98,9 @@ func updateAgentOffer(agent AgentConfig, baseURL string, controlHandled bool) up
 	}
 	sel.Approvals = &approvals
 	sel.AgentControl = control
-	offer.controlOnly = state != nil && !missingMCP && len(offer.missing) == 1 && offer.missing[0] == "control"
+	offer.targeted = state != nil && !missingMCP && !full && len(offer.missing) > 0 &&
+		(!containsString(offer.missing, "approvals") || approvalsEnableSupported(agent))
+	offer.controlOnly = offer.targeted && len(offer.missing) == 1 && offer.missing[0] == "control"
 	offer.selection = sel
 	return offer
 }
@@ -138,8 +143,16 @@ func sidecarRepairNeeded(spec agentControlSidecarSpec, serviceFile string) bool 
 
 func (offer updateOffer) command() string {
 	name := shellQuoteAgentName(offer.agent.Name)
-	if offer.controlOnly {
-		return "preloop agents control enable " + name
+	if offer.targeted {
+		var commands []string
+		for _, capability := range offer.missing {
+			if capability == "control" {
+				commands = append(commands, "preloop agents control enable "+name)
+			} else {
+				commands = append(commands, approvalsEnableCommand(offer.agent))
+			}
+		}
+		return strings.Join(commands, " && ")
 	}
 	sel := offer.selection
 	command := "preloop agents onboard " + name + " --level " + sel.level()
@@ -155,8 +168,17 @@ func (offer updateOffer) command() string {
 }
 
 var reviewUpdateOffer = func(cmd *cobra.Command, input *bufio.Reader, offer updateOffer, baseURL string) error {
-	if offer.controlOnly {
-		return runAgentsControlEnable(cmd, []string{offer.agent.Name})
+	if offer.targeted {
+		for _, capability := range offer.missing {
+			enable := runAgentsApprovalsEnable
+			if capability == "control" {
+				enable = runAgentsControlEnable
+			}
+			if err := enable(cmd, []string{offer.agent.Name}); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	client := authenticatedDiscoveryClient()
 	if client == nil {
@@ -199,6 +221,9 @@ func offerUpdateOnboarding(cmd *cobra.Command, agents []AgentConfig, controlHand
 			continue
 		}
 		question := "Review setup now?"
+		if offer.targeted {
+			question = "Add it now? The agent keeps its key, model and MCP servers."
+		}
 		if offer.controlOnly {
 			question = "Enable remote control from the Preloop console now?"
 		}

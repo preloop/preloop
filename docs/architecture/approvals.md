@@ -189,9 +189,14 @@ same session.
 `hook_event_name=PermissionRequest` means Claude Code itself is about to ask,
 after `PreToolUse` was satisfied. Deny rules still decide. Allow rules,
 remembered approvals and approval on timeout do not. An AI review is stored as
-advice and the request goes to a person, whatever the route's fallback is. With
-native approvals off and no rule that requires approval, the endpoint creates no
-approval and returns `reason_code` `native_approvals_off`. The approval's rule context carries
+advice and the request goes to a person, whatever the route's fallback is.
+Installing the hook is the choice to ask, so the account's
+`native_tool_approvals: off` does not apply here: it is the value every new
+account is created with and cannot be told from a decision. Other native calls
+are still approved automatically under it. An `off` on the agent or the flow is
+always deliberate and wins: without a rule that requires approval, the endpoint
+creates no approval and returns `reason_code` `native_approvals_off`. Approval
+readiness reports this as `claude_code_prompts`. The approval's rule context carries
 `approval_behavior: every_call` and `asked_locally_on_expiry`, so an expired
 request reads as handed back to the terminal. The CLI passes on only a decision
 a named person made, or an explicit deny rule; every other answer is no decision.

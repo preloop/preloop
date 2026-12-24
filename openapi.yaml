@@ -63036,6 +63036,12 @@ components:
           type: boolean
           title: Enforced
           default: true
+        claude_code_prompts:
+          type: boolean
+          title: Claude Code Prompts
+          description: Whether prompts Claude Code raises itself are asked in Preloop.
+            Only an off setting on the agent itself switches them off.
+          default: true
         workflow_name:
           anyOf: &id008
           - type: string

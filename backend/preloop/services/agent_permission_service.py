@@ -195,6 +195,8 @@ async def native_tool_approvals_disabled(
     account_id: str,
     managed_agent_id: Optional[uuid.UUID],
     flow_id: Optional[uuid.UUID] = None,
+    *,
+    own_setting_only: bool = False,
 ) -> bool:
     """Return True when native tool approvals are switched off for this caller.
 
@@ -211,6 +213,17 @@ async def native_tool_approvals_disabled(
     An explicit per-subject "enforce" therefore shields the caller from an
     account default of "off": overrides are bidirectional, not just
     "off wins".
+
+    Args:
+        db: Async database session.
+        account_id: Account of the caller.
+        managed_agent_id: Agent that asks, when known.
+        flow_id: Flow the agent runs in, when it does.
+        own_setting_only: Ignore the account default. New accounts start with
+            "off", so there it does not say that somebody chose it.
+
+    Returns:
+        True when the setting that applies is "off".
     """
     chain = _subject_chain(managed_agent_id, flow_id)
     result = await db.execute(
@@ -229,7 +242,7 @@ async def native_tool_approvals_disabled(
     )
     row = result.first()
     values = list(row) if row else [None] * (len(chain) + 1)
-    for value in values:
+    for value in values[: len(chain)] if own_setting_only else values:
         setting = str(value or "").strip().lower()
         if setting in (NATIVE_TOOL_APPROVALS_ENFORCE, NATIVE_TOOL_APPROVALS_OFF):
             return setting == NATIVE_TOOL_APPROVALS_OFF
@@ -312,7 +325,7 @@ NO_WORKFLOW_RELEASE_REASON = (
 )
 
 
-#: Shown when the operator switched approvals off and Claude Code still asks.
+#: Shown when approvals are switched off on the agent itself and Claude Code asks.
 APPROVALS_OFF_RELEASE_REASON = (
     "Native tool approvals are switched off for this agent in Preloop, so "
     "Claude Code's own permission prompt decides this call."
@@ -913,7 +926,14 @@ async def request_agent_permission(
 
         approvals_off = (managed_agent_id is not None or flow_id is not None) and (
             await native_tool_approvals_disabled(
-                db, account_id, managed_agent_id, flow_id=flow_id
+                db,
+                account_id,
+                managed_agent_id,
+                flow_id=flow_id,
+                # Claude Code stops for this prompt in any case, and a person
+                # installed the hook that forwards it. The account default is
+                # about calls that would otherwise run.
+                own_setting_only=claude_code_prompt,
             )
         )
         if approvals_off and claude_code_prompt and matched_require is None:

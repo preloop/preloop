@@ -120,6 +120,8 @@ def test_agent_mode_overrides_account_default(
     )
     assert response.status_code == 200, response.text
     assert response.json()["enforced"] is expected
+    # The account default does not switch Claude Code's own prompts off.
+    assert response.json()["claude_code_prompts"] is (override != "off")
 
 
 def test_foreign_pending_request_returns_404(

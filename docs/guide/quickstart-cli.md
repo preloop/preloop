@@ -132,6 +132,7 @@ preloop agents discover        # Detect local agents, then offer the onboarding 
 preloop agents onboard --all --yes  # Explicitly select all runnable agents
 preloop agents onboard <name>  # Explicitly onboard a known agent
 preloop agents control enable <name> # Send prompts to a connected agent from the console
+preloop agents approvals enable <name> # Add missing approval hooks, nothing else
 preloop agents validate <name> # Verify MCP, gateway, and Agent Control readiness
 
 preloop policy list            # List policy versions, newest first

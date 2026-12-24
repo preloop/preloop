@@ -999,6 +999,8 @@ func init() {
 	agentsCmd.AddCommand(agentsValidateCmd)
 	agentsCmd.AddCommand(agentsInstallPluginCmd, agentsControlCmd)
 	agentsControlCmd.AddCommand(agentsControlEnableCmd)
+	agentsCmd.AddCommand(agentsApprovalsCmd)
+	agentsApprovalsCmd.AddCommand(agentsApprovalsEnableCmd)
 	agentsCmd.AddCommand(agentsRestoreCmd)
 	agentsCmd.AddCommand(agentsOffboardCmd)
 	agentsCmd.AddCommand(agentsRemoveCmd)

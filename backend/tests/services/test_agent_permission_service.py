@@ -2545,7 +2545,7 @@ async def _ask_without_workflow(
     source: str,
     *,
     rule_outcome: Any = None,
-    approvals_off: bool = False,
+    approvals_off: bool | str = False,
     workflow: Any = None,
     configure: AsyncMock | None = None,
     **kwargs: Any,
@@ -2555,7 +2555,8 @@ async def _ask_without_workflow(
     Args:
         source: Hook source reported by the adapter.
         rule_outcome: Result of the native access rules, None when none match.
-        approvals_off: Whether native tool approvals are switched off.
+        approvals_off: True when switched off on the agent, "account" when off
+            is only the account default.
         workflow: A workflow every lookup returns, None for an empty account.
         configure: Spy for the workflow pinned on first use.
         **kwargs: Extra ``request_agent_permission`` arguments (flows).
@@ -2564,6 +2565,12 @@ async def _ask_without_workflow(
         The decision tuple, the DB mock and the ``create_and_notify`` mock.
     """
     db = _empty_account_db()
+
+    async def switched_off(*_args: Any, own_setting_only: bool = False, **_: Any):
+        return bool(approvals_off) and not (
+            own_setting_only and approvals_off == "account"
+        )
+
     if workflow is not None:
         db.execute.return_value.scalars.return_value.first.return_value = workflow
     approval = MagicMock()
@@ -2585,7 +2592,7 @@ async def _ask_without_workflow(
         ),
         patch(
             "preloop.services.agent_permission_service.native_tool_approvals_disabled",
-            new=AsyncMock(return_value=approvals_off),
+            new=switched_off,
         ),
         patch(
             "preloop.services.native_flow_park.pending_park_reason",
@@ -2789,7 +2796,54 @@ async def test_require_rule_keeps_its_context_on_claude_codes_own_prompt() -> No
 
 
 @pytest.mark.asyncio
-async def test_approvals_off_leaves_claude_codes_own_prompt_local() -> None:
+async def test_account_default_off_still_asks_claude_codes_own_prompt() -> None:
+    """New accounts start with off, and Claude Code stops for this prompt anyway."""
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off="account",
+        hook_event_name="PermissionRequest",
+    )
+    create.assert_awaited_once()
+    assert create.await_args.kwargs["approval_workflow"] is _HUMAN_ROUTE
+    # Recorded for a person, not approved by the standing "off" setting.
+    assert create.await_args.kwargs["standing_bypass_reason"] is None
+
+    # Every other call Claude Code would ask about is still auto-approved.
+    _result, _db, create = await _ask_without_workflow(
+        "claude_code", workflow=_HUMAN_ROUTE, approvals_off="account"
+    )
+    create.assert_awaited_once()
+    assert (
+        create.await_args.kwargs["standing_bypass_reason"]
+        == "native_tool_approvals_off"
+    )
+
+
+@pytest.mark.asyncio
+async def test_account_default_off_keeps_the_deny_rule_and_the_missing_route() -> None:
+    """The deny rule decides, and without a route the terminal does."""
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "claude_code",
+        workflow=_HUMAN_ROUTE,
+        approvals_off="account",
+        rule_outcome=("deny", "No deletes", None, None),
+        hook_event_name="PermissionRequest",
+    )
+    assert decision == "deny"
+    create.assert_not_awaited()
+
+    (decision, *_), _db, create = await _ask_without_workflow(
+        "claude_code", approvals_off="account", hook_event_name="PermissionRequest"
+    )
+    assert decision == "release"
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_approvals_off_on_the_agent_leaves_claude_codes_own_prompt_local() -> (
+    None
+):
     """Nobody is asked, so nothing may be recorded as approved either."""
     (decision, reason, request_id, _), _db, create = await _ask_without_workflow(
         "claude_code",

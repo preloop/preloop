@@ -9,6 +9,13 @@ class ApprovalReadiness(RouteFields):
     """Configured human route, independent of enforcement or notification delivery."""
 
     enforced: bool = True
+    claude_code_prompts: bool = Field(
+        default=True,
+        description=(
+            "Whether prompts Claude Code raises itself are asked in Preloop. "
+            "Only an off setting on the agent itself switches them off."
+        ),
+    )
     workflow_name: str | None = None
     workflow_id: str | None = None
     recipients: list[str] = Field(default_factory=list)

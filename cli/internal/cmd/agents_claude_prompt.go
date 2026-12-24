@@ -472,20 +472,12 @@ func claudePromptHookMissing(agent AgentConfig) bool {
 		!claudePromptHookInstalled() && !claudePromptsOptedOut(agent)
 }
 
-// claudePromptInstallCommand adds the hook without changing the setup level,
-// so model routing stays as it is.
-func claudePromptInstallCommand(agent AgentConfig, baseURL string) string {
-	command := "preloop agents onboard " + shellQuoteAgentName(agent.Name)
-	if offer := updateAgentOffer(agent, strings.TrimRight(baseURL, "/"), true); offer.selection.Approvals != nil && !offer.controlOnly {
-		command = offer.command()
-	}
-	return command + " --no-claude-prompts=false"
-}
-
 // claudePromptRoute is the part of the approval readiness that decides whether
 // and how long Preloop asks.
 type claudePromptRoute struct {
-	Enforced       *bool  `json:"enforced"`
+	Enforced *bool `json:"enforced"`
+	// Prompts is absent on a server that follows Enforced for these prompts.
+	Prompts        *bool  `json:"claude_code_prompts"`
 	RouteName      string `json:"route_name"`
 	RouteID        string `json:"route_id"`
 	WorkflowName   string `json:"workflow_name"`
@@ -508,17 +500,21 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	}
 	var route claudePromptRoute
 	if client == nil || !client.IsAuthenticated() || client.Get(path, &route) != nil || route.Enforced == nil {
-		say("Native approvals and the approval route could not be checked. Sign in with `preloop auth login` and run `preloop agents status \"Claude Code\"`.")
+		say("The native approvals setting and the approval route could not be checked. Sign in with `preloop auth login` and run `preloop agents status \"Claude Code\"`.")
 		return
 	}
-	if !*route.Enforced {
-		say("Native approvals: off, so the prompt stays in the terminal unless one of your rules requires approval. Turn them on at %s", settings)
+	if route.Prompts != nil && !*route.Prompts {
+		say("Not asked in Preloop: native approvals are switched off on this agent itself. The prompt stays in the terminal unless one of your rules requires approval. To be asked, choose \"Inherit account default\" at %s", settings)
+		return
+	}
+	if route.Prompts == nil && !*route.Enforced {
+		say("Not asked in Preloop: this server follows the native approvals setting, which is off. The prompt stays in the terminal unless one of your rules requires approval. Update the server, or turn native approvals on at %s", settings)
 		return
 	}
 	name := firstNonEmptyString(route.RouteName, route.WorkflowName)
 	id := firstNonEmptyString(route.RouteID, route.WorkflowID)
 	if name == "" && id == "" {
-		say("Native approvals: on, but no approval route is set up, so the prompt stays in the terminal. Add one at %s/console/inbox/approval-routes", base)
+		say("Not asked in Preloop: no approval route is set up, so the prompt stays in the terminal. Add one at %s/console/inbox/approval-routes", base)
 		return
 	}
 	timeout := route.TimeoutSeconds
@@ -529,7 +525,10 @@ func writeClaudePromptRoute(out io.Writer, client *api.Client, baseURL, agentID 
 	if timeout >= 7200 && timeout%3600 == 0 {
 		window = fmt.Sprintf("%d h", timeout/3600)
 	}
-	say("Native approvals: on. Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	say("Asked in Preloop. Approval route: %s, timeout %s. After that the approval expires and Claude Code asks in the terminal.", firstNonEmptyString(name, id), window)
+	if !*route.Enforced {
+		say("Native approvals are off. That still approves other calls automatically and does not affect these prompts.")
+	}
 	say("Until then a background agent's prompt can be answered only in Preloop, not in the terminal.")
 	say("Change the timeout at %s/console/inbox/approval-routes?edit_workflow=%s (12 hours = 43200 seconds). It applies to every approval on that route.", base, url.QueryEscape(id))
 }
@@ -545,7 +544,7 @@ func printClaudePromptStatus(out io.Writer, agent AgentConfig, client *api.Clien
 		base = client.BaseURL()
 	}
 	if !claudePromptHookInstalled() {
-		fmt.Fprintf(out, "Claude Code's own prompts: terminal only, PermissionRequest hook not installed. To also ask in Preloop, run:\n  %s\n", claudePromptInstallCommand(agent, base)) //nolint:errcheck
+		fmt.Fprintf(out, "Claude Code's own prompts: terminal only, PermissionRequest hook not installed. To also ask in Preloop, run:\n  %s\n", approvalsEnableCommand(agent)) //nolint:errcheck
 		return
 	}
 	fmt.Fprintln(out, "Claude Code's own prompts: PermissionRequest hook installed") //nolint:errcheck
@@ -562,7 +561,7 @@ func printClaudePromptNotice(out io.Writer, agent AgentConfig, client *api.Clien
 	if value := strings.TrimSpace(os.Getenv(claudeSkipRemovalPromptEnv)); value != "" && value != "0" {
 		effect = "is set here and stops working while this hook is installed: Claude Code asks about dangerous removals again"
 	}
-	fmt.Fprintf(out, "  Claude Code's own prompts are now also asked in Preloop. %s %s. Use --no-claude-prompts to keep these prompts in the terminal only.\n", //nolint:errcheck
-		claudeSkipRemovalPromptEnv, effect)
+	fmt.Fprintf(out, "  Claude Code's own prompts are now also asked in Preloop. %s %s. To keep these prompts in the terminal only: %s --no-claude-prompts\n", //nolint:errcheck
+		claudeSkipRemovalPromptEnv, effect, approvalsEnableCommand(agent))
 	writeClaudePromptRoute(out, client, baseURL, agentID)
 }

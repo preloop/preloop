@@ -915,7 +915,9 @@ Coverage follows the host's actual hook events: Claude Code uses `PreToolUse`,
 and `PermissionRequest` for the prompts it raises itself in any permission mode.
 That second hook waits as long as the approval route allows, never takes an
 allow rule as an answer, and returns no decision when nobody answers.
-`--no-claude-prompts` leaves it out; `agents status` shows whether it works. See
+`--no-claude-prompts` leaves it out; `agents status` shows whether it works.
+`preloop agents approvals enable "Claude Code"` adds only the missing hook to a
+connected agent and keeps its key and model. See
 [Claude Code](../docs/guide/clients/claude-code.md#prompts-claude-code-raises-itself-permissionrequest-hook).
 Cursor uses `beforeShellExecution`, `beforeMCPExecution`, and `preToolUse`, with
 deduplication only while the corresponding dedicated hook is installed. Cursor
