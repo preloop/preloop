@@ -7,6 +7,7 @@ import {
   SERVER_REQUESTS_CHANGED,
   type ServerRequest,
 } from '../utils/server-requests';
+import { showToast } from './confirm-dialog';
 import { MCPServerForm } from './mcp-server-form';
 import {
   focusTitle,
@@ -116,19 +117,19 @@ export class AskForServer extends MCPServerForm {
     }
     this.isLoading = true;
     this.errorMessage = '';
-    const { signal } = this.asking;
     try {
       const url = this.serverUrl.trim();
       this.sent = await askForServer(
         this._catalogEntry
           ? { catalog_id: this._catalogEntry.id, reason }
-          : { name, ...(url ? { url } : {}), reason },
-        signal
+          : { name, ...(url ? { url } : {}), reason }
       );
       window.dispatchEvent(new Event(SERVER_REQUESTS_CHANGED));
       void focusTitle(this);
     } catch (error) {
-      if (!signal.aborted) this.errorMessage = (error as Error).message;
+      this.errorMessage = (error as Error).message;
+      if (!this.isConnected)
+        showToast(`Could not ask for ${name}. ${this.errorMessage}`, 'danger');
     } finally {
       this.isLoading = false;
     }

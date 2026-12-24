@@ -453,4 +453,125 @@ describe('Asking for a server', () => {
       null
     );
   });
+
+  async function openRequest(request: string) {
+    const el = await fixture<MCPServerForm>(
+      html`<connect-server
+        .canList=${true}
+        .request=${request}
+      ></connect-server>`
+    );
+    await waitUntil(() => (el as any).asked);
+    await el.updateComplete;
+    return el;
+  }
+  const back = async (el: MCPServerForm) => {
+    find(el, '[slot="footer"] sl-button').click();
+    await waitUntil(() => find(el, '[data-catalog-id="deepwiki"]'));
+  };
+  const answers = () => sent.filter((call) => call.path.endsWith('/answer'));
+
+  it('does not answer a request with another server', async () => {
+    sessionStorage.setItem(
+      'preloop.console.serverRequest',
+      JSON.stringify(['ask-1', 'other'])
+    );
+    const el = await openRequest('ask-1');
+    await back(el);
+    expect(find(el, 'sl-dialog').textContent).to.contain(
+      'The request for Code host still waits in the Inbox.'
+    );
+    find(el, '[data-catalog-id="deepwiki"]').click();
+    await waitUntil(() => (el as any).step === 2);
+    await (el as any).answerRequest('other');
+    expect(answers()).to.deep.equal([]);
+  });
+
+  it('answers again when the admin returns to the server that was asked for', async () => {
+    const el = await openRequest('ask-1');
+    await back(el);
+    find(el, '[data-catalog-id="code"]').click();
+    await el.updateComplete;
+    expect(find(el, 'sl-dialog').textContent).to.contain('To read our issues');
+    expect(find(el, 'sl-dialog').textContent).not.to.contain('still waits');
+    await (el as any).answerRequest('srv');
+    expect(answers()).to.have.length(1);
+  });
+
+  it('does not bring back a request that loads after the admin moved on', async () => {
+    const el = await open('connect-server');
+    find(el, '[data-catalog-id="code"]').click();
+    await el.updateComplete;
+    await back(el);
+    (el as any).request = 'ask-1';
+    await (el as any).fillFromRequest();
+    expect((el as any)._choosing).to.equal(true);
+    expect((el as any).asked).to.equal(undefined);
+  });
+
+  it('still sends the answer when the dialog closes, and reports a failure', async () => {
+    let settle!: (response: Response) => void;
+    answer = () =>
+      new Promise<Response>((done) => (settle = done)) as unknown as Response;
+    const el = await openRequest('ask-1');
+    const signal = () =>
+      (window.fetch as sinon.SinonStub)
+        .getCalls()
+        .find((call) => String(call.args[0]).endsWith('/answer'))?.args[1]
+        ?.signal as AbortSignal | undefined;
+    const written = (el as any).answerRequest('srv');
+    await waitUntil(() => answers().length === 1);
+    el.remove();
+    expect(signal()?.aborted ?? false).to.equal(false);
+    settle(Response.json({ detail: 'Not now.' }, { status: 409 }));
+    await written;
+    await waitUntil(() =>
+      [...document.querySelectorAll('sl-alert')].some((toast) =>
+        toast.textContent!.includes('the request still waits in the Inbox')
+      )
+    );
+    document.querySelectorAll('sl-alert').forEach((toast) => toast.remove());
+  });
+
+  it('still sends a request when the dialog closes, and reports a failure', async () => {
+    let settle!: (response: Response) => void;
+    answer = () =>
+      new Promise<Response>((done) => (settle = done)) as unknown as Response;
+    const el = await open('ask-for-server');
+    find(el, '[data-catalog-id="code"]').click();
+    await el.updateComplete;
+    (el as any).reason = 'To read our issues';
+    const written = (el as any).send();
+    await waitUntil(() => sent.length === 1);
+    el.remove();
+    const call = (window.fetch as sinon.SinonStub)
+      .getCalls()
+      .find((item) => item.args[1]?.method === 'POST')!;
+    expect(call.args[1].signal?.aborted ?? false).to.equal(false);
+    settle(Response.json({ detail: 'Not now.' }, { status: 409 }));
+    await written;
+    await waitUntil(() =>
+      [...document.querySelectorAll('sl-alert')].some((toast) =>
+        toast.textContent!.includes('Not now.')
+      )
+    );
+    document.querySelectorAll('sl-alert').forEach((toast) => toast.remove());
+  });
+
+  it('leaves the notice about a private address with that address', async () => {
+    const el = await openRequest('ask-1');
+    Object.assign(el, {
+      privateImpact: { can_manage: true, sets: [] },
+      unchecked: true,
+      checkedUrl: CODE.url,
+      suggestedName: 'old',
+    });
+    await el.updateComplete;
+    expect(find(el, '.private')).to.exist;
+    await back(el);
+    expect(!!find(el, '.private')).to.equal(false);
+    expect((el as any).unchecked).to.equal(false);
+    expect((el as any).checkedUrl).to.equal('');
+    expect((el as any).suggestedName).to.equal('');
+  });
 });

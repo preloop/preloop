@@ -37,6 +37,7 @@ import {
   rereadPlan,
   withPlan,
 } from '../utils/plan-return';
+import { showToast } from './confirm-dialog';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
@@ -247,11 +248,20 @@ export class ConnectServer extends MCPServerForm {
     }
   }
   private askStarted = false;
+  /** The request whose server the admin left for the list. */
+  private leftRequest?: ServerRequest;
+  private returned = false;
   /** Start with the server a member asked for, not with the list. */
   private async fillFromRequest(): Promise<void> {
     try {
       const asked = await readServerRequest(this.request, this.lifetime.signal);
-      if (this.lifetime.signal.aborted || !this._choosing || this.step) return;
+      if (
+        this.lifetime.signal.aborted ||
+        this.returned ||
+        !this._choosing ||
+        this.step
+      )
+        return;
       if (asked.state !== 'pending') {
         this.askedNotice = 'This request already has an answer.';
         return;
@@ -275,23 +285,38 @@ export class ConnectServer extends MCPServerForm {
     const request = this.asked?.id ?? keptServerRequest(server);
     if (!request) return;
     try {
-      await answerServerRequest(
-        request,
-        { server_id: server },
-        this.lifetime.signal
-      );
+      await answerServerRequest(request, { server_id: server });
       forgetServerRequest();
       this.asked = undefined;
       this.askedNotice = 'The people who asked for this server can see it now.';
-    } catch {
-      if (!this.lifetime.signal.aborted)
-        this.askedNotice =
-          'The server works, but the request still waits. Answer it in the Inbox.';
+    } catch (error) {
+      this.askedNotice = `The server works, but the request still waits in the Inbox. ${(error as Error).message}`;
+      if (!this.isConnected) showToast(this.askedNotice, 'warning');
     }
+  }
+
+  /** Another server is not an answer to the request, and starts clean. */
+  protected _showCatalog(): void {
+    this.returned = true;
+    if (this.asked) {
+      this.leftRequest = this.asked;
+      this.askedNotice = `The request for ${this.asked.name} still waits in the Inbox.`;
+      this.asked = undefined;
+      forgetServerRequest();
+    }
+    this.privateImpact = undefined;
+    this.unchecked = false;
+    this.checkedUrl = this.suggestedName = '';
+    super._showCatalog();
   }
 
   protected _pickCatalog(entry: CatalogServer | null): void {
     super._pickCatalog(entry);
+    if (entry && entry.id === this.leftRequest?.catalog_id) {
+      this.asked = this.leftRequest;
+      this.leftRequest = undefined;
+      this.askedNotice = '';
+    }
     // Nothing to fill in and no sign-in to choose: go and look at it.
     if (
       entry?.auth_type === 'none' &&

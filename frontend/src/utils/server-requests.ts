@@ -55,14 +55,9 @@ export async function ownServerRequests(
 export async function askForServer(
   body: { reason: string } & (
     { catalog_id: string } | { name: string; url?: string }
-  ),
-  signal?: AbortSignal
+  )
 ): Promise<ServerRequest> {
-  return await request(path, {
-    method: 'POST',
-    body: JSON.stringify(body),
-    signal,
-  });
+  return await request(path, { method: 'POST', body: JSON.stringify(body) });
 }
 
 export async function withdrawServerRequest(
@@ -83,15 +78,14 @@ export async function readServerRequest(
   });
 }
 
+/** Takes no signal: closing a dialog must not cancel an answer on its way. */
 export async function answerServerRequest(
   id: string,
-  body: { server_id: string } | { reason: string },
-  signal?: AbortSignal
+  body: { server_id: string } | { reason: string }
 ): Promise<ServerRequest & { people: number }> {
   return await request(`${path}/${encodeURIComponent(id)}/answer`, {
     method: 'POST',
     body: JSON.stringify(body),
-    signal,
   });
 }
 

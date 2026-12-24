@@ -97,7 +97,23 @@ def _public_address(value: str) -> str:
         or any(c.isspace() for c in value.strip())
     ):
         raise ValueError(message)
-    return f"{parts.scheme}://{host}{f':{port}' if port else ''}{parts.path}"
+    # ``hostname`` drops the brackets an IPv6 address needs before a port.
+    shown = f"[{host}]" if ":" in host else host
+    return f"{parts.scheme}://{shown}{f':{port}' if port else ''}{parts.path}"
+
+
+def _is_listed_server(row: models.ServerRequest, address: str | None) -> bool:
+    """Whether ``address`` is on a host of the listed server someone asked for."""
+    entry = get_catalog_server(row.catalog_id or "")
+    hosts = {urlsplit(row.url or "").hostname}
+    if entry:
+        hosts |= {host.lower() for host in entry.match.hosts}
+        hosts |= {
+            urlsplit(url).hostname
+            for url in (entry.url, *entry.endpoint_options.values())
+        }
+    host = urlsplit(address or "").hostname
+    return host is not None and host in hosts
 
 
 def _can_connect(db: Session, user: models.User) -> bool:
@@ -236,6 +252,9 @@ def answer_server_request(
                 raise LookupError("Server unavailable")
             if server.status != "active" or not server.last_scan_at:
                 raise ValueError("Finish connecting the server first.")
+            # A named server may move: the admin decides which address it is.
+            if row.catalog_id and not _is_listed_server(row, server.url):
+                raise ValueError("This is not the server that was asked for.")
         people = requests.decide(
             db,
             row,

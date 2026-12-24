@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -17,6 +17,7 @@ from preloop.api.endpoints import server_requests as api
 from preloop.models import models
 from preloop.models.crud import console_inbox, server_request
 from preloop.plugins import account_hooks
+from preloop.services.mcp_catalog import load_catalog
 from preloop.utils import permissions
 from tests.api.test_access_requests import member
 
@@ -95,7 +96,9 @@ def test_two_people_are_one_item_and_both_get_the_answer(
 
     request_id = rows[0]["evidence"]["request_id"]
     assert client.get(f"{PATH}/{request_id}").json()["url"].startswith("https://api")
-    server = connected(db_session, test_user)
+    server = connected(
+        db_session, test_user, url=client.get(f"{PATH}/{request_id}").json()["url"]
+    )
     done = client.post(
         f"{PATH}/{request_id}/answer", json={"server_id": str(server.id)}
     )
@@ -254,6 +257,60 @@ def test_only_a_verified_server_of_this_account_answers(
         assert c.get(PATH).json()["items"][0]["state"] == "pending"
         assert c.post(f"{PATH}/{key}/withdraw").json()["state"] == "withdrawn"
         assert c.post(f"{PATH}/{key}/withdraw").status_code == 409
+
+
+def test_a_listed_server_is_answered_with_that_server_only(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    roles: set[Any],
+) -> None:
+    """Another vendor's server never counts as the listed one that was asked for."""
+    entry = load_catalog().servers[0]
+    with signed_in(app, member(db_session, test_user)) as c:
+        key = c.post(PATH, json={"catalog_id": entry.id, "reason": "Need it"}).json()[
+            "id"
+        ]
+    other = connected(db_session, test_user, url="https://mcp.other.example/mcp")
+    refused = client.post(f"{PATH}/{key}/answer", json={"server_id": str(other.id)})
+    assert refused.status_code == 409
+    assert "not the server" in refused.json()["detail"]
+    assert client.get(f"{PATH}/{key}").json()["state"] == "pending"
+    asked = connected(db_session, test_user, url=entry.url + "?variant=1")
+    answer = client.post(f"{PATH}/{key}/answer", json={"server_id": str(asked.id)})
+    assert answer.json()["state"] == "connected"
+
+
+def test_an_admin_may_answer_a_named_server_with_another_address(
+    app: FastAPI,
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    roles: set[Any],
+) -> None:
+    body = {"name": "Tickets", "url": "https://old.example/mcp", "reason": "Need it"}
+    with signed_in(app, member(db_session, test_user)) as c:
+        key = c.post(PATH, json=body).json()["id"]
+    server = connected(db_session, test_user, url="https://new.example/mcp")
+    answer = client.post(f"{PATH}/{key}/answer", json={"server_id": str(server.id)})
+    assert answer.json()["state"] == "connected"
+
+
+@pytest.mark.parametrize("url", ["http://[fd00::10]:8080/mcp", "http://[fd00::10]/mcp"])
+def test_an_ipv6_address_keeps_its_brackets(
+    app: FastAPI,
+    db_session: Session,
+    test_user: models.User,
+    roles: set[Any],
+    url: str,
+) -> None:
+    body = {"name": "Internal", "url": url, "reason": "Need it"}
+    with signed_in(app, member(db_session, test_user)) as c:
+        reply = c.post(PATH, json=body).json()
+    assert reply["url"] == url
+    row = db_session.get(models.ServerRequest, UUID(reply["id"]))
+    assert row and row.server_key == "host:fd00::10"
 
 
 @pytest.mark.parametrize(
