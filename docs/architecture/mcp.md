@@ -164,6 +164,14 @@ of tool IDs and one caller. Review rechecks the caller, route and tools
 before staging the entire list in the account transaction. The proposer
 cannot apply or decline a batch, even if they later gain review access.
 
+The console reads member summaries at `GET /api/v1/policies/proposals/mine`.
+Withdrawal at `POST /api/v1/policies/proposals/{pid}/withdraw` locks the
+proposal by account and proposer before checking its status and expiry.
+It shares the review lock, so only one transition can commit. A withdrawn
+proposal leaves the pending queue and remains available through its link.
+MCP list and get expose the caller's console summaries alongside that
+credential's history. Simulation still requires the original credential.
+
 ## Blocking and async approval
 
 With blocking approval the tool call waits while the workflow runs and

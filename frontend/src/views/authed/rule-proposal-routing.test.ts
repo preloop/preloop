@@ -339,7 +339,9 @@ describe('Exact rule proposal routing', () => {
       approval_workflow: flow.name,
     });
     expect(editor.querySelector('a.back')?.getAttribute('href')).to.equal(back);
-    expect(reads.some((p) => p.startsWith('/policies/proposals'))).to.be.false;
+    expect(reads.filter((p) => p.startsWith('/policies/proposals'))).to.eql([
+      '/policies/proposals/mine?offset=0',
+    ]);
   });
 
   for (const access of [

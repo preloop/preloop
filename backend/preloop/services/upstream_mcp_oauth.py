@@ -496,7 +496,8 @@ async def discover(
 
 def _matches_resource(endpoint: str, metadata_url: str, advertised: str) -> bool:
     """Bind the audience to the fetched RFC 9728 location and transport path."""
-    server = urlsplit(str(httpx.URL(endpoint)))
+    transport = httpx.URL(endpoint)
+    server = urlsplit(str(transport))
     location = urlsplit(metadata_url)
     prefix = "/.well-known/oauth-protected-resource"
     if (
@@ -507,15 +508,27 @@ def _matches_resource(endpoint: str, metadata_url: str, advertised: str) -> bool
     ):
         return False
     path = location.path[len(prefix) :]
+    if path and not path.startswith("/"):
+        return False
+    # A well-known document can name the exact transport, even at the root.
+    # Normalize the authority but keep the path and query bound byte for byte.
+    try:
+        audience = urlsplit(advertised)
+        if (
+            audience.path == server.path
+            and audience.query == server.query
+            and httpx.URL(advertised) == transport
+        ):
+            return True
+    except (ValueError, httpx.InvalidURL):
+        return False
     origin = f"{location.scheme}://{location.netloc}"
     query = "?" + location.query if location.query else ""
     if path in {"", "/"}:
         # HTTP sends "/" for either spelling of an origin.
         return advertised in {origin + query, origin + "/" + query}
-    return (
-        path.startswith("/")
-        and advertised == origin + path + query
-        and (server.path == path or server.path.startswith(path + "/"))
+    return advertised == origin + path + query and (
+        server.path == path or server.path.startswith(path + "/")
     )
 
 

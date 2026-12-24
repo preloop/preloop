@@ -38,8 +38,14 @@ def message(summary: dict[str, Any]) -> tuple[str, str]:
 
 def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
     """Deliver links only. No chat or email action carries decision authority."""
-    title, body = message(row.review["summary"])
-    text = f"{title}\n{body}\nReview in the console {url}"
+    withdrawn = row.status == "withdrawn"
+    if withdrawn:
+        title = "Rule change withdrawn"
+        body = "The proposer withdrew this request. No review is needed."
+    else:
+        title, body = message(row.review["summary"])
+    link = "View in the console" if withdrawn else "Review in the console"
+    text = f"{title}\n{body}\n{link} {url}"
     try:
         workflow = crud_approval_workflow.get_default(
             db, account_id=str(row.account_id)
@@ -50,7 +56,12 @@ def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
                 payload: dict[str, Any] = {"text": text}
                 if target[0] == "teams":
                     payload = approval_card(
-                        title, "Rule change", "pending", url, rows=[("Diff", body)]
+                        title,
+                        "Rule change",
+                        row.status,
+                        url,
+                        rows=[("Update" if withdrawn else "Diff", body)],
+                        action_title="View" if withdrawn else "Review",
                     )
                 elif target[0] == "slack":
                     payload["blocks"] = [
@@ -58,17 +69,18 @@ def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
                             "type": "section",
                             "text": {
                                 "type": "mrkdwn",
-                                "text": f"*{title}*\n{body}\n<{url}|Review in the console>",
+                                "text": f"*{title}*\n{body}\n<{url}|{link}>",
                             },
                         }
                     ]
                 outbox.enqueue_raw_delivery(
                     db,
                     endpoint=endpoint,
-                    event_type="policy.proposed",
+                    event_type="policy.withdrawn" if withdrawn else "policy.proposed",
                     payload=payload,
-                    natural_key=f"policy_proposal:{row.id}",
-                    occurred_at=row.created_at.replace(tzinfo=UTC),
+                    natural_key=f"policy_proposal:{row.id}"
+                    + (":withdrawn" if withdrawn else ""),
+                    occurred_at=row.decided_at or row.created_at.replace(tzinfo=UTC),
                     subject_id=None,
                 )
         policy_proposal.audit(db, row, "notification_requested")
@@ -85,7 +97,7 @@ def notify(db: Session, row: models.PolicyProposal, url: str) -> None:
                         owner.email,
                         title,
                         text,
-                        f'<strong>{title}</strong><p>{body}</p><a href="{escape(url)}">Review in the console</a>',
+                        f'<strong>{title}</strong><p>{body}</p><a href="{escape(url)}">{link}</a>',
                     )
                 except Exception:
                     logger.warning("Policy proposal email failed")

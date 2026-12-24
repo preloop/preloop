@@ -1031,6 +1031,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Set up a dedicated policy assistant',
       'Choose a tool',
       'Draft and simulate',
+      'Withdraw a pending proposal',
       'Review and decide',
     ],
     excerpt:

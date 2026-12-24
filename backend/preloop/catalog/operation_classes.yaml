@@ -1436,10 +1436,14 @@
   pending_api_v1_policies_proposals_get
 - H POST /api/v1/policies/proposals
   propose_api_v1_policies_proposals_post
+- H GET /api/v1/policies/proposals/mine
+  mine_api_v1_policies_proposals_mine_get
 - H POST /api/v1/policies/proposals/{pid}/apply
   apply_api_v1_policies_proposals__pid__apply_post
 - H POST /api/v1/policies/proposals/{pid}/decline
   decline_api_v1_policies_proposals__pid__decline_post
+- H POST /api/v1/policies/proposals/{pid}/withdraw
+  withdraw_api_v1_policies_proposals__pid__withdraw_post
 - P POST /api/v1/policies/prune-plan
   preview_pruning_api_v1_policies_prune_plan_post
 - R POST /api/v1/policies/review
