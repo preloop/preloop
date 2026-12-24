@@ -13,7 +13,7 @@ import {
   type ExtensionContentScope,
   type ExtensionKey,
 } from '../extension-inventory-api';
-import { formatRelativeTime } from '../utils/date';
+import { contentFacts } from '../utils/extension-content-facts';
 import {
   EXTENSION_MODE_HREF,
   changedContentConsequence,
@@ -48,19 +48,6 @@ export interface ApproveDialogResult {
 
 const short = (hash: string): string =>
   hash.replace(/^sha256:/, '').slice(0, 12);
-
-/** "Version 1.4.0 · 3 devices · last reported 2 hours ago". */
-export function contentFacts(content?: CurrentContent): string {
-  if (!content) return '';
-  const { versions, device_count: count, device } = content;
-  return [
-    versions.length ? `Version ${versions.join(', ')}` : 'No version reported',
-    device
-      ? `Device ${device}`
-      : `${count} ${count === 1 ? 'device' : 'devices'}`,
-    `last reported ${formatRelativeTime(content.last_seen_at)}`,
-  ].join(' · ');
-}
 
 /**
  * Asks how to approve an extension: pin the content devices report now

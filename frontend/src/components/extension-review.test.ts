@@ -198,6 +198,43 @@ describe('Grouped extension decisions', () => {
       evidence_revision: reported.evidence_revision,
     });
   });
+  it('names the version and devices behind each hash it asks to choose', async () => {
+    const content = (content_hash: string, version: string, count: number) => ({
+      content_hash,
+      versions: [version],
+      device_count: count,
+      device: count === 1 ? 'dddddddd' : null,
+      last_seen_at: new Date().toISOString(),
+    });
+    api = mockApi({
+      routes: [
+        page({ hashes: [hash, old], approval: null }),
+        {
+          path: approvals + route(key) + '/current-hashes',
+          body: {
+            content_hashes: [hash, old],
+            contents: [content(hash, '1.4.0', 3), content(old, '1.5.0', 1)],
+          },
+        },
+      ],
+    });
+    const root = await dialog();
+    const files = root.querySelector('extension-files')!.shadowRoot!;
+    await waitUntil(() =>
+      files.textContent!.includes('Version 1.4.0 · 3 devices')
+    );
+    await click(root, 'Pin');
+    const choices = [...root.querySelectorAll('.hash-choice')].map(
+      (choice) => choice.textContent!
+    );
+    expect(choices).to.have.length(2);
+    expect(choices[0])
+      .to.contain('Version 1.4.0 · 3 devices')
+      .and.contain(hash);
+    expect(choices[1])
+      .to.contain('Version 1.5.0 · Device dddddddd')
+      .and.contain(old);
+  });
   it('stops on an Inbox hash that left the inventory', async () => {
     api = mockApi({ routes: [page()] });
     const selected = {
