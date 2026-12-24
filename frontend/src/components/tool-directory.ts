@@ -764,6 +764,12 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       .details > section .full a {
         margin-inline-end: var(--sl-spacing-medium);
       }
+      /* Nine columns: less room between them, more for the name. */
+      @media (min-width: 1200px) {
+        :host([label='Agents']) :is(td, th):not(:first-child) {
+          padding-inline: var(--sl-spacing-x-small);
+        }
+      }
       :host([label='Agents']) .details > strong {
         display: block;
         overflow-wrap: anywhere;
@@ -777,9 +783,6 @@ export class ToolDirectoryList extends ConsoleWindowedList {
       @media (max-width: 767px) {
         :host([label='Agents']) .name a,
         :host([label='Connections']) .name a {
-          display: -webkit-box;
-          -webkit-line-clamp: 2;
-          -webkit-box-orient: vertical;
           overflow-wrap: anywhere;
           white-space: normal;
           line-height: 1.4;
