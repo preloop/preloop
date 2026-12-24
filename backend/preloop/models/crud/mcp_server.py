@@ -1,9 +1,11 @@
 """CRUD operations for MCPServer model."""
 
+import re
+from datetime import UTC, datetime
 from typing import Any, List, Optional, Sequence, Tuple
 from uuid import UUID, uuid4
 
-from sqlalchemy import Row, and_, func, select
+from sqlalchemy import Row, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import models
@@ -20,12 +22,76 @@ class ConnectionReviewRequiredError(ValueError):
     """The proposed update would reset individual access without review."""
 
 
+#: ``last_error`` of a server a real call or a scan could not reach. The time
+#: is the first failure in a row, so it tells since when the server is gone.
+_UNREACHABLE = re.compile(r"unavailable(?: since (\S+))?:")
+
+
+def unreachable_since(last_error: str | None) -> tuple[bool, str | None]:
+    """Tell whether the last contact failed, and since when it does.
+
+    Rows written before times were recorded are unreachable without a time.
+    """
+    match = _UNREACHABLE.match(last_error or "")
+    return match is not None, match.group(1) if match else None
+
+
+def is_call_error(last_error: str | None) -> bool:
+    """True for a failure a call recorded, which a later answer disproves."""
+    return isinstance(last_error, str) and last_error.startswith(
+        ("unavailable", "http_401:", "http_403:")
+    )
+
+
 class CRUDMCPServer(CRUDBase[models.MCPServer]):
     """CRUD operations for MCPServer model."""
 
     def __init__(self) -> None:
         """Initialize with the MCPServer model."""
         super().__init__(model=models.MCPServer)
+
+    def record_unreachable(self, db: Session, *, server_id: Any, reason: str) -> None:
+        """Remember the first of several failures in a row, with its time.
+
+        Contact is an observation, not a change to the server: ``updated_at``
+        names the reviewed configuration and stays as it is.
+        """
+        server = self.model
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db.execute(
+            update(server)
+            .where(
+                server.id == server_id,
+                or_(
+                    server.last_error.is_(None),
+                    server.last_error.not_like("unavailable since %"),
+                ),
+            )
+            .values(
+                last_error=f"unavailable since {stamp}: {reason}"[:2000],
+                updated_at=server.updated_at,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+
+    def record_answer(self, db: Session, *, server_id: Any) -> None:
+        """The server answered a call: drop the failure an earlier call left."""
+        server = self.model
+        db.execute(
+            update(server)
+            .where(
+                server.id == server_id,
+                or_(
+                    server.last_error.like("unavailable%"),
+                    server.last_error.like("http_401:%"),
+                    server.last_error.like("http_403:%"),
+                ),
+            )
+            .values(last_error=None, updated_at=server.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
 
     def creators(
         self, db: Session, *, account_id: UUID, server_ids: list[UUID]

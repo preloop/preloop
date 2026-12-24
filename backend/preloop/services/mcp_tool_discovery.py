@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from preloop.services.mcp_client_pool import (
+    is_mcp_unavailable_error,
     get_mcp_client_pool,
     describe_mcp_connection_error,
 )
@@ -158,8 +159,21 @@ async def scan_mcp_server_tools(
         db.rollback()
         # Update server with error status
         was_healthy = mcp_server.status != "error"
-        mcp_server.status = "error"
         diagnostic = describe_mcp_connection_error(e)
+        if (
+            mcp_server.status == "active"
+            and mcp_server.last_scan_at
+            and is_mcp_unavailable_error(e)
+        ):
+            # A server that is away for a moment keeps its known tools: they
+            # work again when it is back, without anybody scanning it again.
+            crud_mcp_server.record_unreachable(
+                db, server_id=mcp_server_id, reason=diagnostic
+            )
+            db.refresh(mcp_server)
+            logger.warning("MCP server %s is unreachable", mcp_server.id)
+            return crud_mcp_tool.get_by_server(db, server_id=mcp_server_id)
+        mcp_server.status = "error"
         mcp_server.last_error = diagnostic
         db.commit()
         # An owner that turned unhealthy no longer owns its names.

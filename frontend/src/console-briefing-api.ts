@@ -148,6 +148,8 @@ export interface ActivityItem {
   tool_set?: string;
   /** Why the gateway refused this model request, when it did. */
   denied_by?: string;
+  /** The server that did not answer this call, or empty when unnamed. */
+  unreachable?: string;
   estimated_cost?: number | null;
   audit_id: string | null;
   terminal_location?: Pick<
