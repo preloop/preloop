@@ -20,6 +20,7 @@ from preloop.api.endpoints import agent_settings as api
 from preloop.api.endpoints import flow_conversations as conversations
 from preloop.api.endpoints import (
     action_plans,
+    console_preferences,
     console_work,
     flows,
     invitations,
@@ -192,6 +193,7 @@ def rig(
         invitations.router,
     ):
         app.include_router(router, prefix="/api/v1")
+    app.include_router(console_preferences.router, prefix="/api/v1/console")
     app.dependency_overrides[get_db_session] = lambda: db_session
     token = create_access_token({"sub": str(test_user.id)})
     client = TestClient(app, headers={"Authorization": "Bearer " + token})
@@ -982,6 +984,33 @@ def test_hosted_native_tools_and_explicit_end(rig: Fixture) -> None:
     assert not rig.client.get(path).json()["can_write"]
     assert row.end_requested and not row.broker_session
     assert broker.admission(rig.db, caller) is None
+
+
+def test_open_agent_work_follows_the_switch_back(rig: Fixture) -> None:
+    """The console asks before a switch only while something would stop."""
+    path = "/api/v1/console/me/agent-work"
+    assert rig.client.get(path).json() == {"active": False}
+    row = rig.start()
+    assert rig.client.get(path).json() == {"active": True}
+    # Another person in the same account has nothing to stop.
+    other = crud_user.create(
+        rig.db,
+        obj_in={
+            "account_id": row.account_id,
+            "username": "bystander",
+            "email": "bystander@example.com",
+            "hashed_password": "unused",
+            "is_active": True,
+        },
+    )
+    assert not agent_settings.person_has_open_work(rig.db, other.person_id)
+    console_preference.update(
+        rig.db,
+        rig.user,
+        revision=console_preference.get(rig.db, rig.user).revision,
+        changes={"new_console": False},
+    )
+    assert rig.client.get(path).json() == {"active": False}
 
 
 def test_private_attempt_outside_grouped_work(rig: Fixture) -> None:

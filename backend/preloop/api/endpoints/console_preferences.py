@@ -16,6 +16,7 @@ from preloop.api.endpoints.console_navigation import operator_id, permitted_chil
 from preloop.api.endpoints.console_views import PinnedView, canonical, read_pins
 from preloop.models import models
 from preloop.models.crud import (
+    agent_settings,
     console_inbox,
     console_pin,
     crud_ci_administration,
@@ -263,6 +264,24 @@ def read_preferences(
         else {}
     )
     return _response(db, user, state, operator is not None, allowed)
+
+
+class AgentWork(BaseModel):
+    """Whether switching back to Classic would stop anything."""
+
+    active: bool
+
+
+@router.get("/me/agent-work")
+def read_agent_work(
+    user: models.User = Depends(get_current_active_user),
+    operator: UUID | None = Depends(operator_id),
+    db: Session = Depends(get_db_session),
+) -> AgentWork:
+    """Read the person's own open built-in agent work, in all their accounts."""
+    if operator is not None:
+        raise HTTPException(403, "Changes during impersonation are session-only.")
+    return AgentWork(active=agent_settings.person_has_open_work(db, user.person_id))
 
 
 @router.patch("/me")

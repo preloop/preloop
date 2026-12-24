@@ -18,6 +18,8 @@ describe('console-frame-switch', () => {
   let fail: boolean;
   let writes: number;
   let impersonating: boolean;
+  /** What the server says about open agent work; null answers 500. */
+  let working: boolean | null;
   const start = location.href;
 
   beforeEach(async () => {
@@ -25,8 +27,13 @@ describe('console-frame-switch', () => {
     fail = false;
     writes = 0;
     impersonating = false;
+    working = true;
     localStorage.setItem('accessToken', 'synthetic');
     sinon.stub(window, 'fetch').callsFake(async (url, options) => {
+      if (String(url).endsWith('/console/me/agent-work'))
+        return working === null
+          ? new Response('{}', { status: 500 })
+          : new Response(JSON.stringify({ active: working }));
       if (!String(url).endsWith('/console/me')) return new Response('[]');
       if (options?.method === 'PATCH') {
         writes++;
@@ -173,7 +180,9 @@ describe('console-frame-switch', () => {
       html`<console-frame-switch></console-frame-switch>`
     );
     await turnOn(item);
-    expect(item.shadowRoot!.textContent).to.contain('Stops your agent work.');
+    expect(item.shadowRoot!.textContent).to.contain(
+      'Asks first if your agent is working.'
+    );
     const before = writes;
     item.click();
     item.click();
@@ -192,6 +201,31 @@ describe('console-frame-switch', () => {
     await waitUntil(() => !dialog()?.open);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(writes).to.equal(before);
+    expect(isNewConsole()).to.be.true;
+  });
+
+  it('switches back at once when no agent work is open', async () => {
+    working = false;
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    const before = writes;
+    item.click();
+    item.click();
+    await waitUntil(() => !isNewConsole());
+    expect(writes).to.equal(before + 1);
+    expect(dialog()?.open ?? false).to.be.false;
+  });
+
+  it('asks when open agent work cannot be read', async () => {
+    working = null;
+    const item = await fixture<ConsoleFrameSwitch>(
+      html`<console-frame-switch></console-frame-switch>`
+    );
+    await turnOn(item);
+    item.click();
+    await answer(false);
     expect(isNewConsole()).to.be.true;
   });
 

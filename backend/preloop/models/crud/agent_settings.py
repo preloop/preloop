@@ -225,6 +225,44 @@ def deny(db: Session, hold: models.AgentHold, reason: str | None = None) -> UUID
     return event.id
 
 
+def person_has_open_work(db: Session, person_id: UUID) -> bool:
+    """Whether ``cancel`` would stop anything for this person, in any account.
+
+    Args:
+        db: Request session.
+        person_id: The signed-in person, across every membership.
+
+    Returns:
+        True while a built-in agent conversation is open or a change waits.
+    """
+    thread, hold, policy = (
+        models.FlowConversation,
+        models.AgentHold,
+        models.AgentSettings,
+    )
+    members = select(models.User.id).where(models.User.person_id == person_id)
+    conversation = (
+        select(thread.id)
+        .join(
+            policy,
+            (policy.account_id == thread.account_id)
+            & (policy.flow_id == thread.flow_id),
+        )
+        .where(
+            thread.owner_user_id.in_(members),
+            thread.end_requested.is_(False),
+            thread.state.notin_(("failed", "ended")),
+        )
+    )
+    change = select(hold.request_id).where(
+        hold.user_id.in_(members),
+        hold.status.in_(("ready", "held")),
+        hold.expires_at > datetime.now(UTC),
+        hold.payload["agent_id"].astext == "preloop_agent",
+    )
+    return bool(db.scalar(select(conversation.exists() | change.exists())))
+
+
 def cancel(
     db: Session,
     account_id: UUID,

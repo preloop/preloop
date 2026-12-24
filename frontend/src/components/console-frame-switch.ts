@@ -9,6 +9,8 @@ import {
   setNewConsole,
   subscribeConsolePreferences,
 } from '../utils/console-preferences';
+import { fetchWithAuth } from '../api';
+import { REST_API_PREFIX } from '../api-path';
 import { confirmDialog, showToast } from './confirm-dialog';
 
 /** A direct menu item so Shoelace's roving focus and selection work in both frames. */
@@ -89,7 +91,20 @@ export class ConsoleFrameSwitch extends LitElement {
     );
     // Turning a saved choice off stops this person's built-in agent work in
     // every account they belong to. A delegated view saves nothing.
-    if (!on && !impersonating && !(await this.confirmSwitchBack())) return;
+    if (!on && !impersonating) {
+      this.asking = true;
+      const working = await this.hasAgentWork();
+      this.asking = false;
+      // The person, account or view may have changed during the read.
+      if (
+        !this.isConnected ||
+        scope !== getConsolePreferences().scope ||
+        !isNewConsole() ||
+        consoleSwitchState() !== 'ready'
+      )
+        return;
+      if (working && !(await this.confirmSwitchBack())) return;
+    }
     try {
       // The shell announces a successful switch in its live region.
       await setNewConsole(on);
@@ -111,6 +126,21 @@ export class ConsoleFrameSwitch extends LitElement {
       });
     }
   };
+
+  /** Whether anything would stop. A slow or failed read asks, to be safe. */
+  private async hasAgentWork(): Promise<boolean> {
+    try {
+      const response = await fetchWithAuth(
+        `${REST_API_PREFIX}/console/me/agent-work`,
+        { signal: AbortSignal.timeout(2000) }
+      );
+      if (!response.ok) return true;
+      const body = (await response.json()) as { active?: boolean };
+      return body.active !== false;
+    } catch {
+      return true;
+    }
+  }
 
   /**
    * Ask before switching back. The answer only counts for the person, account,
@@ -191,7 +221,7 @@ export class ConsoleFrameSwitch extends LitElement {
             state === 'saving'
               ? 'Saving…'
               : isNewConsole() && !getConsolePreferences().impersonating
-                ? 'Stops your agent work.'
+                ? 'Asks first if your agent is working.'
                 : 'Only your view changes.'
           }</small
         >

@@ -26163,6 +26163,29 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/me/agent-work:
+    get:
+      tags:
+      - Console
+      summary: Read Agent Work
+      description: Read the person's own open built-in agent work, in all their accounts.
+      operationId: read_agent_work_api_v1_console_me_agent_work_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentWork'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/console/navigation:
     get:
       tags:
@@ -62149,6 +62172,16 @@ components:
       - device_count
       title: AgentVersionUse
       description: One version of an agent type in use, with its verdict.
+    AgentWork:
+      properties:
+        active:
+          type: boolean
+          title: Active
+      type: object
+      required:
+      - active
+      title: AgentWork
+      description: Whether switching back to Classic would stop anything.
     AnthropicActorUsage:
       properties:
         actor:

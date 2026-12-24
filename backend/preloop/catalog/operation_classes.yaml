@@ -908,6 +908,8 @@
   read_inbox_dismissed_api_v1_console_inbox_dismissed_get
 - R GET /api/v1/console/me
   read_preferences_api_v1_console_me_get
+- R GET /api/v1/console/me/agent-work
+  read_agent_work_api_v1_console_me_agent_work_get
 - H PATCH /api/v1/console/me
   update_preferences_api_v1_console_me_patch
 - R GET /api/v1/console/navigation
