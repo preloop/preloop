@@ -450,7 +450,9 @@ jobs:
           POSTGRES_USER: test_user
           POSTGRES_PASSWORD: test_password
           POSTGRES_DB: postgres
-        ports: ['5432']
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
         options: >-
           --health-cmd "pg_isready -U test_user"
           --health-interval 2s
@@ -920,7 +922,9 @@ jobs:
           POSTGRES_USER: test_user
           POSTGRES_PASSWORD: test_password
           POSTGRES_DB: postgres
-        ports: ['5432']
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
         options: >-
           --health-cmd "pg_isready -U test_user"
           --health-interval 2s

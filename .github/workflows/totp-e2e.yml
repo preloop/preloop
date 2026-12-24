@@ -46,8 +46,9 @@ jobs:
         env:
           POSTGRES_DB: preloop
           POSTGRES_PASSWORD: synthetic-browser-test-password
-        ports:
-          - 5432/tcp
+        # Below the kernel's ephemeral range. Rootless Docker 29 fails, without
+        # trying the next port, when an outgoing connection holds port 32768.
+        ports: ['20000-29999:5432']
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 12
