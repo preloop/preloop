@@ -637,7 +637,7 @@ func runPolicyApply(cmd *cobra.Command, args []string) error {
 	fmt.Printf("✓ Policy applied successfully\n")
 	fmt.Printf("  Policy: %s\n", result.PolicyName)
 	fmt.Printf("  MCP servers: %d created, %d updated\n", result.MCPServersCreated, result.MCPServersUpdated)
-	fmt.Printf("  Approval workflows: %d created, %d updated\n", result.PoliciesCreated, result.PoliciesUpdated)
+	fmt.Printf("  Approval routes: %d created, %d updated\n", result.PoliciesCreated, result.PoliciesUpdated)
 	fmt.Printf("  Tools: %d created, %d updated", result.ToolsCreated, result.ToolsUpdated)
 	if result.ToolsRemoved > 0 {
 		fmt.Printf(", %d removed", result.ToolsRemoved)

@@ -56,7 +56,7 @@ before renaming a role they reference.
 | Edit, connect, rescan or delete servers they created | `manage_own_mcp_servers` |
 | Read rules and see approval routes | `view_tools`, `view_policies`, `view_approvals` |
 
-To let someone edit routes, grant both `view_approvals` and **Manage approval routes** (`manage_approval_workflows`) in **Approvals**.
+To let someone edit routes, grant both `view_approvals` and **Manage approval routes** (`manage_approval_routes`) in **Approvals**.
 
 Leave account-wide server and agent management permissions unchecked.
 Servers created before ownership was recorded, or whose creator has left,
@@ -578,7 +578,7 @@ All team members immediately get Editor permissions. See [Manage teams](managing
 **Example:**
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: deploy-review
     approvals_required: 1
     approver_teams: [sre-team]
@@ -587,7 +587,7 @@ approval_workflows:
 tools:
   - name: deploy_production
     source: deploy-server
-    approval_workflow: deploy-review
+    approval_route: deploy-review
     conditions:
       - expression: "true"
         action: require_approval

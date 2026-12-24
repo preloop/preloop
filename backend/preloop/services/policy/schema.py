@@ -21,7 +21,7 @@ Example YAML:
         transport: "streamable-http"
         auth_type: "bearer"
 
-    approval_workflows:
+    approval_routes:
       - name: "high-risk"
         timeout_seconds: 300
         require_reason: true
@@ -31,7 +31,7 @@ Example YAML:
       - name: "execute_command"
         source: "builtin"
         enabled: true
-        approval_workflow: "high-risk"
+        approval_route: "high-risk"
         conditions:
           - expression: "args.command.contains('rm -rf')"
             action: "require_approval"
@@ -75,10 +75,19 @@ from enum import Enum
 from uuid import UUID
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+    field_serializer,
+    SerializationInfo,
+)
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.mcp_server import AgentKeyHeader
+from preloop.route_fields import ROUTE_FIELDS, RouteFields, policy_output
 from preloop.schemas.access_rule import (
     AccessRuleDefinition,
     Action,
@@ -153,7 +162,7 @@ class MCPServerTransport(str, Enum):
     SSE = "sse"
 
 
-class MCPServerDefinition(BaseModel):
+class MCPServerDefinition(RouteFields):
     """MCP server definition in policy YAML.
 
     Attributes:
@@ -199,7 +208,7 @@ class MCPServerDefinition(BaseModel):
             validate_scope_approval_config,
         )
 
-        validate_scope_approval_config(self.auth_config)
+        self.auth_config = validate_scope_approval_config(self.auth_config)
         if self.auth_config and self.auth_config.get("introspection") is not None:
             if self.auth_type not in ("bearer", "oauth"):
                 raise ValueError(
@@ -217,7 +226,7 @@ class ApprovalWorkflowType(str, Enum):
     CONSENSUS = "consensus"
 
 
-class ApprovalWorkflowDefinition(BaseModel):
+class ApprovalWorkflowDefinition(RouteFields):
     """Approval route definition in policy YAML.
 
     Note: notification_channels is no longer used in the schema. Approvers
@@ -412,7 +421,7 @@ def references_grant(expression: str) -> bool:
     return any(token.group()[0] not in ("'", '"') for token in tokens)
 
 
-class ToolCondition(BaseModel):
+class ToolCondition(RouteFields):
     """Condition for when to apply actions to tool invocations.
 
     Supports two types of conditions, both evaluated in every edition:
@@ -485,7 +494,7 @@ def is_known_tool_source(source: str) -> bool:
     return source.lower() in {item.value for item in ToolSource}
 
 
-class ToolDefinition(BaseModel):
+class ToolDefinition(RouteFields):
     """Tool configuration definition in policy YAML.
 
     Attributes:
@@ -926,7 +935,7 @@ class ApproverView(str, Enum):
     ORIGINAL_UNTIL_DECIDED = "original_until_decided"
 
 
-class SensitiveDataRule(BaseModel):
+class SensitiveDataRule(RouteFields):
     """One rule: which payloads to scan, for which types, and what to do.
 
     Model targets compile to ordinary model I/O rules so there is one
@@ -1384,7 +1393,7 @@ class ModelIODetectors(BaseModel):
     )
 
 
-class ModelIORule(BaseModel):
+class ModelIORule(RouteFields):
     """Content policy rule targeting model.request or model.response.
 
     Conditions use the same simple/CEL style as tool rules. Documented
@@ -1510,7 +1519,7 @@ def _rule_pii_types(rule: ModelIORule) -> List[str]:
     return list(detectors.pii.types)
 
 
-class DefaultsDefinition(BaseModel):
+class DefaultsDefinition(RouteFields):
     """Account defaults for unmatched MCP calls; native tools keep client fallback.
 
     Missing defaults preserve allow/false. ``inherit_from_parent`` is accepted
@@ -1596,7 +1605,7 @@ class PolicyToolSet(BaseModel):
         return self
 
 
-class PolicyDocument(BaseModel):
+class PolicyDocument(RouteFields):
     """Complete policy document schema.
 
     This is the root model for YAML/JSON policy files.
@@ -1689,7 +1698,7 @@ class PolicyDocument(BaseModel):
         workflow_names: set[str] = set()
         for workflow in self.approval_workflows or []:
             if workflow.name in workflow_names:
-                raise ValueError(f"Duplicate approval workflow name: '{workflow.name}'")
+                raise ValueError(f"Duplicate approval route name: '{workflow.name}'")
             workflow_names.add(workflow.name)
 
         known_sensitive_types = (
@@ -1733,12 +1742,27 @@ class PolicyDocument(BaseModel):
         return self
 
 
+def policy_schema(*, include_deprecated: bool = False) -> dict[str, Any]:
+    """Describe canonical policy keys for generation and editor completion."""
+    schema = PolicyDocument.model_json_schema()
+    for model in [schema, *schema.get("$defs", {}).values()]:
+        fields = model.get("properties", {})
+        for old in sorted(fields.keys() & ROUTE_FIELDS.keys()):
+            new = ROUTE_FIELDS[old]
+            field = fields.pop(old)
+            fields[new] = {**field, "title": new.replace("_", " ").capitalize()}
+            if include_deprecated:
+                fields[old] = {**field, "deprecated": True}
+    return schema
+
+
 # Export/Import result schemas
 
 
 class PolicyValidationError(BaseModel):
     """Validation error details."""
 
+    error_code: str = "policy_invalid"
     path: str = Field(..., description="JSON path to the error location")
     message: str = Field(..., description="Error message")
     value: Optional[Any] = Field(None, description="The invalid value")
@@ -1763,6 +1787,13 @@ class PolicyDiffItem(BaseModel):
     )
     old_value: Optional[Any] = Field(None, description="Previous value")
     new_value: Optional[Any] = Field(None, description="New value")
+
+    @field_serializer("old_value", "new_value")
+    def _response_aliases(self, value: Any, info: SerializationInfo) -> Optional[Any]:
+        """Expose both spellings without changing internal diff comparisons."""
+        if info.by_alias and isinstance(value, dict):
+            return policy_output(value)
+        return value
 
 
 class PolicyDiffResult(BaseModel):

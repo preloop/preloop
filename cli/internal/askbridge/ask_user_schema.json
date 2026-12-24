@@ -41,6 +41,11 @@
     },
     "approval_workflow": {
       "type": "string",
+      "deprecated": true,
+      "description": "Deprecated alias for approval_route"
+    },
+    "approval_route": {
+      "type": "string",
       "description": "Optional name of the approval route for this question"
     },
     "timeout_seconds": {

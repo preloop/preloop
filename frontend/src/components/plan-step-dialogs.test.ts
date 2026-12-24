@@ -161,7 +161,7 @@ describe('Rollout plan · Controls · Rules preset', () => {
       if (path.endsWith('/auth/users/me')) return Response.json(profile);
       if (path.endsWith('/mcp-servers')) return Response.json([target]);
       if (path.endsWith('/tools/summary')) return Response.json(tools);
-      if (path.endsWith('/approval-workflows')) {
+      if (path.endsWith('/approval-routes')) {
         await delay;
         return Response.json(workflows);
       }

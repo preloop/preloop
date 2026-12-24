@@ -1094,7 +1094,7 @@ export class WriteRule extends LitElement {
                         @choose=${(e: CustomEvent<Destination>) => this.patch({ workflow_id: e.detail?.id })}
                       ></rule-picker>
                       <div class="links">
-                        ${hasPermission(this.session.permissions, 'manage_approval_workflows') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
+                        ${hasPermission(this.session.permissions, 'manage_approval_routes') ? html`<sl-button size="small" @click=${() => (this.workflow = true)}>Create route</sl-button>` : nothing}<a
                           href="/console/inbox/approval-routes"
                           target="_blank"
                           rel="noopener"

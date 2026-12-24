@@ -95,7 +95,7 @@ describe('ApiKeysView', () => {
           );
         }
 
-        if (url.endsWith('/api/v1/approval-workflows')) {
+        if (url.endsWith('/api/v1/approval-routes')) {
           return new Response(
             JSON.stringify([
               {
@@ -297,7 +297,7 @@ describe('ApiKeysView', () => {
     await element.updateComplete;
     const urls = () => fetchStub.getCalls().map((call) => String(call.args[0]));
     expect(
-      urls().some((url) => /tools|approval-workflows|features/.test(url))
+      urls().some((url) => /tools|approval-routes|features/.test(url))
     ).to.equal(false);
     const createButton = element.shadowRoot!.querySelector(
       'view-header sl-button'
@@ -306,7 +306,7 @@ describe('ApiKeysView', () => {
     await element.updateComplete;
     expect((element as any).isCreateModalOpen).to.equal(true);
     expect(
-      urls().some((url) => /tools|approval-workflows|features/.test(url))
+      urls().some((url) => /tools|approval-routes|features/.test(url))
     ).to.equal(false);
   });
 

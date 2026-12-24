@@ -64,7 +64,7 @@ All current and future members get the assigned roles' permissions, as a **union
 Reference the team by name in a route's `approver_teams`. Quorum is the route's `approvals_required`:
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: deploy-review
     approvals_required: 2
     approver_teams: [sre-team]

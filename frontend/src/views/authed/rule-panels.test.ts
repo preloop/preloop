@@ -141,7 +141,7 @@ describe('Rules panels in the personal console', () => {
         [
           '/tools/rules',
           '/policies/model-io-rules',
-          '/approval-workflows',
+          '/approval-routes',
         ].includes(key)
       )
         return ok([]);
@@ -179,7 +179,7 @@ describe('Rules panels in the personal console', () => {
           principals: { users: 2 },
           bindings: {},
           requires: missingGrant
-            ? ['manage_approval_workflows']
+            ? ['manage_approval_routes']
             : ['manage_policies'],
         });
       if (key === '/policies/apply-reviewed')
@@ -1001,7 +1001,7 @@ describe('Rules panels in the personal console', () => {
     expect(form.get('baseline')).to.equal('base');
     const text = await (form.get('file') as File).text();
     expect(text).to.contain('tools: [] # keep this draft');
-    expect(text).to.contain('default_approval_workflow: Review');
+    expect(text).to.contain('default_approval_route: Review');
     expect(text).to.contain('require_approval_for_new_tools: true');
     expect(root.textContent).not.to.contain(
       'Unmatched MCP calls will be allowed'

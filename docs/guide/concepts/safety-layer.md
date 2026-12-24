@@ -53,7 +53,7 @@ Rules determine what an agent may do. An approval route determines who decides a
 
 Open **Inbox → Approval routes** or, in Classic, **Audit → Approvals → Approval routes**. A route can ask a person, require a quorum, or ask an AI reviewer first and escalate to a person. With async approval, the agent receives a request ID and can check the decision later.
 
-In the rule editor, choose an approval decision and select a route under **Who decides?**. Policy files still use `approval_workflows` for the list of routes and `approval_workflow` for a rule’s reference.
+In the rule editor, choose an approval decision and select a route under **Who decides?**. Policy files use `approval_routes` for the list of routes and `approval_route` for a rule’s reference.
 
 ### Access Rules
 

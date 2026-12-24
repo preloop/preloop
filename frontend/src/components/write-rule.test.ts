@@ -78,7 +78,7 @@ describe('Write a rule · inspection and account settings', () => {
         'view_approvals',
         'view_policies',
         'manage_policies',
-        'manage_approval_workflows',
+        'manage_approval_routes',
       ],
       cache: new ConsoleReadCache({
         person: 'viewer',
@@ -545,7 +545,7 @@ describe('Write a rule · inspection and account settings', () => {
 
   it('offers personal delivery for a member Ask without workflow management', async () => {
     session.permissions = session.permissions!.filter(
-      (p) => p !== 'manage_approval_workflows'
+      (p) => p !== 'manage_approval_routes'
     );
     const node = await mount();
     const root = node.shadowRoot!;
@@ -670,7 +670,7 @@ describe('Write a rule · inspection and account settings', () => {
     session.permissions = [
       'manage_tools',
       'view_tools',
-      'manage_approval_workflows',
+      'manage_approval_routes',
       'view_approvals',
     ];
     const node = await mount('?source=reports&tool=reports_run_query');

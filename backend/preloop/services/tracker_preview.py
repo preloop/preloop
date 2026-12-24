@@ -16,6 +16,7 @@ from preloop.models import crud, models
 from preloop.models.crud.issue import visible_issue
 from preloop.models.crud.tracker import visible_project
 from preloop.models.schemas.flow import TRIAGE_BATCH_MAX, RunPresetTarget
+from preloop.route_fields import RouteFields
 from preloop.schemas.tracker import classify_token_expiry
 from preloop.services.effective_access import (
     Outcome,
@@ -276,7 +277,7 @@ class PresetDraft(BaseModel):
         return self
 
 
-class ToolSample(BaseModel):
+class ToolSample(RouteFields):
     """Safe projection of the decision on a single sample call."""
 
     action: str

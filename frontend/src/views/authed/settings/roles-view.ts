@@ -29,7 +29,11 @@ import {
 import { currentConsoleSession } from '../../../console-session';
 import { accessChanged } from '../../../services/people-access';
 import { REST_API_PREFIX } from '../../../api-path';
-import { hasPermission, type UserPermissions } from '../../../permissions';
+import {
+  canonicalPermission,
+  hasPermission,
+  type UserPermissions,
+} from '../../../permissions';
 import type { Role, RoleListResponse } from '../../../types';
 import { EditorSession, type EditorCheck } from '../../../utils/editor-session';
 import { editorIdentity } from '../../../utils/rule-editor-review';
@@ -361,7 +365,9 @@ export class RolesView extends LitElement {
   ): boolean {
     const allowed = (grant: string) =>
       hasPermission(held, grant) &&
-      catalog?.permissions?.some((p) => p.name === grant) === true;
+      catalog?.permissions?.some(
+        (p) => canonicalPermission(p.name) === canonicalPermission(grant)
+      ) === true;
     return (
       allowed(name) &&
       (name !== 'manage_agents' || allowed('manage_own_agents'))

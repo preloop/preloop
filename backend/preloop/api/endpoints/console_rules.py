@@ -31,6 +31,7 @@ from preloop.models.schemas.tool_configuration import (
     ApprovalWorkflowUpdate,
 )
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
+from preloop.route_fields import RouteFields
 from preloop.services import console_rules as rules
 from preloop.services.account_governance_cache import (
     invalidate_account_governance_cache,
@@ -153,12 +154,16 @@ def rule_index(
     scope: str = "",
     state: str = "",
     action: str = "",
-    workflow: str = "",
+    workflow: str | None = None,
+    route: str | None = None,
     sort: str = "name",
     cursor: str | None = None,
     limit: int = Query(50, ge=1, le=50),
 ) -> dict[str, Any]:
     """Read one filtered page or its independent count."""
+    if route is not None and workflow is not None and route != workflow:
+        raise HTTPException(422, "Conflicting approval route filters")
+    workflow = route or workflow or ""
     require(db, current_user, "view_policies")
     require(db, current_user, "view_tools")
     try:
@@ -191,7 +196,7 @@ def _show_usage(
 ) -> None:
     """Distinguish visible routed rules from direct bindings needed for removal."""
     visible = may(db, user, "view_tools") and may(db, user, "view_policies")
-    manage = may(db, user, "manage_approval_workflows")
+    manage = may(db, user, "manage_approval_routes")
     usage = store.workflow_usage(db, user) if visible else {}
     can_rebind = manage and may_write_rules(db, user)
     can_replace_default = manage and may(db, user, "manage_tools")
@@ -820,7 +825,7 @@ def review(
         and change.workflow_id
         and change.workflow_id not in routing.flows
     ):
-        raise HTTPException(409, "The selected workflow is no longer available.")
+        raise HTTPException(409, "The selected route is no longer available.")
     if change.rule_id and len(chosen) != 1:
         raise HTTPException(409, "Edit a single rule on its original tool.")
     if change.case_id:
@@ -1289,7 +1294,7 @@ def delete_client_rule(
     return {"id": rule_id}
 
 
-class NativeChange(BaseModel):
+class NativeChange(RouteFields):
     """The selected mode, explicit workflow and optional review receipt."""
 
     mode: Literal["off", "enforce", "preset"]
@@ -1410,13 +1415,13 @@ def remove_workflow(
     workflow_id: UUID, change: Removal, db: Database, current_user: User
 ) -> dict[str, bool]:
     """Recheck dependents and move bindings in the deletion transaction."""
-    require(db, current_user, "manage_approval_workflows")
+    require(db, current_user, "manage_approval_routes")
     require(db, current_user, "view_approvals")
     account = account_for(db, current_user, True)
     routing = rules.Routing(db, current_user, account, lock=True)
     workflow = routing.flows.get(workflow_id)
     if not workflow or routing.describe(workflow)["revision"] != change.revision:
-        raise HTTPException(409, "Routing changed. Review the workflow again.")
+        raise HTTPException(409, "Routing changed. Review the route again.")
     if any(
         w.escalation_workflow_id == workflow_id for w in routing.flows.values()
     ) or str(workflow_id) in str(
@@ -1424,7 +1429,7 @@ def remove_workflow(
     ):
         raise HTTPException(
             409,
-            "Choose another workflow on the dependent agent, default or escalation first.",
+            "Choose another route on the dependent agent, default or escalation first.",
         )
     bindings = routing.dependencies.get(workflow_id)
     if bindings or workflow.is_default:
@@ -1439,7 +1444,7 @@ def remove_workflow(
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         if replacement["unanswered"] == "Approve":
-            raise HTTPException(409, "Choose a workflow that refuses unanswered calls.")
+            raise HTTPException(409, "Choose a route that refuses unanswered calls.")
         if bindings:
             store.replace_bindings(db, account.id, workflow_id, change.replacement)
         if workflow.is_default:
@@ -1456,7 +1461,7 @@ def remove_workflow(
     return {"deleted": True}
 
 
-class RoutingChange(BaseModel):
+class RoutingChange(RouteFields):
     """One human-reviewed workflow edit or creation."""
 
     workflow_id: UUID | None = None
@@ -1474,18 +1479,18 @@ def check_routing(
         PROTECTED_TIMEOUT_TOOLS,
     )
 
-    require(db, user, "manage_approval_workflows")
+    require(db, user, "manage_approval_routes")
     require(db, user, "view_approvals")
     account = account_for(db, user, bool(change.revision))
     routing = rules.Routing(db, user, account, lock=bool(change.revision))
     old = routing.flows.get(change.workflow_id) if change.workflow_id else None
     if change.workflow_id and old is None:
-        raise HTTPException(404, "Workflow unavailable.")
+        raise HTTPException(404, "Approval route unavailable.")
     data = change.settings.model_dump(exclude_unset=True)
     if not data.get("timeout_seconds") or data["timeout_seconds"] <= 0:
         raise HTTPException(422, "Enter a positive timeout.")
     if not (data.get("name") or "").strip():
-        raise HTTPException(422, "Enter a workflow name.")
+        raise HTTPException(422, "Enter a route name.")
     try:
         validate_timeout_decision(
             data,

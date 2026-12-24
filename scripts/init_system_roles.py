@@ -130,7 +130,7 @@ SYSTEM_PERMISSIONS: Dict[str, List[Dict[str, str]]] = {
             "description": "Approve or decline pending approval requests",
         },
         {
-            "name": "manage_approval_workflows",
+            "name": "manage_approval_routes",
             "description": "Create and configure approval routes",
         },
     ],
@@ -335,7 +335,7 @@ _CONFIGURE_CONTROL_PLANE = [
     "execute_tools",
     "manage_policies",
     "decide_approvals",
-    "manage_approval_workflows",
+    "manage_approval_routes",
     "create_mcp_servers",
     "edit_mcp_servers",
     "delete_mcp_servers",

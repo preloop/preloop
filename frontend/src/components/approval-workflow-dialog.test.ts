@@ -249,7 +249,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -334,7 +334,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -353,7 +353,7 @@ describe('ApprovalWorkflowDialog', () => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'POST') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'POST') {
           return new Response(
             JSON.stringify({
               id: 'workflow-1',
@@ -398,7 +398,7 @@ describe('ApprovalWorkflowDialog', () => {
       const method = String(
         (call.args[1] as RequestInit | undefined)?.method || 'GET'
       ).toUpperCase();
-      return url.endsWith('/api/v1/approval-workflows') && method === 'POST';
+      return url.endsWith('/api/v1/approval-routes') && method === 'POST';
     });
 
     expect(createCall).to.exist;

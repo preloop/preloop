@@ -819,6 +819,7 @@ class AgentPermissionCheckResponse(BaseModel):
     )
     decision: str = Field(..., description="'allow' or 'deny'")
     reason: str = ""
+    reason_code: str | None = Field(default=None, exclude_if=lambda code: code is None)
     request_id: Optional[str] = None
     operator_note: Optional[str] = Field(
         default=None,
@@ -1482,7 +1483,15 @@ async def _agent_permission_check(
             or (outcome.status == "expired") != timed_out
         ):
             outcome, decided_by = None, None
+    reason_code = None
+    if released:
+        reason_code = "approval_route_missing"
+    elif reason == "Required approval route is unavailable":
+        reason_code = "approval_unavailable"
+    elif reason and reason.startswith("Auto-approved by the approval rule of flow "):
+        reason_code = "flow_approval_policy"
     return AgentPermissionCheckResponse(
+        reason_code=reason_code,
         native_hook_released=released,
         decision=decision,
         reason=reason,

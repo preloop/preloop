@@ -715,7 +715,7 @@ def _action(condition: ToolCondition) -> str:
 def describe_action(action: str, workflow: Optional[str]) -> str:
     """Plain words for a rule action."""
     if action == "require_approval":
-        return f"ask for approval using {workflow or 'the default approval workflow'}"
+        return f"ask for approval using {workflow or 'the default approval route'}"
     if action == "deny":
         return "block the call"
     return "let it run without approval"
@@ -777,9 +777,7 @@ def describe_native_rule(
     outcome = {
         "deny": "block it",
         "allow": "let it run",
-    }.get(
-        action, f"ask for approval using {workflow or 'the default approval workflow'}"
-    )
+    }.get(action, f"ask for approval using {workflow or 'the default approval route'}")
     head = f"When an agent {verb}"
     if phrase:
         head = f"{head} {phrase}"
@@ -798,7 +796,7 @@ def describe_rule(
     """One sentence for one rule.
 
     Example: ``When any agent calls Stripe stripe_api_write for a refund:
-    ask for approval using Default Approval Workflow.``
+    ask for approval using Default Approval Route.``
     """
     if is_known_tool_source(server_label) and server_label.lower() != "mcp":
         return describe_native_rule(tool_name, condition, workflow)

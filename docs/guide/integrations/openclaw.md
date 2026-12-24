@@ -131,7 +131,7 @@ preloop policy list
 The canonical shape (see [Policy-as-Code](../concepts/policy-as-code.md) for the full schema):
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: "shell-approval"
     timeout_seconds: 300
     approvals_required: 1
@@ -139,7 +139,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: mcp
-    approval_workflow: "shell-approval"
+    approval_route: "shell-approval"
     conditions:
       - expression: "args.command.contains('sudo ') || args.command.contains('rm -rf')"
         condition_type: "cel"

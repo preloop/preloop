@@ -268,7 +268,7 @@ export class RuleDirectory extends LitElement {
     );
   }
   private get manage(): boolean {
-    if (this.workflows) return this.can('manage_approval_workflows');
+    if (this.workflows) return this.can('manage_approval_routes');
     if (this.native) return this.can('manage_policies');
     return this.canWriteRule;
   }
@@ -707,7 +707,7 @@ export class RuleDirectory extends LitElement {
       return;
     try {
       const response = await request<{ webhook_secret: string }>(
-        '/approval-workflows/' + row.id + '/webhook-secret/rotate',
+        '/approval-routes/' + row.id + '/webhook-secret/rotate',
         { method: 'POST', signal }
       );
       if (signal.aborted) return;
@@ -955,7 +955,7 @@ export class RuleDirectory extends LitElement {
     const name =
       (inherited ? 'Default: ' : '') + approvalRouteLabel(row.workflow);
     if (!row.workflow_id) return name;
-    const href = this.can('manage_approval_workflows')
+    const href = this.can('manage_approval_routes')
       ? flowLink(row.workflow_id)
       : workflowPage + '?tool=' + encodeURIComponent(row.workflow_id);
     return html`<a class="workflow" href=${href} title=${name}>${name}</a>`;
@@ -1110,7 +1110,7 @@ export class RuleDirectory extends LitElement {
         ),
         this.can('view_approvals') &&
         hasPermission(profile.permissions, 'view_approvals')
-          ? request<ApprovalWorkflow[]>('/approval-workflows', options).catch(
+          ? request<ApprovalWorkflow[]>('/approval-routes', options).catch(
               () => []
             )
           : [],

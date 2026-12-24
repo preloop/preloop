@@ -23,6 +23,10 @@ export function isRbacActive(permissions: UserPermissions): boolean {
   return Array.isArray(permissions);
 }
 
+export function canonicalPermission(name: string): string {
+  return name === 'manage_approval_workflows' ? 'manage_approval_routes' : name;
+}
+
 export function hasPermission(
   permissions: UserPermissions,
   permission: string
@@ -30,7 +34,9 @@ export function hasPermission(
   if (!isRbacActive(permissions)) {
     return true;
   }
-  return permissions!.includes(permission);
+  return permissions!.some(
+    (name) => canonicalPermission(name) === canonicalPermission(permission)
+  );
 }
 
 /** Session list, managed control, runner picker and runner start. */
@@ -53,7 +59,7 @@ export function hasAnyPermission(
   if (required.length === 0) {
     return true;
   }
-  return required.some((permission) => permissions!.includes(permission));
+  return required.some((permission) => hasPermission(permissions, permission));
 }
 
 /** Parse a FastAPI 403 body into a PermissionError when possible. */
@@ -80,7 +86,7 @@ export async function permissionErrorFromResponse(
 }
 
 export function humanizePermission(permission: string): string {
-  return permission
+  return canonicalPermission(permission)
     .split(/[_:]/)
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))

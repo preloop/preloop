@@ -1,6 +1,12 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import type { Role } from '../types';
-import { permissionGroups, renderRoles } from './role-picker';
+import { hasPermission } from '../permissions';
+import {
+  permissionGroups,
+  renderRoles,
+  groupPermissions,
+  permissionNames,
+} from './role-picker';
 
 function role(name: string, permissions: Role['permissions'] = []): Role {
   return {
@@ -14,12 +20,27 @@ function role(name: string, permissions: Role['permissions'] = []): Role {
 
 describe('Role choices', () => {
   it('groups route management with approvals using the existing grant', () => {
-    expect(permissionGroups.Approvals.manage_approval_workflows).to.equal(
+    expect(permissionGroups.Approvals.manage_approval_routes).to.equal(
       'Manage approval routes'
     );
     expect(permissionGroups.Rules).not.to.have.property(
-      'manage_approval_workflows'
+      'manage_approval_routes'
     );
+  });
+
+  it('uses one grant for both spellings in old and new role responses', () => {
+    const current = 'manage_approval_routes';
+    const old = 'manage_approval_workflows';
+    expect(hasPermission([old], current)).to.equal(true);
+    expect(hasPermission([current], old)).to.equal(true);
+    expect(hasPermission([], old)).to.equal(false);
+    expect(permissionNames(role('Custom', [old]))).to.deep.equal([current]);
+    const choices = groupPermissions(
+      [old, current].map((name) => ({ name, category: 'tools' }))
+    );
+    expect(choices.get('Approvals')).to.deep.equal([
+      { name: current, label: 'Manage approval routes' },
+    ]);
   });
 
   it('recommends existing system IDs and keeps custom roles visible', async () => {

@@ -544,6 +544,20 @@
   decide_requests_batch_api_v1_approval_requests_decide_batch_post
 - R GET /api/v1/approval-requests/stats
   get_approval_request_stats_api_v1_approval_requests_stats_get
+- R GET /api/v1/approval-routes
+  list_approval_routes_api_v1_approval_routes_get
+- P POST /api/v1/approval-routes
+  create_approval_route_api_v1_approval_routes_post
+- P DELETE /api/v1/approval-routes/{workflow_id}
+  delete_approval_route_api_v1_approval_routes__route_id__delete
+- R GET /api/v1/approval-routes/{workflow_id}
+  get_approval_route_api_v1_approval_routes__route_id__get
+- P PUT /api/v1/approval-routes/{workflow_id}
+  update_approval_route_api_v1_approval_routes__route_id__put
+- P POST /api/v1/approval-routes/{workflow_id}/webhook-secret/rotate
+  rotate_approval_route_webhook_secret_api_v1_approval_routes__route_id__webhook_secret_rotate_post
+- P POST /api/v1/approval-routes/slack-test
+  send_slack_test_message_api_v1_approval_routes_slack_test_post
 - R GET /api/v1/approval-workflows
   list_approval_workflows_api_v1_approval_workflows_get
 - P POST /api/v1/approval-workflows

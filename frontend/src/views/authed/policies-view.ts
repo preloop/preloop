@@ -1097,7 +1097,7 @@ export class PoliciesView extends LitElement {
     this._canReadWorkflows = hasPermission(permissions, 'view_approvals');
     this._canManageWorkflows = hasPermission(
       permissions,
-      'manage_approval_workflows'
+      'manage_approval_routes'
     );
     this._canManageTools = canReviewToolRule(permissions);
     this._canManagePolicies = hasPermission(permissions, 'manage_policies');
@@ -1784,6 +1784,8 @@ export class PoliciesView extends LitElement {
       const doc = parseDocument(this._yamlDraft);
       if (doc.errors.length || !doc.contents)
         throw new Error('Fix YAML errors before editing defaults.');
+      if (field === 'default_approval_route')
+        doc.deleteIn(['defaults', 'default_approval_workflow']);
       doc.setIn(['defaults', field], value);
       this._yamlDraft = doc.toString();
       this._yamlDirty = true;
@@ -2000,7 +2002,10 @@ export class PoliciesView extends LitElement {
     if (!defaults || defaults.require_approval_for_new_tools) return 'default';
     if (defaults.unknown_tools === 'require_approval') {
       return this._approvalPolicies.some(
-        (w) => w.name === defaults.default_approval_workflow
+        (w) =>
+          w.name ===
+          (defaults.default_approval_route ??
+            defaults.default_approval_workflow)
       )
         ? 'require_approval'
         : 'deny';
@@ -2045,9 +2050,9 @@ export class PoliciesView extends LitElement {
           ? html` <sl-select
               label="Default approval route"
               data-testid="defaults-workflow"
-              .value=${encodeURIComponent(String(defaults.default_approval_workflow || ''))}
+              .value=${encodeURIComponent(String((defaults.default_approval_route ?? defaults.default_approval_workflow) || ''))}
               ?disabled=${disabled}
-              @sl-change=${(event: Event) => this._setDefaults('default_approval_workflow', decodeURIComponent((event.target as HTMLSelectElement).value))}
+              @sl-change=${(event: Event) => this._setDefaults('default_approval_route', decodeURIComponent((event.target as HTMLSelectElement).value))}
             >
               ${this._approvalPolicies.map((workflow) => html`<sl-option value=${encodeURIComponent(workflow.name)}>${approvalRouteLabel(workflow.name)}</sl-option>`)}
             </sl-select>`
@@ -3271,7 +3276,7 @@ metadata:
   name: "Production Safeguards"
   description: "Safety rules for production environment"
 
-approval_workflows:
+approval_routes:
   - name: "Critical Operations"
     approval_type: standard
     approvals_required: 2

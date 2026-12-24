@@ -49,6 +49,7 @@ from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMI
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
 from preloop.models.schemas.flow_execution import ExecutionRetryKind
+from preloop.route_fields import RouteFields
 from preloop.services.member_scope import (
     ensure_execution_visible,
     own_work_user_id,
@@ -129,7 +130,7 @@ class ApprovalRuleFacts(BaseModel):
     rule_id: Optional[str] = None
 
 
-class ApprovalRouting(BaseModel):
+class ApprovalRouting(RouteFields):
     """Who may decide, how many must agree and what happens on timeout."""
 
     workflow: Optional[str] = None

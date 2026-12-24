@@ -294,7 +294,7 @@ describe('PolicyGenerateDialog', () => {
 
   it('requires confirmation for a new route without explicit conditions', async () => {
     const draft = {
-      tools: [{ name: 'pay', source: 'Billing', approval_workflow: 'Finance' }],
+      tools: [{ name: 'pay', source: 'Billing', approval_route: 'Finance' }],
     };
     stubGenerate(JSON.stringify(draft));
     const el = await fixture<PolicyGenerateDialog>(

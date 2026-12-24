@@ -332,11 +332,18 @@ as skipped. Without `--agent-id`, the account's onboarded agent matching
 ### Approvals
 
 ```bash
-preloop approvals list                 # List all approvals
+preloop approval-routes list           # List approval routes
+preloop approval-routes list -f json   # Includes both field spellings
 preloop approvals pending              # List pending approvals
 preloop approvals approve <id>         # Approve a request
 preloop approvals deny <id>            # Deny a request
 ```
+
+Use `preloop approval-routes list` for routing configuration. The deprecated
+`preloop approval-workflows list` and `preloop approvals list` still work and
+print a warning on stderr. JSON and YAML include both field names during
+the transition and return an empty array when there are no routes. Use
+`preloop approvals` for pending requests and decisions.
 
 ### Needs you (human items)
 

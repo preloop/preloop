@@ -10,7 +10,7 @@ import {
 import { ApprovalWorkflowDialog } from './approval-workflow-dialog';
 
 const reader = { id: 'member', account_id: 'account' };
-const workflow = ['view_policies', 'manage_approval_workflows'];
+const workflow = ['view_policies', 'manage_approval_routes'];
 const editor = [...workflow, 'manage_policies'];
 
 describe('Account justification access', () => {

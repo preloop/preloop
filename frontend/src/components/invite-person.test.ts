@@ -171,7 +171,7 @@ function stubApi(
       return options.setsStatus
         ? json({ detail: 'Forbidden' }, options.setsStatus)
         : json(sets);
-    if (url.includes('/approval-workflows'))
+    if (url.includes('/approval-routes'))
       return json([{ id: 'wf-1', name: 'Support review' }]);
     return json({});
   });

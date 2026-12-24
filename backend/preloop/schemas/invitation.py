@@ -13,12 +13,14 @@ from pydantic import (
     model_validator,
 )
 
+from preloop.route_fields import RouteFields
+
 # role_ids/team_ids are stored comma-separated in String(500) columns:
 # 13 UUIDs (13 * 36 + 12 commas = 480 chars) fit, 14 do not.
 MAX_INVITATION_IDS = 13
 
 
-class InvitationCreate(BaseModel):
+class InvitationCreate(RouteFields):
     """Schema for creating a user invitation."""
 
     email: EmailStr
@@ -69,7 +71,7 @@ class InvitationSsoAccept(InvitationJoin):
     """Redeem an invitation before SSO sign-in."""
 
 
-class InvitationResponse(BaseModel):
+class InvitationResponse(RouteFields):
     """Invitation metadata; redemption credentials are delivered by email."""
 
     id: UUID
@@ -143,7 +145,7 @@ class InvitationListResponse(BaseModel):
     limit: int
 
 
-class InvitationPublicInfo(BaseModel):
+class InvitationPublicInfo(RouteFields):
     """Public information about an invitation (for accept page)."""
 
     email: Optional[EmailStr] = None

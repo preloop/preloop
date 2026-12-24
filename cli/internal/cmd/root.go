@@ -168,7 +168,7 @@ func init() {
 	rootCmd.AddCommand(policyCmd)
 	rootCmd.AddCommand(toolsCmd)
 	rootCmd.AddCommand(mcpServersCmd)
-	rootCmd.AddCommand(approvalsCmd)
+	rootCmd.AddCommand(approvalsCmd, routeCommand(false), routeCommand(true))
 	rootCmd.AddCommand(agentsCmd)
 	rootCmd.AddCommand(copilotCmd)
 	rootCmd.AddCommand(notesCmd)

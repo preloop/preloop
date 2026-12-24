@@ -2,6 +2,7 @@ import { css, html, nothing, type TemplateResult } from 'lit';
 import { live } from 'lit/directives/live.js';
 import { repeat } from 'lit/directives/repeat.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
+import { canonicalPermission } from '../permissions';
 import type { Role } from '../types';
 import {
   roleLabel,
@@ -17,7 +18,7 @@ export const permissionGroups: Record<string, Record<string, string>> = {
   Approvals: {
     decide_approvals: 'Approve or decline requests',
     view_approvals: 'View requests',
-    manage_approval_workflows: 'Manage approval routes',
+    manage_approval_routes: 'Manage approval routes',
   },
   Rules: {
     manage_tools: 'Manage tools (writes also require Change rules)',
@@ -95,12 +96,14 @@ export function groupPermissions(
   }[]
 ): Map<string, PermissionChoice[]> {
   const groups = new Map<string, PermissionChoice[]>();
-  for (const p of permissions) {
+  for (const permission of permissions) {
+    const p = { ...permission, name: canonicalPermission(permission.name) };
     const entry = Object.entries(permissionGroups).find(([, labels]) =>
       Object.prototype.hasOwnProperty.call(labels, p.name)
     );
     const title = entry?.[0] ?? roleLabel(p.category);
     const choices = groups.get(title) ?? [];
+    if (choices.some((choice) => choice.name === p.name)) continue;
     choices.push({
       name: p.name,
       label: entry?.[1][p.name] ?? p.description ?? roleLabel(p.name),
@@ -141,7 +144,8 @@ const highlights = [
 export function permissionNames(role: Role): string[] {
   return (role.permissions || [])
     .map((entry) => (typeof entry === 'string' ? entry : entry?.name))
-    .filter((name): name is string => Boolean(name));
+    .filter((name): name is string => Boolean(name))
+    .map(canonicalPermission);
 }
 
 /** One plain sentence naming a role's most consequential grants. */

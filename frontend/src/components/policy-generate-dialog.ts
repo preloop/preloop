@@ -81,6 +81,12 @@ function readDraft(text: string) {
   if (document.errors.length)
     throw new Error('Cannot review invalid policy file.');
   const policy = document.toJS();
+  for (const entries of [policy?.tools, policy?.model_io]) {
+    if (!Array.isArray(entries)) continue;
+    for (const rule of entries) {
+      if (rule?.approval_route) rule.approval_workflow = rule.approval_route;
+    }
+  }
   const models: ModelIORule[] = Array.isArray(policy?.model_io)
     ? policy.model_io
     : [];

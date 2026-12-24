@@ -86,7 +86,7 @@ function stubFetch(calls: Call[]) {
       if (url.endsWith('/api/v1/tools/rules')) {
         return json([]);
       }
-      if (url.endsWith('/api/v1/approval-workflows')) {
+      if (url.endsWith('/api/v1/approval-routes')) {
         return json([]);
       }
       if (url.includes('/api/v1/features')) {

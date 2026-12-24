@@ -740,7 +740,7 @@ async def test_require_approval_without_workflow_fails_closed(
         lambda a, n: None,
     )
     result = await mcp.call_tool("save_note", {"note": f"card {CARD}"})
-    assert result.is_error and "no approval workflow" in result.content[0].text
+    assert result.is_error and "no approval route" in result.content[0].text
     client.call_tool.assert_not_called()
 
 

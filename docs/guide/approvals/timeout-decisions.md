@@ -79,7 +79,7 @@ and defaults to `true` for a new route. Export carries both settings, and
 apply uses the same route permission and validation as the editor.
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: Shell review
     timeout_seconds: 300
     timeout_decision: approve

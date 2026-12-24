@@ -154,7 +154,7 @@ Connect a Slack bot to receive interactive decisions in channels and approversâ€
 Configure via `channel_configs` on the route, in policy YAML:
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: deploy-review
     approvals_required: 1
     approver_teams: [sre-team]
@@ -200,7 +200,7 @@ Send approval events to your own service. Configure the `webhook` key on the rou
 
 A route has one webhook destination: when several of `webhook`, `slack`, `mattermost` and `teams` are set, `webhook` wins, then `slack`, then `mattermost`. The URL key is `url`; `webhook_url` is accepted as a synonym. Custom request headers are not sent; authenticate deliveries by their signature instead.
 
-Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The route's signing secret is returned once, in `webhook_secret`, when you create the route through the API; later reads show only `webhook_secret_hint`. For a route created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-workflows/{id}/webhook-secret/rotate`, which returns the new secret once.
+Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The route's signing secret is returned once, in `webhook_secret`, when you create the route through the API; later reads show only `webhook_secret_hint`. For a route created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-routes/{id}/webhook-secret/rotate`, which returns the new secret once.
 
 Preloop POSTs a JSON payload:
 

@@ -125,7 +125,7 @@ describe('ApiKeyView', () => {
 
         if (url.endsWith('/api/v1/tools')) return json([]);
         if (url.endsWith('/api/v1/mcp-servers')) return json([]);
-        if (url.endsWith('/api/v1/approval-workflows')) return json([]);
+        if (url.endsWith('/api/v1/approval-routes')) return json([]);
         if (url.endsWith('/api/v1/ai-models')) return json(opts.models ?? []);
         if (url.includes('/api/v1/features')) return json({ features: {} });
 

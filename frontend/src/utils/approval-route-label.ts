@@ -1,4 +1,4 @@
-// This is a stored lookup key. Never send its display label in a policy or edit.
+// Older snapshots and accounts can still use the former seed name.
 const DEFAULT_WORKFLOW_NAME = 'Default Approval Workflow';
 
 export function approvalRouteLabel(name: string): string {

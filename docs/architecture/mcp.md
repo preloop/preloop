@@ -97,23 +97,23 @@ spelling without granting access to account governance settings.
 sequenceDiagram
     participant Client as MCP Client
     participant Preloop as Preloop
-    participant Policy as Access Rules
-    participant Workflow as Approval Route
+    participant Rules as Access Rules
+    participant Route as Approval Route
     participant Tool as Target Tool
 
     Client->>Preloop: tools/call(...)
-    Preloop->>Policy: Evaluate ordered rules
+    Preloop->>Rules: Evaluate ordered rules
 
     alt allow
-        Policy->>Tool: Execute
+        Rules->>Tool: Execute
         Tool-->>Preloop: Result
         Preloop-->>Client: Result
     else deny
-        Policy-->>Preloop: Deny with message
+        Rules-->>Preloop: Deny with message
         Preloop-->>Client: Error
     else require approval
-        Policy->>Workflow: Create approval request
-        Workflow-->>Preloop: Pending / approved / declined
+        Rules->>Route: Create approval request
+        Route-->>Preloop: Pending / approved / declined
         Preloop-->>Client: Blocking or async response
     end
 ```

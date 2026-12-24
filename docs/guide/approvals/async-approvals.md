@@ -44,7 +44,7 @@ version: "1.0"
 metadata:
   name: async-deploy-review
 
-approval_workflows:
+approval_routes:
   - name: "deploy-review"
     timeout_seconds: 600
     approvals_required: 1
@@ -53,7 +53,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: mcp
-    approval_workflow: "deploy-review"
+    approval_route: "deploy-review"
     conditions:
       - expression: "args.command.contains('deploy')"
         action: require_approval

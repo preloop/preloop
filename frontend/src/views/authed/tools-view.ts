@@ -3490,7 +3490,7 @@ export class ToolsView extends LitElement {
   // ─── Approval Route handlers ────────────────────────
 
   private _openPolicyDialog(policy: ApprovalWorkflow | null = null) {
-    if (!this.can('manage_approval_workflows')) {
+    if (!this.can('manage_approval_routes')) {
       this.error = 'You need permission to manage approval routes.';
       return;
     }
@@ -4273,7 +4273,7 @@ export class ToolsView extends LitElement {
 
   private _renderWorkflowDialog(): TemplateResult {
     return html`<approval-workflow-dialog
-      ?open=${this.showPolicyDialog && this.can('manage_approval_workflows')}
+      ?open=${this.showPolicyDialog && this.can('manage_approval_routes')}
       .viewer=${approvalIntentViewer(this.currentUser, this.features.rbac)}
       .policy=${this.editingPolicy}
       .existingPolicies=${this.approvalPolicies}
@@ -4284,7 +4284,7 @@ export class ToolsView extends LitElement {
   }
 
   private _renderWorkflows() {
-    if (!this.can('manage_approval_workflows'))
+    if (!this.can('manage_approval_routes'))
       return html`<section aria-label="Approval routes" class="workflows-list">
         <p>Editing requires permission to manage approval routes.</p>
         ${this.approvalPolicies.map((policy) => html`<div class="workflow-row">${approvalRouteLabel(policy.name)} ${policy.timeout_decision === 'approve' ? ' · Approves on timeout' : ''}</div>`)}

@@ -6,7 +6,7 @@ metadata:
 
 # No server URLs, credentials, model IDs or existing users are required to import.
 # After import, assign reviewers to this workflow before sending real traffic.
-approval_workflows:
+approval_routes:
   - name: back-office-review
     timeout_seconds: 300
     approvals_required: 1
@@ -44,7 +44,7 @@ sensitive_data:
         tool.server in ['crm', 'warehouse'] &&
         tool.name.matches('(?i)(^|_)(create|insert|update|upsert|write|delete|remove|drop|truncate|merge)(_|$)')
       action: require_approval
-      approval_workflow: back-office-review
+      approval_route: back-office-review
 
 model_io:
   - id: back-office-unapproved-premium-model

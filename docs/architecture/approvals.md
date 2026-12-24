@@ -139,7 +139,7 @@ graph TD
    - Direct API call to Preloop
 5. On approval, tool execution proceeds; on decline, error is returned to client
 
-**Approval links.** Emitted links point at the console SPA route `/console/approval/<id>` (token-free for in-session agent notices; email/webhook links append `?token=` so a signed-out recipient can still be answered through the public token endpoints). A bare `/approval/<id>` is served by a backend shim that redirects to the console page, keeping previously emitted links working. Every lifecycle transition is persisted as an `ApprovalEvent` (creation, per-channel notification fan-outs with recipients, opens, votes with actor and channel, escalations, AI/bypass resolutions, expiry) and rendered as a workflow-history timeline on the console approval page and the public token page.
+**Approval links.** Emitted links point at the console SPA route `/console/approval/<id>` (token-free for in-session agent notices; email/webhook links append `?token=` so a signed-out recipient can still be answered through the public token endpoints). A bare `/approval/<id>` is served by a backend shim that redirects to the console page, keeping previously emitted links working. Every lifecycle transition is persisted as an `ApprovalEvent` (creation, per-channel notification fan-outs with recipients, opens, votes with actor and channel, escalations, AI/bypass resolutions, expiry) and rendered as a request history timeline on the console approval page and the public token page.
 
 **API Endpoints:**
 - `GET /api/v1/tools` - List tools for the account, with their configuration and rules
@@ -147,15 +147,25 @@ graph TD
 - `GET /api/v1/tool-configurations/{id}` - Read one tool configuration
 - `PUT /api/v1/tool-configurations/{id}` - Update tool configuration
 - `DELETE /api/v1/tool-configurations/{id}` - Delete tool configuration
-- `GET /api/v1/approval-workflows` - List approval routes
-- `POST /api/v1/approval-workflows` - Create approval route
+- `GET /api/v1/approval-routes` - List approval routes
+- `POST /api/v1/approval-routes` - Create approval route
+- `GET`, `PUT` and `DELETE /api/v1/approval-routes/{id}` read, edit and delete a route
+- `POST /api/v1/approval-routes/slack-test` tests a Slack destination
+- `POST /api/v1/approval-routes/{id}/webhook-secret/rotate` rotates the signing secret
 - `GET /api/v1/approval-requests` - List approval requests
-- `GET /api/v1/approval-requests/{id}/history` - Workflow-history timeline for one request (events for request creation, per-channel notification fan-outs, opens, votes with actor, escalations, resolution/expiry)
+- `GET /api/v1/approval-requests/{id}/history` - Request history timeline for one request (events for request creation, per-channel notification fan-outs, opens, votes with actor, escalations, resolution/expiry)
 - `GET /approval/{id}/data` - Public endpoint for getting approval request details (token-based; includes the same timeline without actor identities)
 - `POST /approval/{id}/decide` - Public endpoint for approval responses (token-based)
 - `POST /approval/{id}/approve` and `/decline` - Token-based decision with the path naming the decision; the generic webhook payload carries these as `decision.approve_url` and `decision.decline_url`
 - `POST /api/v1/approvals/{id}/expire` - Runtime-bearer endpoint the CLI hook calls when its own deadline passes (reason `hook_deadline`). Only the agent or key that raised the approval may expire it. A pending request becomes `expired` and is broadcast, so no surface keeps offering Approve or Deny; a decision that landed first is returned with `decided_by` and wins. The hook's deadline is always below the host hook timeout (capped for Claude Code's 600 s default), and its deny reason names the timeout, never a transport failure.
 - `POST /api/v1/agents/permission-check` - Lets an onboarded agent raise an approval for one of its **native/built-in** tool calls (not just MCP tools), authenticated with the agent's managed-runtime credential. It uses `ApprovalService.create_and_notify` and polls the request until decided, returning `{"decision":"allow"|"deny","reason","request_id","timed_out","decided_by"}` (deny is the safe default). The response also includes `approval_outcome` for a resolved approval. `decided_by` carries the approver's display label or `AI review` for the CLI. Automatic policy approvals retain the `policy` label. The request may carry `approval_request_id`, an id the hook proposes for the approval this call creates (ignored when taken), so the hook can name the approval while the call is still held. `timed_out: true` marks an expired approval. It remains a deny in CLI and runtime adapters, including with fail-open enabled; it must not become a local prompt that could bypass a required central approval. Transport failures and timeouts fail closed by default. Timeouts always block. Explicit fail-open applies only to other eligible transport failures and HTTP 5xx responses. Pinned profiles always fail closed. HTTP 4xx, malformed replies, and invalid configuration always block. A local `preloop agents pause` (time-limited, max 24h, stored in `~/.preloop/approvals-pause.json`) makes the CLI hook skip this endpoint and return no decision until it expires or `preloop agents resume` runs; it is not audited server-side yet. The request's non-sensitive originating adapter travels as a `_preloop_source` marker inside `tool_args` so approver surfaces can distinguish e.g. a Cursor-originated `Write` from a Claude Code one without a schema migration. A client `deny` is honoured before native access rules so a Preloop allow cannot widen the host agent's policy. Rules then run before the hook's `client_decision` allow is honoured, and a matching rule wins (a blocked tool is denied without creating an approval). Only scoped rules whose stored `source` is `agent` or absent are honoured, so per-agent MCP rules named like native tools do not fire.
+
+The deprecated `/api/v1/approval-workflows` paths keep their original operation IDs.
+During the transition, REST accepts both spellings and returns both, including
+`approval_route_id` and `approval_workflow_id`. Different values in one request
+return HTTP 422 with `error_code` set to `approval_route_conflict`. Use
+`reason_code` for hook outcomes and `issue_codes` for readiness diagnostics.
+For example, `approval_route_missing` means no route is configured.
 
 **Approval outcomes for agents.** A completed MCP call that required approval
 appends a separately labelled text block and includes the same decision in
@@ -310,7 +320,7 @@ access. Unknown keys and outages continue to fail closed. See
 
 **Managed-agent linkage:** `ApprovalRequest` carries optional `managed_agent_id`, `runtime_session_id`, and `managed_agent_name` fields, populated from the runtime token context so approval surfaces can show which agent is asking. The endpoint and these identity columns are part of the open-source core. The per-agent native-tool interception adapters (Claude Code, Codex CLI, Cursor, OpenCode, OpenClaw, Hermes) and any future central per-agent/global policy UI live in Preloop Enterprise / the CLI.
 
-**Route resolution.** Every account gets a default approval route seeded at signup with the account owner as approver (a startup repair pass heals legacy defaults and seeds accounts that missed it). Operators can additionally pin a specific approval route per managed agent from the Console's agent detail view (Tools & Governance → Native tool approvals); the pin is stored in the agent's subject-governance config (`approval_workflow_id`) and wins over the account default when the permission-check endpoint resolves a route.
+**Route resolution.** Every account gets a default approval route seeded at signup with the account owner as approver (a startup repair pass heals legacy defaults and seeds accounts that missed it). Operators can additionally pin a specific approval route per managed agent from the Console's agent detail view (Tools & Governance → Native tool approvals); the pin is stored in the agent's subject-governance config (`approval_route_id`) and wins over the account default when the permission-check endpoint resolves a route.
 
 **Account governance defaults.** `GET/PUT /api/v1/account/governance-defaults` stores account-wide native tool-approval defaults in the account's subject-governance metadata. Per-agent settings resolve through an explicit chain: explicit per-agent value → account default → enforce (fail-closed). Overrides are bidirectional: an agent can opt out of a permissive account default or relax a strict one, and the defaults response lists the per-agent override ids so the Console (Tools view: account panel; agent detail: inherit/override controls) can render effective state without N+1 lookups. When no native access rule matches, those defaults still decide whether the call is recorded and sent to a human.
 

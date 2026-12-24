@@ -137,7 +137,7 @@ func TestApprovalsListCompatibility(t *testing.T) {
 				})
 				server.Close()
 				if body == "" {
-					if listErr == nil || !strings.HasPrefix(listErr.Error(), "failed to list approval workflows: ") {
+					if listErr == nil || !strings.HasPrefix(listErr.Error(), "failed to list approval routes: ") {
 						t.Fatalf("unexpected error %v", listErr)
 					}
 					continue
@@ -145,7 +145,11 @@ func TestApprovalsListCompatibility(t *testing.T) {
 				if listErr != nil {
 					t.Fatal(listErr)
 				}
-				if body == "[]" && output != "No approval workflows configured\n" {
+				empty := "[]\n"
+				if format == "table" {
+					empty = "No approval routes configured\n"
+				}
+				if body == "[]" && output != empty {
 					t.Fatalf("empty output = %q", output)
 				}
 				if body != "[]" && !strings.Contains(output, "Default Approval Workflow") {
@@ -153,5 +157,42 @@ func TestApprovalsListCompatibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRouteCommands(t *testing.T) {
+	testenv.SetTempHome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/approval-routes" {
+			t.Errorf("wrong path %s", r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`[{"name":"Review","workflow_type":"simple","escalation_workflow_id":"other"}]`))
+	}))
+	defer server.Close()
+	token, url := FlagToken, FlagURL
+	defer func() { FlagToken, FlagURL = token, url }()
+	FlagToken, FlagURL = "fixture", server.URL
+	for _, name := range []string{"approval-routes", "approval-workflows", "approvals"} {
+		for _, format := range []string{"json", "yaml"} {
+			cmd := &cobra.Command{Use: "preloop"}
+			requests := &cobra.Command{Use: "approvals"}
+			requests.AddCommand(routeListCommand(true))
+			cmd.AddCommand(requests, routeCommand(false), routeCommand(true))
+			var stderr strings.Builder
+			cmd.SetErr(&stderr)
+			cmd.SetArgs([]string{name, "list", "-f", format})
+			out := captureStdout(t, cmd.Execute)
+			if strings.Contains(stderr.String(), "Deprecated") != (name != "approval-routes") {
+				t.Fatalf("%s: %q", name, stderr.String())
+			}
+			if strings.Contains(cmd.UsageString(), "approval-workflows") {
+				t.Fatal("alias visible")
+			}
+			for _, key := range []string{"route_type", "workflow_type", "escalation_route_id", "escalation_workflow_id"} {
+				if !strings.Contains(out, key) {
+					t.Fatalf("missing %s: %s", key, out)
+				}
+			}
+		}
 	}
 }

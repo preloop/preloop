@@ -261,7 +261,7 @@ name of a route defined in your policy or account.
         {
           "expression": "args.stripe_api_operation_id in [\"PostRefunds\", ...] && args.parameters.amount > 5000",
           "action": "require_approval",
-          "approval_workflow": "Refund review",
+          "approval_route": "Refund review",
           "new": true,
           "summary": "When any agent calls Stripe stripe_api_write for a refund when ..."
         }

@@ -431,7 +431,7 @@ export class PolicyFiles {
         const line =
           typeof detail === 'string'
             ? detail.match(
-                /^Check (line [0-9]+|sensitive_data|defaults|model_io|tools|tool_sets|approval_workflows|mcp_servers|access_rules)\./
+                /^Check (line [0-9]+|sensitive_data|defaults|model_io|tools|tool_sets|approval_workflows|approval_routes|mcp_servers|access_rules)\./
               )?.[1]
             : null;
         this.error =
@@ -755,7 +755,10 @@ export class PolicyFiles {
     const action = doc.getIn(['defaults', 'unknown_tools']) ?? 'allow';
     const first =
       doc.getIn(['defaults', 'require_approval_for_new_tools']) ?? false;
-    const name = doc.getIn(['defaults', 'default_approval_workflow']) ?? '';
+    const name =
+      doc.getIn(['defaults', 'default_approval_route']) ??
+      doc.getIn(['defaults', 'default_approval_workflow']) ??
+      '';
     if (
       typeof action !== 'string' ||
       !['allow', 'require_approval', 'deny'].includes(action) ||
@@ -794,6 +797,8 @@ export class PolicyFiles {
       return;
     const doc = this.defaultsDocument;
     if (!doc) return;
+    if (key === 'default_approval_route')
+      doc.deleteIn(['defaults', 'default_approval_workflow']);
     if (value === '') doc.deleteIn(['defaults', key]);
     else doc.setIn(['defaults', key], value);
     this.setDraft(doc.toString());
@@ -874,14 +879,14 @@ export class PolicyFiles {
                       label="Default approval route"
                       placeholder="Choose a route"
                       .selected=${String(name || '')}
-                      @choose=${(e: CustomEvent) => this.changeDefault('default_approval_workflow', e.detail?.name || '')}
+                      @choose=${(e: CustomEvent) => this.changeDefault('default_approval_route', e.detail?.name || '')}
                     >
                     </rule-picker>
                     ${
                       !name
                         ? html`<small
                             >Choose a route before reviewing these changes.
-                            ${this.host.can('manage_approval_workflows') ? html`<a href="/console/inbox/approval-routes?edit_workflow=new">Create route</a>` : nothing}</small
+                            ${this.host.can('manage_approval_routes') ? html`<a href="/console/inbox/approval-routes?edit_workflow=new">Create route</a>` : nothing}</small
                           >`
                         : nothing
                     }`

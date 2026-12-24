@@ -48,7 +48,7 @@ Two things still have to be got right, and neither is approval routing:
 1. The agent inside a child calls `ask_user` or `request_approval` over MCP
    (`backend/preloop/services/initialize_mcp.py:647` for `ask_user`).
 2. `ask_user` resolves the approval route from the account: the route
-   named in the tool call's `approval_workflow` argument, else the account's
+   named in the tool call's `approval_route` argument, else the account's
    default route (`initialize_mcp.py:683` and
    `backend/preloop/models/crud/approval_workflow.py:43` / `:91`). Nothing in
    that resolution reads the calling execution, its flow or its ancestry.
@@ -125,7 +125,7 @@ does, by name or by account default, and the account default is the same
 route the parent would have used.
 
 Inheriting the parent's *named* route would be actively wrong. The
-`approval_workflow` argument on `ask_user` is a per call choice made by the
+`approval_route` argument on `ask_user` is a per call choice made by the
 agent for one question. Copying it onto a child would route the child's
 unrelated question to the channel the parent happened to name for a different
 decision, and would do so invisibly.

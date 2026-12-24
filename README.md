@@ -79,7 +79,7 @@ version: "1.0"
 metadata:
   name: "Production safeguards"
 
-approval_workflows:
+approval_routes:
   - name: "deploy-approval"
     timeout_seconds: 600
     approvals_required: 1
@@ -87,7 +87,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: builtin
-    approval_workflow: "deploy-approval"
+    approval_route: "deploy-approval"
     justification: required
     conditions:
       - expression: "args.command.contains('deploy') && args.command.contains('production')"

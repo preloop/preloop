@@ -6,11 +6,13 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from preloop.route_fields import RouteFields
+
 NATIVE_TOOL_APPROVALS_ENFORCE = "enforce"
 NATIVE_TOOL_APPROVALS_OFF = "off"
 
 
-class SubjectGovernanceConfig(BaseModel):
+class SubjectGovernanceConfig(RouteFields):
     allowed_models: List[str] = Field(default_factory=list)
     model_budgets: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     tool_rules: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
@@ -63,7 +65,7 @@ class SubjectGovernanceResponse(BaseModel):
     tool_limit_unknown: bool = False
 
 
-class AccountGovernanceDefaults(BaseModel):
+class AccountGovernanceDefaults(RouteFields):
     """Account-wide governance defaults inherited by managed agents and flows.
 
     A per-agent or per-flow subject-governance config with an explicit value

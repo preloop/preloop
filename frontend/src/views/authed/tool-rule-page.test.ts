@@ -101,9 +101,7 @@ describe('Shared rule page', () => {
         },
       ],
       'mcp-servers': [{ id: 'payments' }, { id: 'other' }],
-      'approval-workflows': [
-        { id: 'finance', name: 'Finance', is_default: true },
-      ],
+      'approval-routes': [{ id: 'finance', name: 'Finance', is_default: true }],
       'account/governance-defaults': { defaults: {}, mcp_default: 'deny' },
       'approval-requests/call': approval,
       'policies/evaluate': {
@@ -319,7 +317,7 @@ describe('Shared rule page', () => {
             'view_tools',
             'manage_policies',
             'view_approvals',
-            ...(allowed ? ['manage_approval_workflows'] : []),
+            ...(allowed ? ['manage_approval_routes'] : []),
           ],
         };
         const page = await mount(url + '&rule=review&step=decision');
@@ -768,7 +766,7 @@ describe('Shared rule page', () => {
         .getCalls()
         .some(
           (c) =>
-            /\/(tools|approval-workflows|mcp-servers|proposals)$/.test(
+            /\/(tools|approval-routes|mcp-servers|proposals)$/.test(
               c.args[0]
             ) && !c.args[1]?.method
         )
@@ -888,7 +886,7 @@ describe('Shared rule page', () => {
     expect(writes()).to.deep.equal(['policies/proposals']);
   });
   it('keeps inspection, account and workflow writes out of a tool manager proposal', async () => {
-    reader(['manage_tools', 'manage_approval_workflows', 'view_approvals']);
+    reader(['manage_tools', 'manage_approval_routes', 'view_approvals']);
     overrides.tools = [{ ...tool, free_form_code: true }];
     const page = await mount(url);
     const root = page.shadowRoot!;
@@ -928,7 +926,7 @@ describe('Shared rule page', () => {
           { ...tool, access_rules: [first, second], destructive_hint: true },
         ];
       } else if (drift === 'workflow') {
-        overrides['approval-workflows'] = [{ id: 'another', name: 'Finance' }];
+        overrides['approval-routes'] = [{ id: 'another', name: 'Finance' }];
       } else {
         const rules =
           drift === 'reorder'
@@ -1481,7 +1479,7 @@ describe('Shared rule page', () => {
           full_name: 'Jane Doe',
         });
         overrides['scoped-rules/review'] = { revision: 'reviewed' };
-        overrides['approval-workflows'] = [];
+        overrides['approval-routes'] = [];
         const query = url + '&caller=me';
         const page = await mount(query + '&step=decision');
         const root = page.shadowRoot!;

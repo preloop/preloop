@@ -43,7 +43,7 @@ Unsupported product or release names fail closed on scan ingest.
   "audit_flow_id": "<audit-flow-uuid>",
   "implementation_flow_id": "<implementation-flow-uuid>",
   "recheck_flow_id": "<recheck-flow-uuid>",
-  "approval_workflow_id": "<approval-workflow-uuid>",
+  "approval_route_id": "<approval-route-uuid>",
   "approval_owner_user_id": "<user-uuid>",
   "escalation_user_ids": [],
   "escalation_after_seconds": 604800,

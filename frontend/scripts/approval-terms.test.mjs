@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parsers } from 'prettier/plugins/typescript';
@@ -112,4 +112,46 @@ test('frontend display copy uses approval routes', async () => {
     hits.push(...(await displayHits(file, readFileSync(file, 'utf8'))));
   }
   assert.deepEqual(hits, []);
+});
+
+// Keep the migration note and the former seed reference discoverable.
+function retiredDocs(file, source) {
+  if (file === '../docs/guide/concepts/policy-as-code.md') {
+    source = source
+      .replace('**Renamed from approval workflows.**', '')
+      .replace('The former seed name `Default Approval Workflow`', '');
+  }
+  return [...source.matchAll(retired)].map(
+    (hit) =>
+      `${file}:${source.slice(0, hit.index).split('\n').length} ${hit[0]}`
+  );
+}
+
+test('published guides and policy examples use route terminology', () => {
+  const guide = '../docs/guide/concepts/policy-as-code.md';
+  assert.equal(retiredDocs(guide, 'Use an approval workflow.').length, 1);
+  assert.deepEqual(
+    retiredDocs(guide, '**Renamed from approval workflows.**'),
+    []
+  );
+  assert.equal(
+    retiredDocs('other.md', '**Renamed from approval workflows.**').length,
+    1
+  );
+  if (!existsSync('../mkdocs.yml')) return;
+  const files = [
+    '../README.md',
+    '../ARCHITECTURE.md',
+    '../cli/README.md',
+    '../mkdocs.yml',
+  ];
+  for (const dir of ['../docs', '../examples', '../scripts/examples']) {
+    for (const name of readdirSync(dir, { recursive: true })) {
+      if (/\.(?:md|ya?ml)$/u.test(name)) files.push(join(dir, name));
+    }
+  }
+  assert.deepEqual(
+    files.flatMap((file) => retiredDocs(file, readFileSync(file, 'utf8'))),
+    []
+  );
 });

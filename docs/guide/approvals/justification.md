@@ -37,7 +37,7 @@ tools:
   - name: "bash"
     source: mcp
     justification: required        # Agent MUST explain the call
-    approval_workflow: "ops-review"
+    approval_route: "ops-review"
 
   - name: "create_issue"
     source: mcp

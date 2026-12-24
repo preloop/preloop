@@ -332,7 +332,7 @@ describe('AgentDetailView', () => {
         );
       }
 
-      if (url === '/api/v1/approval-workflows') {
+      if (url === '/api/v1/approval-routes') {
         return new Response(
           JSON.stringify([
             {
@@ -1419,7 +1419,7 @@ describe('AgentDetailView', () => {
     const catalogs = [
       '/api/v1/tools',
       '/api/v1/mcp-servers',
-      '/api/v1/approval-workflows',
+      '/api/v1/approval-routes',
       '/api/v1/agents/agent-1/governance',
       '/api/v1/ai-models',
     ];
@@ -1915,7 +1915,7 @@ describe('AgentDetailView', () => {
           [
             '/api/v1/tools',
             '/api/v1/mcp-servers',
-            '/api/v1/approval-workflows',
+            '/api/v1/approval-routes',
             '/api/v1/users',
           ].includes(call.args[0].toString())
         )

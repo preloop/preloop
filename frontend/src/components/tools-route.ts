@@ -854,7 +854,7 @@ export function toolsRoute(
       ? {
           heading: 'Approval routes',
           state: 'Choose where held calls go and how long they wait.',
-          action: can('manage_approval_workflows') && 'Create route',
+          action: can('manage_approval_routes') && 'Create route',
           columns: directoryColumns.workflows,
         }
       : sets

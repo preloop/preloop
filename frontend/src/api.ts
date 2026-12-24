@@ -9526,10 +9526,10 @@ export async function getApprovalWorkflows(
   cache?: RequestCache,
   signal?: AbortSignal
 ): Promise<any[]> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows',
-    { cache, signal }
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+    cache,
+    signal,
+  });
   if (!response.ok) {
     throw new Error('Failed to fetch approval routes');
   }
@@ -9537,14 +9537,11 @@ export async function getApprovalWorkflows(
 }
 
 export async function createApprovalWorkflow(workflow: any): Promise<any> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(workflow),
-    }
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(workflow),
+  });
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
@@ -9558,7 +9555,7 @@ export async function createApprovalWorkflow(workflow: any): Promise<any> {
 
 export async function getApprovalWorkflow(workflowId: string): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`
   );
   if (!response.ok) {
     throw new Error('Failed to fetch approval route');
@@ -9571,7 +9568,7 @@ export async function updateApprovalWorkflow(
   workflow: any
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`,
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -9593,7 +9590,7 @@ export async function deleteApprovalWorkflow(
   workflowId: string
 ): Promise<void> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`,
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`,
     {
       method: 'DELETE',
     }
@@ -12682,7 +12679,7 @@ export async function sendSlackTestMessage(
   target: { webhook_url: string } | { workflow_id: string }
 ): Promise<{ ok: boolean; message: string }> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows/slack-test',
+    REST_API_PREFIX + '/approval-routes/slack-test',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

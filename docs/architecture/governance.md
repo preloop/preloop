@@ -25,7 +25,7 @@ The tool configuration system has been expanded with a **ToolAccessRule** model 
 | `priority` | Integer for rule ordering (evaluated in priority order, first match wins) |
 | `description` | Human-readable description (for deny rules, returned as denial message to the agent) |
 | `is_enabled` | Toggle individual rules on/off |
-| `approval_workflow_id` | Links to an ApprovalWorkflow for "require_approval" rules |
+| `approval_route_id` | Links to an ApprovalWorkflow for "require_approval" rules |
 
 The policy evaluator checks enabled caller rules in order before general rules. A member, connected MCP client or managed agent can have an Allow, Ask or Deny rule. A matching scoped Allow skips general approval rules and the tool’s default route for that caller only. A matching general Deny still blocks the call, even if an earlier general rule asks for approval. When no caller rule matches, rules added through the console fall through to the general policy. General rules use the first enabled match.
 

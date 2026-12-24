@@ -268,7 +268,9 @@ def _resolve_user_permissions(user: UserModel, db: Session) -> Optional[List[str
         return []
 
     try:
-        return get_user_permissions(user, db)
+        from preloop.models.crud.permission import public_permission_names
+
+        return public_permission_names(get_user_permissions(user, db))
     except Exception:
         # RBAC is optional on this path; never 500 /users/me for permission lookup.
         logger.error("Failed to resolve user permissions; denying permissions")

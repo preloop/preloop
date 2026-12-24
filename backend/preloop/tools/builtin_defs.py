@@ -162,6 +162,11 @@ REQUEST_APPROVAL_TOOL: Dict[str, Any] = {
             },
             "approval_workflow": {
                 "type": "string",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
+                "type": "string",
                 "description": "Optional name of the approval route to use",
             },
             "items": QUESTION_ITEMS_SCHEMA,
@@ -256,6 +261,11 @@ ASK_USER_TOOL: Dict[str, Any] = {
                 "description": "Optional additional context shown to the human",
             },
             "approval_workflow": {
+                "type": "string",
+                "deprecated": True,
+                "description": "Deprecated alias for approval_route",
+            },
+            "approval_route": {
                 "type": "string",
                 "description": (
                     "Optional name of the approval route for this question"

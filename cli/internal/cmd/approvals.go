@@ -15,23 +15,29 @@ import (
 )
 
 const (
-	approvalPoliciesPath = api.RESTPrefix + "/approval-workflows"
+	approvalPoliciesPath = api.RESTPrefix + "/approval-routes"
 	approvalRequestsPath = api.RESTPrefix + "/approval-requests"
 )
 
-// ApprovalWorkflow represents an approval workflow.
+// ApprovalWorkflow represents an approval route.
 type ApprovalWorkflow struct {
-	ID                   string   `json:"id" yaml:"id"`
-	Name                 string   `json:"name" yaml:"name"`
-	Description          string   `json:"description,omitempty" yaml:"description,omitempty"`
-	ApprovalType         string   `json:"approval_type" yaml:"approval_type"`
-	ApprovalMode         string   `json:"approval_mode" yaml:"approval_mode"`
-	IsDefault            bool     `json:"is_default" yaml:"is_default"`
-	TimeoutSeconds       int      `json:"timeout_seconds" yaml:"timeout_seconds"`
-	AsyncApprovalEnabled bool     `json:"async_approval_enabled" yaml:"async_approval_enabled"`
-	ApprovalsRequired    int      `json:"approvals_required" yaml:"approvals_required"`
-	ApproverUserIDs      []string `json:"approver_user_ids,omitempty" yaml:"approver_user_ids,omitempty"`
-	ApproverTeamIDs      []string `json:"approver_team_ids,omitempty" yaml:"approver_team_ids,omitempty"`
+	RouteType            string         `json:"route_type" yaml:"route_type"`
+	WorkflowType         string         `json:"workflow_type" yaml:"workflow_type"`
+	EscalationRouteID    *string        `json:"escalation_route_id" yaml:"escalation_route_id"`
+	EscalationWorkflowID *string        `json:"escalation_workflow_id" yaml:"escalation_workflow_id"`
+	RouteConfig          map[string]any `json:"route_config" yaml:"route_config"`
+	WorkflowConfig       map[string]any `json:"workflow_config" yaml:"workflow_config"`
+	ID                   string         `json:"id" yaml:"id"`
+	Name                 string         `json:"name" yaml:"name"`
+	Description          string         `json:"description,omitempty" yaml:"description,omitempty"`
+	ApprovalType         string         `json:"approval_type" yaml:"approval_type"`
+	ApprovalMode         string         `json:"approval_mode" yaml:"approval_mode"`
+	IsDefault            bool           `json:"is_default" yaml:"is_default"`
+	TimeoutSeconds       int            `json:"timeout_seconds" yaml:"timeout_seconds"`
+	AsyncApprovalEnabled bool           `json:"async_approval_enabled" yaml:"async_approval_enabled"`
+	ApprovalsRequired    int            `json:"approvals_required" yaml:"approvals_required"`
+	ApproverUserIDs      []string       `json:"approver_user_ids,omitempty" yaml:"approver_user_ids,omitempty"`
+	ApproverTeamIDs      []string       `json:"approver_team_ids,omitempty" yaml:"approver_team_ids,omitempty"`
 }
 
 // approverSummary renders a compact human-readable count of the workflow's
@@ -56,19 +62,21 @@ func (p ApprovalWorkflow) approverSummary() string {
 
 // ApprovalRequest represents an approval request.
 type ApprovalRequest struct {
-	ID               string                 `json:"id" yaml:"id"`
-	ToolName         string                 `json:"tool_name" yaml:"tool_name"`
-	ToolInput        string                 `json:"tool_input,omitempty" yaml:"tool_input,omitempty"`
-	Summary          string                 `json:"summary,omitempty" yaml:"summary,omitempty"`
-	Status           string                 `json:"status" yaml:"status"`
-	RequestedBy      string                 `json:"requested_by,omitempty" yaml:"requested_by,omitempty"`
-	RequestedAt      api.Time               `json:"requested_at" yaml:"requested_at"`
-	ResolvedBy       string                 `json:"resolved_by,omitempty" yaml:"resolved_by,omitempty"`
-	ResolvedAt       api.Time               `json:"resolved_at,omitempty" yaml:"resolved_at,omitempty"`
-	Reason           string                 `json:"reason,omitempty" yaml:"reason,omitempty"`
-	SessionID        string                 `json:"session_id,omitempty" yaml:"session_id,omitempty"`
-	RuntimeSessionID string                 `json:"runtime_session_id,omitempty" yaml:"runtime_session_id,omitempty"`
-	ToolArgs         map[string]interface{} `json:"tool_args,omitempty" yaml:"tool_args,omitempty"`
+	ApprovalRouteID    string                 `json:"approval_route_id" yaml:"approval_route_id"`
+	ApprovalWorkflowID string                 `json:"approval_workflow_id" yaml:"approval_workflow_id"`
+	ID                 string                 `json:"id" yaml:"id"`
+	ToolName           string                 `json:"tool_name" yaml:"tool_name"`
+	ToolInput          string                 `json:"tool_input,omitempty" yaml:"tool_input,omitempty"`
+	Summary            string                 `json:"summary,omitempty" yaml:"summary,omitempty"`
+	Status             string                 `json:"status" yaml:"status"`
+	RequestedBy        string                 `json:"requested_by,omitempty" yaml:"requested_by,omitempty"`
+	RequestedAt        api.Time               `json:"requested_at" yaml:"requested_at"`
+	ResolvedBy         string                 `json:"resolved_by,omitempty" yaml:"resolved_by,omitempty"`
+	ResolvedAt         api.Time               `json:"resolved_at,omitempty" yaml:"resolved_at,omitempty"`
+	Reason             string                 `json:"reason,omitempty" yaml:"reason,omitempty"`
+	SessionID          string                 `json:"session_id,omitempty" yaml:"session_id,omitempty"`
+	RuntimeSessionID   string                 `json:"runtime_session_id,omitempty" yaml:"runtime_session_id,omitempty"`
+	ToolArgs           map[string]interface{} `json:"tool_args,omitempty" yaml:"tool_args,omitempty"`
 }
 
 // approvalsCmd represents the approvals command group.
@@ -78,16 +86,35 @@ var approvalsCmd = &cobra.Command{
 	Long:  `Manage AI agent approval requests for tool executions.`,
 }
 
-// approvalsListCmd represents the approvals list command.
-var approvalsListCmd = &cobra.Command{
-	Use:   "list",
-	Short: "List approval routes",
-	Long: `List all approval routes configured for your organization.
+func routeListCommand(legacy bool) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "list",
+		Short:   "List approval routes",
+		Example: "  preloop approval-routes list --format json",
+		Hidden:  legacy,
+		RunE:    runApprovalsList,
+	}
+	if legacy {
+		cmd.PreRun = func(cmd *cobra.Command, args []string) {
+			cmd.PrintErrf("Deprecated: %s. Use preloop approval-routes list instead.\n", cmd.CommandPath())
+		}
+	}
+	cmd.Flags().StringP("format", "f", "table", "output format (table, json, yaml)")
+	return cmd
+}
 
-Examples:
-  preloop approvals list
-  preloop approvals list --format json`,
-	RunE: runApprovalsList,
+func routeCommand(legacy bool) *cobra.Command {
+	cmd := &cobra.Command{Use: "approval-routes", Short: "Manage approval routes"}
+	if legacy {
+		cmd.Use = "approval-workflows"
+		cmd.Hidden = true
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			cmd.PrintErrln("Deprecated: preloop approval-workflows. Use preloop approval-routes instead.")
+			return cmd.Help()
+		}
+	}
+	cmd.AddCommand(routeListCommand(legacy))
+	return cmd
 }
 
 // approvalsPendingCmd represents the approvals pending command.
@@ -130,13 +157,10 @@ Examples:
 
 func init() {
 	// Add subcommands
-	approvalsCmd.AddCommand(approvalsListCmd)
+	approvalsCmd.AddCommand(routeListCommand(true))
 	approvalsCmd.AddCommand(approvalsPendingCmd)
 	approvalsCmd.AddCommand(approvalsApproveCmd)
 	approvalsCmd.AddCommand(approvalsDenyCmd)
-
-	// Flags for list
-	approvalsListCmd.Flags().StringP("format", "f", "table", "output format (table, json, yaml)")
 
 	// Flags for pending
 	approvalsPendingCmd.Flags().IntP("limit", "l", 20, "maximum number of results")
@@ -149,7 +173,7 @@ func init() {
 	approvalsDenyCmd.Flags().StringP("reason", "r", "", "reason for denial")
 }
 
-// runApprovalsList lists all approval workflows.
+// runApprovalsList lists all approval routes.
 func runApprovalsList(cmd *cobra.Command, args []string) error {
 	format, _ := cmd.Flags().GetString("format")
 
@@ -162,14 +186,23 @@ func runApprovalsList(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("not authenticated - run 'preloop login' first")
 	}
 
-	var policies []ApprovalWorkflow
+	policies := []ApprovalWorkflow{}
 	if err := client.Get(approvalPoliciesPath, &policies); err != nil {
-		return fmt.Errorf("failed to list approval workflows: %w", err)
+		return fmt.Errorf("failed to list approval routes: %w", err)
 	}
 
-	if len(policies) == 0 {
-		fmt.Println("No approval workflows configured")
-		return nil
+	for i := range policies {
+		p := &policies[i]
+		if p.RouteType == "" {
+			p.RouteType = p.WorkflowType
+		}
+		if p.EscalationRouteID == nil {
+			p.EscalationRouteID = p.EscalationWorkflowID
+		}
+		if p.RouteConfig == nil {
+			p.RouteConfig = p.WorkflowConfig
+		}
+		p.WorkflowType, p.EscalationWorkflowID, p.WorkflowConfig = p.RouteType, p.EscalationRouteID, p.RouteConfig
 	}
 
 	switch strings.ToLower(format) {
@@ -183,6 +216,10 @@ func runApprovalsList(cmd *cobra.Command, args []string) error {
 		return enc.Encode(policies)
 
 	default: // table
+		if len(policies) == 0 {
+			fmt.Println("No approval routes configured")
+			return nil
+		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 		fmt.Fprintln(w, "NAME\tTYPE\tMODE\tDEFAULT\tAPPROVERS\tTIMEOUT") //nolint:errcheck
 		for _, p := range policies {
@@ -217,12 +254,19 @@ func runApprovalsPending(cmd *cobra.Command, args []string) error {
 
 	path := fmt.Sprintf("%s?status=pending&limit=%d", approvalRequestsPath, limit)
 
-	var requests []ApprovalRequest
+	requests := []ApprovalRequest{}
 	if err := client.Get(path, &requests); err != nil {
 		return fmt.Errorf("failed to list pending requests: %w", err)
 	}
 
-	if len(requests) == 0 {
+	for i := range requests {
+		if requests[i].ApprovalRouteID == "" {
+			requests[i].ApprovalRouteID = requests[i].ApprovalWorkflowID
+		}
+		requests[i].ApprovalWorkflowID = requests[i].ApprovalRouteID
+	}
+
+	if len(requests) == 0 && strings.ToLower(format) == "table" {
 		fmt.Println("No pending approval requests")
 		return nil
 	}

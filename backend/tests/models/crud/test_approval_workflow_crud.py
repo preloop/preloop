@@ -499,7 +499,7 @@ def test_find_accounts_missing_workflows_flags_and_clears(
 
     crud_approval_workflow.create(
         db_session,
-        obj_in={"name": "Default Approval Workflow", "approval_type": "standard"},
+        obj_in={"name": "Default Approval Route", "approval_type": "standard"},
         account_id=str(test_user.account_id),
     )
 
@@ -523,7 +523,7 @@ def test_find_startup_repair_targets_combines_broken_and_missing(
     crud.create(
         db_session,
         obj_in={
-            "name": "Default Approval Workflow",
+            "name": "Default Approval Route",
             "approval_type": "manual",
             "is_default": True,
             "approver_user_ids": [],

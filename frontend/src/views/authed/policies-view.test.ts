@@ -87,7 +87,7 @@ describe('PoliciesView', () => {
           return json(opts.tools ?? []);
         }
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json(opts.workflows ?? []);
         }
 
@@ -485,7 +485,7 @@ describe('PoliciesView', () => {
       rbac: true,
     });
     const urls = fetchStub.getCalls().map((call) => String(call.args[0]));
-    expect(urls.some((url) => url.endsWith('/approval-workflows'))).to.be.false;
+    expect(urls.some((url) => url.endsWith('/approval-routes'))).to.be.false;
     expect(element.shadowRoot!.textContent).to.include('Propose rule');
   });
 
@@ -1275,7 +1275,7 @@ describe('PoliciesView', () => {
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([]);
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json([sampleWorkflow]);
         }
         if (url.includes('/api/v1/features')) {
@@ -1350,7 +1350,7 @@ describe('PoliciesView', () => {
         if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
           return json([]);
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return json([]);
         }
         if (url.includes('/api/v1/features')) {
@@ -1441,7 +1441,7 @@ describe('PoliciesView', () => {
         const method = (init?.method || 'GET').toUpperCase();
         if (
           url.endsWith('/api/v1/tools/rules') ||
-          url.endsWith('/api/v1/approval-workflows')
+          url.endsWith('/api/v1/approval-routes')
         ) {
           return json([]);
         }
@@ -1595,7 +1595,7 @@ describe('PoliciesView', () => {
           if (url.endsWith('/api/v1/tools/rules') && method === 'GET') {
             return json([]);
           }
-          if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+          if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
             return json([]);
           }
           if (url.includes('/api/v1/features')) {

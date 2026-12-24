@@ -6,6 +6,18 @@ Define and manage your AI agent governance policies declaratively using YAML fil
 
 ---
 
+## Approval route names
+
+**Renamed from approval workflows.** Use `approval_routes` to define routes,
+`approval_route` to select one, `default_approval_route` for the default and
+`escalation_route` for a fallback. Exports use these keys. Existing files can
+still use `approval_workflows`, `approval_workflow`, `default_approval_workflow`
+and `escalation_workflow`. If both spellings appear, their values must match.
+
+The former seed name `Default Approval Workflow` always selects the account's
+current default. A custom route with that name cannot override the default.
+New accounts start with `Default Approval Route`.
+
 ## Overview
 
 ![The Policies page with the rules, YAML and sensitive data tabs](../../assets/screenshots/guide/policies.png)
@@ -39,7 +51,7 @@ mcp_servers:
     auth_config:
       token: ${GITHUB_TOKEN}
 
-approval_workflows:
+approval_routes:
   - name: sre-review
     timeout_seconds: 600
     approvals_required: 1
@@ -49,7 +61,7 @@ tools:
   - name: bash
     source: builtin
     enabled: true
-    approval_workflow: sre-review
+    approval_route: sre-review
     conditions:
       - expression: "args.command.contains('rm')"
         action: deny
@@ -96,7 +108,9 @@ Define external MCP servers that tools can reference.
 | `auth_type` | string | `none` | `none`, `bearer`, `api_key`, `oauth` |
 | `auth_config` | object | n/a | Auth details. The CLI resolves `${ENV_VAR}` locally |
 
-### `approval_workflows`
+<a id="approval_workflows"></a>
+
+### `approval_routes`
 
 Define how approvals are handled. See [AI-Driven Approvals](../approvals/ai-approvals.md) for AI-specific options.
 
@@ -127,12 +141,12 @@ Configure individual tool behaviors.
 | `name` | string | n/a | Tool name (must match actual tool) |
 | `source` | string | `builtin` | `builtin`, `mcp`, `http`, or a server name |
 | `enabled` | bool | `true` | Whether the tool is active |
-| `approval_workflow` | string | n/a | Name of approval route to use |
+| `approval_route` | string | n/a | Name of approval route to use |
 | `conditions` | list | n/a | List of conditional rules |
 | `description` | string | n/a | Override tool description |
 
 A tool entry replaces that tool's whole configuration, so an existing
-`approval_workflow` or condition that the entry does not repeat is removed.
+`approval_route` or condition that the entry does not repeat is removed.
 To add a `deny` rule to a tool that already requires approval through a
 route, repeat the route and the existing condition:
 
@@ -140,7 +154,7 @@ route, repeat the route and the existing condition:
 tools:
   - name: Bash
     source: builtin
-    approval_workflow: high-risk          # existing: keep it
+    approval_route: high-risk          # existing: keep it
     conditions:
       - expression: "args.command == 'deploy'"
         action: require_approval          # existing: keep it
@@ -183,7 +197,7 @@ Tool conditions do not accept `redact`. A `sensitive_data` rule does:
 |-------|------|---------|-------------|
 | `unknown_tools` | string | `allow` | Unmatched MCP and Copilot Studio calls: `allow`, `deny`, or `require_approval` |
 | `require_approval_for_new_tools` | bool | `false` | Require approval once per account and MCP tool route |
-| `default_approval_workflow` | string | n/a | Route name, required for approval defaults or approve-once |
+| `default_approval_route` | string | n/a | Route name, required for approval defaults or approve-once |
 | `inherit_from_parent` | bool | `true` | Not used; `apply` accepts any value and ignores it |
 
 `validate` and `apply` resolve route names against the file and your account.
@@ -231,7 +245,7 @@ the request is pending and allowed once after it is approved. A declined,
 cancelled or expired request never allows a call.
 
 To ask a human for every unmatched MCP call, use `unknown_tools: require_approval`
-and `default_approval_workflow: Review`, where `Review` is a route defined in
+and `default_approval_route: Review`, where `Review` is a route defined in
 the file or account. Decisions are audited with `source: unknown_tools_default`.
 Route lookup or evaluation errors block execution. An async approved call is
 checked again before replay; a new deny blocks it.
@@ -344,7 +358,7 @@ The schema validates:
 2. **Valid references**: Tools, `model_io` rules and escalation settings that reference approval routes or MCP servers must point to a name defined in the file or already configured in your account
 3. **AI route configuration**: AI-driven routes require `ai_model` (`ai_guidelines` is optional)
 4. **Expression syntax**: Tool condition expressions cannot be empty
-5. **Default references**: `default_approval_workflow` must reference a route defined in the file or in your account (see [`defaults`](#defaults))
+5. **Default references**: `default_approval_route` must reference a route defined in the file or in your account (see [`defaults`](#defaults))
 
 If validation fails, you get detailed error messages pointing to the exact issue:
 
@@ -353,12 +367,12 @@ If validation fails, you get detailed error messages pointing to the exact issue
   "is_valid": false,
   "errors": [
     {
-      "path": "$.tools[0].approval_workflow",
-      "message": "Tool 'bash' references approval route 'nonexistent' which is not defined. Either add the route to your policy file under 'approval_workflows', or configure it in the console first.",
+      "path": "$.tools[0].approval_route",
+      "message": "Tool 'bash' references approval route 'nonexistent' which is not defined. Either add the route to your policy file under 'approval_routes', or configure it in the console first.",
       "value": "nonexistent"
     }
   ],
-  "warnings": ["Available approval routes: [my-workflow]"]
+  "warnings": ["Available approval routes: [my-route]"]
 }
 ```
 
@@ -368,10 +382,10 @@ If validation fails, you get detailed error messages pointing to the exact issue
 defaults:
   unknown_tools: deny
   require_approval_for_new_tools: true
-  default_approval_workflow: Review
+  default_approval_route: Review
 ```
 
-Define `Review` in `approval_workflows` or configure it in the account. The first
+Define `Review` in `approval_routes` or configure it in the account. The first
 unmatched MCP call records a pending entry and one approval request in the same
 transaction. Concurrent calls reuse that request. Approving it authorizes this
 route for future unmatched calls; denying it refuses them. An expired or

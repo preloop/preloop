@@ -216,7 +216,7 @@ sensitive_data:
       on: [tool.result]
       scope: {tools: [get_patient_record], servers: [ehr]}
       action: require_approval
-      approval_workflow: humans
+      approval_route: humans
 ```
 
 - `scope.agents` holds managed agent ids, `scope.tools` client-visible tool
@@ -469,7 +469,7 @@ model_io:
 version: "1.0"
 metadata:
   name: Content policies
-approval_workflows:
+approval_routes:
   - name: high-risk
     timeout_seconds: 300
 model_io:
@@ -483,7 +483,7 @@ model_io:
         action: deny
   - id: approve-flagged-output
     target: model.response
-    approval_workflow: high-risk
+    approval_route: high-risk
     detectors:
       moderation: true
     conditions:
@@ -504,7 +504,7 @@ or set to `null`. Explicit values replace the corresponding section; use `[]`
 for list sections or `{}` for configuration maps to reset them. The preview
 uses these same import rules.
 
-The `mcp_servers`, `approval_workflows`, and `tools` sections instead add or
+The `mcp_servers`, `approval_routes`, and `tools` sections instead add or
 update named entries. Omitted/null sections, empty lists, and entries absent
 from a supplied list preserve the existing entries. Importing `[]` does not
 clear these sections, and the preview does not report those entries as removed.

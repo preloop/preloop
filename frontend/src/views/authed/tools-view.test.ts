@@ -116,7 +116,7 @@ describe('ToolsView (approvals + conditions)', () => {
           });
         }
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([defaultPolicy, extraPolicy]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -2753,7 +2753,7 @@ describe('ToolsView – tabs and toolbar', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify(workflows), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -4535,7 +4535,7 @@ describe('ToolsView – suggested rules', () => {
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'GET') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'GET') {
           return new Response(JSON.stringify([]), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -5069,7 +5069,7 @@ describe('ToolsView – suggested rules', () => {
         for (const path of [
           'mcp-servers',
           'tools/summary',
-          'approval-workflows',
+          'approval-routes',
         ]) {
           expect(
             fetchStub.withArgs('/api/v1/' + path).firstCall.args[1].cache
@@ -5721,9 +5721,7 @@ describe('ToolsView – suggested rules', () => {
             ) as HTMLElement
         ).click();
         await done;
-        expect(deleteCalls('/api/v1/approval-workflows/wf-1')).to.have.length(
-          0
-        );
+        expect(deleteCalls('/api/v1/approval-routes/wf-1')).to.have.length(0);
       } finally {
         nativeConfirm.restore();
       }
@@ -5799,7 +5797,7 @@ describe('ToolsView – suggested rules', () => {
         const dialog = await returnToPreset(el);
         let finish!: (response: Response) => void;
         fetchStub
-          .withArgs('/api/v1/approval-workflows')
+          .withArgs('/api/v1/approval-routes')
           .returns(new Promise<Response>((resolve) => (finish = resolve)));
         accessButton(dialog, 'Apply preset').click();
         await waitUntil(() => el['checkingPreset']);
@@ -5833,7 +5831,7 @@ describe('ToolsView – suggested rules', () => {
     reviewedInventory();
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     await waitUntil(() => !!presetItem(el));
-    const list = fetchStub.withArgs('/api/v1/approval-workflows');
+    const list = fetchStub.withArgs('/api/v1/approval-routes');
     let release!: (response: Response) => void;
     const calls = list.callCount;
     list
@@ -6056,7 +6054,7 @@ describe('ToolsView – suggested rules', () => {
     const dialog = await returnToPreset(el);
     let finish!: (response: Response) => void;
     fetchStub
-      .withArgs('/api/v1/approval-workflows')
+      .withArgs('/api/v1/approval-routes')
       .returns(new Promise<Response>((resolve) => (finish = resolve)));
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => el['checkingPreset']);
@@ -6073,14 +6071,14 @@ describe('ToolsView – suggested rules', () => {
     const dialog = await returnToPreset(el);
     fetchStub.resetHistory();
     fetchStub
-      .withArgs('/api/v1/approval-workflows')
+      .withArgs('/api/v1/approval-routes')
       .callsFake(async () =>
         Response.json([{ id: 'changed', is_default: true }])
       );
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(() => dialog.querySelector('[role=alert]'));
     expect(suggestionCalls()).to.be.empty;
-    for (const path of ['tools/summary', 'mcp-servers', 'approval-workflows']) {
+    for (const path of ['tools/summary', 'mcp-servers', 'approval-routes']) {
       const read = fetchStub
         .getCalls()
         .find(({ args }) => args[0] === '/api/v1/' + path);
@@ -6362,7 +6360,7 @@ describe('ToolsView – suggested rules', () => {
           ? 'upstream-connections?server_id=srv-1'
           : stage === 'renewal'
             ? 'auth/users/me'
-            : 'approval-workflows'
+            : 'approval-routes'
       );
       if (stage === 'opening') presetItem(el)!.click();
       else {
@@ -6383,7 +6381,7 @@ describe('ToolsView – suggested rules', () => {
         'auth/users/me',
         'tools/summary',
         'mcp-servers',
-        'approval-workflows',
+        'approval-routes',
       ]) {
         expect(
           fetchStub.withArgs('/api/v1/' + path).lastCall.args[1].cache,
@@ -6404,7 +6402,7 @@ describe('ToolsView – suggested rules', () => {
   }
 
   const failedReads = [
-    'approval-workflows',
+    'approval-routes',
     'tools/summary',
     'mcp-servers',
     'tool-sets/mine',
@@ -6494,7 +6492,7 @@ describe('ToolsView – suggested rules', () => {
         el.shadowRoot!.querySelector<HTMLElement>(
           '[data-testid=suggest-rules-dialog]'
         )!;
-      const pending = holdRead('approval-workflows');
+      const pending = holdRead('approval-routes');
       accessButton(dialog, 'Apply preset').click();
       await waitUntil(pending.started);
       servers[0].grant_revision = 'later';
@@ -6514,7 +6512,7 @@ describe('ToolsView – suggested rules', () => {
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const dialog = await returnToPreset(el);
     const loads = sinon.spy(el as any, 'loadData');
-    const pending = holdRead('approval-workflows');
+    const pending = holdRead('approval-routes');
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(pending.started);
     const latest = holdRead('mcp-servers');
@@ -6566,7 +6564,7 @@ describe('ToolsView – suggested rules', () => {
     const check = holdRead('tools/summary');
     accessButton(dialog, 'Apply preset').click();
     await waitUntil(check.started);
-    const recovery = holdRead('approval-workflows');
+    const recovery = holdRead('approval-routes');
     accessButton(dialog, 'Cancel').click();
     await waitUntil(recovery.started);
     const renewal = holdRead('mcp-servers');
@@ -6590,7 +6588,7 @@ describe('ToolsView – suggested rules', () => {
       const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
       const dialog = await returnToPreset(el);
       const loads = sinon.spy(el as any, 'loadData');
-      const check = holdRead('approval-workflows');
+      const check = holdRead('approval-routes');
       accessButton(dialog, 'Apply preset').click();
       await waitUntil(check.started);
       const recovery = holdRead('tools/summary');
@@ -6756,7 +6754,7 @@ describe('ToolsView – suggested rules', () => {
     servers[0].tool_count = tools.length;
     const el = await fixture<ToolsView>(html`<tools-view></tools-view>`);
     const dialog = await returnToPreset(el);
-    const workflows = fetchStub.withArgs('/api/v1/approval-workflows');
+    const workflows = fetchStub.withArgs('/api/v1/approval-routes');
     workflows
       .onCall(workflows.callCount)
       .resolves(new Response('{}', { status: 503 }));

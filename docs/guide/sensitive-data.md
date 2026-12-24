@@ -260,7 +260,7 @@ version: "1.0"
 metadata:
   name: Synthetic patient-record handling
   description: Reference-only record tools and redacted storage copies
-approval_workflows:
+approval_routes:
   - name: record-review
     timeout_seconds: 300
 sensitive_data:
@@ -284,7 +284,7 @@ sensitive_data:
         servers: [records-example]
       types: [date_of_birth, medical_record_number]
       action: require_approval
-      approval_workflow: record-review
+      approval_route: record-review
   reference_only:
     - id: record-tool-references
       scope:

@@ -91,7 +91,7 @@ describe('Reviewed console rules', () => {
         'view_tools',
         'view_policies',
         'view_approvals',
-        'manage_approval_workflows',
+        'manage_approval_routes',
         'manage_policies',
       ],
       cache: new ConsoleReadCache({
@@ -239,7 +239,7 @@ describe('Reviewed console rules', () => {
           },
           override_agent_ids: ['agent'],
         });
-      if (path.endsWith('/approval-workflows/review'))
+      if (path.endsWith('/approval-routes/review'))
         return Response.json({
           ...flow,
           approval_type: 'standard',
@@ -724,7 +724,7 @@ describe('Reviewed console rules', () => {
     session.permissions = [
       'manage_tools',
       'view_approvals',
-      'manage_approval_workflows',
+      'manage_approval_routes',
     ];
     const root = await mount('workflows');
     const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;

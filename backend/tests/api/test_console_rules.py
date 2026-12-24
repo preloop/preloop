@@ -985,7 +985,7 @@ def test_remove_requires_replacement(
     for denied in (
         "manage_policies",
         "manage_tools",
-        "manage_approval_workflows",
+        "manage_approval_routes",
         "view_approvals",
     ):
         veto.add(denied)
@@ -1943,7 +1943,7 @@ def test_member_decides_without_a_managed_workflow(
         member_decides=True,
         samples=[{"query": "example"}],
     )
-    veto.add("manage_approval_workflows")
+    veto.add("manage_approval_routes")
     for invalid in (
         dict(member_only=False),
         dict(action="allow"),

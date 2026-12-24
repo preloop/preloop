@@ -6,13 +6,15 @@ from uuid import UUID
 
 from .webhook_urls import workflow_urls
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic import ConfigDict, Field, field_serializer, model_validator
+
+from preloop.route_fields import RouteFields
 
 
 # Tool Configuration Schemas
 
 
-class ToolConfigurationBase(BaseModel):
+class ToolConfigurationBase(RouteFields):
     """Base schema for tool configuration."""
 
     tool_name: Optional[str] = Field(None, description="Name of the tool")
@@ -102,7 +104,7 @@ class ToolConfigurationResponse(ToolConfigurationBase):
 # Approval workflow Schemas
 
 
-class ApprovalWorkflowBase(BaseModel):
+class ApprovalWorkflowBase(RouteFields):
     """Base schema for approval route."""
 
     name: Optional[str] = Field(None, description="Human-readable name for the route")
@@ -147,7 +149,7 @@ class ApprovalWorkflowBase(BaseModel):
         description="Type of approval route: 'simple', 'multi_stage', 'consensus'",
     )
     workflow_config: Optional[Dict[str, Any]] = Field(
-        None, description="Workflow configuration"
+        None, description="Route configuration"
     )
     # Proprietary fields
     approver_user_ids: Optional[List[UUID]] = Field(
@@ -193,7 +195,7 @@ class ApprovalWorkflowBase(BaseModel):
         description="Behavior when AI confidence is below threshold: 'escalate', 'approve', 'deny'",
     )
     escalation_workflow_id: Optional[UUID] = Field(
-        None, description="workflow to escalate to when fallback_behavior='escalate'"
+        None, description="Route to escalate to when fallback_behavior='escalate'"
     )
 
     @model_validator(mode="after")

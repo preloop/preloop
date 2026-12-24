@@ -420,10 +420,9 @@ export class InvitePerson extends LitElement {
       !delegated &&
       access.workflows &&
       (!checking || this.roleChoice === 'approver')
-        ? await readInviteOption<Workflow[]>(
-            '/approval-workflows',
-            signal
-          ).catch(() => [])
+        ? await readInviteOption<Workflow[]>('/approval-routes', signal).catch(
+            () => []
+          )
         : [];
     if (!current()) return;
     if (!Array.isArray(workflows))

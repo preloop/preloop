@@ -132,7 +132,7 @@ export function uniqueWorkflow(
 }
 
 export async function checkWorkflow(workflow: ApprovalWorkflow): Promise<void> {
-  const flows = await readCurrent<ApprovalWorkflow[]>('/approval-workflows');
+  const flows = await readCurrent<ApprovalWorkflow[]>('/approval-routes');
   const current = uniqueWorkflow(flows, workflow.name);
   if (!current || JSON.stringify(current) !== JSON.stringify(workflow))
     throw new ReviewChanged(

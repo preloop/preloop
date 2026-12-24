@@ -403,7 +403,7 @@ and returned once, in `webhook_secret` on that response. Reads show only
 apply, or a secret you did not keep), rotate it:
 
 ```bash
-curl -X POST "https://preloop.example.com/api/v1/approval-workflows/$WORKFLOW_ID/webhook-secret/rotate" \
+curl -X POST "https://preloop.example.com/api/v1/approval-routes/$ROUTE_ID/webhook-secret/rotate" \
   -H "Authorization: Bearer $PRELOOP_API_KEY"
 ```
 
@@ -455,7 +455,7 @@ these keys in the route's `approval_config` through the route API:
 }
 ```
 
-The same three settings are available directly on an `approval_workflows`
+The same three settings are available directly on an `approval_routes`
 entry in policy YAML. Configure the receiving endpoint with
 `channel_configs.webhook.url`. If `external_approval_hosts` is absent, only the
 host of that webhook URL is allowed. Entries are exact DNS hosts, without

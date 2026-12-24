@@ -287,8 +287,8 @@ HOST_PROMPT_SOURCES = frozenset({"claude_code", "codex_cli"})
 
 #: Shown to the agent when no workflow exists and the host prompt decides.
 NO_WORKFLOW_RELEASE_REASON = (
-    "No approval workflow is configured in Preloop, so the agent's own "
-    "permission prompt decides this call. Configure a workflow in Preloop "
+    "No approval route is configured in Preloop, so the agent's own "
+    "permission prompt decides this call. Configure a route in Preloop "
     "Console > Approvals to route these requests to Preloop."
 )
 
@@ -933,7 +933,7 @@ async def request_agent_permission(
                 if rule_workflow is None:
                     return (
                         "deny",
-                        "Required approval workflow is unavailable",
+                        "Required approval route is unavailable",
                         None,
                         False,
                     )
@@ -1027,7 +1027,7 @@ async def request_agent_permission(
                         else None
                     ),
                     standing_bypass_text=(
-                        f"Auto-approved by the approval policy of flow {flow_policy_label}"
+                        f"Auto-approved by the approval rule of flow {flow_policy_label}"
                         if flow_policy_label
                         and matched_require is None
                         and not approvals_off
@@ -1333,7 +1333,7 @@ async def decide_external_tool_call(
             if workflow is None:
                 await db.commit()
                 return ExternalDecision(
-                    "deny", "Required approval workflow is unavailable", rule_ctx
+                    "deny", "Required approval route is unavailable", rule_ctx
                 )
         else:
             workflow = await resolve_workflow(

@@ -2782,7 +2782,7 @@ async def update_account_governance_defaults_endpoint(
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid approval workflow id",
+                detail="Invalid approval route id",
             )
         workflow = crud_approval_workflow.get(
             db, id=workflow_id, account_id=str(account.id)
@@ -2790,7 +2790,7 @@ async def update_account_governance_defaults_endpoint(
         if workflow is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Approval workflow not found in this account",
+                detail="Approval route not found in this account",
             )
 
     def save_defaults() -> Account:
@@ -2824,7 +2824,7 @@ def _validate_governance_workflow(
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid approval workflow id",
+            detail="Invalid approval route id",
         )
     workflow = crud_approval_workflow.get(
         db, id=workflow_id, account_id=str(account.id)
@@ -2832,7 +2832,7 @@ def _validate_governance_workflow(
     if workflow is None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Approval workflow not found in this account",
+            detail="Approval route not found in this account",
         )
 
 
@@ -6611,10 +6611,15 @@ def get_native_approval_readiness(
     account: Annotated[Account, Depends(get_account_for_user)],
     agent_id: UUID | None = None,
     workflow_id: UUID | None = None,
+    route_id: UUID | None = None,
     current_user: UserModel = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
 ) -> ApprovalReadiness:
-    """Preview native approval routing without creating or changing a workflow."""
+    """Preview native approval routing without creating or changing a route."""
+    if route_id is not None:
+        if workflow_id is not None and route_id != workflow_id:
+            raise HTTPException(422, "Conflicting approval route IDs")
+        workflow_id = route_id
     agent = None
     if agent_id:
         agent = crud_managed_agent.get_for_account(

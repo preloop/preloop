@@ -6,7 +6,6 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Field,
     field_serializer,
@@ -16,6 +15,7 @@ from pydantic import (
 
 from preloop.models.schemas.grant_introspection import IntrospectionConfig
 from preloop.models.schemas.webhook_urls import workflow_urls
+from preloop.route_fields import RouteFields
 from preloop.utils.redaction import REDACTED_STRING, _is_sensitive_key
 
 #: auth_config keys that look sensitive by name but hold no secret. They stay
@@ -95,8 +95,11 @@ def redact_snapshot_credentials(snapshot_data: Any) -> Any:
     if not isinstance(snapshot_data, dict):
         return snapshot_data
     redacted = dict(snapshot_data)
-    workflows = snapshot_data.get("approval_workflows")
+    workflows = snapshot_data.get(
+        "approval_workflows", snapshot_data.get("approval_routes")
+    )
     if isinstance(workflows, list):
+        redacted.pop("approval_routes", None)
         redacted["approval_workflows"] = [
             {
                 **workflow,
@@ -193,7 +196,7 @@ AgentKeyHeader = Annotated[
 ]
 
 
-class MCPServerBase(BaseModel):
+class MCPServerBase(RouteFields):
     """Base schema for MCP server configuration."""
 
     agent_key_header: AgentKeyHeader = Field(
@@ -253,7 +256,7 @@ class MCPServerBase(BaseModel):
             validate_scope_approval_config,
         )
 
-        validate_scope_approval_config(value)
+        value = validate_scope_approval_config(value)
         if value and value.get("introspection") is not None:
             IntrospectionConfig.model_validate(value["introspection"])
         return value

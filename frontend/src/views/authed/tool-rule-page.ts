@@ -287,7 +287,7 @@ export class ToolRulePage extends LitElement {
         );
         this.canWorkflows = hasPermission(
           profile.permissions,
-          'manage_approval_workflows'
+          'manage_approval_routes'
         );
         this.canSimulate =
           result.features?.policy_simulation === true &&
@@ -652,7 +652,7 @@ export class ToolRulePage extends LitElement {
         hasPermission(profile.permissions, 'view_policies');
       this.canWorkflows = hasPermission(
         profile.permissions,
-        'manage_approval_workflows'
+        'manage_approval_routes'
       );
       const canRead = hasPermission(profile.permissions, 'view_policies');
       const readTools = hasPermission(profile.permissions, 'view_tools');
