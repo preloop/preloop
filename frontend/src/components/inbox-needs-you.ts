@@ -43,7 +43,13 @@ import {
   type InboxDecidedDetail,
 } from './inbox-decision';
 import './inbox-discovery';
-import { isOld } from './inbox-notice';
+import {
+  dismissBody,
+  dismissChoices,
+  dismissedText,
+  type DismissReason,
+} from '../utils/inbox-wording';
+import { isOld, noticeSource, type NoticeDismissDetail } from './inbox-notice';
 
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
@@ -202,16 +208,9 @@ const BEHIND_PAGE = 50;
 /** Failing flows, and budgets, named on Home before "and N more". */
 const TROUBLE_NAMES = 3;
 
-type Reason = 'expected' | 'snoozed' | 'fixed';
-const REASON_RECEIPT: Record<Reason, string> = {
-  expected: 'Marked expected for everyone in this account',
-  snoozed: 'Snoozed for 7 days for everyone in this account',
-  fixed: 'Marked fixed for everyone in this account',
-};
-
 /** Said in the menu before anything is chosen, on every width. */
 export const ACCOUNT_SCOPE_NOTE =
-  'Removes it from Home and Inbox for every member until it changes.';
+  'Removes it from Home and Inbox for every member of this account.';
 
 /** The write may or may not have landed: say so, never guess. */
 const UNKNOWN_DISMISS =
@@ -221,7 +220,12 @@ const UNKNOWN_DISMISS =
 /** What the last hide or dismissal did, with its Undo. */
 type Receipt =
   | { kind: 'hidden'; row: InboxRow }
-  | { kind: 'dismissed'; row: InboxRow; reason: Reason }
+  | {
+      kind: 'dismissed';
+      row: InboxRow;
+      text: string;
+      undo?: () => Promise<void>;
+    }
   | { kind: 'error'; row: InboxRow; text: string };
 
 /** "3 waiting" or "3 of 7 waiting", as the strip heads its items. */
@@ -410,7 +414,7 @@ export class InboxNeedsYou extends LitElement {
         display: none;
       }
       /* The slim header is the only amber on Home: a small dot, the name,
-         the routed count inline and View all. The rows below are neutral. */
+         the routed count inline and Open Inbox. The rows below are neutral. */
       header {
         display: flex;
         align-items: center;
@@ -1079,7 +1083,7 @@ export class InboxNeedsYou extends LitElement {
     // until the ordered page tells us the exact type of each advisory.
     const sizes: Record<string, string> = {
       approvals: 'ruled',
-      limits: 'notice',
+      limits: 'agent',
       failures: 'agent',
       discoveries: 'discovery',
     };
@@ -1096,11 +1100,10 @@ export class InboxNeedsYou extends LitElement {
   private shape(row: InboxRow): string {
     if (row.kind === 'approvals' && row.evidence.rule) return 'ruled';
     if (row.kind === 'discoveries') return 'discovery';
-    if (row.evidence.source === 'agent') return 'agent';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
-      row.evidence.source === 'mcp'
+      ['mcp', 'assignments'].includes(noticeSource(row))
       ? 'decision'
-      : 'notice';
+      : 'agent';
   }
 
   disconnectedCallback(): void {
@@ -1421,16 +1424,7 @@ export class InboxNeedsYou extends LitElement {
       case 'discoveries':
         return html`<inbox-discovery compact .row=${row}></inbox-discovery>`;
       default:
-        if (row.evidence.source === 'mcp')
-          return html`<inbox-notice
-            compact
-            .row=${row}
-            .permissions=${currentConsoleSession()?.permissions}
-          ></inbox-notice>`;
-        return html`<a
-          href=${`/console/inbox?item=${encodeURIComponent(row.id)}`}
-          >${row.detail || 'Open in Inbox'}</a
-        >`;
+        return nothing;
     }
   }
 
@@ -1558,8 +1552,16 @@ export class InboxNeedsYou extends LitElement {
   }
 
   /** Dismiss a notice with the same reasons and write as Inbox. */
-  private async dismiss(row: InboxRow, reason: Reason): Promise<void> {
+  private async dismiss({
+    row,
+    reason,
+    text,
+    undo,
+  }: NoticeDismissDetail): Promise<void> {
     const cache = this.cache;
+    // Something was fixed in the row itself: the write only puts it away.
+    const fixed = reason === 'fixed' && text !== undefined;
+    const body = dismissBody(row, reason);
     if (!row.fingerprint || this.busy.has(row.id) || !this.dismissible(row))
       return;
     const index = this.rows.indexOf(row);
@@ -1567,7 +1569,12 @@ export class InboxNeedsYou extends LitElement {
     // Optimistic: the row leaves at once and returns if the write fails.
     this.gone = new Set([...this.gone, row.id]);
     this.total = Math.max(0, this.total - 1);
-    this.receipt = { kind: 'dismissed', row, reason };
+    this.receipt = {
+      kind: 'dismissed',
+      row,
+      text: text ?? dismissedText(row, reason),
+      undo,
+    };
     this.refilter();
     void this.focusAfter(index);
     try {
@@ -1580,15 +1587,21 @@ export class InboxNeedsYou extends LitElement {
         if (this.live(cache))
           this.rollback(
             row,
-            'Could not check this notice, so nothing was changed. It is back in the list.'
+            fixed
+              ? `${text} The notice could not be put away, so it is back in the list.`
+              : 'Could not check this notice, so nothing was changed. It is back in the list.'
           );
         return;
       }
       if (!this.live(cache)) return;
       if (
+        !fixed &&
         Array.isArray(current) &&
         current.some(
-          (d) => d.item_id === row.id && d.fingerprint === row.fingerprint
+          (d) =>
+            d.item_id === row.id &&
+            [row.fingerprint, body.fingerprint].includes(d.fingerprint) &&
+            (!d.snooze_until || Date.parse(d.snooze_until) > Date.now())
         )
       ) {
         this.receipt = {
@@ -1612,11 +1625,7 @@ export class InboxNeedsYou extends LitElement {
         );
         return;
       }
-      await dismissAttentionItem(row.id, {
-        fingerprint: row.fingerprint,
-        reason,
-        ...(reason === 'snoozed' ? { snooze_days: 7 } : {}),
-      });
+      await dismissAttentionItem(row.id, body);
       if (!this.live(cache)) return;
       cache?.invalidate(
         'console.inbox',
@@ -1634,7 +1643,9 @@ export class InboxNeedsYou extends LitElement {
       this.rollback(
         row,
         status !== undefined && status >= 400 && status < 500
-          ? 'Could not dismiss this notice. Nothing was changed. It is back in the list.'
+          ? fixed
+            ? `${text} The notice could not be put away, so it is back in the list.`
+            : 'Could not dismiss this notice. Nothing was changed. It is back in the list.'
           : UNKNOWN_DISMISS,
         status !== undefined && status >= 400 && status < 500
       );
@@ -1685,6 +1696,7 @@ export class InboxNeedsYou extends LitElement {
     if (this.busy.has(row.id)) return;
     this.busy.add(row.id);
     try {
+      await receipt.undo?.();
       await restoreAttentionItem(row.id);
       if (!this.live(cache)) return;
       const gone = new Set(this.gone);
@@ -1744,11 +1756,11 @@ export class InboxNeedsYou extends LitElement {
         </button>
         <sl-menu
           @sl-select=${(
-            event: CustomEvent<{ item: { value: Reason | 'hide' } }>
+            event: CustomEvent<{ item: { value: DismissReason | 'hide' } }>
           ) => {
             const value = event.detail.item.value;
             if (value === 'hide') this.hide(row);
-            else void this.dismiss(row, value);
+            else void this.dismiss({ row, reason: value });
           }}
         >
           <sl-menu-label>Only you</sl-menu-label>
@@ -1756,9 +1768,10 @@ export class InboxNeedsYou extends LitElement {
           <sl-divider></sl-divider>
           <sl-menu-label class="scope">Everyone in this account</sl-menu-label>
           <p class="scope-note">${ACCOUNT_SCOPE_NOTE}</p>
-          <sl-menu-item value="expected">Expected</sl-menu-item>
-          <sl-menu-item value="snoozed">Snooze 7 days</sl-menu-item>
-          <sl-menu-item value="fixed">Fixed</sl-menu-item>
+          ${dismissChoices(row).map(
+            ([reason, label]) =>
+              html`<sl-menu-item value=${reason}>${label}</sl-menu-item>`
+          )}
         </sl-menu>
       </sl-dropdown>`;
     return html`<button
@@ -1781,7 +1794,7 @@ export class InboxNeedsYou extends LitElement {
     const text =
       r.kind === 'hidden'
         ? 'Hidden from Home for you. It is still waiting in Inbox.'
-        : `${REASON_RECEIPT[r.reason]}. Inbox shows it again if it changes.`;
+        : r.text;
     return html`<p class="receipt" role="status">
       ${text}
       <button class="link" type="button" @click=${() => void this.undo()}>
@@ -2041,6 +2054,10 @@ export class InboxNeedsYou extends LitElement {
         @inbox-deciding=${this.onDeciding}
         @inbox-decided=${this.onDecided}
         @inbox-refused=${this.onRefused}
+        @inbox-notice-dismiss=${(event: CustomEvent<NoticeDismissDetail>) => {
+          event.stopPropagation();
+          void this.dismiss(event.detail);
+        }}
       >
         ${repeat(
           routed || settled ? (this.pending ?? this.rows) : [],
@@ -2079,9 +2096,9 @@ export class InboxNeedsYou extends LitElement {
               aria-label=${row.title}
             >
               ${
-                // Agents and price gaps use the shared compact notice, so a
-                // price gap can be fixed or dismissed for this person here.
-                this.shape(row) === 'agent' || row.evidence.price_gap === true
+                // The same notice, buttons and words as the Inbox: whatever
+                // can be fixed there can be fixed here.
+                !REQUEST_KINDS.has(row.kind) && row.kind !== 'discoveries'
                   ? html`<inbox-notice
                       compact
                       .row=${row}
@@ -2142,7 +2159,7 @@ export class InboxNeedsYou extends LitElement {
         <span class="dot" aria-hidden="true"></span>
         <h2 id="needs-you">Needs you</h2>
         ${header}
-        <a href="/console/inbox">View all</a>
+        <a href="/console/inbox">Open Inbox</a>
       </header>
       ${
         kept

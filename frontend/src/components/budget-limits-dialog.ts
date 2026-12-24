@@ -17,6 +17,8 @@ export class BudgetLimitsDialog extends LitElement {
   /** Optional scoping, forwarded to the editor (agent/model embeds). */
   @property({ type: String }) subjectType?: string;
   @property({ type: String }) subjectId?: string;
+  /** Open on this limit's form instead of the list. */
+  @property({ type: String }) policyId?: string;
 
   static styles = [
     consoleDialogStyles,
@@ -94,6 +96,7 @@ export class BudgetLimitsDialog extends LitElement {
                 .billingEnabled=${this.billingEnabled}
                 .subjectType=${this.subjectType}
                 .subjectId=${this.subjectId}
+                .policyId=${this.policyId}
                 @budget-policies-changed=${this.handlePoliciesChanged}
               ></budget-policy-editor>`
             : nothing

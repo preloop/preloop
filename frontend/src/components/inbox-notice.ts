@@ -2,14 +2,34 @@ import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
-import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
+import '@shoelace-style/shoelace/dist/components/menu-label/menu-label.js';
 import { isCliOnboardableAgentKind } from '../utils/agent-kinds';
 import { shellQuote } from '../utils/shell';
 import { sessionCaseHref, sessionHref } from '../utils/session-window';
-import { removeAccountAgent } from '../api';
+import {
+  getAgentGovernance,
+  getAIModel,
+  getFlowGovernance,
+  removeAccountAgent,
+  updateAgentGovernance,
+  updateFlowGovernance,
+} from '../api';
+import type { AIModel } from '../types';
+import {
+  callersText,
+  causeText,
+  dismissChoices,
+  statusText,
+  type DismissReason,
+  type FailureCaller,
+  type FailureGroup,
+} from '../utils/inbox-wording';
+import './budget-limits-dialog';
+import './inbox-price-form';
+import type { InboxPriceForm, PriceSetDetail } from './inbox-price-form';
 import { REMOVE_AGENT_CONSEQUENCE } from '../utils/agent-display';
 import { confirmDialog } from './confirm-dialog';
 import { decideMCPFinding, type MCPFinding } from '../mcp-findings-api';
@@ -22,6 +42,7 @@ import {
 import './price-gap-repair';
 import type { PriceGapRepair } from './price-gap-repair';
 import { currentConsoleSession } from '../console-session';
+import { Router } from '../router';
 import {
   INBOX_CHANGED_EVENT,
   refreshInboxCount,
@@ -44,15 +65,34 @@ import {
 import './plan-handback';
 import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
-/** What a dismissal records: the same three reasons as everywhere else. */
-export type NoticeDismissal = 'expected' | 'snoozed' | 'fixed';
+export type NoticeDismissal = DismissReason;
 
 export interface NoticeDismissDetail {
   row: InboxRow;
   reason: NoticeDismissal;
+  /** What was done, when the person fixed it here instead of dismissing. */
+  text?: string;
+  /** Take back what was done, besides showing the row again. */
+  undo?: () => Promise<void>;
 }
 
-type Fact = [label: string, value: unknown];
+/** The parts every notice has, in the order they are read. */
+interface NoticeParts {
+  /** What happened, to whom, and the likely cause. */
+  text: unknown;
+  /** The one thing to do about it, done here. */
+  primary?: unknown;
+  /** Where the evidence is. */
+  evidence?: { href: string; label: string };
+  /** Facts for the Inbox. Home leaves them out. */
+  details?: unknown;
+  /** Other ways to settle it, in the Inbox. */
+  more?: unknown;
+  /** Offer the dismissal choices. */
+  dismiss?: boolean;
+}
+
+type Fact = [label: unknown, value: unknown];
 
 /** Causes whose past period may be priced with a scoped account override. */
 const HISTORICAL_CAUSES = new Set([
@@ -77,6 +117,18 @@ function when(at: unknown): unknown {
   return html`<time datetime=${at} title=${formatLocalDateTime(at)}
     >${formatRelativeTime(at)}</time
   >`;
+}
+
+/** An ISO time, or now when none was recorded. */
+function known(at: unknown): string {
+  return typeof at === 'string' && Number.isFinite(Date.parse(at))
+    ? at
+    : new Date().toISOString();
+}
+
+/** "in 3 days" for a coming time, so a sentence can end on it. */
+function until(at: unknown): unknown {
+  return typeof at === 'string' && at ? when(at) : '';
 }
 
 /** A local date and time with its age: historical gaps need the date. */
@@ -136,6 +188,11 @@ export class InboxNotice extends LitElement {
   @state() private handingBack = false;
   /** This person dismissed the price notice; shown until they move on. */
   @state() private dismissed = false;
+  /** Which fix is open for this row. */
+  @state() private fixing: '' | 'price' | 'limit' | 'repair' | 'key' = '';
+  /** The model whose key is being replaced. */
+  @state() private keyModel?: AIModel;
+  @state() private copied = false;
 
   static styles = [
     unsafeCSS(consoleStyles),
@@ -278,6 +335,25 @@ export class InboxNotice extends LitElement {
           grid-template-areas: 'title' 'short' 'links';
         }
       }
+      .counted {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .counted summary {
+        cursor: pointer;
+        color: var(--console-link-color);
+      }
+      .counted p {
+        font-size: inherit;
+        margin: var(--sl-spacing-x-small) 0 0;
+      }
+      inbox-price-form {
+        margin-top: var(--sl-spacing-small);
+      }
+      sl-menu-label::part(base) {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
       .inventory {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
@@ -309,8 +385,15 @@ export class InboxNotice extends LitElement {
   protected willUpdate(changed: Map<PropertyKey, unknown>): void {
     // A different row is a different notice: drop the previous receipt.
     if (changed.has('row') && changed.get('row') !== undefined) {
-      this.dismissed = false;
+      const before = changed.get('row') as InboxRow;
       this.error = '';
+      if (before.id !== this.row?.id) {
+        this.dismissed = false;
+        this.fixing = '';
+        this.keyModel = undefined;
+        this.saved = '';
+        this.copied = false;
+      }
     }
   }
 
@@ -318,14 +401,30 @@ export class InboxNotice extends LitElement {
     return (this.row?.evidence ?? {}) as Record<string, unknown>;
   }
 
-  private dismiss(reason: NoticeDismissal): void {
+  private dismiss(
+    reason: NoticeDismissal,
+    done?: { text: string; undo?: () => Promise<void> }
+  ): void {
     this.dispatchEvent(
       new CustomEvent<NoticeDismissDetail>('inbox-notice-dismiss', {
-        detail: { row: this.row, reason },
+        detail: { row: this.row, reason, ...done },
         bubbles: true,
         composed: true,
       })
     );
+  }
+
+  /** Say what was fixed: in place of the row when it can leave the list. */
+  private settled(text: string, undo?: () => Promise<void>): void {
+    if (this.canDismiss) this.dismiss('fixed', { text, undo });
+    else {
+      this.saved = text;
+      currentConsoleSession()?.cache?.invalidate(
+        'console.inbox',
+        'console.inbox.count',
+        'console.home.inbox'
+      );
+    }
   }
 
   private openSpendAlerts(): void {
@@ -451,6 +550,15 @@ export class InboxNotice extends LitElement {
     );
   };
 
+  /** The person may settle this notice for the account. */
+  private get canDismiss(): boolean {
+    return (
+      !!this.row.fingerprint &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_agents')
+    );
+  }
+
   private get mayDismiss(): boolean {
     return (
       !this.compact &&
@@ -502,153 +610,333 @@ export class InboxNotice extends LitElement {
 
   private renderDismiss(): unknown {
     if (!this.mayDismiss || !this.row.fingerprint) return nothing;
-    return html`<sl-button size="small" @click=${() => this.dismiss('expected')}
-        >Expected</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss('snoozed')}
-        >Snooze 7 days</sl-button
-      >
-      <sl-button size="small" @click=${() => this.dismiss('fixed')}
-        >Fixed</sl-button
-      >`;
-  }
-
-  private agentDismissal(): unknown {
-    if (!this.row.fingerprint) return nothing;
     return html`<sl-dropdown hoist placement="bottom-end">
       <sl-button slot="trigger" size="small" caret>Dismiss</sl-button>
       <sl-menu
         @sl-select=${(event: CustomEvent<{ item: { value: NoticeDismissal } }>) => this.dismiss(event.detail.item.value)}
       >
-        <sl-menu-item value="expected">Expected</sl-menu-item>
-        <sl-menu-item value="snoozed">Snooze 7 days</sl-menu-item>
-        <sl-menu-item value="fixed">Fixed</sl-menu-item>
+        <sl-menu-label>For everyone in this account</sl-menu-label>
+        ${dismissChoices(this.row).map(
+          ([reason, label]) =>
+            html`<sl-menu-item value=${reason}>${label}</sl-menu-item>`
+        )}
       </sl-menu>
     </sl-dropdown>`;
   }
 
   /**
-   * Home's form of an agent notice: the title (slotted by Needs you) and the
-   * links on one line, then one short sentence. The setup command is not
-   * shown or copied here; "Setup command" opens the Inbox item, where the
-   * full command is visible before it is copied.
+   * One layout for every notice: what happened, one button that fixes it
+   * here, one link to the evidence. Home shows the same text and the same
+   * button; the Inbox adds the facts and the ways to settle it.
    */
-  private renderAgentCompact(): unknown {
+  private notice(parts: NoticeParts): unknown {
+    const { evidence } = parts;
+    const link = evidence
+      ? html`<a href=${evidence.href}>${evidence.label}</a>`
+      : nothing;
+    const error = this.error
+      ? html`<p role="alert">${this.error}</p>`
+      : nothing;
+    const saved = this.saved
+      ? html`<p role="status">${this.saved}</p>`
+      : nothing;
+    const primary = this.saved ? nothing : (parts.primary ?? nothing);
+    if (this.compact)
+      return html`<div class="head">
+          <slot name="title"></slot>
+          <p class="short">${parts.text}</p>
+          <div
+            class="actions"
+            role="group"
+            aria-label=${`${this.row.title}: actions`}
+          >
+            ${primary} ${link}
+          </div>
+        </div>
+        ${saved} ${error} ${this.renderFix()}`;
+    return html`<p>${parts.text}</p>
+      ${parts.details ?? nothing}
+      <div class="actions">
+        ${primary} ${link} ${parts.more ?? nothing}
+        ${parts.dismiss === false ? nothing : this.renderDismiss()}
+      </div>
+      ${saved} ${error} ${this.renderFix()}`;
+  }
+
+  /** Home's title line, for the notices that keep a layout of their own. */
+  private titleSlot(): unknown {
+    return this.compact ? html`<slot name="title"></slot>` : nothing;
+  }
+
+  /** Close the open fix and put focus back on the button that opened it. */
+  private closeFix = (): void => {
+    this.fixing = '';
+    this.keyModel = undefined;
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>('[data-fix]')?.focus()
+    );
+  };
+
+  private async openPrice(): Promise<void> {
+    this.fixing = 'price';
+    await this.updateComplete;
+    await this.renderRoot
+      .querySelector<InboxPriceForm>('inbox-price-form')
+      ?.focusFirst();
+  }
+
+  /** The dialog or form behind the notice's button. */
+  private renderFix(): unknown {
     const e = this.evidence;
-    const id = String(e.agent_id);
-    const incomplete = e.onboarding_state === 'incomplete';
-    const cli = isCliOnboardableAgentKind(String(e.agent_kind));
-    const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
-    const facts: unknown[] = [];
-    if (e.live_validation_status === 'failed')
-      facts.push(html`Live check failed ${when(e.last_validated_at)}.`);
-    if (incomplete)
-      facts.push(
-        cli
-          ? 'Setup is not finished on its machine.'
-          : 'Not started on its machine yet.'
-      );
-    if (e.failed) {
-      const old = isOld(e.started_at);
-      facts.push(
-        old
-          ? html`${e.failed} of ${e.total} requests failed. Last session started
-            ${when(e.started_at)}.`
-          : html`${e.failed} of ${e.total} requests failed in the session
-            started ${when(e.started_at)}.`
-      );
+    switch (this.fixing) {
+      case 'price':
+        return html`<inbox-price-form
+          .subject=${{
+            alias: String(e.model ?? ''),
+            modelId: typeof e.ai_model_id === 'string' ? e.ai_model_id : null,
+            provider:
+              Array.isArray(e.providers) && e.providers.length === 1
+                ? String(e.providers[0])
+                : null,
+            firstAt: known(e.first_at),
+            lastAt: known(e.newest_at ?? e.last_at),
+            onlyUnpriced: e.source !== 'zero_price',
+          }}
+          @price-cancel=${this.closeFix}
+          @price-set=${(event: CustomEvent<PriceSetDetail>) => {
+            this.fixing = '';
+            this.settled(event.detail.text, event.detail.undo);
+          }}
+        ></inbox-price-form>`;
+      case 'limit':
+        return html`<budget-limits-dialog
+          open
+          billingEnabled
+          .policyId=${typeof e.policy_id === 'string' ? e.policy_id : undefined}
+          @budget-policies-changed=${() => window.dispatchEvent(new Event(INBOX_CHANGED_EVENT))}
+          @budget-limits-hide=${() => {
+            this.closeFix();
+            window.dispatchEvent(new Event(INBOX_CHANGED_EVENT));
+          }}
+        ></budget-limits-dialog>`;
+      case 'repair':
+        return html`<run-repair
+          open
+          .executionId=${String(e.execution_id)}
+          .flowId=${String(e.flow_id)}
+          .errorLine=${`${this.row.title}. Cause: ${this.row.detail.toLowerCase()}.`}
+          .failureCategory=${String(e.cause ?? '')}
+          .canEditFlows=${this.may('edit_flows')}
+          .canEditRules=${this.may('manage_policies')}
+          .canEditTrackers=${this.may('edit_trackers')}
+          .canViewCost=${this.may('view_cost')}
+          .signinHref=${'/console/trackers'}
+          .ruleHref=${'/console/rules'}
+          .flowEditHref=${`/console/flows/${encodeURIComponent(String(e.flow_id))}?edit=true`}
+          @repair-close=${this.closeFix}
+          @repair-inspect=${() => Router.go(`/console/runs/${encodeURIComponent(String(e.execution_id))}`)}
+        ></run-repair>`;
+      case 'key':
+        return this.keyModel
+          ? html`<add-ai-model-modal
+              open
+              .model=${this.keyModel}
+              @close-modal=${this.closeFix}
+              @model-updated=${() => {
+                this.fixing = '';
+                this.keyModel = undefined;
+                this.settled(
+                  `${this.evidence.model}: the model was saved with the new key. It comes back if a request fails again.`
+                );
+              }}
+            ></add-ai-model-modal>`
+          : nothing;
+      default:
+        return nothing;
     }
-    const session =
-      e.session_id &&
+  }
+
+  private may(permission: string): boolean {
+    return (
       this.permissions !== undefined &&
-      hasPermission(this.permissions, 'view_runtime_sessions');
-    return html`<div class="head">
-      <slot name="title"></slot>
-      ${facts.length ? html`<p class="short">${facts.map((f, i) => html`${i ? ' ' : ''}${f}`)}</p>` : nothing}
-      <nav class="actions" aria-label=${`${this.row.title}: links`}>
-        <a href=${'/console/agents/' + encodeURIComponent(id)}>Open agent</a>
-        ${session ? html`<a href=${sessionHref(String(e.session_id))}>Open session</a>` : nothing}
-        ${
-          incomplete && cli
-            ? html`<a
-                href=${inbox}
-                aria-label=${`Setup command for ${this.row.title}, shown in Inbox`}
-                >Setup command</a
-              >`
-            : html`<a href=${inbox}>Open in Inbox</a>`
-        }
-      </nav>
-    </div>`;
+      hasPermission(this.permissions, permission)
+    );
+  }
+
+  /** Dialogs with a heavy import load when they are first asked for. */
+  private async openRepair(): Promise<void> {
+    this.error = '';
+    try {
+      await import('./run-repair');
+      this.fixing = 'repair';
+    } catch {
+      this.error = 'Could not open the repair. Try again.';
+    }
+  }
+
+  private async openKey(id: string): Promise<void> {
+    if (this.busy) return;
+    const row = this.row;
+    this.busy = true;
+    this.error = '';
+    try {
+      const [model] = await Promise.all([
+        getAIModel(id),
+        import('./add-ai-model-modal'),
+      ]);
+      if (!this.isConnected || this.row.id !== row.id) return;
+      this.keyModel = model;
+      this.fixing = 'key';
+    } catch {
+      if (this.row.id === row.id)
+        this.error = 'Could not open this model. Try again.';
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async copyCommand(command: string): Promise<void> {
+    this.error = '';
+    try {
+      await navigator.clipboard.writeText(command);
+      this.copied = true;
+    } catch {
+      this.error = 'Could not copy. Select the command and copy it.';
+    }
   }
 
   private renderAgent(): unknown {
-    if (this.compact) return this.renderAgentCompact();
     const e = this.evidence;
     const id = String(e.agent_id);
     const incomplete = e.onboarding_state === 'incomplete';
     const cli = isCliOnboardableAgentKind(String(e.agent_kind));
     const command =
       'preloop agents onboard ' + shellQuote(this.row.title || id);
-    const canDismiss = e.can_manage === true && this.mayDismiss;
-    return html` ${e.live_validation_status === 'failed' ? html`<p>Live check failed ${when(e.last_validated_at)}. The agent could not complete a call through the gateway.</p>` : nothing}
-      ${
-        incomplete
-          ? cli
-            ? html`<p>Finish setup on the machine where the agent runs.</p>
-                <div class="command">
-                  <code>${command}</code
-                  ><sl-copy-button
-                    .value=${command}
-                    copy-label="Copy command"
-                  ></sl-copy-button>
-                </div>`
-            : html`<p>Start this custom agent on the machine where it runs.</p>`
-          : nothing
-      }
-      ${e.failed ? html`<p>${e.failed} of ${e.total} requests failed in the session started ${when(e.started_at)}.</p>` : nothing}
-      <div class="actions">
-        <a href=${'/console/agents/' + encodeURIComponent(id)}>Open agent</a>
-        ${e.session_id && this.permissions !== undefined && hasPermission(this.permissions, 'view_runtime_sessions') ? html`<a href=${sessionHref(String(e.session_id))}>Open session</a>` : nothing}
-        ${this.compact ? html`<a href=${'/console/inbox?item=' + encodeURIComponent(this.row.id)}>Open in Inbox</a>` : canDismiss ? this.agentDismissal() : nothing}
-        ${incomplete && !cli && canDismiss ? html`<sl-button variant="danger" outline size="small" ?loading=${this.busy} @click=${this.removeAgent}>Remove agent</sl-button>` : nothing}
-      </div>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+    const settle = e.can_manage === true && this.mayDismiss;
+    const text: unknown[] = [];
+    if (e.live_validation_status === 'failed')
+      text.push(
+        html`The live check failed ${when(e.last_validated_at)}: the agent could
+        not complete a call through the gateway.`
+      );
+    if (incomplete)
+      text.push(
+        cli
+          ? 'Setup was not finished, so its calls are not checked yet. Run this command on the machine where it runs, or remove the agent if it is gone.'
+          : 'This custom agent has not connected yet. Start it on the machine where it runs, or remove it if it is gone.'
+      );
+    if (e.failed)
+      text.push(
+        !e.started_at
+          ? html`${e.failed} of ${e.total} requests failed in its last session.`
+          : isOld(e.started_at)
+            ? html`${e.failed} of ${e.total} requests failed. Its last session
+              started ${when(e.started_at)}.`
+            : html`${e.failed} of ${e.total} requests failed in the session
+              started ${when(e.started_at)}.`
+      );
+    const session =
+      !!e.failed && !!e.session_id && this.may('view_runtime_sessions');
+    return this.notice({
+      text: text.map((part, i) => html`${i ? ' ' : ''}${part}`),
+      details:
+        incomplete && cli
+          ? html`<div class="command"><code>${command}</code></div>`
+          : nothing,
+      primary:
+        incomplete && cli
+          ? html`${this.compact ? html`<code>${command}</code>` : nothing}<sl-button
+                size="small"
+                variant=${this.compact ? 'default' : 'primary'}
+                data-fix
+                @click=${() => void this.copyCommand(command)}
+                >${this.copied ? 'Copied' : 'Copy command'}</sl-button
+              >`
+          : undefined,
+      evidence: session
+        ? { href: sessionHref(String(e.session_id)), label: 'Open session' }
+        : {
+            href: '/console/agents/' + encodeURIComponent(id),
+            label: 'Open agent',
+          },
+      more:
+        incomplete && settle
+          ? html`<sl-button
+              variant="danger"
+              outline
+              size="small"
+              ?loading=${this.busy}
+              @click=${this.removeAgent}
+              >Remove agent</sl-button
+            >`
+          : nothing,
+      dismiss: settle,
+    });
   }
 
   private renderFlow(): unknown {
     const e = this.evidence;
     const flowId = encodeURIComponent(String(e.flow_id ?? ''));
     const count = Number(e.count ?? 0);
-    return html`<p>
-        ${e.flow} failed ${count} time${count === 1 ? '' : 's'} in the last 7
-        days. Cause: ${this.row.detail.toLowerCase()}.
-      </p>
-      ${this.facts([['Newest failure', when(e.newest_at)]])}
-      <div class="actions">
-        <a href=${`/console/flows/executions?flow_id=${flowId}&status=failed`}
-          >Open failed runs</a
-        >
-        <a href=${`/console/flows/${flowId}`}>Open flow</a>
-        ${this.renderDismiss()}
-      </div>`;
+    const limit = e.cause === 'budget_exceeded' && e.can_edit_limits === true;
+    const repair =
+      !limit && typeof e.execution_id === 'string' && this.may('edit_flows');
+    const cause = this.row.detail.toLowerCase();
+    return this.notice({
+      text:
+        e.cause === 'budget_exceeded'
+          ? html`${e.flow} was stopped by a spending limit
+            ${count === 1 ? 'once' : `${count} times`} in the last 7 days, last
+            ${when(e.newest_at)}.`
+          : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
+            the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
+      primary: limit
+        ? html`<sl-button
+            size="small"
+            variant=${this.compact ? 'default' : 'primary'}
+            data-fix
+            @click=${() => (this.fixing = 'limit')}
+            >Raise limit</sl-button
+          >`
+        : repair
+          ? html`<sl-button
+              size="small"
+              variant=${this.compact ? 'default' : 'primary'}
+              data-fix
+              @click=${() => void this.openRepair()}
+              >Repair flow</sl-button
+            >`
+          : undefined,
+      evidence: {
+        href: `/console/flows/executions?flow_id=${flowId}&status=failed`,
+        label: 'Open failed runs',
+      },
+    });
   }
 
   private renderBudget(): unknown {
     const e = this.evidence;
-    return html`<p>
-        ${
-          e.test
-            ? 'Test only. No spend changed.'
-            : e.refused
-              ? 'The projected call was refused.'
-              : e.stopped
-                ? 'Requests in this scope are stopped until the period ends or the limit changes.'
-                : e.hard_limit_usd == null
-                  ? 'This budget only warns.'
-                  : 'New priced calls above the limit are refused.'
-        }
-      </p>
-      ${this.facts([
+    const spent =
+      typeof e.spent_usd === 'number'
+        ? html`${usd(e.spent_usd)} est. is
+          spent${typeof e.hard_limit_usd === 'number' ? html` of ${usd(e.hard_limit_usd)}` : nothing}
+          in this period. `
+        : nothing;
+    const text = e.test
+      ? 'This is a test. No spend changed.'
+      : html`${spent}${
+          e.refused
+            ? 'The projected call was refused.'
+            : e.stopped
+              ? html`Requests in this scope are stopped until the limit changes
+                or the period ends ${until(e.reset)}.`
+              : e.hard_limit_usd == null
+                ? 'This budget only warns.'
+                : 'New priced calls above the limit are refused.'
+        }`;
+    return this.notice({
+      text,
+      details: this.facts([
         ['Scope', String(e.scope ?? '')],
         ['Spent this period (est.)', usd(e.spent_usd)],
         ['Projected spend', usd(e.projected)],
@@ -656,21 +944,82 @@ export class InboxNotice extends LitElement {
         ['Warning at', usd(e.soft_limit_usd)],
         ['Stop at', usd(e.hard_limit_usd)],
         ['Period', String(e.period ?? '')],
-      ])}
-      <div class="actions">
-        <a href="/console/spend">Open Spend</a>
-        ${
-          e.policy_id
-            ? html`<a
-                href=${'/console/spend/budgets?policy=' + encodeURIComponent(String(e.policy_id))}
-                >${e.can_edit ? 'Edit budget' : 'Open budget'}</a
-              >`
-            : e.can_edit
-              ? html`<a href="/console/settings/budgets">Edit limit</a>`
-              : nothing
-        }
-        ${this.renderDismiss()}
-      </div>`;
+      ]),
+      primary:
+        e.can_edit && !e.test
+          ? html`<sl-button
+              size="small"
+              variant=${this.compact ? 'default' : 'primary'}
+              data-fix
+              @click=${() => (this.fixing = 'limit')}
+              >${e.hard_limit_usd == null ? 'Change budget' : 'Raise limit'}</sl-button
+            >`
+          : undefined,
+      evidence: e.policy_id
+        ? {
+            href:
+              '/console/spend/budgets?policy=' +
+              encodeURIComponent(String(e.policy_id)),
+            label: 'Open budget',
+          }
+        : { href: '/console/spend', label: 'Open Spend' },
+    });
+  }
+
+  /** Is $0 right for this model? Both answers are given here. */
+  private renderZeroPrice(): unknown {
+    const e = this.evidence;
+    const model = String(e.model ?? '');
+    const requests = Number(e.requests ?? 0);
+    const priced = e.can_set_price === true && this.may('edit_ai_models');
+    const free = e.can_accept === true && this.canDismiss;
+    const small = this.compact ? 'default' : 'primary';
+    return this.notice({
+      text: html`${requests.toLocaleString()}
+      request${requests === 1 ? '' : 's'} to ${model} in the last 7 days
+      ${requests === 1 ? 'was' : 'were'} recorded at $0. Is ${model} free for
+      you?`,
+      primary:
+        this.fixing === 'price'
+          ? undefined
+          : html`${
+              free
+                ? html`<sl-button
+                    size="small"
+                    variant=${small}
+                    @click=${() =>
+                      this.dismiss('expected', {
+                        text: `${model} is free. You will not be asked about it again.`,
+                      })}
+                    >Yes, it is free</sl-button
+                  >`
+                : nothing
+            }${
+              priced
+                ? html`<sl-button
+                    size="small"
+                    data-fix
+                    @click=${() => void this.openPrice()}
+                    >No, set a price</sl-button
+                  >`
+                : nothing
+            }`,
+      details: html`<details class="counted">
+        <summary>How this is counted</summary>
+        <p>
+          Only requests that used tokens are counted. Requests paid for by a
+          subscription, and requests the caller cancelled, are left out.
+          ${priced ? nothing : 'An admin with model and budget access can set a price.'}
+        </p>
+      </details>`,
+      evidence: {
+        href: e.ai_model_id
+          ? '/console/models/' + encodeURIComponent(String(e.ai_model_id))
+          : '/console/spend?group=model',
+        label: e.ai_model_id ? 'Open model' : 'Open Spend',
+      },
+      dismiss: false,
+    });
   }
 
   /** One sentence on why this model has no price, as the server traced it. */
@@ -876,19 +1225,27 @@ export class InboxNotice extends LitElement {
       : nothing;
   }
 
-  private priceActions(): unknown {
+  /** Set the price here. A model priced since only needs its price checked. */
+  private priceButton(): unknown {
     const editor = this.priceEditor();
+    if (!editor || this.fixing === 'price' || this.saved) return nothing;
+    if (this.evidence.cause === 'priced_since')
+      return html`<a href=${editor}>Review price</a>`;
+    return html`<sl-button
+      size="small"
+      variant=${this.compact ? 'default' : 'primary'}
+      data-fix
+      @click=${() => void this.openPrice()}
+      >Set price</sl-button
+    >`;
+  }
+
+  private priceActions(): unknown {
     const e = this.evidence;
     // Both can apply: the model's own price for later requests, and a price
     // for exactly the past period.
     const past = this.mayPricePast;
-    return html`${
-      editor
-        ? html`<a href=${editor}
-            >${e.cause === 'priced_since' ? 'Review price' : 'Set price'}</a
-          >`
-        : nothing
-    }
+    return html`${this.priceButton()}
     ${
       past
         ? html`<sl-button
@@ -916,8 +1273,8 @@ export class InboxNotice extends LitElement {
   }
 
   /**
-   * Home keeps each notice to one line: the title with its count, the fix
-   * or Inbox link, and Dismiss for me. The cause sentence stays in Inbox.
+   * Home shows the same button as the Inbox under one sentence with the
+   * cause, and Dismiss for me. The facts stay in the Inbox.
    */
   private renderPriceGapCompact(): unknown {
     if (this.dismissed)
@@ -942,14 +1299,9 @@ export class InboxNotice extends LitElement {
     const inbox = '/console/inbox?item=' + encodeURIComponent(this.row.id);
     return html`<div class="head">
         <slot name="title"></slot>
+        <p class="short">Its spend reads low. ${this.priceCause()}</p>
         <nav class="actions" aria-label=${`${this.row.title}: actions`}>
-          ${
-            editor
-              ? html`<a href=${editor}
-                  >${this.evidence.cause === 'priced_since' ? 'Review price' : 'Set price'}</a
-                >`
-              : html`<a href=${inbox}>Open in Inbox</a>`
-          }
+          ${editor ? this.priceButton() : html`<a href=${inbox}>Open in Inbox</a>`}
           ${
             typeof this.evidence.gap_fingerprint === 'string'
               ? html`<button
@@ -966,7 +1318,9 @@ export class InboxNotice extends LitElement {
           }
         </nav>
       </div>
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`;
+      ${this.saved ? html`<p role="status">${this.saved}</p>` : nothing}
+      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${this.renderFix()}`;
   }
 
   private renderPriceGap(): unknown {
@@ -999,6 +1353,8 @@ export class InboxNotice extends LitElement {
         ${this.priceActions()}
         <a href="/console/spend?group=model">Open Spend</a>
       </div>
+      ${this.saved ? html`<p role="status">${this.saved}</p>` : nothing}
+      ${this.renderFix()}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       <price-gap-repair .gapId=${this.row.id}></price-gap-repair>`;
   }
@@ -1048,26 +1404,26 @@ export class InboxNotice extends LitElement {
       ]);
     }
     const session = e.rule === 'session_cost' && e.session_id;
-    return html`<p>${e.rule_label} for ${e.user_name}.</p>
-      ${this.facts(rows)}
-      <div class="actions">
-        <a
-          href=${
-            session
-              ? `/console/runtime-sessions?sessionId=${encodeURIComponent(String(e.session_id))}`
-              : '/console/cost/spend'
+    const spent =
+      typeof d.spend_usd === 'number'
+        ? html` ${usd(d.spend_usd)} ${session ? 'in one session' : 'that day'}.`
+        : nothing;
+    return this.notice({
+      text: html`${e.rule_label} for ${e.user_name}.${spent}`,
+      details: this.facts(rows),
+      primary:
+        e.can_edit && !this.compact
+          ? html`<sl-button size="small" @click=${this.openSpendAlerts}
+              >Spend alerts</sl-button
+            >`
+          : undefined,
+      evidence: session
+        ? {
+            href: `/console/runtime-sessions?sessionId=${encodeURIComponent(String(e.session_id))}`,
+            label: 'Open session',
           }
-          >${session ? 'Open session' : 'Open Spend'}</a
-        >
-        ${
-          e.can_edit
-            ? html`<sl-button size="small" @click=${this.openSpendAlerts}
-                >Spend alerts</sl-button
-              >`
-            : nothing
-        }
-        ${this.renderDismiss()}
-      </div>`;
+        : { href: '/console/spend', label: 'Open Spend' },
+    });
   }
 
   private renderPolicy(): unknown {
@@ -1091,39 +1447,158 @@ export class InboxNotice extends LitElement {
       ],
     ];
     if (latency) rows.push(['Last verdict', latency]);
-    return html`<p>
-        This notify rule matched ${target}
-        ${count === 1 ? 'once' : `${count} times`}. Nothing was held; the rule
-        only tells you.
-      </p>
-      ${this.facts(rows)}
-      <div class="actions">
-        <a href=${POLICY_NOTICE_HREF}>Review rule</a>
-        ${this.renderDismiss()}
-      </div>`;
+    return this.notice({
+      text: html`This notify rule matched ${target}
+      ${count === 1 ? 'once' : `${count} times`}. Nothing was held; the rule
+      only tells you.`,
+      details: this.facts(rows),
+      evidence: { href: POLICY_NOTICE_HREF, label: 'Review rule' },
+    });
+  }
+
+  /** The first cause a person can fix here, newest group first. */
+  private modelFix(groups: FailureGroup[]): unknown {
+    const e = this.evidence;
+    const variant = this.compact ? 'default' : 'primary';
+    for (const group of groups) {
+      if (group.cause === 'model_not_allowed') {
+        const caller = (group.callers ?? []).find((item) =>
+          item.type === 'flow'
+            ? this.may('edit_flows')
+            : hasAnyPermission(this.permissions, [
+                'manage_agents',
+                'manage_own_agents',
+              ]) && this.permissions !== undefined
+        );
+        if (caller)
+          return html`<sl-button
+            size="small"
+            variant=${variant}
+            data-fix
+            ?loading=${this.busy}
+            @click=${() => void this.allowModel(caller)}
+            >Allow model</sl-button
+          >`;
+      }
+      if (group.cause === 'budget' && this.may('manage_budgets'))
+        return html`<sl-button
+          size="small"
+          variant=${variant}
+          data-fix
+          @click=${() => (this.fixing = 'limit')}
+          >Raise limit</sl-button
+        >`;
+      if (
+        (group.cause === 'credential' || group.cause === 'quota') &&
+        typeof e.ai_model_id === 'string' &&
+        this.may('edit_ai_models')
+      )
+        return html`<sl-button
+          size="small"
+          variant=${variant}
+          data-fix
+          ?loading=${this.busy}
+          @click=${() => void this.openKey(String(e.ai_model_id))}
+          >Replace key</sl-button
+        >`;
+    }
+    return undefined;
+  }
+
+  /** Add this model to one caller's list, after naming both. */
+  private async allowModel(caller: FailureCaller): Promise<void> {
+    if (this.busy) return;
+    const row = this.row;
+    const model = String(this.evidence.model);
+    const flow = caller.type === 'flow';
+    const current = () => this.isConnected && this.row.id === row.id;
+    this.busy = true;
+    this.error = '';
+    try {
+      const confirmed = await confirmDialog({
+        title: `Allow ${model} for ${caller.name}?`,
+        message: `${caller.name} may use ${model} from its next request. Its budgets and rules stay as they are.`,
+        confirmLabel: 'Allow model',
+        variant: 'primary',
+      });
+      if (!confirmed || !current()) return;
+      const change = async (
+        edit: (allowed: string[]) => string[]
+      ): Promise<void> => {
+        const { config } = await (flow
+          ? getFlowGovernance(caller.id)
+          : getAgentGovernance(caller.id));
+        const next = {
+          ...config,
+          allowed_models: edit(config.allowed_models ?? []),
+        };
+        await (flow
+          ? updateFlowGovernance(caller.id, next)
+          : updateAgentGovernance(caller.id, next));
+      };
+      let changed = false;
+      await change((allowed) => {
+        // An empty list allows every model: adding one would narrow it.
+        changed = allowed.length > 0 && !allowed.includes(model);
+        return changed ? [...allowed, model] : allowed;
+      });
+      if (!current()) return;
+      this.settled(
+        changed
+          ? `${caller.name} may now use ${model}. This comes back if a request fails again.`
+          : `${caller.name} may already use ${model}. This comes back if a request fails again.`,
+        changed
+          ? () => change((allowed) => allowed.filter((name) => name !== model))
+          : undefined
+      );
+    } catch {
+      if (current())
+        this.error = `Could not change the models ${caller.name} may use. Nothing was changed.`;
+    } finally {
+      this.busy = false;
+    }
   }
 
   private renderModel(): unknown {
     const e = this.evidence;
-    const failures = (e.failures ?? []) as Array<Record<string, unknown>>;
+    const model = String(e.model ?? '');
+    const groups = (e.failures ?? []) as FailureGroup[];
     const count = Number(e.count ?? 0);
-    const target = e.ai_model_id
-      ? `/console/models/${encodeURIComponent(String(e.ai_model_id))}`
-      : `/console/models?search=${encodeURIComponent(String(e.model))}`;
-    return html`<p>
-        ${count.toLocaleString()} request${count === 1 ? '' : 's'} to ${e.model}
-        failed in the last 7 days. Newest first:
-      </p>
-      ${this.facts(
-        failures.map((failure): Fact => [
-          `${failure.status_code ?? 'n/a'} · ${failure.error_class || 'No error class recorded'}`,
-          html`${when(failure.at)}${failure.provider ? html` · ${failure.provider}` : nothing}`,
-        ])
-      )}
-      <div class="actions">
-        <a href=${target}>Open model</a>
-        ${this.renderDismiss()}
-      </div>`;
+    // The largest group is what the sentence is about.
+    const main = groups.reduce<FailureGroup | undefined>(
+      (best, group) =>
+        !best || (group.count ?? 1) > (best.count ?? 1) ? group : best,
+      undefined
+    );
+    const from = main ? callersText(main) : '';
+    const all = !!main && (main.count ?? 0) === count;
+    return this.notice({
+      text: html`${count.toLocaleString()} request${count === 1 ? '' : 's'} to
+      ${model} failed in the last 7
+      days${from ? html`, ${all ? '' : 'most '}from ${from}` : nothing}.
+      ${main ? causeText(main, model) : nothing}`,
+      details: this.facts(
+        groups.map((group): Fact => {
+          const times = group.count ?? 1;
+          const who = callersText(group);
+          return [
+            html`${statusText(group.status_code)}${times > 1 ? html` · ${times.toLocaleString()} times` : nothing}`,
+            html`${who ? html`${who} · ` : nothing}${group.provider ? html`${group.provider} · ` : nothing}${
+              times > 1 && group.first_at
+                ? html`first ${when(group.first_at)}, last ${when(group.at)}`
+                : when(group.at)
+            }${group !== main && group.cause ? html`<br />${causeText(group, model)}` : nothing}`,
+          ];
+        })
+      ),
+      primary: this.modelFix(groups),
+      evidence: {
+        href: e.ai_model_id
+          ? `/console/models/${encodeURIComponent(String(e.ai_model_id))}`
+          : `/console/models?search=${encodeURIComponent(model)}`,
+        label: 'Open model',
+      },
+    });
   }
 
   private renderReport(): unknown {
@@ -1136,11 +1611,10 @@ export class InboxNotice extends LitElement {
       unconfirmed?: boolean;
     }>;
     const href = `/console/delivery-reports/${encodeURIComponent(String(e.report_id))}#needs-you`;
-    return html`<p>
-        A delivery report proposes changes that wait for a person. Decide each
-        on the report.
-      </p>
-      <ul>
+    return this.notice({
+      text: 'A delivery report proposes changes that wait for a person. Decide each on the report.',
+      evidence: { href, label: 'Open report' },
+      details: html` <ul>
         ${proposals.map(
           (proposal) =>
             html`<li>
@@ -1170,11 +1644,8 @@ export class InboxNotice extends LitElement {
               }
             </li>`
         )}
-      </ul>
-      <div class="actions">
-        <a href=${href}>Open report</a>
-        ${this.renderDismiss()}
-      </div>`;
+      </ul>`,
+    });
   }
 
   private canActOnFinding(
@@ -1347,50 +1818,48 @@ export class InboxNotice extends LitElement {
           (contribution_id
             ? '&contribution=' + encodeURIComponent(String(contribution_id))
             : '');
-        return html`<p>${this.row.detail}</p>
-          <div class="actions">
-            <a href=${href}>Open conversation</a>
-            ${
-              release
-                ? html`<a
-                    href=${'https://github.com/preloop/preloop/releases/tag/' + encodeURIComponent(String(release))}
-                    rel="noreferrer"
-                    >View release</a
-                  >`
-                : nothing
-            }
-            ${this.renderDismiss()}
-          </div>`;
+        return this.notice({
+          text: this.row.detail,
+          evidence: { href, label: 'Open conversation' },
+          more: release
+            ? html`<a
+                href=${'https://github.com/preloop/preloop/releases/tag/' + encodeURIComponent(String(release))}
+                rel="noreferrer"
+                >View release</a
+              >`
+            : nothing,
+        });
       }
       case 'assignments': {
         const report = this.row.evidence.report_id;
         if (typeof report === 'string' && report)
-          return html`<p>${this.row.detail}</p>
-            <div class="actions">
-              <a
-                href=${'/console/reports/delivery/' + encodeURIComponent(report)}
-                >Open delivery report</a
-              >
-            </div>`;
-        return this.renderPlanStep();
+          return this.notice({
+            text: this.row.detail,
+            evidence: {
+              href: '/console/reports/delivery/' + encodeURIComponent(report),
+              label: 'Open delivery report',
+            },
+            dismiss: false,
+          });
+        return html`${this.titleSlot()}${this.renderPlanStep()}`;
       }
       case 'governor': {
         const { flow_id, execution_id, held_since } = this.evidence;
-        return html`${this.facts([['Waiting since', when(held_since)]])}
-          <div class="actions">
-            <a
-              href=${'/console/flows/settings?flow_id=' + encodeURIComponent(String(flow_id))}
-              >Flow settings</a
-            >
-            <a href=${'/console/flows/' + encodeURIComponent(String(flow_id))}
-              >Open flow</a
-            >
-            <a
-              href=${'/console/runs/' + encodeURIComponent(String(execution_id))}
-              >Open case</a
-            >
-            ${this.renderDismiss()}
-          </div>`;
+        return this.notice({
+          text: html`${this.row.detail} Waiting since ${when(held_since)}.`,
+          primary: html`<a
+            href=${'/console/flows/settings?flow_id=' + encodeURIComponent(String(flow_id))}
+            >Flow settings</a
+          >`,
+          evidence: {
+            href: '/console/runs/' + encodeURIComponent(String(execution_id)),
+            label: 'Open run',
+          },
+          more: html`<a
+            href=${'/console/flows/' + encodeURIComponent(String(flow_id))}
+            >Open flow</a
+          >`,
+        });
       }
       case 'agent':
         return this.renderAgent();
@@ -1400,6 +1869,8 @@ export class InboxNotice extends LitElement {
         return this.renderBudget();
       case 'price_gap':
         return this.renderPriceGap();
+      case 'zero_price':
+        return this.renderZeroPrice();
       case 'spend_outlier':
         return this.renderSpendOutlier();
       case 'policy':
@@ -1409,10 +1880,17 @@ export class InboxNotice extends LitElement {
       case 'delivery_report':
         return this.renderReport();
       case 'mcp':
-        return this.renderMcp();
+        return html`${this.titleSlot()}${this.renderMcp()}`;
       default:
-        return html`<p>${this.row.detail}</p>
-          <div class="actions">${this.renderDismiss()}</div>`;
+        return this.notice({
+          text: this.row.detail,
+          evidence: this.compact
+            ? {
+                href: '/console/inbox?item=' + encodeURIComponent(this.row.id),
+                label: 'Open in Inbox',
+              }
+            : undefined,
+        });
     }
   }
 }

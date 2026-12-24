@@ -18,7 +18,6 @@ import {
 } from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import { InboxView } from './inbox-view';
-import { InboxPriceReview } from '../../components/inbox-price-review';
 import { readPins } from '../../console-pins';
 import { resetConfirmDialogForTests } from '../../components/confirm-dialog';
 import './inbox-view';
@@ -87,6 +86,7 @@ describe('Inbox, the routed queue', () => {
   let pages: (url: URL) => Response | Promise<Response>;
   let counts: Record<string, unknown>;
   let priceGaps: Record<string, unknown>[] = [];
+  let dismissed: Record<string, unknown>[] = [];
   const requests: URL[] = [];
 
   const mount = (
@@ -107,6 +107,7 @@ describe('Inbox, the routed queue', () => {
     localStorage.setItem('accessToken', 'test-only');
     requests.length = 0;
     priceGaps = [];
+    dismissed = [];
     counts = {
       waiting: 3,
       decided: 327,
@@ -121,7 +122,7 @@ describe('Inbox, the routed queue', () => {
       requests.push(url);
       if (url.pathname.endsWith('/console/inbox/count')) return json(counts);
       if (url.pathname.endsWith('/console/inbox/dismissed'))
-        return json({ items: [] });
+        return json({ items: dismissed });
       if (url.pathname.endsWith('/console/price-gaps'))
         return json({ items: priceGaps });
       if (url.pathname.endsWith('/console/inbox')) return pages(url);
@@ -430,24 +431,9 @@ describe('Inbox, the routed queue', () => {
       expect(headings).to.deep.equal([
         'Needs your decision',
         'Limits stopping work',
-        'Failures and setup',
+        'Failures',
         'Limits and prices',
       ]);
-    });
-
-    it('puts the price question below the requests', async () => {
-      sinon
-        .stub(InboxPriceReview.prototype, 'render')
-        .returns(html`<section class="price-review">Recorded $0</section>`);
-      const view = await mount();
-      await ready(view);
-      const list = root(view).querySelector('.list')!;
-      const price = root(view).querySelector('.price-review')!;
-      expect(
-        Boolean(
-          list.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING
-        )
-      ).to.equal(true);
     });
 
     it('A opens a closed request before it can approve it', async () => {
@@ -742,8 +728,9 @@ describe('Inbox, the routed queue', () => {
     expect(body.querySelector('a')!.getAttribute('href')).to.equal(
       '/console/agents/one'
     );
-    expect(body.querySelector('sl-copy-button')).to.exist;
-    expect(body.textContent).to.contain('Snooze 7 days');
+    expect(body.textContent).to.contain('Copy command');
+    expect(body.textContent).to.contain('Remove agent');
+    expect(body.textContent).to.contain('Remind me in 7 days');
   });
 
   it('keeps policy reviews separate from approval counts and selection', async () => {
@@ -865,10 +852,10 @@ describe('Inbox, the routed queue', () => {
     const notice = root(view).querySelector('inbox-notice')!;
     await notice.updateComplete;
     const actions = notice.shadowRoot!.querySelector('.actions')!;
-    expect(actions.querySelector('a')!.getAttribute('href')).to.contain(
-      '/console/models/model-1?pricing=edit&back='
+    expect(actions.querySelector('sl-button')!.textContent!.trim()).to.equal(
+      'Set price'
     );
-    expect(actions.querySelector('button,sl-button')).not.to.exist;
+    expect(!!actions.querySelector('sl-dropdown')).to.equal(false);
   });
 
   it('opens a linked server finding once, outside the queue count, and clears on scope loss', async () => {
@@ -1058,7 +1045,7 @@ describe('Inbox, the routed queue', () => {
       await ready(first);
       root(first).querySelectorAll<HTMLButtonElement>('.row')[1].click();
       await first.updateComplete;
-      const decision = root(first).querySelectorAll('inbox-decision')[1];
+      const decision = root(first).querySelector('inbox-decision')!;
       await decision.updateComplete;
       const link =
         decision.shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
@@ -1106,7 +1093,7 @@ describe('Inbox, the routed queue', () => {
       const notice = root(first).querySelector('inbox-notice')!;
       await notice.updateComplete;
       const link = notice.shadowRoot!.querySelector<HTMLAnchorElement>(
-        'a[href="/console/flows/flow-1"]'
+        'a[href="/console/flows/executions?flow_id=flow-1&status=failed"]'
       )!;
       link.addEventListener('click', (event) => event.preventDefault());
       link.focus();
@@ -1118,7 +1105,7 @@ describe('Inbox, the routed queue', () => {
         () =>
           root(back).activeElement?.shadowRoot?.activeElement?.getAttribute(
             'href'
-          ) === '/console/flows/flow-1'
+          ) === '/console/flows/executions?flow_id=flow-1&status=failed'
       );
     } finally {
       history.replaceState(old, '');
@@ -1705,12 +1692,9 @@ describe('Inbox, the routed queue', () => {
       expect(requests.some((u) => u.pathname.includes('/decide'))).to.equal(
         false
       );
+      // The failure below is a notice: nothing there waits for an answer.
       await press(view);
-      expect(current(view)).to.equal(failure.id);
-      const notice = root(view).querySelector('inbox-notice')!;
-      await waitUntil(() => notice.shadowRoot!.activeElement);
-      const link = notice.shadowRoot!.activeElement as HTMLAnchorElement;
-      expect(link.tagName).to.equal('A');
+      expect(current(view)).to.equal('approval:req-2');
       expect(
         fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
       ).to.equal(false);
@@ -1722,7 +1706,6 @@ describe('Inbox, the routed queue', () => {
       await ready(view);
       await press(view);
       await press(view);
-      await press(view);
       expect(primary(view).textContent).to.contain('Back to first');
       expect(root(view).querySelector('.review-said')!.textContent).to.contain(
         'No more items to review'
@@ -1732,23 +1715,13 @@ describe('Inbox, the routed queue', () => {
       expect(primary(view).textContent).to.contain('Review next');
     });
 
-    it('reaches notice-only queues and focuses the link without following it', async () => {
-      const gap: InboxRow = {
-        ...failure,
-        id: 'price_gap:model-x',
-        kind: 'limits',
-        title: 'Example model has no price',
-        evidence: { price_gap: true, model: 'example-model', requests: 4 },
-        fingerprint: 'price_gap:1',
-      };
-      pages = () => json({ items: [failure, gap], next_cursor: null });
+    it('offers no button when only notices wait', async () => {
+      pages = () => json({ items: [failure], next_cursor: null });
       const view = await mount();
       await ready(view);
-      await press(view);
-      expect(current(view)).to.equal(gap.id);
-      const notice = root(view).querySelectorAll('inbox-notice')[1];
-      await waitUntil(() => notice.shadowRoot!.activeElement);
-      expect(notice.shadowRoot!.activeElement!.tagName).to.equal('A');
+      expect(primary(view)).to.equal(null);
+      // The first notice is open, with its own way to act.
+      expect(!!root(view).querySelector('inbox-notice')).to.equal(true);
     });
 
     it('offers no button when nothing can be reviewed', async () => {
@@ -1786,23 +1759,6 @@ describe('Inbox, the routed queue', () => {
       root(view)
         .querySelector('.review-said')!
         .textContent!.replace(/\s+/g, ' ');
-
-    it('a single notice: the first press visibly answers and fires nothing', async () => {
-      pages = () => json({ items: [failure], next_cursor: null });
-      const view = await mount();
-      await ready(view);
-      await press(view);
-      expect(said(view)).to.contain('No more items to review');
-      expect(primary(view).textContent).to.contain('Back to first');
-      await press(view);
-      expect(current(view)).to.equal(failure.id);
-      const notice = root(view).querySelector('inbox-notice')!;
-      await waitUntil(() => notice.shadowRoot!.activeElement);
-      expect(
-        fetchStub.getCalls().some((c) => /dismissals/.test(String(c.args[0])))
-      ).to.equal(false);
-      expect(location.pathname).to.not.contain('flows');
-    });
 
     it('a failed next page says so, keeps Review next and retries', async () => {
       let fail = true;
@@ -2168,10 +2124,12 @@ describe('Inbox, the routed queue', () => {
     await view.updateComplete;
     const notice = root(view).querySelector('inbox-notice')!;
     await notice.updateComplete;
-    const snooze = Array.from(
-      notice.shadowRoot!.querySelectorAll<HTMLElement>('.actions sl-button')
-    ).find((b) => b.textContent!.includes('Snooze 7 days'))!;
-    snooze.click();
+    const menu = notice.shadowRoot!.querySelector('sl-menu')!;
+    menu.dispatchEvent(
+      new CustomEvent('sl-select', {
+        detail: { item: { value: 'snoozed' } },
+      })
+    );
     await waitUntil(() =>
       requests.some((u) => u.pathname.includes('/attention/dismissals/'))
     );
@@ -2179,10 +2137,69 @@ describe('Inbox, the routed queue', () => {
       .getCalls()
       .find((c) => String(c.args[0]).includes('/attention/dismissals/'))!;
     expect(JSON.parse(call.args[1].body)).to.deep.equal({
-      fingerprint: 'tool_error:123',
+      // Any later failure stays hidden until the seven days are over.
+      fingerprint: '*',
       reason: 'snoozed',
       snooze_days: 7,
     });
+    // One line takes the row's place, and Undo brings the row back.
+    pages = () =>
+      json({ items: [approval(1), approval(2)], next_cursor: null });
+    await view['pager']!.refresh();
+    await waitUntil(() => root(view).querySelector('.decided-line'));
+    const line = root(view).querySelector('.decided-line')!;
+    expect(line.textContent).to.contain('hidden for everyone for 7 days');
+    line.querySelector<HTMLElement>('sl-button')!.click();
+    await waitUntil(() =>
+      fetchStub
+        .getCalls()
+        .some(
+          (c) =>
+            String(c.args[0]).includes('/attention/dismissals/') &&
+            c.args[1]?.method === 'DELETE'
+        )
+    );
+    await waitUntil(() => !root(view).querySelector('.decided-line'));
+  });
+
+  it('opens one row at a time with its body under the title', async () => {
+    const view = await mount();
+    await ready(view);
+    const rows = root(view).querySelectorAll<HTMLElement>('.row');
+    rows[2].click();
+    await view.updateComplete;
+    const open = [...rows].filter(
+      (row) => row.getAttribute('aria-expanded') === 'true'
+    );
+    expect(open).to.deep.equal([rows[2]]);
+    const title = rows[2].querySelector('.title')!.getBoundingClientRect();
+    const body = root(view)
+      .querySelector('.body')!
+      .firstElementChild!.getBoundingClientRect();
+    expect(Math.round(body.left)).to.equal(Math.round(title.left));
+  });
+
+  it('lists what was dismissed after everything that waits', async () => {
+    dismissed = [
+      {
+        ...failure,
+        reason: 'expected',
+        dismissed_at: null,
+        snooze_until: null,
+      },
+    ];
+    const view = await mount();
+    await ready(view);
+    await waitUntil(() => root(view).querySelector('details.dismissed'));
+    expect(
+      Boolean(
+        root(view)
+          .querySelector('.list')!
+          .compareDocumentPosition(
+            root(view).querySelector('details.dismissed')!
+          ) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).to.equal(true);
   });
 
   it('says Requests for you will appear here when truly empty', async () => {

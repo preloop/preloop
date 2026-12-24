@@ -173,6 +173,8 @@ export class BudgetsView extends LitElement {
   @property({ type: Boolean }) embedded = false;
   @property() subjectType?: string;
   @property() subjectId?: string;
+  /** Embedded only: show this budget alone and open its form. */
+  @property() policyId?: string;
   @property({ type: Boolean }) builtin = false;
   @state() private filters: Record<string, string> = {};
   @state() private denied = false;
@@ -281,6 +283,7 @@ export class BudgetsView extends LitElement {
         subject_type: this.subjectType,
         subject_id: this.subjectId,
       });
+    if (this.embedded && this.policyId) this.filters.policy = this.policyId;
     this.load();
     void this.loadCapabilities();
   }
@@ -399,7 +402,8 @@ export class BudgetsView extends LitElement {
         this.opened = true;
         void this.inspect(
           pager.rows[0],
-          new URLSearchParams(location.search).get('dialog') === 'set'
+          this.embedded ||
+            new URLSearchParams(location.search).get('dialog') === 'set'
         );
       }
     });
