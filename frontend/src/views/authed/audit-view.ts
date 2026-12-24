@@ -131,6 +131,20 @@ interface GroupPage {
   focus_at: string;
 }
 
+/** Filters only the event list can apply; the grouped read has no such field. */
+const EVENTS_ONLY: Record<string, string> = {
+  q: 'search',
+  agent: 'agent',
+  actor: 'actor',
+  decider: 'decider',
+  decision: 'decision',
+  conversation_id: 'conversation',
+  via_agent: 'Via Preloop agent',
+  order: 'sort order',
+  approval_id: 'approval',
+  flow_execution_id: 'run',
+};
+
 /** What each bounded range leaves out, and the next wider one to offer. */
 const WIDER: Record<string, { shown: string; next: string; label: string }> = {
   '24h': { shown: 'the last 24 hours', next: '7d', label: '7 days' },
@@ -415,6 +429,8 @@ export class AuditView extends AuthedElement {
   @state() private socket = unifiedWebSocketManager.getState();
   @state() private extra: Record<string, string> = {};
   @state() private range = '24h';
+  /** One line per call with its events inside (`view=calls`), as in Classic. */
+  @state() private byCall = false;
   @state() private selected?: GroupPage;
   @state() private focusError = '';
   @state() private focusBusy = false;
@@ -427,6 +443,7 @@ export class AuditView extends AuthedElement {
     this._readFilterLocation();
     const params = new URLSearchParams(location.search);
     this._deepLinkEventId ||= params.get('entry');
+    this.byCall = params.get('view') === 'calls';
     this.extra = Object.fromEntries(
       [
         'q',
@@ -494,12 +511,105 @@ export class AuditView extends AuthedElement {
           : new Date().toISOString());
     } else Object.assign(selection, auditRange(this.range));
     this.activeSelection = selection;
+    // An answer for the view or filters the reader left is not shown.
+    this._timelineGeneration++;
+    if (this.byCall) {
+      this._groups = [];
+      if (this.eventsOnly().length) return;
+      if (!this._users.length) void this._loadUsers();
+      void this._loadTimeline();
+      return;
+    }
     this.timeline?.load(
       selection,
       this.range === 'custom'
         ? selection
         : { ...selection, start: this.range, end: '' }
     );
+  }
+
+  /** The filters in use that would have no effect on the grouped list. */
+  private eventsOnly(): string[] {
+    return Object.keys(EVENTS_ONLY).filter((key) => this.extra[key]);
+  }
+
+  private groupByCall(on: boolean): void {
+    this.byCall = on;
+    this._applyFilters();
+  }
+
+  /** The same filters and the same half-open period as the event list. */
+  private callParams(): URLSearchParams {
+    const params = this._timelineParams(
+      this._page * this._pageSize,
+      this._pageSize
+    );
+    const { start, end } = this.activeSelection;
+    params.set('start_date', String(start));
+    // This read includes its end.
+    params.set('end_date', new Date(Date.parse(String(end)) - 1).toISOString());
+    return params;
+  }
+
+  private callCount(): unknown {
+    if (this.eventsOnly().length || this._loadError) return nothing;
+    const total = this._total.toLocaleString();
+    return html`<span role="status" class="record-count" data-skeleton-count
+        >${
+          this._loading
+            ? html`<span class="pending-count"></span>`
+            : `${total}${this._totalCapped ? '+' : ''} ${this._total === 1 ? 'entry' : 'entries'}`
+        }</span
+      >
+      ${
+        this._outcomeFilters.length || this._minCost || this._maxCost
+          ? html`<span class="meta" data-call-limit
+              >Outcome and cost filters check the newest 5,000 entries.</span
+            >`
+          : nothing
+      }`;
+  }
+
+  private renderCalls(empty: unknown): unknown {
+    const blocked = this.eventsOnly();
+    if (blocked.length)
+      return html`<p data-events-only>
+        Grouping by call cannot use:
+        ${blocked.map((key) => EVENTS_ONLY[key]).join(', ')}.
+        <button
+          @click=${() => {
+            this.extra = {
+              ...this.extra,
+              ...Object.fromEntries(blocked.map((key) => [key, ''])),
+            };
+            this._applyFilters();
+          }}
+        >
+          Remove and group
+        </button>
+        <button @click=${() => this.groupByCall(false)}>Show events</button>
+      </p>`;
+    if (this._loadError)
+      return html`<p role="alert">
+        Could not load the calls.
+        <button @click=${() => void this._loadTimeline()}>Retry</button>
+      </p>`;
+    if (this._loading)
+      return html`<div
+        class="record-table"
+        aria-busy="true"
+        aria-label="Loading calls"
+      >
+        ${Array.from({ length: 5 }, () => html`<p data-skeleton-row><span class="pending-count"></span></p>`)}
+      </div>`;
+    if (!this._groups.length) return empty;
+    return html`<section class="record-table">
+      <h2>By call</h2>
+      <div class="timeline">
+        ${this._groups.map((group) => this._renderGroup(group))}
+      </div>
+      ${this._renderPagination()}
+    </section>`;
   }
 
   private changeRange(range: string): void {
@@ -542,6 +652,8 @@ export class AuditView extends AuthedElement {
     url.searchParams.delete('event');
     url.searchParams.delete('entry');
     url.searchParams.set('range', this.range);
+    if (this.byCall) url.searchParams.set('view', 'calls');
+    else url.searchParams.delete('view');
     for (const [key, value] of Object.entries(this.extra)) {
       if (value) url.searchParams.set(key, value);
       else url.searchParams.delete(key);
@@ -985,12 +1097,25 @@ export class AuditView extends AuthedElement {
   private renderRecords(): unknown {
     const list = this.timeline!;
     const event = this.selected?.items[0] ?? list.pager?.rows[0];
+    // A linked event opens over the event list.
+    const calls = this.byCall && !this._deepLinkEventId;
     const empty =
-      list.pager?.ready &&
-      !list.pager.rows.length &&
+      (calls
+        ? !this._loading && !this._loadError && !this._groups.length
+        : list.pager?.ready && !list.pager.rows.length) &&
       !this._hasActiveFilters &&
       !Object.values(this.extra).some(Boolean) &&
       this.range === '24h';
+    const none = empty
+      ? html`<p>No events in the last 24 hours. ${this.renderWider(true)}</p>
+          <p>
+            Every governed call and decision will appear here.
+            <a href="/console/agents">Connect an agent</a>
+          </p>`
+      : html`<p>
+          No events match.
+          <button @click=${this._clearFilters}>Clear filters</button>
+        </p>`;
     const bounds = this.activeSelection;
     if (list.session.cache.disposed)
       return html`<permission-denied
@@ -1027,23 +1152,27 @@ export class AuditView extends AuthedElement {
                 : nothing
             }
             <div class="record-tools page-bar">
-              <input
-                type="search"
-                aria-label="Search audit log"
-                placeholder="Search audit log"
-                .value=${this.extra.q ?? ''}
-                @input=${(e: Event) => {
-                  this.extra = {
-                    ...this.extra,
-                    q: (e.target as HTMLInputElement).value,
-                  };
-                  this._cancelToolSearch();
-                  this._toolSearchTimer = window.setTimeout(
-                    () => this._applyFilters(),
-                    250
-                  );
-                }}
-              />
+              ${
+                calls
+                  ? nothing
+                  : html`<input
+                      type="search"
+                      aria-label="Search audit log"
+                      placeholder="Search audit log"
+                      .value=${this.extra.q ?? ''}
+                      @input=${(e: Event) => {
+                        this.extra = {
+                          ...this.extra,
+                          q: (e.target as HTMLInputElement).value,
+                        };
+                        this._cancelToolSearch();
+                        this._toolSearchTimer = window.setTimeout(
+                          () => this._applyFilters(),
+                          250
+                        );
+                      }}
+                    />`
+              }
               <page-filters
                 @open-change=${(e: CustomEvent<boolean>) => (this.moreFilters = e.detail)}
               >
@@ -1073,11 +1202,21 @@ export class AuditView extends AuthedElement {
                   <option value="custom">Custom</option>
                   <option value="all">Any time</option>
                 </select>
+                ${
+                  calls
+                    ? nothing
+                    : html`<button
+                        aria-pressed=${!!this.extra.via_agent}
+                        @click=${() => this.changeRecord('via_agent', this.extra.via_agent ? '' : '1')}
+                      >
+                        ${this.extra.via_agent ? '✓ ' : ''}Via Preloop agent
+                      </button>`
+                }
                 <button
-                  aria-pressed=${!!this.extra.via_agent}
-                  @click=${() => this.changeRecord('via_agent', this.extra.via_agent ? '' : '1')}
+                  aria-pressed=${this.byCall}
+                  @click=${() => this.groupByCall(!this.byCall)}
                 >
-                  ${this.extra.via_agent ? '✓ ' : ''}Via Preloop agent
+                  ${this.byCall ? '✓ ' : ''}Group by call
                 </button>
                 <button
                   class="wide-only"
@@ -1086,56 +1225,53 @@ export class AuditView extends AuthedElement {
                 >
                   Filters
                 </button>
-                ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
+                ${pinControl('audit', { ...this.extra, q: undefined, range: this.range, outcome: this._outcomeFilters, outcome_match: this._outcomeMatchAny ? 'any' : '', event_type: this._eventTypeFilters, restricted: !!(this.byCall || this._windowSince || this._actorId || this._toolFilters.length || this._toolNameFilter || this._minCost || this._maxCost) })}
               </page-filters>
-              ${empty ? nothing : html`${list.count()} ${this.renderWider()}`}
+              ${empty ? nothing : html`${calls ? this.callCount() : list.count()} ${this.renderWider()}`}
             </div>
             ${disclose(
               this.moreFilters || this.range === 'custom',
               () =>
-                html`<div class="record-fields">
-                    ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
-                    <label
-                      >Decision<select
-                        .value=${this.extra.decision || ''}
-                        @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
-                      >
-                        <option value="">Any decision</option>
-                        ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
-                      </select></label
-                    >
-                    <label
-                      >Sort by<select
-                        .value=${this.extra.order || ''}
-                        @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
-                      >
-                        <option value="">Newest first</option>
-                        <option value="oldest">Oldest first</option>
-                      </select></label
-                    >
-                  </div>
-                  ${this._renderFilterBar()}${this._renderLinkedScope()}`
+                html`${
+                  calls
+                    ? nothing
+                    : html`<div class="record-fields">
+                        ${['agent', 'actor', 'decider', 'conversation_id'].map((k) => html`<label>${humaniseAction(k)}<input .value=${this.extra[k] ?? ''} @change=${(e: Event) => this.changeRecord(k, (e.target as HTMLInputElement).value)} /></label>`)}
+                        <label
+                          >Decision<select
+                            .value=${this.extra.decision || ''}
+                            @change=${(e: Event) => this.changeRecord('decision', (e.target as HTMLSelectElement).value)}
+                          >
+                            <option value="">Any decision</option>
+                            ${['approved', 'declined', 'expired', 'pending'].map((d) => html`<option value=${d}>${humaniseAction(d)}</option>`)}
+                          </select></label
+                        >
+                        <label
+                          >Sort by<select
+                            .value=${this.extra.order || ''}
+                            @change=${(e: Event) => this.changeRecord('order', (e.target as HTMLSelectElement).value)}
+                          >
+                            <option value="">Newest first</option>
+                            <option value="oldest">Oldest first</option>
+                          </select></label
+                        >
+                      </div>`
+                }
+                ${this._renderFilterBar()}${this._renderLinkedScope()}`
             )}
             ${bounds.start && (this.range === 'night' || this.range === 'custom' || this.selected) ? html`<p class="meta">${new Date(String(bounds.start)).toLocaleString()} – ${new Date(String(bounds.end)).toLocaleString()} · ${Intl.DateTimeFormat().resolvedOptions().timeZone}<br />${bounds.start} – ${bounds.end} · UTC</p>` : nothing}
             ${this.selected || empty ? nothing : this.renderLive()}
-            ${list.render(
-              'Events',
-              ['Event', 'Outcome', 'Details'],
-              (row) => this.eventRow(row),
-              empty
-                ? html`<p>
-                      No events in the last 24 hours. ${this.renderWider(true)}
-                    </p>
-                    <p>
-                      Every governed call and decision will appear here.
-                      <a href="/console/agents">Connect an agent</a>
-                    </p>`
-                : html`<p>
-                    No events match.
-                    <button @click=${this._clearFilters}>Clear filters</button>
-                  </p>`,
-              (rows) => this.withoutTwins(rows)
-            )}
+            ${
+              calls
+                ? this.renderCalls(none)
+                : list.render(
+                    'Events',
+                    ['Event', 'Outcome', 'Details'],
+                    (row) => this.eventRow(row),
+                    none,
+                    (rows) => this.withoutTwins(rows)
+                  )
+            }
           </div>
           <aside>
             <h2>In this account</h2>
@@ -1189,7 +1325,8 @@ export class AuditView extends AuthedElement {
         'audit.events',
         '/audit-logs/events',
         () => {
-          this._loading = !this.timeline?.pager?.ready;
+          // The grouped read has its own loading state.
+          if (!this.byCall) this._loading = !this.timeline?.pager?.ready;
           if (!this._loading) this._flushStaleLiveRefresh();
           this.requestUpdate();
         }
@@ -1308,7 +1445,9 @@ export class AuditView extends AuthedElement {
 
   private renderLive(): unknown {
     // An event announced while its page was being read is already listed.
-    const shown = new Set(this.timeline?.pager?.rows.map((row) => row.id));
+    const shown = this.byCall
+      ? this._shownEventIds()
+      : new Set(this.timeline?.pager?.rows.map((row) => row.id));
     const n = [...this.newEvents].filter((id) => !shown.has(id)).length;
     const some = n || this.moreNewEvents;
     return html`<div class="live-line" role="status" data-testid="audit-live">
@@ -1520,10 +1659,9 @@ export class AuditView extends AuthedElement {
       this._loadError = null;
     }
     try {
-      const params = this._timelineParams(
-        this._page * this._pageSize,
-        this._pageSize
-      );
+      const params = this.timeline
+        ? this.callParams()
+        : this._timelineParams(this._page * this._pageSize, this._pageSize);
 
       params.set('count_limit', String(AUDIT_COUNT_LIMIT));
       const startedAt = Date.now();
@@ -3303,6 +3441,26 @@ export class AuditView extends AuthedElement {
     return `${verb}${who}${after}`;
   }
 
+  /** The rule that matched and who decided, under the call's own line. */
+  private renderWhy(group: AuditGroup): unknown {
+    const rule = group.sub_events.find((sub) =>
+      sub.action.startsWith('policy_')
+    )?.details?.rule_description;
+    // An old call may have no recorded rule, which is not "no rule matched".
+    const none =
+      /Rule matched: None|No specific rule matched|No access rules defined/;
+    const words = [
+      typeof rule !== 'string' || !rule
+        ? ''
+        : none.test(rule)
+          ? 'No rule matched'
+          : `Rule: ${rule}`,
+      this._approvalPhrase(group),
+    ].filter(Boolean);
+    if (!words.length) return nothing;
+    return html`<span class="why approval-phrase">${words.join(' · ')}</span>`;
+  }
+
   private _renderGroup(group: AuditGroup) {
     const key = this._getGroupKey(group);
     const expanded = this._expandedGroups.has(key);
@@ -3342,8 +3500,9 @@ export class AuditView extends AuthedElement {
             ></sl-icon>
             <span class="primary-label">${this._getPrimaryLabel(event)}</span>
             ${upstream ? html`<span class="upstream" title=${upstream}>Upstream · ${upstream}</span>` : nothing}
+            ${this.timeline && isToolCall ? this.renderWhy(group) : nothing}
             ${
-              isToolCall && this._approvalPhrase(group)
+              !this.timeline && isToolCall && this._approvalPhrase(group)
                 ? html`<span class="approval-phrase"
                     >${this._approvalPhrase(group)}</span
                   >`
@@ -3687,7 +3846,7 @@ export class AuditView extends AuthedElement {
       page-rows=${this._groups.length}
       ?has-next=${this._totalCapped && this._groups.length === this._pageSize}
       ?loading=${this._loading}
-      noun="events"
+      noun=${this.timeline ? 'entries' : 'events'}
       @page-change=${(event: CustomEvent) =>
         this._goToPage(event.detail.pageIndex)}
       @page-size-change=${(event: CustomEvent) =>
@@ -3734,6 +3893,27 @@ export class AuditView extends AuthedElement {
          invisible and the meta reads "56.3K events LIVE". */
       .header-meta .separator {
         color: var(--console-meta-color);
+      }
+
+      .records-page .timeline-group .row-left {
+        flex-wrap: wrap;
+      }
+      .records-page .why {
+        order: 1;
+        flex: 1 0 100%;
+        white-space: normal;
+      }
+      .records-page .primary-row button {
+        display: grid;
+        place-items: center;
+        min-width: var(--hit, 32px);
+        padding: 0;
+        border: 0;
+        background: none;
+      }
+      .records-page .table-pagination,
+      .records-page .pagination {
+        padding-inline: var(--sl-spacing-medium);
       }
 
       .live-line {

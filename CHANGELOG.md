@@ -130,6 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: notices for you, such as one about your runner, are listed on the
   **Inbox** page and counted beside **Inbox** in the menu. They stay apart from
   the number of decisions waiting. Reading one updates the count at once.
+- New console, **Audit log**: **Group by call** shows one line per call with its
+  rule, decision and result, and opens its events. The address keeps the choice.
 
 - New console, first run: each step of the plan opens the matching form with what
   is known filled in, leads on to the next step, and is ticked when you return.
