@@ -74,7 +74,7 @@ export class InboxPolicyReview {
       : this.loading && canPreviewPolicies(this.cache);
   }
 
-  render(): unknown {
+  render(mode: 'summary' | 'list' = 'list'): unknown {
     if (!this.visible) return nothing;
     const preview = this.preview;
     if (!preview)
@@ -118,7 +118,7 @@ export class InboxPolicyReview {
         <span>${count > 1 ? 'Review latest' : 'Review change'}</span>
       </a>
       ${count > 1 && all ? html`<a data-policy-all href=${all}>All rule reviews</a>` : nothing}
-      ${preview.proposals?.map((row) => inboxRow(row, target))}
+      ${mode === 'list' ? preview.proposals?.map((row) => inboxRow(row, target)) : nothing}
     </div>`;
   }
 }

@@ -103,12 +103,15 @@ export type ProposalPreview = Pick<
 
 export function people(row: ProposalPreview): string {
   const e = row.effect;
-  return `Caller · ${e?.caller ?? missingMember} · Proposed by ${row.proposer_name || missingMember} · Approval route (who approves future calls) · ${e?.recipient || (e && ['Allow', 'Deny'].includes(e.decision) ? 'No approval needed' : 'Check rules')}`;
+  if (!e)
+    return `Caller · Not recorded · Proposed by ${row.proposer_name || missingMember} · See technical details`;
+  return `Caller · ${e.caller ?? missingMember} · Proposed by ${row.proposer_name || missingMember} · Approval route (who approves future calls) · ${e.recipient || (['Allow', 'Deny'].includes(e.decision) ? 'No approval needed' : 'Check rules')}`;
 }
 
 export function inboxRow(row: ProposalPreview, target: string): unknown {
-  if (!row.effect) return nothing;
-  const title = row.effect.decision + ' · ' + scope(row.effect);
+  const title = row.effect
+    ? row.effect.decision + ' · ' + scope(row.effect)
+    : 'Rule proposal';
   return html`<div class="proposal-link">
     <a href=${target + '?proposal=' + encodeURIComponent(row.id)}>
       <span

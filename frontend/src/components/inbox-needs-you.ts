@@ -1996,7 +1996,7 @@ export class InboxNeedsYou extends LitElement {
           <span class="dot" aria-hidden="true"></span>
           <h2 data-skeleton-facts>Needs you</h2>
         </header>
-        ${this.policies.render()}
+        ${this.policies.render('summary')}
         <div class="rows">
           ${
             // Before the count arrives, three compact rows: the smallest
@@ -2063,7 +2063,7 @@ export class InboxNeedsYou extends LitElement {
       >
         ${
           !newPolicy && this.policies.visible
-            ? this.policies.render()
+            ? this.policies.render('summary')
             : this.policyHeight
               ? html`<div class="policy-preview" role="status">
                   Rule reviews updated.

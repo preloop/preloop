@@ -49,7 +49,7 @@ const found: InboxRow = {
   id: 'discovery:example',
   kind: 'discoveries',
   title: 'New agent',
-  evidence: { count: 1 },
+  evidence: { count: 1, agent_kind: 'example' },
 };
 
 describe('Pending rule reviews in the new Inbox', () => {
@@ -392,6 +392,26 @@ describe('Pending rule reviews in the new Inbox', () => {
     expect(reads).to.eql([]);
   });
 
+  it('lists older proposals even when no comparison was recorded', async () => {
+    answer = () =>
+      Response.json(
+        ['abcd1234', 'abcd5678'].map((id) => ({
+          ...review(id),
+          proposer_name: 'Jane Doe',
+        }))
+      );
+    const view = await inbox();
+    await waitUntil(() => link(view));
+    const links =
+      view.shadowRoot!.querySelectorAll<HTMLAnchorElement>('.proposal-link a');
+    expect(links).to.have.length(2);
+    expect(links[1].getAttribute('href')).to.equal(
+      '/console/rules?proposal=abcd5678'
+    );
+    expect(text(view)).to.include('Caller · Not recorded');
+    expect(text(view)).to.include('Jane Doe');
+    expect(text(view)).not.to.include('Member unavailable');
+  });
   it('keeps individual rule proposals visible in the waiting list', async () => {
     answer = () =>
       Response.json(
