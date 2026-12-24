@@ -1,3 +1,4 @@
+import { Router } from '../../router';
 import { html, fixture, expect } from '@open-wc/testing';
 import sinon from 'sinon';
 import './verify-email-view';
@@ -111,17 +112,18 @@ describe('VerifyEmailView', () => {
         )
     );
     restore = withSearch({ token: 'good-token' });
-    const el = (await fixture(
-      html`<verify-email-view></verify-email-view>`
-    )) as VerifyEmailView;
-    await tick();
-    await el.updateComplete;
-
-    expect(localStorage.getItem('accessToken')).to.equal('acc-9');
-    expect(localStorage.getItem('refreshToken')).to.equal('ref-9');
-    expect(el.shadowRoot?.textContent).to.contain('you are signed in');
-    expect(el.shadowRoot?.querySelector('#go-to-console')).to.exist;
-    localStorage.clear();
+    const go = sinon.stub(Router, 'go');
+    try {
+      await fixture(html`<verify-email-view></verify-email-view>`);
+      await tick();
+      expect(localStorage.getItem('accessToken')).to.equal('acc-9');
+      expect(localStorage.getItem('refreshToken')).to.equal('ref-9');
+      // No page in between with one link to press.
+      expect(go.args).to.deep.equal([['/console']]);
+    } finally {
+      go.restore();
+      localStorage.clear();
+    }
   });
 
   it('keeps the plain confirmation when the server returns no session', async () => {

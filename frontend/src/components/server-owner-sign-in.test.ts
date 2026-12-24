@@ -81,6 +81,8 @@ describe('Shared discovery sign-in for a server owner', () => {
       }
       if (url.href.startsWith('data:image/svg+xml,'))
         return new Response(decodeURIComponent(url.href.split(',')[1]));
+      // The page's own list of asked servers, not a read per row.
+      if (path === '/server-requests') return Response.json({ items: [] });
       reads.push(path);
       if (path === '/mcp-servers/inventory') {
         const p = url.searchParams;

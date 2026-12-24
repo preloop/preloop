@@ -6,6 +6,7 @@ import concurrent.futures
 import logging
 import os
 import secrets
+from datetime import date
 from html import escape
 from typing import Any, Dict, List, Literal, Optional
 from urllib.parse import urlencode
@@ -21,6 +22,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import DBAPIError
@@ -80,12 +82,18 @@ from preloop.models.crud.mcp_tool_references import MCPReferenceConflictError
 from preloop.models.schemas.mcp_tool import MCPToolResponse
 from preloop.services.mcp_catalog import (
     CatalogServer,
+    CatalogTool,
     StarterRuleResult,
     apply_starter_rules,
     load_catalog,
     match_catalog_server,
 )
-from preloop.plugins.account_hooks import VISIBLE_MCP_SERVER, filter_viewable
+from preloop.plugins.account_hooks import (
+    VISIBLE_MCP_SERVER,
+    AuthorizationContext,
+    authorize,
+    filter_viewable,
+)
 from preloop.services.tool_access_intent import class_actions
 from preloop.services.server_rule_suggestions import (
     NO_SUGGESTIONS,
@@ -281,8 +289,12 @@ def _create_mcp_server(
 
             # Automatically scan for tools on successful creation
             # Skip for OAuth — no credentials until the OAuth flow completes
-            if reviewed and not user_holds_permission(
-                db, current_user, "manage_mcp_servers"
+            context = AuthorizationContext(
+                db=db, user=current_user, account_id=current_user.account_id
+            )
+            if reviewed and not (
+                user_holds_permission(db, current_user, "manage_mcp_servers")
+                and authorize(context, "manage_mcp_servers").allowed
             ):
                 logger.info("Discovery requires an authorized operator")
             elif server_data.auth_type == "oauth":
@@ -386,6 +398,13 @@ class CatalogServerRead(BaseModel):
     auth_note: Optional[str] = None
     bearer_auth_note: Optional[str] = None
     docs_url: str
+    publisher: Optional[str] = None
+    category: Optional[str] = None
+    sample: bool = False
+    tools: List[CatalogTool] = Field(default_factory=list)
+    tools_as_of: Optional[date] = Field(
+        None, description="Day the tool list was compared with the vendor's docs"
+    )
     endpoint_options: dict[str, str] = Field(default_factory=dict)
     starter_rules: List[CatalogStarterRuleRead]
     hints: Optional[List[CatalogHintRead]] = Field(
@@ -428,6 +447,11 @@ def _catalog_read(entry: CatalogServer) -> CatalogServerRead:
                 "auth_note",
                 "bearer_auth_note",
                 "docs_url",
+                "publisher",
+                "category",
+                "sample",
+                "tools",
+                "tools_as_of",
                 "endpoint_options",
             }
         ),
@@ -1162,21 +1186,42 @@ async def _check_sign_in(url: str, impact: dict[str, Any]) -> dict[str, Any]:
         if response.status_code in {404, 410} or response.status_code >= 500:
             raise OAuthError("Missing server")
     except OAuthPrivateAddressError as exc:
+        # Nothing was sent to the address. The code lets the console offer to
+        # connect unchecked through the ordinary create or update route, with the
+        # impact this route returns anyway.
         raise HTTPException(
             422,
-            "Private addresses are not allowed on this installation. An operator "
-            "can allow a network with MCP_OAUTH_ALLOWED_CIDRS.",
+            {
+                "code": "private_address",
+                "message": "This address is on a private network and was not "
+                "checked. An operator can allow a network with "
+                "MCP_OAUTH_ALLOWED_CIDRS.",
+                "impact": jsonable_encoder(impact),
+            },
         ) from exc
     except OAuthError as exc:
         raise HTTPException(
             422, "Could not reach this server. Check its address and try again."
         ) from exc
+    required = response.status_code in {401, 403}
+    if not required and _listed_open(url):
+        # Discovery would ask seven well-known addresses for a sign-in that the
+        # vendor documents as absent, and the person waits for every answer.
+        return {**impact, "oauth": False, "required": False}
     try:
         await discover(url, {}, http)
         oauth = True
     except OAuthError:
         oauth = False
-    return {**impact, "oauth": oauth, "required": response.status_code in {401, 403}}
+    return {**impact, "oauth": oauth, "required": required}
+
+
+def _listed_open(url: str) -> bool:
+    """Whether the catalog lists exactly this address as needing no sign-in."""
+    return any(
+        entry.auth_type == "none" and entry.url == url
+        for entry in load_catalog().servers
+    )
 
 
 @router.post("/mcp-servers/{server_id}/impact")

@@ -22,7 +22,6 @@ from preloop.api.endpoints.console_navigation import operator_id
 from preloop.api.endpoints.console_outcomes import (
     can_edit_outcomes,
     can_target,
-    has_plan,
 )
 from preloop.models import models
 from preloop.models.crud import console_outcome as outcomes
@@ -340,7 +339,7 @@ def _personal_samples(
                 "rule": controlling.detail
                 if show_rules
                 and controlling
-                and controlling.key in {"policy", "tool_set"}
+                and controlling.key in {"policy", "tool_set", "private_selection"}
                 and controlling.outcome in {"approval", "block"}
                 else None,
                 "workflow": (result.approval_route or {}).get("workflow_name")
@@ -487,7 +486,7 @@ def read(db: Session, user: models.User, provider_offset: int = 0) -> dict[str, 
     if not editor or outcomes.was_invited(db, user):
         body["personal"] = _personal(db, user, provider_offset, can)
         body["kind"] = "personal"
-    if has_plan(chosen):
+    if plan_steps.plan_active(db, user.account_id, chosen):
         rows = _team_rows(
             db, user, can, editor, choices, refs, lambda c: rail_for(c)[1]
         )

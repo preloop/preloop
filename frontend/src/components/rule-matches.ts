@@ -462,6 +462,9 @@ export class RulePicker extends LitElement {
   @property() placeholder = 'Choose a tool';
   @property() source = '';
   @property() omit = '';
+  /** Start with the account's default row, or with the only one there is. */
+  @property({ type: Boolean }) suggest = false;
+  private offered = false;
   @state() private offset = 0;
 
   @state() private query = '';
@@ -470,6 +473,7 @@ export class RulePicker extends LitElement {
   private load(): void {
     this.list?.pager.disconnect();
     this.offset = 0;
+    this.offered = false;
     if (this.session?.enabled)
       this.list = new Directory(this, this.session, directory, {
         kind: this.kind,
@@ -480,6 +484,24 @@ export class RulePicker extends LitElement {
   protected willUpdate(changes: PropertyValues<this>): void {
     if (changes.has('kind') || changes.has('session') || changes.has('source'))
       this.load();
+  }
+  protected updated(): void {
+    const p = this.list?.pager;
+    if (!this.suggest || this.offered || !p?.ready || p.loading) return;
+    this.offered = true;
+    const row =
+      p.rows.find((item) => item.default) ??
+      (p.hasMore || p.rows.length > 1 ? undefined : p.rows[0]);
+    if (
+      this.selected ||
+      this.query ||
+      p.pageFailed ||
+      !row ||
+      row.unavailable ||
+      row.ready === false
+    )
+      return;
+    this.dispatchEvent(new CustomEvent('choose', { detail: row }));
   }
   disconnectedCallback(): void {
     super.disconnectedCallback();

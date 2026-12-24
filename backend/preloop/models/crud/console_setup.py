@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from sqlalchemy import String, cast, false, func, or_, select, true
+from sqlalchemy import String, and_, cast, false, func, or_, select, true, union_all
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, lazyload, load_only
 
@@ -37,6 +37,8 @@ PULL_EVENTS = (
     "merge_request_opened",
     "merge_request_updated",
 )
+# The guided setup starts with the tracker, then the repository and reviewer.
+REVIEW_SETUP = "/console/flows/new?setup=reviews"
 FAILED_RUNS = ("FAILED", "TIMEOUT", "TIMED_OUT")
 DECIDED = ("approved", "declined")
 
@@ -114,7 +116,7 @@ def _server(
             "server",
             TODO,
             "An MCP server you can sign in to.",
-            "/console/tools?add_server=1",
+            "/console/tools?add_server=1&plan=approve",
         )
     tools = _count(
         db,
@@ -187,32 +189,92 @@ def _rule(
         "rule",
         TODO,
         "Choose what to hold for approval.",
-        f"/console/rules?server={target.id}" if target else "/console/rules",
+        "/console/rules?dialog=write"
+        + (f"&server={target.id}" if target else "")
+        + "&plan=approve",
+    )
+
+
+def _sign_ins(account_id: UUID, user_id: UUID | None, column: Any) -> Any:
+    """App sign-ins nobody revoked, including ones whose hour has passed.
+
+    An access token lives one hour. Its expiry says the app is idle, not that
+    it was never connected, so only a revoked grant, a sign-out everywhere or
+    an inactive member takes the evidence back. The account predicate uses the
+    partial index on unrevoked tokens.
+    """
+    token, member = models.OAuthMCPAccessToken, models.User
+    return (
+        select(column)
+        .join(member, member.id == token.user_id)
+        .where(
+            token.account_id == account_id,
+            token.user_id == user_id if user_id else true(),
+            token.is_revoked.is_(False),
+            token.auth_generation >= member.auth_generation,
+            member.is_active.is_(True),
+        )
+    )
+
+
+def _agent_keys(account_id: UUID, user_id: UUID | None) -> Any:
+    """Keys that worked at least once and still belong to a live agent."""
+    credential, key, agent = (
+        models.ManagedAgentCredential,
+        models.ApiKey,
+        models.ManagedAgent,
+    )
+    return (
+        select(key.id)
+        .join(credential, credential.api_key_id == key.id)
+        .join(agent, agent.id == credential.managed_agent_id)
+        .where(
+            credential.account_id == account_id,
+            key.account_id == account_id,
+            agent.account_id == account_id,
+            credential.status == "active",
+            credential.revoked_at.is_(None),
+            key.is_active.is_(True),
+            key.last_used_at.is_not(None),
+            agent.lifecycle_state == "active",
+            or_(
+                agent.owner_user_id == user_id,
+                credential.created_by_user_id == user_id,
+            )
+            if user_id
+            else true(),
+        )
+    )
+
+
+def _connected(db: Session, account_id: UUID, user_id: UUID | None) -> int:
+    """How many apps and agent keys have connected and were not revoked."""
+    apps = _sign_ins(
+        account_id, user_id, cast(models.OAuthMCPAccessToken.client_id, String)
+    ).distinct()
+    keys = _agent_keys(account_id, user_id).with_only_columns(
+        cast(models.ApiKey.id, String)
+    )
+    return _count(
+        db, select(func.count()).select_from(union_all(apps, keys).subquery())
     )
 
 
 def _connection(db: Session, account_id: UUID, user_id: UUID | None = None) -> Step:
-    token = models.OAuthMCPAccessToken
-    now = int(datetime.now(UTC).timestamp())
-    active = _count(
-        db,
-        select(func.count(token.id)).where(
-            token.account_id == account_id,
-            token.user_id == user_id if user_id else true(),
-            token.is_revoked.is_(False),
-            or_(token.expires_at.is_(None), token.expires_at > now),
-        ),
-    )
+    active = _connected(db, account_id, user_id)
     if active:
         return Step(
             "connect",
             DONE,
-            "An agent is connected with tools only.",
+            "An agent is connected.",
             "/console/agents/connections",
             {"connections": active},
         )
     return Step(
-        "connect", TODO, "Tools only. No model traffic.", "/console/agents/connections"
+        "connect",
+        TODO,
+        "Tools only. No model traffic.",
+        "/console/agents/connections?dialog=connect&plan=approve",
     )
 
 
@@ -235,19 +297,25 @@ def _decision(
             rule.approval_workflow_id == request.approval_workflow_id,
             cast(rule.id, String) == request.rule_context["rule_id"].astext,
         )
+        # An agent's own tool set can hold a call that no rule matches. The
+        # server stays the target; the tool set stands in for the rule.
+        tool = models.ToolConfiguration
+        by_set = and_(
+            request.rule_context["source"].astext == "tool_set",
+            request.tool_configuration_id.in_(
+                select(tool.id).where(
+                    tool.account_id == account_id, tool.mcp_server_id == target.id
+                )
+            ),
+        )
         scope.extend(
             [
-                matching.exists(),
-                request.requester_session_digest.in_(
-                    select(token.token_hash).where(
-                        token.account_id == account_id,
-                        token.user_id == user_id,
-                        token.is_revoked.is_(False),
-                        or_(
-                            token.expires_at.is_(None),
-                            token.expires_at > int(datetime.now(UTC).timestamp()),
-                        ),
-                    )
+                or_(matching.exists(), by_set),
+                or_(
+                    request.requester_session_digest.in_(
+                        _sign_ins(account_id, user_id, token.token_hash)
+                    ),
+                    request.api_key_id.in_(_agent_keys(account_id, user_id)),
                 ),
             ]
         )
@@ -273,7 +341,7 @@ def _decision(
         return Step(
             "decision",
             NEEDS_YOU,
-            "A held call is waiting in Needs you.",
+            "A held call is waiting for a decision.",
             "/console/inbox/approvals",
             {"pending": pending},
         )
@@ -315,7 +383,7 @@ def _tracker(db: Session, account_id: UUID, target: models.Flow | None = None) -
         "tracker",
         TODO,
         "GitHub, GitLab, Azure DevOps or Bitbucket.",
-        "/console/trackers",
+        REVIEW_SETUP,
     )
 
 
@@ -349,7 +417,7 @@ def _review_flow(
         "review_flow",
         TODO,
         "Pick repositories, a reviewer and a trigger.",
-        "/console/flows",
+        REVIEW_SETUP,
     )
 
 
@@ -1146,14 +1214,14 @@ def team_plan(
                 elif flow.state != DONE:
                     # A paused review flow keeps its own sentence and link;
                     # the generic need is only for an account with none.
-                    paused = flow.href not in (None, "/console/flows")
+                    paused = flow.href not in (None, REVIEW_SETUP)
                     posted = Step(
                         "review",
                         TODO,
                         flow.evidence
                         if paused
                         else "A tracker and a reviewer. Connect chat only if needed.",
-                        flow.href if paused else "/console/flows",
+                        flow.href if paused else REVIEW_SETUP,
                     )
                 else:
                     posted.evidence = "On · Waiting for a pull request."
@@ -1303,22 +1371,12 @@ def personal_plan(
     Returns:
         The connection, a page of sign-ins and progress over all providers.
     """
-    token = models.OAuthMCPAccessToken
-    now = int(datetime.now(UTC).timestamp())
-    connected = _count(
-        db,
-        select(func.count(token.id)).where(
-            token.account_id == user.account_id,
-            token.user_id == user.id,
-            token.is_revoked.is_(False),
-            or_(token.expires_at.is_(None), token.expires_at > now),
-        ),
-    )
+    connected = _connected(db, user.account_id, user.id)
     steps = [
         Step(
             "connect",
             DONE if connected else TODO,
-            "Connected with tools only." if connected else "Tools only.",
+            "Connected." if connected else "Tools only.",
             "/console/agents/connections",
         )
     ]
@@ -1388,18 +1446,18 @@ def personal_plan(
 
 
 def personal_call(db: Session, user: models.User) -> dict[str, str] | None:
-    """Link only a governed call authenticated by this member's active client."""
+    """Link only a governed call by this member's own app or agent key."""
     token, request = models.OAuthMCPAccessToken, models.ApprovalRequest
-    now = int(datetime.now(UTC).timestamp())
     row = db.execute(
         select(request.id, request.status)
-        .join(token, token.token_hash == request.requester_session_digest)
         .where(
             request.account_id == user.account_id,
-            token.account_id == user.account_id,
-            token.user_id == user.id,
-            token.is_revoked.is_(False),
-            or_(token.expires_at.is_(None), token.expires_at > now),
+            or_(
+                request.requester_session_digest.in_(
+                    _sign_ins(user.account_id, user.id, token.token_hash)
+                ),
+                request.api_key_id.in_(_agent_keys(user.account_id, user.id)),
+            ),
             request.tool_configuration_id.is_not(None),
             request.status.in_(("pending", *DECIDED)),
         )

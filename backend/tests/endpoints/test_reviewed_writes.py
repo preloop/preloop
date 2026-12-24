@@ -149,6 +149,7 @@ def writes(
             row(models.Team),
             row(models.TeamRole),
             row(models.TeamMembership),
+            row(models.AgentAccess),
         )
 
     def authorize(

@@ -33,6 +33,10 @@ import { keyed } from 'lit/directives/keyed.js';
 import { rangeOption } from '../../utils/briefing-format';
 import { trackBriefingReturn } from '../../utils/briefing-visit';
 import { pageTitle } from '../../utils/page-title';
+import {
+  INBOX_COUNT_EVENT,
+  type InboxCountEvent,
+} from '../../console-inbox-item';
 import { focusFormTitle } from '../../services/console-form';
 import type { ConsoleReadCache } from '../../console-read-cache';
 import { currentConsoleSession } from '../../console-session';
@@ -486,6 +490,25 @@ export class BriefingView extends LitElement {
     this.cleanup.push(() =>
       window.removeEventListener(PLAN_CHANGED_EVENT, changed)
     );
+    // The first held call arrives while the person watches the plan. Without
+    // this the last step said "Waiting" until the next visit.
+    let waiting: number | undefined;
+    const counted = (event: Event): void => {
+      const { detail } = event as InboxCountEvent;
+      const moved = waiting !== undefined && waiting !== detail;
+      waiting = detail;
+      if (
+        moved &&
+        this.plan?.rails.some((rail) =>
+          rail.steps.some((s) => s.key === 'decision' && s.state !== 'done')
+        )
+      )
+        void this.readPlan();
+    };
+    window.addEventListener(INBOX_COUNT_EVENT, counted);
+    this.cleanup.push(() =>
+      window.removeEventListener(INBOX_COUNT_EVENT, counted)
+    );
     if (!customElements.get('dashboard-view'))
       void import('./dashboard-control-plane-view');
     const home = homeTabTarget(
@@ -795,7 +818,13 @@ export class BriefingView extends LitElement {
         html`<outcome-rail
           .rail=${rail}
           scope=${this.scope}
-          ?compact=${this.needsYouShown || !this.briefing.settled || !!this.briefing.shown}
+          ?resume=${rail.outcome === this.activeOutcome && rail.progress.verified < rail.progress.total}
+          ?compact=${
+            rail.progress.verified > 0 &&
+            (this.needsYouShown ||
+              !this.briefing.settled ||
+              !!this.briefing.shown)
+          }
         ></outcome-rail>`
     )}`;
   }
@@ -1004,6 +1033,7 @@ export class BriefingView extends LitElement {
         }
         ${
           !this.member &&
+          !this.outcomes?.choices.length &&
           this.ownerEmail &&
           this.outcomes?.landing === 'start' &&
           this.outcomes.can_edit

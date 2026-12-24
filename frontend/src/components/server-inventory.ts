@@ -19,6 +19,7 @@ import type { EffectiveAccessPreview } from './effective-access-preview';
 import { pinControl } from './pin-view';
 import { anyOfLine, withoutValue, type AnyOfGroup } from './any-of-filters';
 import { returnToSetup } from './connection-setup-page';
+import { backToPlan } from '../utils/plan-return';
 import { html, css, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { keyed } from 'lit/directives/keyed.js';
@@ -80,6 +81,9 @@ import { type Tool } from './tool-card';
 import type { McpDefault } from '../types';
 import { statusBadge, type StatusTone } from '../utils/status-badge';
 import './connect-server';
+import './ask-for-server';
+import './server-asks';
+import { forgetServerRequest } from '../utils/server-requests';
 import './upstream-connections';
 import './tool-outcomes';
 import './tool-list-item';
@@ -678,7 +682,10 @@ export class ServerInventory extends LitElement {
       }
       this.consumedAddress = url.href;
       history.replaceState(history.state, '', url);
-    } else if (params.get('dialog') === 'connect' || params.has('add_server')) {
+    } else if (
+      ['connect', 'ask'].includes(params.get('dialog') || '') ||
+      params.has('add_server')
+    ) {
       void this.openForm();
     }
     this.reload(params);
@@ -852,10 +859,11 @@ export class ServerInventory extends LitElement {
     if (signal?.aborted || !this.isConnected || this.session.cache.disposed)
       return;
     if (!this.can('create_mcp_servers')) {
-      this.message =
-        'You cannot connect a server here. An account admin can review your access.';
+      this.asking = true;
       return;
     }
+    this.request =
+      new URLSearchParams(location.search).get('server_request') || '';
     this.editRequest++;
     this.launch = signal;
     this.editing = undefined;
@@ -872,17 +880,35 @@ export class ServerInventory extends LitElement {
     const host = this.renderRoot.querySelector<LitElement>('connect-server');
     if (host) await focusTitle(host);
   }
+  /** A person who may not connect a server asks for it here. */
+  @state() private asking = false;
+  /** The request an admin opened from the Inbox. */
+  private request = '';
+  private closeAsking = (): void => {
+    this.asking = false;
+    const url = new URL(location.href);
+    url.searchParams.delete('dialog');
+    url.searchParams.delete('add_server');
+    history.replaceState(history.state, '', url);
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>('[data-primary]')?.focus()
+    );
+  };
   private closeForm(): void {
+    this.request = '';
+    forgetServerRequest();
+    const resumed = !!this.resume;
     this.clearReview();
     clearRuleSuggestions();
     this.form = false;
     this.editing = undefined;
     this.resume = '';
     this.launch = undefined;
-    if (returnToSetup(location.href)) return;
+    if (returnToSetup(location.href) || backToPlan(resumed)) return;
     const url = new URL(location.href);
     url.searchParams.delete('dialog');
     url.searchParams.delete('add_server');
+    url.searchParams.delete('server_request');
     if (url.hash.startsWith('#setup_mcp=')) url.hash = '';
     history.replaceState(history.state, '', url);
     void this.updateComplete.then(() =>
@@ -1113,6 +1139,7 @@ export class ServerInventory extends LitElement {
       'mcp_server',
       'mcp_sort',
       'add_server',
+      'server_request',
     ])
       params.delete(key);
     params.set('server', row.id);
@@ -1590,6 +1617,7 @@ export class ServerInventory extends LitElement {
             .server=${this.editing}
             .useApiKey=${!!this.editing && this.editWithKey}
             .resume=${this.resume}
+            .request=${this.request}
             .resumeMode=${this.resume ? this.resumeMode : undefined}
             .canList=${this.can('view_mcp_servers')}
             .canManageDiscovery=${(this.source ?? this.list)?.confirmedCount?.can_manage === true && !(this.source ?? this.list)?.pager.countFailed}
@@ -1886,12 +1914,19 @@ export class ServerInventory extends LitElement {
                       @click=${() => this.openForm()}
                       >Connect a server</sl-button
                     >`
-                  : nothing
+                  : html`<sl-button
+                      data-primary
+                      size="small"
+                      variant="primary"
+                      @click=${() => (this.asking = true)}
+                      >Ask for a server</sl-button
+                    >`
             }
           </div>
         </header>
         ${this.server ? this.detailTabs() : tabs('Servers', this.warmSets)}
         <slot name="connection-status"></slot>
+        ${!this.server && !all && !this.can('create_mcp_servers') ? html`<server-asks></server-asks>` : nothing}
         ${
           !this.server && !all
             ? html`<div class="links">
@@ -1927,7 +1962,7 @@ export class ServerInventory extends LitElement {
               ? this.connections()
               : empty
                 ? html`<div class="empty">
-                    ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'An account admin can connect a server.'}
+                    ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'No servers yet. Ask an admin for the one you need.'}
                   </div>`
                 : html` ${this.server && this.panel === 'tools' && !waitingForSignIn && totals?.total !== 0 ? this.toolGroups(totals) : nothing}
                   ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}
@@ -1955,8 +1990,9 @@ export class ServerInventory extends LitElement {
                   )}
                   ${this.tools && !waitingForSignIn ? html`<small>${this.outcomeNote()}</small>` : nothing}`
         }
-        ${this.recent()} ${this.connectDialog()} ${this.reviewDialog()}
-        ${this.testDialog()}
+        ${this.recent()}
+        ${this.asking && !this.can('create_mcp_servers') ? html`<ask-for-server @close-modal=${this.closeAsking}></ask-for-server>` : nothing}
+        ${this.connectDialog()} ${this.reviewDialog()} ${this.testDialog()}
       </div>`
     );
   }

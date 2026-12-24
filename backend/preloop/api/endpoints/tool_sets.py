@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from preloop.api.auth.jwt import get_current_active_user
 from preloop.api.endpoints.tools import BUILTIN_TOOLS
 from preloop.models import models
-from preloop.models.crud import tool_sets
+from preloop.models.crud import agent_access, tool_sets
 from preloop.models.db.session import get_db_session
 
 router = APIRouter(prefix="/tool-sets", tags=["Tool sets"])
@@ -81,6 +81,9 @@ class SetView(SetInput):
 
     id: UUID
     bound_callers: list[str]
+    private: bool = Field(
+        False, description="One agent's own selection. Nobody else can use it."
+    )
 
 
 class Binding(BaseModel):
@@ -160,7 +163,7 @@ def _translate_errors(db: Session) -> Iterator[None]:
         raise HTTPException(409, "Slug in use or inventory changed") from exc
 
 
-def _view(row: models.ToolSet, callers: list[str]) -> SetView:
+def _view(row: models.ToolSet, callers: list[str], *, private: bool = False) -> SetView:
     """Serialize only editable fields and non-secret display names."""
     return SetView(
         id=row.id,
@@ -174,6 +177,7 @@ def _view(row: models.ToolSet, callers: list[str]) -> SetView:
         rules=[SetRule.model_validate(r) for r in row.rules],
         members=[Member.model_validate(m) for m in row.members],
         bound_callers=callers,
+        private=private,
     )
 
 
@@ -230,8 +234,9 @@ def list_sets(
 ) -> list[SetView]:
     """List the account's sets."""
     callers = tool_sets.bound_callers(db, user.account_id)
+    private = agent_access.private_sets(db, user.account_id)
     return [
-        _view(row, callers.get(row.id, []))
+        _view(row, callers.get(row.id, []), private=row.id in private)
         for row in tool_sets.list_sets(db, user.account_id)
     ]
 
@@ -277,7 +282,11 @@ def selection(
     if row is None:
         raise HTTPException(404, "Tool set unavailable")
     return {
-        **_view(row, []).model_dump(exclude={"bound_callers"}),
+        **_view(
+            row,
+            [],
+            private=bool(agent_access.private_owner(db, row.account_id, row.id)),
+        ).model_dump(exclude={"bound_callers"}),
         "revision": tool_sets.revision(row),
         "sources": tool_sets.selection_sources(db, row),
     }
@@ -374,7 +383,11 @@ def _save(
             rules={(r.mcp_server_id, r.tool_name): r.decision for r in payload.rules},
             members={(m.mcp_server_id, m.tool_name) for m in payload.members},
         )
-    return _view(row, tool_sets.bound_callers(db, user.account_id).get(row.id, []))
+    return _view(
+        row,
+        tool_sets.bound_callers(db, user.account_id).get(row.id, []),
+        private=bool(agent_access.private_owner(db, user.account_id, row.id)),
+    )
 
 
 @router.post("", status_code=201)

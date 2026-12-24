@@ -121,6 +121,31 @@ def test_create_and_discovery(
         effects.scan.assert_not_called()
 
 
+def test_the_account_authorizer_can_refuse_the_first_scan(
+    api: TestClient, effects: Mock, test_user: models.User
+) -> None:
+    """A role grant does not start discovery that the account refuses."""
+
+    def refuse(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: object
+    ) -> account_hooks.Decision:
+        assert ctx.user.id == test_user.id
+        return (
+            account_hooks.Decision("deny")
+            if action == "manage_mcp_servers"
+            else account_hooks.ALLOW
+        )
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(refuse)
+    try:
+        with patch.object(endpoint, "user_holds_permission", return_value=True):
+            assert api.post(REVIEWED, json=CREATE).status_code == 201
+    finally:
+        account_hooks.register_authorizer(previous)
+    effects.scan.assert_not_called()
+
+
 @pytest.mark.parametrize("path", [REVIEWED, ROOT + "?reviewed=true"])
 @pytest.mark.parametrize("conflict", [{"name": "Other"}, {"tool_prefix": "other"}])
 def test_stale_namespace_before_validation(
@@ -252,3 +277,50 @@ def test_reviewed_create_requires_explicit_choices(
     ):
         assert api.post(REVIEWED, json=invalid).status_code == 422
     assert not effects.mock_calls
+
+
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_private_address_answers_with_a_code_and_no_probe(
+    db_session: Session, test_user: models.User, edit: bool
+) -> None:
+    """The console offers to connect unchecked on this code, never on the text.
+
+    The address stays refused. The answer adds only what the same route already
+    returns to the same person: the affected tool sets and who may manage them.
+    """
+    app = FastAPI()
+    app.include_router(endpoint.router)
+    app.dependency_overrides[endpoint.get_db_session] = lambda: db_session
+    app.dependency_overrides[endpoint.get_current_active_user] = lambda: test_user
+    path = ROOT + "/check"
+    if edit:
+        row = crud.crud_mcp_server.create(
+            db_session, obj_in={**CREATE, "account_id": test_user.account_id}
+        )
+        path = f"{ROOT}/{row.id}/impact"
+    with patch("httpx.AsyncClient.send", AsyncMock()) as send:
+        result = TestClient(app).post(
+            path, json={**DRAFT, "url": "http://127.0.0.1:9598/mcp"}
+        )
+    assert result.status_code == 422
+    detail = result.json()["detail"]
+    assert detail["code"] == "private_address"
+    assert "MCP_OAUTH_ALLOWED_CIDRS" in detail["message"]
+    assert detail["impact"]["sets"] == []
+    assert "can_manage" in detail["impact"]
+    assert "oauth" not in detail["impact"]
+    send.assert_not_called()
+
+
+@pytest.mark.parametrize("url", ["http://169.254.169.254/mcp", "http://0.0.0.0/mcp"])
+def test_only_a_private_address_carries_the_code(
+    db_session: Session, test_user: models.User, url: str
+) -> None:
+    """No setting opens these addresses, so nothing is offered for them."""
+    app = FastAPI()
+    app.include_router(endpoint.router)
+    app.dependency_overrides[endpoint.get_db_session] = lambda: db_session
+    app.dependency_overrides[endpoint.get_current_active_user] = lambda: test_user
+    result = TestClient(app).post(ROOT + "/check", json={**DRAFT, "url": url})
+    assert result.status_code == 422
+    assert isinstance(result.json()["detail"], str)

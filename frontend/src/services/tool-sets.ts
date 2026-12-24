@@ -41,6 +41,8 @@ export interface SetInput {
 export interface ToolSet extends SetInput {
   id: string;
   bound_callers: string[];
+  /** One agent's own selection; nobody else can use it. */
+  private?: boolean;
 }
 
 export class ToolSetRequestError extends Error {

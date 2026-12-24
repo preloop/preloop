@@ -262,6 +262,9 @@ export class AddAgent extends LitElement {
         padding: 0;
         margin-bottom: var(--sl-spacing-x-small);
       }
+      .tool-list ~ .field {
+        margin-top: var(--sl-spacing-small);
+      }
       .tool-list {
         list-style: none;
         margin: 0;
@@ -571,6 +574,13 @@ export class AddAgent extends LitElement {
       this.owners = people;
       if (!this.owner) this.owner = profile.id;
       this.tools = selectableTools(Array.isArray(rows) ? rows : []);
+      // Without a marked read, only held calls can be offered.
+      if (
+        this.canWrite &&
+        this.tools.length &&
+        !this.tools.some((tool) => tool.read_only === true)
+      )
+        this.allowWrites = true;
     } catch {
       if (!this.live) return;
       this.loadError = 'Could not load available tools for this agent.';
@@ -583,14 +593,21 @@ export class AddAgent extends LitElement {
   private async loadWorkflows(): Promise<void> {
     this.workflowsFailed = false;
     try {
-      const page = await request<{ items: Workflow[] }>(
-        '/console/rules/directory?kind=workflows&limit=50'
-      );
+      const page = await request<{
+        items: (Workflow & { default?: boolean })[];
+      }>('/console/rules/directory?kind=workflows&limit=50');
       if (!this.live) return;
       this.workflows = page.items.map((item) => ({
         id: item.id,
         name: item.name,
       }));
+      // One destination is not a choice, and the account's default is a safe one.
+      if (!this.workflowId)
+        this.workflowId =
+          (
+            page.items.find((item) => item.default) ??
+            (page.items.length === 1 ? page.items[0] : undefined)
+          )?.id ?? '';
     } catch {
       if (this.live) this.workflowsFailed = true;
     }
@@ -621,9 +638,9 @@ export class AddAgent extends LitElement {
   }
 
   private get toolsReady(): boolean {
-    if (!this.reads.size || this.reads.size > 50) return false;
-    if (!this.allowWrites) return true;
-    return this.writes.size > 0 && this.writes.size <= 50 && !!this.workflowId;
+    if (this.reads.size > 50 || this.writes.size > 50) return false;
+    if (!this.allowWrites) return this.reads.size > 0;
+    return this.writes.size > 0 && !!this.workflowId;
   }
 
   private get servicesReady(): boolean {
@@ -1307,7 +1324,11 @@ export class AddAgent extends LitElement {
                     )}
                 />
                 <span
-                  >${tool.name} <small>· ${tool.server_name}</small></span
+                  >${tool.name}
+                  <small
+                    >·
+                    ${tool.server_name}${kind === 'writes' && tool.read_only === null ? ' · Not marked' : ''}</small
+                  ></span
                 ></label
               >
             </li>`
@@ -1324,8 +1345,10 @@ export class AddAgent extends LitElement {
 
   private renderTools(): unknown {
     const reads = this.tools.filter((tool) => tool.read_only === true);
-    const writes = this.tools.filter((tool) => tool.read_only === false);
-    const unhinted = this.tools.filter((tool) => tool.read_only === null);
+    // A server that does not say what a tool does cannot vouch for it, so the
+    // call waits for a decision like any other change.
+    const writes = this.tools.filter((tool) => tool.read_only !== true);
+    const unmarked = writes.filter((tool) => tool.read_only === null).length;
     if (!this.tools.length)
       return html`<p>
         Create a restricted selection to use with a dedicated key. No server
@@ -1367,10 +1390,10 @@ export class AddAgent extends LitElement {
                     }}
                   />
                   <span
-                    ><b>Allow selected writes with approval</b>
+                    ><b>Also allow chosen tools, with approval</b>
                     <small
-                      >Keep the same reads. Each chosen write waits for a
-                      decision.</small
+                      >Each call to one of these waits until a person approves
+                      it.</small
                     ></span
                   ></label
                 >
@@ -1399,8 +1422,19 @@ export class AddAgent extends LitElement {
       </section>
       ${
         this.allowWrites
-          ? html`<section aria-label="Writes held for approval">
-              <strong>Writes held for approval</strong>
+          ? html`<section aria-label="Tools held for approval">
+              <strong>Held for approval</strong>
+              ${
+                unmarked
+                  ? html`<p class="meta" data-unhinted>
+                      ${plural(unmarked, 'tool')} here
+                      ${unmarked === 1 ? 'does' : 'do'} not say whether
+                      ${unmarked === 1 ? 'it changes' : 'they change'} anything,
+                      so every call waits for approval. You can write a rule
+                      later to let calls you trust run.
+                    </p>`
+                  : nothing
+              }
               ${this.renderToolRows('writes', writes)}
               <label class="field"
                 >Approval route
@@ -1450,11 +1484,11 @@ export class AddAgent extends LitElement {
           : nothing
       }
       ${
-        unhinted.length
+        !this.allowWrites && unmarked
           ? html`<p class="meta" data-unhinted>
-              ${plural(unhinted.length, 'tool')} without a read or write hint
-              cannot be chosen. Their servers do not say whether they change
-              anything.
+              ${plural(unmarked, 'tool')} not marked as a read or a change can
+              be chosen
+              ${this.canWrite ? 'with approval, above.' : 'by someone who may set approvals.'}
             </p>`
           : nothing
       }
@@ -1482,7 +1516,7 @@ export class AddAgent extends LitElement {
     const name = this.name.trim();
     const writes = this.allowWrites ? this.writes.size : 0;
     const sentence = writes
-      ? `Only ${name} may request ${plural(writes, 'selected write')}, with approval. All other writes stay refused.`
+      ? `${this.reads.size ? `${name} can run ${plural(this.reads.size, 'named read')}. ` : ''}${plural(writes, 'chosen tool')} ${writes === 1 ? 'waits' : 'wait'} for approval on every call. Every other tool is refused.`
       : `Only the ${plural(this.reads.size, 'named read')} will be available to ${name}.`;
     return html`<p data-review-sentence>${sentence}</p>
       <div class="line">
@@ -1762,7 +1796,7 @@ export class AddAgent extends LitElement {
         arrivals.some((call) => call.result === 'held')
           ? html`<p class="note" data-held>
               This call arrived as ${agent} and is held for approval. Setup
-              completes on the first read that runs.
+              completes on the first ${this.proof} that runs.
             </p>`
           : nothing
       }
@@ -1874,8 +1908,8 @@ export class AddAgent extends LitElement {
           ? html`<div class="line checked">
               <small
                 >${this.checkFailed ? 'Could not check. ' : ''}${this.checkedAt ? `Checked ${this.checkedAt}. ` : ''}A
-                preview never counts. Only a real read on this key completes
-                setup.</small
+                preview never counts. Only a real ${this.proof} on this key
+                completes setup.</small
               >
               <sl-button
                 size="small"
@@ -1984,13 +2018,23 @@ export class AddAgent extends LitElement {
     return this.phase !== 'creating';
   }
 
+  /**
+   * What completes setup: the first read that runs. An agent with held tools
+   * only has no read, so its first approved call counts instead.
+   */
+  private get proof(): string {
+    return this.allowWrites && this.writes.size && !this.reads.size
+      ? 'approved call'
+      : 'read';
+  }
+
   render(): unknown {
     if (!this.live) return nothing;
     const verify = this.step === 3;
     const busy = this.phase === 'creating' || this.phase === 'checking';
     const state =
       this.step === 3
-        ? 'Connect this agent, then wait for its first read.'
+        ? `Connect this agent, then wait for its first ${this.proof}.`
         : 'Set the limits before connecting this agent.';
     return html`<sl-dialog
       open
