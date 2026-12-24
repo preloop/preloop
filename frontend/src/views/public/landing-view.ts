@@ -1188,6 +1188,41 @@ export class LandingView extends LitElement {
     this._heroVideoActive = false;
   }
 
+  /** Index an arrow, Home or End key moves to, or null for other keys. */
+  private _tabIndexForKey(
+    event: KeyboardEvent,
+    current: number,
+    count: number
+  ): number | null {
+    const next: Record<string, number> = {
+      ArrowDown: (current + 1) % count,
+      ArrowRight: (current + 1) % count,
+      ArrowUp: (current - 1 + count) % count,
+      ArrowLeft: (current - 1 + count) % count,
+      Home: 0,
+      End: count - 1,
+    };
+    if (!(event.key in next)) return null;
+    event.preventDefault();
+    return next[event.key];
+  }
+
+  private async _handleHeroInstallTabKeydown(
+    event: KeyboardEvent
+  ): Promise<void> {
+    const next = this._tabIndexForKey(
+      event,
+      this._heroInstallActiveTab,
+      this._heroInstallTabs.length
+    );
+    if (next === null) return;
+    this._selectHeroInstallTab(next);
+    await this.updateComplete;
+    this.shadowRoot
+      ?.querySelector<HTMLElement>(`#hero-install-tab-${next}`)
+      ?.focus();
+  }
+
   private _selectHeroInstallTab(index: number) {
     const tab = this._heroInstallTabs[index];
     if (!tab) return;
@@ -1197,27 +1232,26 @@ export class LandingView extends LitElement {
     this.installCopy.reset();
   }
 
+  private _selectFaqGroup(index: number, topic: string): void {
+    if (index === this._activeFaqGroup) return;
+    this._activeFaqGroup = index;
+    trackGoal('FAQ Topic', { topic });
+  }
+
   /** Arrow keys, Home and End move between FAQ topics (WAI-ARIA tabs). */
   private async _handleFaqTabKeydown(
     event: KeyboardEvent,
-    count: number
+    groups: FaqGroup[]
   ): Promise<void> {
-    const current = this._activeFaqGroup;
-    const next: Record<string, number> = {
-      ArrowDown: (current + 1) % count,
-      ArrowRight: (current + 1) % count,
-      ArrowUp: (current - 1 + count) % count,
-      ArrowLeft: (current - 1 + count) % count,
-      Home: 0,
-      End: count - 1,
-    };
-    if (!(event.key in next)) return;
-    event.preventDefault();
-    this._activeFaqGroup = next[event.key];
+    const next = this._tabIndexForKey(
+      event,
+      this._activeFaqGroup,
+      groups.length
+    );
+    if (next === null) return;
+    this._selectFaqGroup(next, groups[next].title);
     await this.updateComplete;
-    this.shadowRoot
-      ?.querySelector<HTMLElement>(`#faq-tab-${this._activeFaqGroup}`)
-      ?.focus();
+    this.shadowRoot?.querySelector<HTMLElement>(`#faq-tab-${next}`)?.focus();
   }
 
   private _renderFaqItems(faqs: BrandFAQ[]): TemplateResult[] {
@@ -1257,11 +1291,9 @@ export class LandingView extends LitElement {
               aria-controls="faq-panel-${index}"
               aria-selected=${index === active ? 'true' : 'false'}
               tabindex=${index === active ? 0 : -1}
-              @click=${() => {
-                this._activeFaqGroup = index;
-              }}
+              @click=${() => this._selectFaqGroup(index, group.title)}
               @keydown=${(event: KeyboardEvent) =>
-                this._handleFaqTabKeydown(event, groups.length)}
+                this._handleFaqTabKeydown(event, groups)}
             >
               ${group.title}
             </button>`
@@ -1290,25 +1322,31 @@ export class LandingView extends LitElement {
 
     if (!answer) return;
 
-    if (details.open) {
+    // `open` stays set until the closing animation ends, so a second click
+    // during it has to reopen the answer instead of closing it again.
+    if (details.open && !('closing' in details.dataset)) {
+      details.dataset.closing = '';
       answer.style.height = `${answer.scrollHeight}px`;
       requestAnimationFrame(() => {
-        answer.style.height = '0px';
+        if ('closing' in details.dataset) answer.style.height = '0px';
       });
       answer.addEventListener(
         'transitionend',
         () => {
+          if (!('closing' in details.dataset)) return;
+          delete details.dataset.closing;
           details.removeAttribute('open');
         },
         { once: true }
       );
     } else {
+      delete details.dataset.closing;
       details.setAttribute('open', '');
       answer.style.height = `${answer.scrollHeight}px`;
       answer.addEventListener(
         'transitionend',
         () => {
-          if (details.open) {
+          if (details.open && !('closing' in details.dataset)) {
             answer.style.height = 'auto';
           }
         },
@@ -1612,9 +1650,19 @@ export class LandingView extends LitElement {
                                             : ''
                                         }"
                                         role="tab"
+                                        id="hero-install-tab-${index}"
+                                        aria-controls="hero-install-panel"
                                         aria-selected="${
                                           index === this._heroInstallActiveTab
                                         }"
+                                        tabindex=${
+                                          index === this._heroInstallActiveTab
+                                            ? 0
+                                            : -1
+                                        }
+                                        @keydown=${
+                                          this._handleHeroInstallTabKeydown
+                                        }
                                         @click=${() =>
                                           this._selectHeroInstallTab(index)}
                                       >
@@ -1627,7 +1675,20 @@ export class LandingView extends LitElement {
                                   >Install the CLI</span
                                 >`
                           }
-                          <div class="hero-install-row">
+                          <div
+                            class="hero-install-row"
+                            id="hero-install-panel"
+                            role=${ifDefined(
+                              this._heroInstallTabs.length > 1
+                                ? 'tabpanel'
+                                : undefined
+                            )}
+                            aria-labelledby=${ifDefined(
+                              this._heroInstallTabs.length > 1
+                                ? `hero-install-tab-${this._heroInstallActiveTab}`
+                                : undefined
+                            )}
+                          >
                             <span class="hero-install-prompt" aria-hidden="true"
                               >${
                                 this._heroInstallTabs[
@@ -2007,11 +2068,9 @@ export class LandingView extends LitElement {
                             }"
                           >
                             <div class="feature-stacked-text">
-                              <h3
-                                style="font-size: 2.2rem; margin-bottom: 2rem; font-weight: 600; line-height: 1.3;"
-                              >
+                              <h2 class="feature-stacked-title">
                                 ${slide.title}
-                              </h3>
+                              </h2>
                               <p
                                 style="font-size: 1.15rem; color: rgb(161, 161, 170); line-height: 1.7;"
                               >
@@ -2196,13 +2255,23 @@ export class LandingView extends LitElement {
                               logo_path: '/assets/preloop-badge.svg',
                               logo_width: '32',
                               prerequisites: [],
-                              setup_instructions:
-                                'Install the CLI to onboard existing agents or connect them manually.',
-                              code: cliInstallCommand(),
+                              title: this._mcpSetupTitle,
+                              setup_instructions: '',
+                              code: '',
+                              steps: this._cliSetup.map((step) => ({
+                                label: step.step,
+                                // Off preloop.ai the installer needs this
+                                // instance's URL (D23).
+                                command: step.command.includes(
+                                  'preloop.ai/install/cli'
+                                )
+                                  ? cliInstallCommand()
+                                  : step.command,
+                              })),
                             },
                           ]}
                           defaultTab="cli"
-                          helpText="The Preloop CLI configures your local environment and allows easy agent connecting."
+                          helpText="The CLI backs up each agent config before it changes it."
                         ></ide-setup-tabs>
                       </div>
                     `
@@ -2267,7 +2336,11 @@ export class LandingView extends LitElement {
       >
         ${
           this._lightboxImage
-            ? html`<img src="${this._lightboxImage}" class="lightbox-image" />`
+            ? html`<img
+                src="${this._lightboxImage}"
+                class="lightbox-image"
+                alt="Enlarged product screenshot"
+              />`
             : ''
         }
       </sl-dialog>

@@ -1,4 +1,5 @@
 import { html, fixture, expect } from '@open-wc/testing';
+import { cliInstallCommand } from '../../utils/cli-install';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 import './landing-view';
@@ -225,6 +226,62 @@ describe('LandingView FAQ topics', () => {
       expect(root.activeElement, key).to.equal(tabs[expected]);
       current = expected;
     }
+  });
+
+  it('reopens an answer clicked again while it is closing', async () => {
+    const root = await mount({ ...JSON_CONTENT, faqs: FAQS });
+    const item = root.querySelector<HTMLDetailsElement>('.faq-item')!;
+    const question = item.querySelector<HTMLElement>('.faq-question')!;
+    const answer = item.querySelector<HTMLElement>('.faq-answer')!;
+    const settle = async () => {
+      await tick(50);
+      answer.dispatchEvent(new Event('transitionend'));
+    };
+
+    question.click();
+    await settle();
+    expect(item.open).to.equal(true);
+
+    question.click();
+    question.click();
+    await settle();
+    expect(item.open).to.equal(true);
+    expect(answer.style.height).to.equal('auto');
+
+    question.click();
+    await settle();
+    expect(item.open).to.equal(false);
+  });
+
+  it('lists every configured setup step with its own copy button', async () => {
+    const root = await mount({
+      ...JSON_CONTENT,
+      get_started: {
+        mcp_setup_title: 'Install, log in, discover',
+        cli_setup: [
+          {
+            step: '1. Install',
+            command: 'curl -fsSL https://preloop.ai/install/cli | sh',
+          },
+          { step: '2. Log in', command: 'preloop login' },
+        ],
+      },
+    });
+    const card = root.querySelector('ide-setup-tabs')!;
+    await (card as any).updateComplete;
+    const setup = card.shadowRoot!;
+    expect(setup.querySelector('h4')!.textContent!.trim()).to.equal(
+      'Install, log in, discover'
+    );
+    const commands = [...setup.querySelectorAll('code')].map(
+      (code) => code.textContent
+    );
+    // Off preloop.ai the installer carries this instance's URL (D23).
+    expect(commands).to.deep.equal([cliInstallCommand(), 'preloop login']);
+    expect(commands[0]).to.contain('PRELOOP_URL=');
+    expect(setup.querySelectorAll('.copy-btn')).to.have.length(2);
+    // One config needs no tabs.
+    expect(setup.querySelector('[role="tablist"]')).to.not.exist;
   });
 
   it('reads topics from the prerendered slots', async () => {
@@ -713,7 +770,12 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
         ].map((selector) =>
           root.querySelector(selector)!.getBoundingClientRect()
         );
-        expect(boxes[1].top).to.be.greaterThan(boxes[0].bottom);
+        if (width > 768) {
+          expect(boxes[1].top).to.be.greaterThan(boxes[0].bottom);
+        } else {
+          // Phones: the actions come first, the screenshot closes the hero.
+          expect(boxes[0].top).to.be.greaterThan(boxes[3].bottom);
+        }
         expect(boxes[2].top).to.be.greaterThan(boxes[1].bottom);
         expect(boxes[3].top - boxes[2].bottom).to.be.closeTo(24, 1);
       });
@@ -782,6 +844,17 @@ describe('LandingView hero CTA row and footer disclaimer', () => {
           expect(box.right).to.be.at.most(outer.right + 0.5);
           expect(box.left).to.be.at.least(outer.left - 0.5);
         }
+        // One line of tabs, and arrow keys move between them.
+        expect(
+          new Set(buttons.map((button) => button.offsetTop)).size
+        ).to.equal(1);
+        buttons[0].dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft' })
+        );
+        await tick(20);
+        expect(el.shadowRoot!.activeElement).to.equal(buttons[2]);
+        expect(buttons[2].getAttribute('aria-selected')).to.equal('true');
+
         for (const [index, tab] of tabs.entries()) {
           buttons[index].click();
           await el.updateComplete;
