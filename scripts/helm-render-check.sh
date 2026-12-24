@@ -301,4 +301,11 @@ echo "$out" | grep -q "enableSuperuserAccess: false" \
 echo "$out" | grep -q "t-preloop-db-superuser" \
   && fail "superuser Secret rendered while superuser access is disabled"
 
+echo "==> nginx: scanner probe paths return 404"
+ngx=$(render --show-only templates/configmap-nginx.yaml)
+echo "$ngx" | grep -q 'phpmyadmin' \
+  || fail "nginx probe 404 location missing"
+echo "$ngx" | grep -A1 'phpmyadmin' | grep -q 'return 404' \
+  || fail "nginx probe location does not return 404"
+
 echo "All helm render checks passed."
