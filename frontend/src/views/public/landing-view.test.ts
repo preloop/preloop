@@ -211,6 +211,20 @@ describe('LandingView FAQ topics', () => {
     await tick(20);
     expect(root.activeElement).to.equal(tabs[0]);
     expect(visibleQuestions(root)).to.have.length(2);
+
+    let current = 0;
+    for (const [key, expected] of [
+      ['ArrowUp', 1],
+      ['ArrowRight', 0],
+      ['ArrowLeft', 1],
+      ['Home', 0],
+      ['End', 1],
+    ] as const) {
+      tabs[current].dispatchEvent(new KeyboardEvent('keydown', { key }));
+      await tick(20);
+      expect(root.activeElement, key).to.equal(tabs[expected]);
+      current = expected;
+    }
   });
 
   it('reads topics from the prerendered slots', async () => {

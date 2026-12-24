@@ -24,7 +24,7 @@ Apache 2.0. Self-host it with Docker Compose or Helm, or start on [Preloop Cloud
 </p>
 
 <p align="center">
-  <a href="frontend/public/assets/screenshots/quickstart/dark/dashboard.png"><img alt="The Preloop console: gateway traffic, agents with their token use and spend, a monthly budget and the calls that need attention" src="frontend/public/assets/screenshots/quickstart/dark/dashboard-1600.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
+  <a href="frontend/public/assets/screenshots/quickstart/dark/overview.webp"><img alt="The Preloop console on our own account: gateway and tool traffic, agents with their token use and spend, and a monthly budget" src="frontend/public/assets/screenshots/quickstart/dark/overview.webp" style="width: 100%; max-width: 1135px; border-radius: 12px;" /></a>
 </p>
 
 ## What you get
