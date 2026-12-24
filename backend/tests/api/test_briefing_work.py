@@ -757,6 +757,33 @@ def test_error_activity_keeps_effective_failures_across_pages(
     assert client.get(path, params={"cursor": first["next_cursor"]}).status_code == 409
 
 
+def test_a_page_not_permitted_is_not_a_failure(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A refused page read stays listed but is no failed or refused call."""
+    _save(client, new_console=True)
+    stamp = datetime.now(UTC) - timedelta(minutes=1)
+    for seconds in range(3):
+        _audit(
+            db_session,
+            test_user.account_id,
+            "permission_check",
+            "denied",
+            stamp - timedelta(seconds=seconds),
+        )
+    db_session.flush()
+    path = ROOT + "activity"
+    data = client.get(path).json()
+    assert data["details"]["counts"]["errors"] == 0
+    assert data["details"]["digest"]["exceptions"] == []
+    assert data["details"]["digest"]["events"] == 3
+    assert {(row["subject"], row["status"]) for row in data["items"]} == {
+        ("permission_check", "not_permitted")
+    }
+    errors = client.get(path, params={"filter": "errors"}).json()
+    assert errors["items"] == [] and errors["details"]["counts"]["total"] == 0
+
+
 def test_failed_runs_count_as_errors(
     client: TestClient,
     db_session: Session,

@@ -10,6 +10,7 @@ import type { InboxNeedsYou } from '../../components/inbox-needs-you';
 import '../../components/inbox-needs-you';
 import '../../components/outcome-rail';
 import '../../components/pinned-views';
+import { needsWork } from '../../components/plan-card';
 import '../../components/plan-card';
 import '../../components/plan-step-dialogs';
 import '../../components/relative-time-label';
@@ -51,41 +52,10 @@ import {
   getConsolePreferences,
   getNavigation,
   subscribeConsolePreferences,
-  type ConsoleNavigation,
 } from '../../utils/console-preferences';
+import { memberMayOpenActivity } from '../../utils/fleet-map-access';
 import type { BriefingHeaderDetail } from './dashboard-control-plane-view';
 import './member-home';
-
-/**
- * Each fleet source the work activity map draws, as the navigation entry
- * and child the server grants for it and the permission it needs.
- */
-const ACTIVITY_SOURCES: readonly [string, string, string][] = [
-  ['agents', 'agents', 'view_agents'],
-  ['models', 'models', 'view_ai_models'],
-  ['flows', 'flows', 'view_flows'],
-  ['people', 'members', 'view_users'],
-  ['devices', 'devices', 'view_device_fleet'],
-];
-
-/**
- * Whether a member's Home may offer the work activity map, as Classic's
- * Overview does for anyone allowed one of its sources. Both the live
- * navigation mask and the session's permissions must allow a source; a
- * missing mask never counts as access. The server still scopes every row.
- */
-export function memberMayOpenActivity(
-  navigation: ConsoleNavigation | null,
-  permissions: readonly string[] | null | undefined
-): boolean {
-  if (!navigation) return false;
-  const children = navigation.children as Record<string, string[] | undefined>;
-  return ACTIVITY_SOURCES.some(
-    ([entry, child, permission]) =>
-      !!children[entry]?.includes(child) &&
-      (!Array.isArray(permissions) || permissions.includes(permission))
-  );
-}
 
 /**
  * The narrowest lower area that takes Pinned views beside the sections.
@@ -143,7 +113,6 @@ export function mayRedirectToStart(
 @customElement('briefing-view')
 export class BriefingView extends LitElement {
   @state() private outcomes?: ConsoleOutcomes;
-  @state() private ownerEmail = '';
   @state() private plan?: ConsolePlan;
   @state() private planFailed = false;
   @state() private planLoading = true;
@@ -474,7 +443,6 @@ export class BriefingView extends LitElement {
           this.setup?.abort();
           this.connecting = false;
           this.scopeLost = true;
-          this.ownerEmail = '';
           this.memberIdentity = null;
           this.plan = undefined;
           this.outcomes = undefined;
@@ -666,22 +634,12 @@ export class BriefingView extends LitElement {
 
   private async readOutcomes(): Promise<void> {
     const { signal } = this.abort;
-    this.ownerEmail = '';
     try {
       const outcomes = await fetchOutcomes(signal);
       if (signal.aborted) return;
       this.outcomes = outcomes;
       if (mayRedirectToStart(outcomes.landing, window.location))
         return void Router.go('/console/start');
-      if (outcomes.landing === 'start' && outcomes.can_edit) {
-        const profile = await getUserProfile().catch(() => null);
-        if (
-          !signal.aborted &&
-          this.outcomes === outcomes &&
-          profile?.is_account_owner
-        )
-          this.ownerEmail = profile.email;
-      }
     } catch {
       // Without the read, Home stays Home: never infer a first run.
     }
@@ -837,6 +795,14 @@ export class BriefingView extends LitElement {
     return plan.rails.length > 0;
   }
 
+  /** Whether the plan's card has something to say; an idle one draws nothing. */
+  private get planSpeaks(): boolean {
+    const team = this.plan?.kind === 'team' ? this.plan.team : null;
+    if (!team) return this.planShown;
+    const { verified, skipped, total } = team.progress;
+    return (!!total && verified + skipped >= total) || needsWork(team.steps);
+  }
+
   private onBriefing = (event: CustomEvent<BriefingUpdate>): void => {
     this.briefing = event.detail;
     if (event.detail.settled && !this.stepsReady) {
@@ -899,15 +865,19 @@ export class BriefingView extends LitElement {
       (step) => step.key === 'connect' && step.state === 'todo'
     );
     const mapTab = !!getNavigation()?.children.home?.includes('map');
-    // The overlay still owns work activity and usage alongside the Map tab.
-    // Members get their own scoped launcher, as on Classic's Overview.
-    const fleetMap = this.member ? this.memberFleetMap() : this.header.fleetMap;
+    // With a Map tab, the work activity map opens from there. Without one,
+    // members get their own scoped launcher, as on Classic's Overview.
+    const fleetMap = mapTab
+      ? null
+      : this.member
+        ? this.memberFleetMap()
+        : this.header.fleetMap;
     const empty =
       this.briefing.settled &&
       this.briefing.shown === 0 &&
       !this.needsYouShown &&
       !this.planLoading &&
-      !this.planShown &&
+      !this.planSpeaks &&
       !this.planFailed &&
       !this.hasSteps &&
       !this.member;
@@ -1029,18 +999,6 @@ export class BriefingView extends LitElement {
                     : nothing
                 }
               </div>`
-            : nothing
-        }
-        ${
-          !this.member &&
-          !this.outcomes?.choices.length &&
-          this.ownerEmail &&
-          this.outcomes?.landing === 'start' &&
-          this.outcomes.can_edit
-            ? html`<p style="overflow-wrap:anywhere">
-                Waiting for an invitation? Ask your admin to invite
-                <strong>${this.ownerEmail}</strong>
-              </p>`
             : nothing
         }
         <div

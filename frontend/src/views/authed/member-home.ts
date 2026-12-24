@@ -179,8 +179,10 @@ export class MemberHome extends LitElement {
             ? samples.map((sample) => this.renderSample(sample))
             : !missing.length && !signed.length
               ? html`<div class="line">
-                  No tools are ready for you yet. Ask an admin for
-                  access${this.mayAsk ? html`, or <a href="/console/tools?dialog=ask">ask for a server</a>` : nothing}.
+                  <span
+                    >No tools are ready for you yet. Ask an admin for
+                    access${this.mayAsk ? html`, or <a href="/console/tools?dialog=ask">ask for a server</a>` : nothing}.</span
+                  >
                 </div>`
               : nothing
       }

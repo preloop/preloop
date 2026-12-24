@@ -35,6 +35,7 @@ from preloop.models.models.tool_configuration import ToolConfiguration
 from preloop.models.schemas.flow import FlowCreate
 from preloop.models.schemas.flow_execution import FlowExecutionCreate
 from preloop.models.schemas.tool_configuration import ApprovalWorkflowCreate
+from preloop.plugins import account_hooks
 from preloop.services.approval_service import ApprovalService
 
 CASES = "preloop.api.endpoints.work_cases"
@@ -324,11 +325,115 @@ def test_receipt_states_never_claim_a_tool_ran(
         "state": "received",
         "status": "ok",
         "summary": "Refund created.",
+        "ran_at": None,
     }
 
     declined = _request(db_session, test_user.account_id, status="declined")
     case = client.get(f"/api/v1/cases/approval/{declined.id}").json()
     assert case["receipt"]["state"] == "not_run"
+
+
+@pytest.mark.parametrize("key", ["approval_id", "correlation_id"])
+def test_receipt_reads_the_call_from_the_audit_log(
+    client: TestClient, db_session: Session, test_user: models.User, key: str
+) -> None:
+    """A caller that waited keeps the result, so the audit log has the call."""
+    approved = _request(db_session, test_user.account_id, status="approved")
+    named = {key: str(approved.id if key == "approval_id" else approved.correlation_id)}
+    held = _audit(db_session, test_user.account_id, **named)
+    held.action, held.status = "tool_call", "pending_approval"
+    db_session.flush()
+
+    def receipt() -> dict[str, Any]:
+        return client.get(f"/api/v1/cases/approval/{approved.id}").json()["receipt"]
+
+    # Being held is not running.
+    assert receipt()["state"] == "missing"
+    ran = _audit(db_session, test_user.account_id, **named)
+    ran.action, ran.status = "tool_call", "executed"
+    db_session.flush()
+    found = receipt()
+    assert (found["state"], found["status"]) == ("received", "executed")
+    assert found["ran_at"] is not None
+
+    if key == "correlation_id":
+        # An id that several requests share names none of them.
+        _audit(db_session, test_user.account_id, approval_id="another", **named)
+        assert receipt()["state"] == "missing"
+
+
+def test_receipt_obeys_the_account_authorizer(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A role that may read the audit log is not enough on its own."""
+    approved = _request(db_session, test_user.account_id, status="approved")
+    ran = _audit(db_session, test_user.account_id, approval_id=str(approved.id))
+    ran.action, ran.status = "tool_call", "executed"
+    db_session.flush()
+    denied: set[str] = set()
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        return (
+            account_hooks.Decision("deny") if action in denied else account_hooks.ALLOW
+        )
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(authorize)
+    try:
+        path = f"/api/v1/cases/approval/{approved.id}"
+        assert client.get(path).json()["receipt"]["state"] == "received"
+        denied.add("view_audit_logs")
+        case = client.get(path).json()
+        assert case["receipt"]["state"] == "missing"
+        assert case["receipt"]["ran_at"] is None
+        assert case["record"]["can_open"] is False
+        assert case["record"]["events"] == []
+    finally:
+        account_hooks.register_authorizer(previous)
+
+
+def test_case_and_inbox_name_the_same_asker_and_rule(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A request with only ids reads the same in the Inbox and in its case."""
+    flow = _flow(db_session, test_user)
+    run = _run(db_session, flow)
+    row = _request(
+        db_session,
+        test_user.account_id,
+        approvers=[test_user.id],
+        rule_context={"rule_description": "Large refunds wait for a person."},
+    )
+    row.execution_id = str(run.id)
+    db_session.flush()
+
+    items = client.get("/api/v1/console/inbox?limit=50").json()["items"]
+    listed = next(i for i in items if i["case_id"] == str(row.id))["evidence"]
+    path = f"/api/v1/cases/approval/{row.id}"
+    case = client.get(path).json()
+    assert listed["agent"] == case["agent_name"] == flow.name
+    assert listed["rule"] == case["rule"]["rule_name"]
+    assert case["rule"]["source"] == "current"
+
+    def refuse(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: Any
+    ) -> account_hooks.Decision:
+        return (
+            account_hooks.Decision("deny")
+            if action == "view_approvals"
+            else account_hooks.ALLOW
+        )
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(refuse)
+    try:
+        refused = client.get(path)
+    finally:
+        account_hooks.register_authorizer(previous)
+    assert refused.status_code == 403
+    assert flow.name not in refused.text and "Large refunds" not in refused.text
 
 
 def test_rule_draft_names_fields_without_values(

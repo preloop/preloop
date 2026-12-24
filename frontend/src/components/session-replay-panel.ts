@@ -266,17 +266,25 @@ export class SessionReplayPanel extends LitElement {
   }
   private renderActivity() {
     if (this.replayMode === 'conversation') return nothing;
-    return renderSessionActivity(
-      this,
-      this.session?.id || '',
-      this.events,
-      this.activity,
-      Boolean(this.session?.endedAt) || paneClosesActivity(this.session),
-      this.approvalState,
-      (state) => {
-        this.approvalState = state;
-      }
-    );
+    // An ended case says so in its header. The strip stays mounted because it
+    // also reads the held calls, and shows while one waits.
+    const silent =
+      this.headerTransport &&
+      Boolean(this.session?.endedAt) &&
+      !this.approvalState.requests.some((r) => r.status === 'pending');
+    return html`<div ?hidden=${silent}>
+      ${renderSessionActivity(
+        this,
+        this.session?.id || '',
+        this.events,
+        this.activity,
+        Boolean(this.session?.endedAt) || paneClosesActivity(this.session),
+        this.approvalState,
+        (state) => {
+          this.approvalState = state;
+        }
+      )}
+    </div>`;
   }
   @property({ attribute: false }) recordingSync: RecordingSync | undefined;
   @property({ type: Boolean }) recordingEnabled = false;
@@ -1806,7 +1814,25 @@ export class SessionReplayPanel extends LitElement {
         now: Date.now(),
       };
   }
+  private announcedReplayable?: boolean;
+  /** The case header offers Play only for something that can play. */
+  private announceReplayable(): void {
+    if (!this.headerTransport || this.loading || !this.session) return;
+    const replayable =
+      this.transcriptFilterActive || this.getVisibleReplayMessages().length > 0;
+    if (replayable === this.announcedReplayable) return;
+    this.announcedReplayable = replayable;
+    this.dispatchEvent(
+      new CustomEvent('replay-available', {
+        detail: { replayable },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
   updated(changed: Map<string | number | symbol, unknown>): void {
+    this.announceReplayable();
     if (changed.has('availableModels') && !this.optimizeModelId) {
       // Preselect the account default so the optimization model dropdown shows
       // a concrete selection instead of an empty/first-option state.
@@ -4390,7 +4416,7 @@ export class SessionReplayPanel extends LitElement {
         </div>`;
       }
       return html`<div class="empty">
-        No replayable messages captured for this session.
+        ${this.headerTransport ? 'No messages to replay.' : 'No replayable messages captured for this session.'}
       </div>`;
     }
     return html`
@@ -6692,7 +6718,7 @@ export class SessionReplayPanel extends LitElement {
       !this.approvalState.requests.length
     ) {
       return html` <div class="empty">
-        No interactions captured for this session.
+        ${this.headerTransport ? 'No messages to replay.' : 'No interactions captured for this session.'}
       </div>`;
     }
 

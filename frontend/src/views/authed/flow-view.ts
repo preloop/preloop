@@ -3395,10 +3395,19 @@ export class FlowView extends LitElement {
         >
       </div>
       <div>
-        <span class="fact-label">Runs</span>
-        <strong
-          >${loading ? stroke : runs == null ? '—' : formatCountExact(runs)}</strong
+        <span class="fact-label"
+          >Runs${loading || (!recent && runs == null) ? nothing : `, ${period}`}</span
         >
+        <strong
+          >${loading ? stroke : recent ? formatCountExact(rateRuns) : runs == null ? '—' : formatCountExact(runs)}</strong
+        >
+        ${
+          !loading && recent && runs != null
+            ? html`<span class="fact-label" data-testid="flow-all-runs"
+                >${formatCountExact(runs)} in all</span
+              >`
+            : nothing
+        }
       </div>
       <div>
         <span class="fact-label"

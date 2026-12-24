@@ -212,7 +212,10 @@ async def test_directory_cost_coverage(
     assert not (page.cost_withheld or row.cost_withheld or count.cost_withheld)
     assert row.requests == count.requests == len(current)
     assert row.tokens == count.tokens == sum(item.tokens or 0 for item in current)
-    assert row.unpriced == count.unpriced == alerts
+    # The row keeps its requests without a price. The count is of models that
+    # have no price now, whatever this period's requests cost.
+    assert row.unpriced == alerts
+    assert count.unpriced == int(row.needs_price) == int(row.price == "none")
     assert (row.cost, count.cost, count.prior_cost) == (cost, cost, prior_cost)
 
 

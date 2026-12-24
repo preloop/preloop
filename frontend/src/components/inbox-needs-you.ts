@@ -39,6 +39,7 @@ import { InboxPolicyReview, policyReviewStyles } from './inbox-policy-review';
 import './inbox-access';
 import {
   hasMoreMenu,
+  requestTitle,
   timeLeft,
   type DecidedLine,
   type InboxDecidedDetail,
@@ -55,7 +56,7 @@ import { isOld, noticeSource, type NoticeDismissDetail } from './inbox-notice';
 /** Home shows this many items open; above it, the first ones and the total. */
 export const NEEDS_YOU_LIMIT = 3;
 
-const SHAPES = ['agent', 'decision', 'ruled', 'discovery', 'notice'];
+const SHAPES = ['agent', 'decision', 'held', 'discovery', 'notice'];
 
 /**
  * Where the shapes of the last visit's rows are kept, per person, account
@@ -708,12 +709,6 @@ export class InboxNeedsYou extends LitElement {
           grid-row: 1;
         }
       }
-      /* Allow for the rule explanation when it accompanies a request. */
-      .reserved article.ruled {
-        padding-block-end: calc(
-          var(--sl-spacing-small) + 2 * var(--console-text-meta) * 1.45
-        );
-      }
       /* An agent notice: title and links on one line, one meta sentence. */
       .reserved article.agent span.line {
         width: 70%;
@@ -738,11 +733,6 @@ export class InboxNeedsYou extends LitElement {
         }
       }
       @media (max-width: 767px) {
-        .reserved article.ruled {
-          padding-block-end: calc(
-            var(--sl-spacing-small) + 5 * var(--console-text-meta) * 1.45
-          );
-        }
         /* A discovery: title, three lines of facts, then its 44 px links. */
         article.discovery {
           padding-bottom: 0;
@@ -1094,7 +1084,7 @@ export class InboxNeedsYou extends LitElement {
     // Failures include setup, agent and flow notices. Reserve two lines
     // until the ordered page tells us the exact type of each advisory.
     const sizes: Record<string, string> = {
-      approvals: 'ruled',
+      approvals: 'held',
       limits: 'agent',
       failures: 'agent',
       discoveries: 'discovery',
@@ -1105,12 +1095,12 @@ export class InboxNeedsYou extends LitElement {
       for (let i = 0; i < count && estimate.length < n; i++)
         estimate.push(sizes[kind] ?? 'decision');
     }
-    while (estimate.length < n) estimate.push('decision');
+    while (estimate.length < n) estimate.push('held');
     this.shapes = estimate;
   }
 
   private shape(row: InboxRow): string {
-    if (row.kind === 'approvals' && row.evidence.rule) return 'ruled';
+    if (row.kind === 'approvals') return 'held';
     if (row.kind === 'discoveries') return 'discovery';
     return ['approvals', 'questions', 'access'].includes(row.kind) ||
       ['mcp', 'assignments'].includes(noticeSource(row))
@@ -1415,7 +1405,7 @@ export class InboxNeedsYou extends LitElement {
     );
   }
 
-  private body(row: InboxRow): unknown {
+  private body(row: InboxRow, title?: unknown): unknown {
     switch (row.kind) {
       case 'approvals':
       case 'questions':
@@ -1423,7 +1413,8 @@ export class InboxNeedsYou extends LitElement {
           compact
           .row=${row}
           @inbox-hide=${() => this.hide(row)}
-        ></inbox-decision>`;
+          >${title}</inbox-decision
+        >`;
       case 'access':
         return html`<inbox-access
           .row=${row}
@@ -2011,7 +2002,7 @@ export class InboxNeedsYou extends LitElement {
                 >
                   <span class="short"></span>
                   ${shape !== 'notice' ? html`<span class="line"></span>` : nothing}
-                  ${shape === 'decision' || shape === 'ruled' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
+                  ${shape === 'decision' || shape === 'discovery' ? html`<span class="line"></span>` : nothing}
                   ${shape === 'discovery' ? html`<span class="line wrap"></span>` : nothing}
                   <span class="act"></span>
                 </article>`
@@ -2110,7 +2101,8 @@ export class InboxNeedsYou extends LitElement {
                 Item updated
               </article>`;
             const title = html`<p class="title" slot="title">
-              <strong>${row.title}</strong>${this.when(row)}${this.own(row)}
+              <strong>${requestTitle(row)}</strong
+              >${row.kind === 'approvals' && timeLeft(row.deadline) ? nothing : this.when(row)}${this.own(row)}
             </p>`;
             return html`<article
               class=${this.shape(row)}
@@ -2128,7 +2120,9 @@ export class InboxNeedsYou extends LitElement {
                       .permissions=${currentConsoleSession()?.permissions}
                       >${title}</inbox-notice
                     >`
-                  : html`${title}${this.body(row)}`
+                  : row.kind === 'approvals' && hasMoreMenu(row)
+                    ? this.body(row, title)
+                    : html`${title}${this.body(row)}`
               }
             </article>`;
           }

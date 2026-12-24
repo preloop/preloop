@@ -222,6 +222,8 @@ export interface SpendAttention {
   message: string | null;
   budgets: SpendBudgetNotice[];
   price_gaps: SpendPriceGap[];
+  /** The person can enter a price for these models. */
+  can_set_prices?: boolean;
 }
 
 export interface TrafficCoverage {

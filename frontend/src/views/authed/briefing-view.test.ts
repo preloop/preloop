@@ -145,7 +145,7 @@ describe('Home in the new frame', () => {
     invalidateApiCaches();
   });
 
-  it('shows the owner hint on first-run Home when the route stays put', async () => {
+  it('asks the owner nothing about an invitation on first-run Home', async () => {
     const original = location.href;
     history.replaceState({}, '', '/console?tab=overview');
     try {
@@ -156,7 +156,10 @@ describe('Home in the new frame', () => {
         .resolves(json({ email: 'owner@example.com', is_account_owner: true }));
       const view = await mount();
       await waitUntil(() =>
-        view.shadowRoot!.textContent!.includes('owner@example.com')
+        view.shadowRoot!.querySelector('a[href="/console/start"]')
+      );
+      expect(view.shadowRoot!.textContent).not.to.match(
+        /invitation|owner@example\.com/
       );
       expect(go.calledWith('/console/start')).to.equal(false);
     } finally {
@@ -366,6 +369,7 @@ describe('Home in the new frame', () => {
             arguments_complete: true,
             arguments: { project: 'Example project '.repeat(10), revision: 42 },
             can_approve: true,
+            high_risk: false,
             status: 'pending',
           },
         },
@@ -526,7 +530,7 @@ describe('Home in the new frame', () => {
           const decision = shadow.querySelector('inbox-decision')!;
           const approve = [
             ...decision.shadowRoot!.querySelectorAll('sl-button'),
-          ].find((button) => button.textContent?.trim() === 'Approve');
+          ].find((button) => button.textContent?.trim() === 'Review');
           expect(approve?.disabled).to.equal(false);
           expect(
             approve?.shadowRoot?.querySelector('button')?.disabled
@@ -1206,7 +1210,7 @@ describe('Home in the new frame', () => {
     const card = view.shadowRoot!.querySelector('plan-card')!;
     await card.updateComplete;
     expect(card.shadowRoot!.querySelector('.summary')!.textContent).to.equal(
-      '0 verified · 0 skipped · Bring the team next · Jane Doe'
+      'Bring the team next · Jane Doe'
     );
   });
 
@@ -1324,7 +1328,7 @@ describe('Home in the new frame', () => {
     };
 
     beforeEach(() => {
-      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      mask = { home: ['briefing'], agents: ['agents'] };
       fleet = sinon.stub().returns(new Promise<Response>(() => undefined));
       const stub = window.fetch as sinon.SinonStub;
       stub.withArgs(sinon.match(/console\/navigation$/)).callsFake(async () =>
@@ -1362,6 +1366,14 @@ describe('Home in the new frame', () => {
         expect(view.shadowRoot!.querySelector('dashboard-view')).to.equal(null);
       });
     }
+
+    it('leaves it to the Map page once Home has a Map tab', async () => {
+      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      const view = await memberHome(['view_agents']);
+      await waitUntil(() => view.shadowRoot!.querySelector('nav.tabs'));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(launcher(view)).to.equal(null);
+    });
 
     it('opens by keyboard, dismisses with Escape and returns focus', async () => {
       await setViewport({ width: 1280, height: 900 });
@@ -1404,7 +1416,7 @@ describe('Home in the new frame', () => {
       mask = { home: ['briefing'] };
       await loadNavigation();
       await waitUntil(() => !launcher(view));
-      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      mask = { home: ['briefing'], agents: ['agents'] };
       await loadNavigation();
       await waitUntil(() => launcher(view));
       setConsoleSession(null);

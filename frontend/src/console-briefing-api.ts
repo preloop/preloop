@@ -121,6 +121,8 @@ export interface UsageDetails {
   current?: UsageFacts;
   prior?: UsageFacts | null;
   can_manage?: boolean;
+  /** The person can enter a price that changes these figures. */
+  can_set_prices?: boolean;
   tool_calls?: number;
   budgets?: BudgetFact[];
   scoped_budgets?: number;

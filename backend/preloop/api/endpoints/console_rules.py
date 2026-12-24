@@ -168,8 +168,14 @@ def rule_index(
     sort: str = "name",
     cursor: str | None = None,
     limit: int = Query(50, ge=1, le=50),
+    grouped: bool = False,
+    copies_of: UUID | None = None,
 ) -> dict[str, Any]:
-    """Read one filtered page or its independent count."""
+    """Read one filtered page or its independent count.
+
+    ``grouped`` shows the identical rules of several tools as one row, and
+    ``copies_of`` lists them for one such row.
+    """
     if route is not None and workflow is not None and route != workflow:
         raise HTTPException(422, "Conflicting approval route filters")
     workflow = route or workflow or ""
@@ -192,6 +198,8 @@ def rule_index(
             limit=limit,
             cases=approvals,
             routing=approvals,
+            grouped=grouped,
+            copies_of=copies_of,
         )
     except ValueError as exc:
         raise HTTPException(422, "Check the rule order and page.") from exc
@@ -769,6 +777,15 @@ def review(
     proposal: Literal["personal", "scoped"] | None = None,
 ) -> tuple[models.Account, list[dict[str, Any]], rules.Routing, str]:
     """Re-resolve the full proposed scope and route at both review and save."""
+    if change.copies and (
+        proposal
+        or not change.rule_id
+        or change.scoped
+        or change.case_id
+        or change.pattern
+        or change.position is not None
+    ):
+        raise HTTPException(422, "Choose one general rule to change with its copies.")
     if change.member_decides and (
         not change.member_only
         or not change.member_id
@@ -810,6 +827,10 @@ def review(
             raise HTTPException(422, "Choose an agent for this override.")
     routing = rules.Routing(db, user, account, lock=lock)
     targets = inventory(db, user, lock=lock)
+    if change.copies:
+        # The set is always read again here, never taken from the caller. Every
+        # rule keeps its own place on its tool.
+        rules.bind_copies(targets, change)
     chosen = [t for t in targets if rules.match(t, change) == "Matched"]
     missing = set(change.ids) - set(change.exclude) - {t["id"] for t in chosen}
     if proposal and missing:
@@ -821,6 +842,7 @@ def review(
     if (
         change.original_revision
         and not change.widen
+        and not change.copies
         and (
             len(chosen) != 1
             or rules.target_revision(chosen[0]) != change.original_revision
@@ -835,7 +857,7 @@ def review(
         and change.workflow_id not in routing.flows
     ):
         raise HTTPException(409, "The selected route is no longer available.")
-    if change.rule_id and len(chosen) != 1:
+    if change.rule_id and len(chosen) != 1 and not change.copies:
         raise HTTPException(409, "Edit a single rule on its original tool.")
     if change.case_id:
         case, original = from_case(

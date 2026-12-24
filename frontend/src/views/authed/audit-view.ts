@@ -24,6 +24,7 @@ import {
   type Retention,
   primeRecords,
 } from './record-list';
+import { foldSignIns } from '../../utils/sign-in-records';
 import { relativeTime } from '../../utils/relative-time';
 import { consoleHref } from '../../console-route-aliases';
 import { Router } from '../../router';
@@ -778,10 +779,24 @@ export class AuditView extends AuthedElement {
     ${row.undo_reason ? html`<span>${row.undo_reason}</span>` : nothing}`;
   }
 
+  /** The list keeps its identity until the page's rows change. */
+  private signIns?: {
+    of: readonly AuditEvent[];
+    rows: AuditEvent[];
+    second: Map<string, string>;
+  };
+
+  private withoutTwins(rows: readonly AuditEvent[]): AuditEvent[] {
+    if (this.signIns?.of !== rows)
+      this.signIns = { of: rows, ...foldSignIns(rows) };
+    return this.signIns.rows;
+  }
+
   private eventRow(row: AuditEvent): ConsoleRow {
+    const second = this.signIns?.second.get(row.id);
     return {
       id: row.id,
-      name: this.titleFor(row),
+      name: this.titleFor(row) + (second ? ' · 2 records' : ''),
       href: this.recordLink(row.id),
       activate: () => this.openGroup(row.id),
       busy: this.focusBusy && row.id === this._deepLinkEventId,
@@ -799,6 +814,7 @@ export class AuditView extends AuthedElement {
         </div>
         <div>${kept(row.retention)}</div>
         <button @click=${() => this.openGroup(row.id)}>Show details</button>
+        ${second ? html`<button @click=${() => this.openGroup(second)}>Show the second record</button>` : nothing}
         <button @click=${() => this._copyRowLink(row.id)}>Copy link</button>`,
     };
   }
@@ -928,6 +944,8 @@ export class AuditView extends AuthedElement {
       ${this.selected?.nextCursor ? html`<button ?disabled=${this.focusBusy} @click=${() => this.reveal(this._deepLinkEventId!, this.selected!.nextCursor!)}>Load more</button>` : nothing}
     </section>`;
   }
+
+  @state() private refused = false;
 
   private renderRecords(): unknown {
     const list = this.timeline!;
@@ -1075,7 +1093,8 @@ export class AuditView extends AuthedElement {
                 : html`<p>
                     No events match.
                     <button @click=${this._clearFilters}>Clear filters</button>
-                  </p>`
+                  </p>`,
+              (rows) => this.withoutTwins(rows)
             )}
           </div>
           <aside>
@@ -1117,6 +1136,12 @@ export class AuditView extends AuthedElement {
       ? await consoleSessionReady()
       : currentConsoleSession();
     if (!this.isConnected) return;
+    // A page the person may not read asks for nothing: the refusal would be
+    // recorded as theirs.
+    this.refused =
+      !!session?.enabled &&
+      !hasPermission(session.permissions, 'view_audit_logs');
+    if (this.refused) return;
     if (session?.enabled) {
       this.timeline = new RecordList(
         this,
@@ -2632,7 +2657,10 @@ export class AuditView extends AuthedElement {
       case 'query':
         return 'Session content search';
       case 'user.login':
+      case 'auth.login.succeeded':
         return 'User signed in';
+      case 'sso.login.succeeded':
+        return 'User signed in with SSO';
       case 'audit_chain_verified':
         return 'Audit integrity verified';
       case 'permission_check':
@@ -2733,6 +2761,10 @@ export class AuditView extends AuthedElement {
   }
 
   render() {
+    if (this.refused)
+      return html`<permission-denied
+        required-permission="view_audit_logs"
+      ></permission-denied>`;
     if (this.timeline === undefined) return nothing;
     if (this.timeline) return this.renderRecords();
     return html`

@@ -441,8 +441,8 @@ describe('Home Usage and Gateway bodies', () => {
     expect(root.querySelector('rect.partial title')?.textContent).to.include(
       '$0.00'
     );
-    expect(root.querySelector('figure')?.textContent).to.include(
-      'Known prices only'
+    expect(root.querySelector('.key')!.textContent!.trim()).to.equal(
+      'Outlined: some requests had no price. Blank: no data.'
     );
     el.unit = 'tokens';
     await el.updateComplete;

@@ -13,8 +13,10 @@ import {
 } from '../console-inbox-item';
 import type { InboxDecision } from './inbox-decision';
 import {
-  argumentLine,
   decidedText,
+  mustReview,
+  requestLine,
+  requestTitle,
   ruleFromCallHref,
   timeLeft,
   type ApprovalEvidence,
@@ -38,6 +40,7 @@ const base: InboxRow = {
     tool: 'stripe_create_refund',
     server: 'Stripe',
     can_approve: true,
+    high_risk: false,
     arguments_complete: true,
     arguments: {
       amount: '240.00',
@@ -89,7 +92,12 @@ describe('inbox-decision', () => {
       enabled: false,
       amount: 0,
     };
-    const el = await mount(row({ arguments: args }));
+    const el = await fixture<InboxDecision>(
+      html`<inbox-decision
+        reviewOnly
+        .row=${row({ arguments: args })}
+      ></inbox-decision>`
+    );
     const text = el.shadowRoot!.textContent!;
     expect(text).not.to.include('_preloop_source');
     expect(text).not.to.include('internal');
@@ -156,14 +164,19 @@ describe('inbox-decision', () => {
     expect(posts).to.be.empty;
   });
 
-  it('shows who, tool, complete arguments, rule and the consequence before acting', async () => {
+  it('shows complete arguments and the consequence, and repeats nothing the row says', async () => {
     const long = 'z'.repeat(3000);
-    const el = await mount(
-      row({ arguments: { amount: '240.00', note: long } })
-    );
+    const value = row({ arguments: { amount: '240.00', note: long } });
+    const el = await mount(value);
     const text = el.shadowRoot!.textContent!;
-    for (const label of ['Asked by', 'Tool', 'Arguments', 'Rule'])
-      expect(text).to.contain(label);
+    expect(text).to.contain('Arguments');
+    for (const said of ['Asked by', 'Refunds over 100', 'stripe_create_refund'])
+      expect(text, said).not.to.contain(said);
+    const bulk = await fixture<InboxDecision>(
+      html`<inbox-decision reviewOnly .row=${value}></inbox-decision>`
+    );
+    for (const label of ['Asked by', 'Tool', 'Arguments', 'Why it was held'])
+      expect(bulk.shadowRoot!.textContent).to.contain(label);
     const content = el.shadowRoot!.querySelector(
       'approval-request-content'
     ) as HTMLElement & {
@@ -172,28 +185,65 @@ describe('inbox-decision', () => {
     expect(content.args.note).to.equal(long);
     const consequence =
       el.shadowRoot!.querySelector('.consequence')!.textContent!;
-    expect(consequence).to.contain(
-      'Approving lets Example agent run stripe_create_refund'
+    expect(consequence.trim()).to.equal(
+      'Approve lets this call run once. Deny stops it and tells the agent. With no answer in 4 min, it expires and does not run.'
     );
-    expect(consequence).to.contain('Denying prevents this call.');
-    expect(consequence).to.contain('Without a decision it expires in 4 min.');
   });
 
   it('names the person and agent, the rule and why it held the call (#3355)', async () => {
-    const el = await mount(
-      row({
+    const value = row(
+      {
         requester: 'Jane Doe',
         rule_name: 'Large refunds',
         why: 'amount 240.00 exceeds 100.00',
-      })
+      },
+      { title: 'Example agent asks to run stripe_create_refund' }
     );
+    expect(requestTitle(value)).to.equal(
+      'Jane Doe via Example agent asks to run stripe_create_refund'
+    );
+    expect(requestLine(value)).to.equal(
+      'amount: 240.00 · customer: cus_example · reason: requested_by_customer · Held by Large refunds · 4 min left'
+    );
+    const el = await mount(value);
     const facts = Array.from(el.shadowRoot!.querySelectorAll('.fact')).map(
       (fact) => fact.textContent!.replace(/\s+/g, ' ').trim()
     );
-    expect(facts).to.include('Asked by Jane Doe via Example agent');
-    expect(facts).to.include(
-      'Rule Large refunds: amount 240.00 exceeds 100.00'
+    expect(facts).to.deep.equal([
+      'Server Stripe',
+      'Why it was held Large refunds: amount 240.00 exceeds 100.00',
+    ]);
+  });
+
+  it('keeps the rule or route behind a question on its closed row', () => {
+    const question = (
+      state: InboxRow['state'],
+      evidence: Record<string, unknown>,
+      detail = ''
+    ) =>
+      row(
+        { tool: 'ask_user', question: 'Which region?', rule: '', ...evidence },
+        { kind: 'questions', title: 'Which region?', detail, state }
+      );
+    const route = { workflow: 'Default Approval Workflow' };
+    expect(requestLine(question('waiting', route))).to.match(
+      /^Example agent · Default Approval Route · .* left$/
     );
+    expect(requestLine(question('decided', route))).to.equal(
+      'Example agent · Default Approval Route'
+    );
+    // The name people gave the rule goes before its text.
+    const rule = { ...route, rule: 'args.region == "eu"' };
+    expect(requestLine(question('decided', rule))).to.equal(
+      'Example agent · args.region == "eu"'
+    );
+    expect(
+      requestLine(question('decided', { ...rule, rule_name: 'Region rule' }))
+    ).to.equal('Example agent · Region rule');
+    expect(requestLine(question('decided', {}, 'Release checks'))).to.equal(
+      'Example agent · Release checks'
+    );
+    expect(requestLine(question('decided', {}))).to.equal('Example agent');
   });
 
   it('offers Rule from this call beside Approve and Deny while waiting (#3355)', async () => {
@@ -259,6 +309,7 @@ describe('inbox-decision', () => {
         )
       ).to.deep.equal(['Open case']);
       expect(items()).to.deep.equal([
+        'Show details',
         'Rule from this call',
         'Add a reason',
         'Hide from Home',
@@ -300,21 +351,87 @@ describe('inbox-decision', () => {
     );
     const root = el.shadowRoot!;
     expect(root.querySelector('approval-request-content')).not.to.exist;
-    const more = root.querySelector<HTMLButtonElement>('[data-all-arguments]')!;
-    expect(more.textContent!.trim()).to.equal('+37 more');
+    expect(root.querySelector('.said')!.textContent).to.contain('37 more');
     expect(root.textContent).not.to.contain('field_10');
-    expect(root.querySelector('.consequence')!.textContent).to.contain(
-      'the arguments above'
-    );
+    expect(button(el, 'Approve')).to.equal(undefined);
+    button(el, 'Review').click();
+    await el.updateComplete;
+    expect(root.querySelector('approval-request-content')).to.exist;
+    // The second half of a double press lands on Approve: not a vote.
     button(el, 'Approve').click();
     await el.updateComplete;
     expect(posts).to.have.length(0);
     expect(root.querySelector('[role="alert"]')!.textContent).to.contain(
-      'Review every argument'
+      'Check the call'
     );
-    expect(root.querySelector('approval-request-content')).to.exist;
+    el.movedAt = -Infinity;
     button(el, 'Approve').click();
     await waitUntil(() => posts.length === 1);
+  });
+
+  describe('on a closed Inbox row', () => {
+    const bar = (value: InboxRow) =>
+      fixture<InboxDecision>(
+        html`<inbox-decision bar .row=${value}></inbox-decision>`
+      );
+    const labels = (el: InboxDecision) =>
+      buttons(el).map((b) => b.textContent!.trim());
+
+    it('offers the decision and nothing else', async () => {
+      const el = await bar(row());
+      expect(labels(el)).to.deep.equal(['Deny', 'Approve']);
+      expect(el.shadowRoot!.querySelector('a, dl, .consequence')).to.equal(
+        null
+      );
+      button(el, 'Approve').click();
+      await waitUntil(() => posts.length === 1);
+      expect(posts[0].url).to.contain('/req-1/approve');
+    });
+
+    it('asks to open whatever cannot be approved from one line', async () => {
+      const cases: Array<[Record<string, unknown>, string[]]> = [
+        [{ high_risk: true }, ['Deny', 'Review']],
+        // An older server does not say: treat it as marked.
+        [{ high_risk: undefined }, ['Deny', 'Review']],
+        [{ require_reason: true }, ['Review']],
+        [{ can_approve: false }, ['Deny', 'Review']],
+        [{ inspection: { statements: [] } }, ['Deny', 'Review']],
+        [{ arguments: { note: 'n'.repeat(61) } }, ['Deny', 'Review']],
+        [{ arguments: { note: 'one\ntwo' } }, ['Deny', 'Review']],
+        [{ arguments: { note: 'a\u202eb' } }, ['Deny', 'Review']],
+        [{ arguments: { a: 1, b: 2, c: 3, d: 4 } }, ['Deny', 'Review']],
+      ];
+      for (const [evidence, expected] of cases) {
+        const el = await bar(row(evidence));
+        const opened = sinon.spy((event: Event) => event.preventDefault());
+        el.addEventListener('inbox-review', opened);
+        expect(labels(el), JSON.stringify(evidence)).to.deep.equal(expected);
+        button(el, 'Review').click();
+        expect(opened.callCount).to.equal(1);
+        await el.decide(true);
+      }
+      expect(posts).to.have.length(0);
+    });
+
+    it('does not take a press meant for the row that stood here before', async () => {
+      const el = await bar(row());
+      el.movedAt = performance.now();
+      button(el, 'Approve').click();
+      await el.updateComplete;
+      expect(posts).to.have.length(0);
+      expect(el.shadowRoot!.querySelector('[role="alert"]')).to.exist;
+      el.movedAt = performance.now() - 1000;
+      button(el, 'Approve').click();
+      await waitUntil(() => posts.length === 1);
+    });
+
+    it('names an empty value instead of leaving it out', () => {
+      const evidence = row({ arguments: { where: '', limit: null } });
+      expect(requestLine(evidence)).to.contain('where: empty');
+      expect(
+        mustReview(evidence.evidence as unknown as ApprovalEvidence)
+      ).to.equal(false);
+    });
   });
 
   it('sends an answer on Home with the first press, however many options', async () => {
@@ -575,10 +692,15 @@ describe('inbox-decision', () => {
 
   it('never offers a decision on the requester’s own call', async () => {
     const el = await mount(
-      row({ own: true, workflow: 'Refunds' }, { eligible: false })
+      row(
+        { own: true, workflow: 'Default Approval Workflow' },
+        { eligible: false }
+      )
     );
     expect(buttons(el)).to.have.length(0);
     expect(el.shadowRoot!.textContent).to.contain('You asked for this call.');
+    expect(el.shadowRoot!.textContent).to.contain('Default Approval Route');
+    expect(el.shadowRoot!.textContent).not.to.contain('Approval Workflow');
     expect(el.shadowRoot!.querySelector('a[data-case]')).to.exist;
   });
 
@@ -639,9 +761,6 @@ describe('inbox-decision', () => {
     expect(timeLeft('2026-01-01T00:03:30Z', now)).to.equal('4 min left');
     expect(timeLeft('2026-01-01T03:00:00Z', now)).to.equal('3 h left');
     expect(timeLeft('2025-12-31T23:00:00Z', now)).to.equal('Expired');
-    expect(argumentLine({ a: '240.00', b: null, c: { d: 1 } })).to.equal(
-      '240.00 · {"d":1}'
-    );
     const evidence = base.evidence as never;
     expect(ruleFromCallHref(evidence)).to.equal(
       '/console/rule-editor?from_approval=req-1'
@@ -711,7 +830,7 @@ describe('inbox-decision', () => {
           for (const link of links)
             expect(box(link).height, link.textContent!).to.be.at.least(44);
           const targets = [...links, ...buttons(el)].map(box);
-          const facts = el.shadowRoot!.querySelector('dl');
+          const facts = el.shadowRoot!.querySelector('.said');
           if (facts)
             for (const t of targets)
               expect(overlaps(t, box(facts))).to.equal(false);

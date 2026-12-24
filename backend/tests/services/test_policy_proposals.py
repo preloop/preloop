@@ -1242,8 +1242,12 @@ def test_bulk_console_review(
     policy_reviewer: models.User,
     db_session: Session,
     app: FastAPI,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Reject the entire bad selection and require one independent decision."""
+    monkeypatch.setattr(
+        "preloop.utils.permissions.members_have_full_access", lambda: False
+    )
     vars(test_user)["_auth_session_digest"] = "proposal"
     second = {**ADD, "server": "agent", "tool": "Bash"}
     for bad in [dict(second, tool="missing"), dict(second, rule={"action": "unknown"})]:

@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
@@ -132,6 +133,14 @@ export interface ApprovalTimelineEntry {
   actor_email?: string | null;
   timestamp: string;
 }
+
+/** How the audit log says an approved call ended. */
+const CALL_END: Record<string, string> = {
+  executed: 'The call ran.',
+  upstream_error: 'The call ran. The server returned an error.',
+  failed: 'The call was let through and failed.',
+  cancelled: 'The call was cancelled by its caller.',
+};
 
 @customElement('approval-view')
 export class ApprovalView extends AuthedElement {
@@ -2555,12 +2564,22 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     }
   }
 
+  /** Who asked, with the name the Inbox shows for the same request. */
+  private asker(request: ApprovalRequest, data: ApprovalCase | null): string {
+    return approvalRequesterName(
+      data?.agent_name
+        ? { ...request, agent: { id: null, name: data.agent_name } }
+        : request,
+      'An agent'
+    );
+  }
+
   private caseSteps(
     request: ApprovalRequest,
     data: ApprovalCase | null,
     countdown: string | null = null
   ): CaseStep[] {
-    const who = approvalRequesterName(request);
+    const who = this.asker(request, data);
     const unknown = 'Cannot tell yet.';
     const person = data?.requester_hidden
       ? 'a member you cannot see'
@@ -2588,7 +2607,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               : nothing
           }`
         : data
-          ? unknown
+          ? data.routing.workflow
+            ? html`Held for approval by
+              ${approvalRouteLabel(data.routing.workflow)}. The rule was not
+              recorded.`
+            : unknown
           : html`<span class="stroke"></span>`;
     const routing = data?.routing;
     const approvers = routing
@@ -2646,20 +2669,25 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const result =
       request.status === 'pending'
         ? 'Waiting for a decision.'
-        : receipt?.state === 'received'
-          ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
-          : receipt?.state === 'not_run'
-            ? 'The call did not run.'
-            : receipt?.state === 'missing'
-              ? 'Cannot tell yet. No tool receipt was recorded for this call.'
-              : html`<span class="stroke"></span>`;
+        : receipt?.state === 'received' && receipt.ran_at
+          ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
+              <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
+          : receipt?.state === 'received'
+            ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
+            : receipt?.state === 'not_run'
+              ? 'The call did not run.'
+              : receipt?.state === 'missing'
+                ? data?.record.can_open
+                  ? 'Cannot tell yet. No result was recorded for this call.'
+                  : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
         id: 'rules',
         label: 'Rules evaluated',
         body: ruleText,
-        unavailable: rule?.source === 'missing',
+        unavailable: rule?.source === 'missing' && !data?.routing.workflow,
       },
       {
         id: 'approval',
@@ -2689,7 +2717,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         body: result,
         tone:
           receipt?.state === 'received'
-            ? 'ok'
+            ? receipt.ran_at && receipt.status !== 'executed'
+              ? 'warn'
+              : 'ok'
             : receipt?.state === 'missing'
               ? 'warn'
               : undefined,
@@ -2785,7 +2815,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
   ) {
     const data =
       this.caseData && this.caseData.id === request.id ? this.caseData : null;
-    const who = approvalRequesterName(request);
+    const who = this.asker(request, data);
     const isQuestion = this.isQuestion;
     const external = hasExternalDecision(request);
     const chip = this.caseChip(request, parts.displayStatus);

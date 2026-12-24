@@ -242,6 +242,11 @@ export class ConnectServer extends MCPServerForm {
     void focusTitle(this);
   }
   protected willUpdate(): void {
+    if (this.sample && this._catalogLoaded && !this.askStarted) {
+      this.askStarted = true;
+      const entry = this._catalog.find((item) => item.sample);
+      if (entry && this._choosing && !this.step) this._pickCatalog(entry);
+    }
     if (this.request && this._catalogLoaded && !this.askStarted) {
       this.askStarted = true;
       void this.fillFromRequest();
@@ -251,6 +256,8 @@ export class ConnectServer extends MCPServerForm {
   /** The request whose server the admin left for the list. */
   private leftRequest?: ServerRequest;
   private returned = false;
+  /** Open on the sample server, not on the list. */
+  @property({ type: Boolean }) sample = false;
   /** Start with the server a member asked for, not with the list. */
   private async fillFromRequest(): Promise<void> {
     try {

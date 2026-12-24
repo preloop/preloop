@@ -78,6 +78,8 @@ export interface Totals extends ConsoleCount {
   no_rule?: number;
   unknown?: number;
   tools?: number;
+  /** Rows shown for the matches, when identical items share a row. */
+  rows?: number;
   rules_available?: boolean;
   can_manage?: boolean;
 }
@@ -315,6 +317,13 @@ export class Directory<R extends { id: string }> {
   get totals(): Totals | undefined {
     return this.pager.count;
   }
+  /** The list counts rows, also where several matches share one. */
+  private get shownCount(): Totals | undefined {
+    const count = this.totals;
+    return count?.rows === undefined
+      ? count
+      : { ...count, matched: count.rows };
+  }
   constructor(
     host: LitElement,
     session: ConsoleSession,
@@ -380,7 +389,7 @@ export class Directory<R extends { id: string }> {
               .loading=${!p.ready}
               .columns=${columns}
               .rows=${p.rows}
-              .count=${p.count}
+              .count=${this.shownCount}
               .present=${present}
               .more=${p.hasMore}
               .fetching=${p.loading}
@@ -541,6 +550,17 @@ export class ToolDirectoryList extends ConsoleWindowedList {
           display: block;
           color: var(--sl-color-neutral-900);
         }
+      }
+      :host([label='Tools with this rule']) .name a {
+        display: flex;
+        align-items: center;
+        line-height: 1.4;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      :host([label='Tools with this rule']) :is(td, th):nth-child(2) {
+        width: 6rem;
+        padding-inline: var(--sl-spacing-small);
       }
       :host([label='Rules']) .details > div:nth-of-type(4),
       :host([label='Rules']) .details > strong,

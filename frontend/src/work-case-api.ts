@@ -83,6 +83,8 @@ export interface ApprovalCase {
     state: 'waiting' | 'received' | 'missing' | 'not_run';
     status: string | null;
     summary: string | null;
+    /** Set when the audit log, not the tool's own result, says so. */
+    ran_at?: string | null;
   };
   own_refusal: boolean;
   access_request_state?: string | null;

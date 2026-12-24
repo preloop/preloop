@@ -121,6 +121,9 @@ describe('Home row words', () => {
       expect(text.sub).to.equal('48.2M tokens');
       // The button is only for someone who can set a price.
       expect(text.action).to.equal(undefined);
+      expect(
+        usageText(data, 'dollars', { pricing: true }).action?.label
+      ).to.equal('See models');
       expect(usageText(data, 'dollars', { prices: true }).action).to.deep.equal(
         {
           label: 'Set prices',
@@ -233,6 +236,44 @@ describe('Home row words', () => {
         'Nothing failed or was refused in 30d.'
       );
       expect(read(0, 0).action).to.equal(undefined);
+    });
+
+    it('never says nothing failed above a list of failures', () => {
+      const read = (status: string) =>
+        activityText(
+          env({
+            headline: 9,
+            details: {
+              counts: { calls: 9, work: 0, errors: 0, failed_runs: 0 },
+              digest: {
+                exceptions: [
+                  item({ kind: 'approval', subject: 'send_mail', status }),
+                ],
+                more: 0,
+                events: 9,
+                routine: [],
+              },
+            },
+            items: [item({})],
+          })
+        );
+      expect(read('declined').sentence).to.contain('send_mail');
+      expect(read('declined').action?.run).to.equal('failures');
+      expect(read('pending').sentence).to.equal(
+        'Nothing failed or was refused in 30d.'
+      );
+    });
+
+    it('says a refused page read plainly and never as a failure', () => {
+      expect(
+        activitySentence(
+          item({
+            kind: 'audit',
+            subject: 'permission_check',
+            status: 'not_permitted',
+          })
+        )
+      ).to.equal('Support agent · Access was not allowed');
     });
 
     it('counts cases when there are no calls', () => {

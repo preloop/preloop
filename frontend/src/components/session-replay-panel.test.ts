@@ -109,6 +109,38 @@ describe('SessionReplayPanel', () => {
     ).to.contain('Example 1');
   });
 
+  it('tells the case header when there is nothing to replay, and says it once', async () => {
+    const told: boolean[] = [];
+    const element = await fixture<SessionReplayPanel>(
+      html`<session-replay-panel
+        headerTransport
+        replayMode="replay"
+        .session=${{ ...SESSION, endedAt: '2026-11-25T10:00:00Z' }}
+        @replay-available=${(e: CustomEvent) => told.push(e.detail.replayable)}
+      ></session-replay-panel>`
+    );
+    expect(told).to.deep.equal([false]);
+    const root = element.shadowRoot!;
+    expect(root.querySelector('.empty')!.textContent!.trim()).to.equal(
+      'No messages to replay.'
+    );
+    // The header has the state already; a waiting call brings the strip back.
+    const strip = root.querySelector('session-live-activity')!.parentElement!;
+    expect(strip.hidden).to.equal(true);
+    strip.firstElementChild!.dispatchEvent(
+      new CustomEvent('session-approvals-changed', {
+        detail: {
+          requests: [{ id: 'a', status: 'pending' }],
+          canDecide: false,
+          author: '',
+          now: 0,
+        },
+      })
+    );
+    await element.updateComplete;
+    expect(strip.hidden).to.equal(false);
+  });
+
   it('names both optimization scope sliders distinctly', async () => {
     const element = await fixture<SessionReplayPanel>(html`
       <session-replay-panel

@@ -815,13 +815,15 @@ export class BriefingSections extends LitElement {
   private rights(read: BriefingSection<UsageDetails>): RowRights {
     const permissions = currentConsoleSession()?.permissions;
     const navigation = getNavigation();
+    const pricing =
+      permissions !== undefined &&
+      hasPermission(permissions, 'view_cost') &&
+      (!navigation || !!navigation.children.spend?.includes('spend'));
     return {
       budgets: read.details.can_manage === true,
-      prices:
-        permissions !== undefined &&
-        hasPermission(permissions, 'edit_ai_models') &&
-        hasPermission(permissions, 'view_cost') &&
-        (!navigation || !!navigation.children.spend?.includes('spend')),
+      pricing,
+      // The server knows whether this account can enter a price at all.
+      prices: pricing && read.details.can_set_prices === true,
     };
   }
 

@@ -146,7 +146,8 @@ describe('Pending rule reviews in the new Inbox', () => {
         { ...review('past'), expires_at: '2000-01-01T00:00:00Z' },
       ]);
     const view = await inbox();
-    await waitUntil(() => link(view));
+    // The review may be on show before the count reply is in.
+    await waitUntil(() => link(view) && view['counts']);
     expect(reads).to.eql(['?offset=0']);
     expect(link(view)!.getAttribute('href')).to.equal(
       '/console/rules?proposal=change%20%26%20one'
@@ -174,7 +175,12 @@ describe('Pending rule reviews in the new Inbox', () => {
   it('keeps the first native row open, then reaches a review and the next native item', async () => {
     rows = [found, { ...found, id: 'discovery:second' }];
     const view = await inbox();
-    await waitUntil(() => view.shadowRoot!.querySelector('article.current'));
+    await waitUntil(
+      () =>
+        view.shadowRoot!.querySelector('article.current') &&
+        link(view) &&
+        view['counts']
+    );
     next(view)!.click();
     await nextFrame();
     expect(link(view)).to.exist;
@@ -193,7 +199,7 @@ describe('Pending rule reviews in the new Inbox', () => {
   it('retains a policy-only Home with no hide, notice, selection or decision controls', async () => {
     session(['manage_policies', 'manage_agents']);
     const host = await home();
-    await waitUntil(() => link(host));
+    await waitUntil(() => link(host) && text(host).includes('waiting'));
     expect(host.hidden).to.be.false;
     expect(text(host)).to.include('1 waiting');
     expect(text(host)).to.include('Needs you');
@@ -226,7 +232,7 @@ describe('Pending rule reviews in the new Inbox', () => {
     release(
       Response.json(Array.from({ length: 50 }, (_, i) => review('change-' + i)))
     );
-    await waitUntil(() => link(host) && link(view));
+    await waitUntil(() => link(host) && link(view) && inboxBadge(cache));
     expect(inboxBadge(cache)).to.include({ waiting: 51, partial: true });
     expect(text(host)).to.match(/at least 50 rule reviews/i);
     expect(text(view)).to.match(/at least 50 rule reviews/i);
@@ -252,7 +258,10 @@ describe('Pending rule reviews in the new Inbox', () => {
   it('preserves partial routed counts and clears the preview when a warm read is refused', async () => {
     partial = true;
     const host = await home();
-    await waitUntil(() => link(host));
+    await waitUntil(
+      () =>
+        link(host) && inboxBadge(cache) && text(host).includes('Some sources')
+    );
     expect(inboxBadge(cache)).to.include({ waiting: 1, partial: true });
     expect(text(host)).to.contain('Some sources');
     let reply!: (response: Response) => void;
@@ -272,8 +281,12 @@ describe('Pending rule reviews in the new Inbox', () => {
     rows = [routed];
     answer = () => new Response(null, { status: 503 });
     const host = await home();
-    await waitUntil(() => text(host).includes('Could not check rule reviews'));
-    expect(text(host)).to.include(routed.title);
+    // The routed row replaces its placeholder when page and count are in.
+    await waitUntil(
+      () =>
+        text(host).includes('Could not check rule reviews') &&
+        text(host).includes(routed.title)
+    );
     answer = () => Response.json([]);
     host
       .shadowRoot!.querySelector<HTMLButtonElement>('[data-policy-retry]')!
@@ -303,7 +316,8 @@ describe('Pending rule reviews in the new Inbox', () => {
     let reply!: (response: Response) => void;
     answer = () => new Promise((resolve) => (reply = resolve));
     const host = await home();
-    await waitUntil(() => reads.length === 1);
+    // The count must be in first: a reply after the login change is dropped.
+    await waitUntil(() => reads.length === 1 && inboxBadge(cache));
     localStorage.setItem('accessToken', 'another-session');
     reply(Response.json([review()]));
     await nextFrame();
@@ -313,13 +327,12 @@ describe('Pending rule reviews in the new Inbox', () => {
 
   it('drops the policy link when a live refresh empties the queue', async () => {
     const host = await home();
-    await waitUntil(() => link(host));
+    await waitUntil(() => link(host) && inboxBadge(cache));
     answer = () => Response.json([]);
     const ready = sinon.spy();
     host.addEventListener('inbox-ready', ready);
     window.dispatchEvent(new Event('focus'));
-    await waitUntil(() => host.hidden && !link(host));
-    expect(ready.called).to.be.true;
+    await waitUntil(() => host.hidden && !link(host) && ready.called);
     expect(inboxBadge(cache)?.waiting).to.equal(0);
   });
 

@@ -1295,9 +1295,11 @@ export class SpendConsole extends LitElement {
     const count = this.attention.value?.price_gaps.length ?? 0;
     if (!count) return nothing;
     return html`<p class="meta missing-prices">
-      ${count} ${count === 1 ? 'model has' : 'models have'} no price, so this
-      total reads low.
-      <a href="/console/spend/pricing?show=missing">Set missing prices</a>
+      ${count} ${count === 1 ? 'model' : 'models'} had requests without a price
+      in this period, so this total reads low.
+      <a href="/console/spend/pricing?show=missing"
+        >${this.attention.value?.can_set_prices ? 'Set missing prices' : 'See which'}</a
+      >
     </p>`;
   }
 
@@ -1390,7 +1392,7 @@ export class SpendConsole extends LitElement {
                     ? html`<span class="meta"
                         >Partial estimate ·
                         ${value.unpriced_requests.toLocaleString()} requests
-                        with no rate</span
+                        without a price</span
                       >`
                     : nothing
                 }`
@@ -1411,7 +1413,8 @@ export class SpendConsole extends LitElement {
       series.remaining_usd !== null && series.remaining_usd >= 0
         ? `${formatUsd(series.remaining_usd)} left`
         : `${formatUsd(Math.abs(series.remaining_usd ?? 0))} over`;
-    return `${left} · ${series.limit.label} ${formatUsd(series.limit.limit_usd)}`;
+    const note = series.limit_note ? `. ${series.limit_note}` : '';
+    return `${left} · ${series.limit.label} ${formatUsd(series.limit.limit_usd)}${note}`;
   }
 
   private renderGraph(series: SpendSeries) {
@@ -1581,7 +1584,7 @@ export class SpendConsole extends LitElement {
                     ${p.requests.toLocaleString()}${
                       p.unpriced
                         ? html` <span class="muted"
-                            >(${p.unpriced} no rate)</span
+                            >(${p.unpriced} no price)</span
                           >`
                         : nothing
                     }
@@ -1848,7 +1851,7 @@ export class SpendConsole extends LitElement {
                   unit.retries
                     ? ` · ${unit.retries} ${unit.retries === 1 ? 'retry' : 'retries'}`
                     : ''
-                }${unit.unpriced ? ` · ${unit.unpriced} with no rate` : ''}</span
+                }${unit.unpriced ? ` · ${unit.unpriced} without a price` : ''}</span
               >
               <span class="spacer"></span>
               <span class="num"

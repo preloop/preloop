@@ -245,6 +245,9 @@ export class SessionLiveTranscript extends LitElement {
         overscroll-behavior: contain;
         position: relative;
       }
+      .scroller.none {
+        min-height: 0;
+      }
       ol {
         list-style: none;
         margin: 0;
@@ -902,7 +905,7 @@ export class SessionLiveTranscript extends LitElement {
   render(): unknown {
     const count = this.total === 1 ? '1 turn' : this.total + ' turns';
     return html`<div class="bar" @keydown=${this.onKey}>
-        <span class="grow">${this.loading ? '' : count}</span>
+        <span class="grow">${this.loading || !this.total ? '' : count}</span>
         ${
           this.ended
             ? nothing
@@ -947,7 +950,7 @@ export class SessionLiveTranscript extends LitElement {
           : nothing
       }
       <div
-        class="scroller"
+        class=${!this.loading && !this.turns.length && this.ended ? 'scroller none' : 'scroller'}
         tabindex="0"
         role="log"
         aria-label="Transcript"
@@ -973,7 +976,7 @@ export class SessionLiveTranscript extends LitElement {
                   </p>`
                 : !this.turns.length
                   ? html`<p class="notice">
-                      This session has no recorded turns yet.
+                      ${this.ended ? 'This session has no recorded turns.' : 'This session has no recorded turns yet.'}
                     </p>`
                   : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.replies.size) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
                       <ol>

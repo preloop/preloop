@@ -34,7 +34,10 @@ export type ModelRow = {
   credentials: string;
   models: number;
   failures: number;
+  /** A model's requests without a price; a connection's models without one. */
   unpriced: number;
+  /** No price now. Absent from an older server. */
+  needs_price?: boolean;
   requests: number | null;
   tokens: number | null;
   cost: number | null;
@@ -127,6 +130,11 @@ export const aheadSpend: ModelSpend = {
   amounts: new WeakMap(),
   refusedSort: () => undefined,
 };
+
+/** The one meaning of "without a price" on Models: the count, filter, chip. */
+export function withoutPrice(row: ModelRow): boolean {
+  return row.needs_price ?? row.price === 'none';
+}
 
 export const priceLabels: Record<string, string> = {
   override: 'Account override',

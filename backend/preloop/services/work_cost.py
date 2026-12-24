@@ -261,6 +261,34 @@ def matching_limit(
     return candidates[0] if candidates else None
 
 
+def _counted_spend(
+    db: Session,
+    account_id: str,
+    starts: dict[models.BudgetPeriod, Optional[datetime]],
+) -> dict[models.BudgetPeriod, float]:
+    """Read what the gateway counted against account-wide limits.
+
+    Budgets and the gateway read the same counter. A period without one has
+    counted nothing, exactly as the gateway treats it.
+
+    Args:
+        db: Database session.
+        account_id: Account whose counters are read.
+        starts: Start of each period to read.
+
+    Returns:
+        US dollars by period.
+    """
+    buckets = {
+        period: ("account", None, None, period, start)
+        for period, start in starts.items()
+    }
+    amounts = crud_budget_spend.get_spend_multi(
+        db, account_id=UUID(str(account_id)), buckets=list(buckets.values())
+    )
+    return {period: amounts.get(key, 0.0) for period, key in buckets.items()}
+
+
 def build_series(
     db: Session,
     *,
@@ -326,7 +354,16 @@ def build_series(
             ),
             label=f"{noun.capitalize()}ly limit" if noun != "day" else "Daily limit",
         )
-        remaining = round(limit.limit_usd - running, 6)
+        # What is left is what the gateway would still allow, so it comes from
+        # the counter that enforces the limit, not from the estimates above.
+        period = models.BudgetPeriod(_period_value(policy))
+        counted = _counted_spend(db, account_id, {period: window.start})[period]
+        remaining = round(limit.limit_usd - counted, 6)
+        if abs(counted - running) >= 0.01:
+            note = (
+                f"The limit has counted {_money(counted)}: it uses the price "
+                "known when each request ran."
+            )
     else:
         note = "No account limit covers this period."
     return SpendSeriesResponse(
@@ -404,7 +441,7 @@ def _groups(
         if state == "Unpriced":
             note = "No rate for these requests, so they are not ranked."
         elif state == "Partial":
-            note = f"{row['unpriced']:,} of {row['requests']:,} requests have no rate."
+            note = f"{row['unpriced']:,} of {row['requests']:,} requests had no price."
         groups.append(
             SpendGroup(
                 key=row["key"],
@@ -623,29 +660,18 @@ def build_attention(
     now = datetime.now(timezone.utc)
     budgets: list[SpendBudgetNotice] = []
     policies = crud.account_limits(db, account_id=account_id)
-    buckets = {
-        period: ("account", None, None, period, get_period_start(now, period))
-        for period in models.BudgetPeriod
-    }
     amounts = (
-        crud_budget_spend.get_spend_multi(
-            db, account_id=UUID(str(account_id)), buckets=list(buckets.values())
+        _counted_spend(
+            db,
+            account_id,
+            {p: get_period_start(now, p) for p in models.BudgetPeriod},
         )
         if policies
         else {}
     )
     for policy in policies:
         value = _period_value(policy)
-        period = models.BudgetPeriod(value)
-        start = get_period_start(now, period)
-        end = get_period_end(now, period)
-        spent = amounts.get(buckets[period])
-        if spent is None:
-            # Early usage records predate the gateway's period counters.
-            if start is None or end is None or value not in _PERIOD_ORDER:
-                continue
-            days = crud.daily_spend(db, account_id=account_id, start=start, end=end)
-            spent = sum(d["amount"] for d in days.values())
+        spent = amounts[models.BudgetPeriod(value)]
         hard = policy.hard_limit_usd
         soft = policy.soft_limit_usd
         level: Optional[str] = None
@@ -703,7 +729,7 @@ def traffic_coverage(
         noun = _count_phrase(counts["unpriced_models"], "model", "models").lower()
         headline = f"Traffic includes {noun} with no price."
     elif counts["requests"]:
-        headline = "Every request in this range has a rate."
+        headline = "Every request in this range has a price."
     else:
         headline = "No model requests in this range."
     return TrafficCoverageResponse(

@@ -83,6 +83,7 @@ import {
   readModel,
   readPrice,
   returnToCase,
+  withoutPrice,
   type ModelCount,
   type ModelPeriod,
   type ModelRow,
@@ -1180,7 +1181,7 @@ export class ModelDirectory extends LitElement {
       ? ''
       : row.health === 'Failing'
         ? 'Failing'
-        : row.unpriced || (row.price === 'none' && !this.providers)
+        : (this.providers ? row.unpriced > 0 : withoutPrice(row))
           ? 'Unpriced'
           : row.health;
     const chip =
@@ -1474,6 +1475,11 @@ export class ModelDirectory extends LitElement {
         : '',
       labels.has('Unknown')
         ? '– means no cost is known: no request had a price, or the usage is not yours to see.'
+        : '',
+      this.pager?.rows.some(
+        (row) => withoutPrice(row) && this.costLabel(row) === formatUsd(0)
+      )
+        ? '$0.00 without a price means its requests were recorded at $0.'
         : '',
     ].filter(Boolean);
     return html`<p class="cost-note">${lines.join(' ')}</p>`;

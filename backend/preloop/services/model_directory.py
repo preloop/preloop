@@ -55,7 +55,12 @@ class DirectoryRow(BaseModel):
     credentials: str = "Missing"
     models: int = 1
     failures: int = 0
+    # On a model: this period's requests that had no price. On a connection:
+    # its models without a price.
     unpriced: int = 0
+    # Whether the model has no price now, so its next request costs nothing in
+    # spend and budgets. The one meaning of "without a price" on Models.
+    needs_price: bool = False
     requests: int | None = None
     tokens: int | None = None
     cost: float | None = None
@@ -178,6 +183,7 @@ def registration(
         health=health,
         failures=failures,
         price=rate.source,
+        needs_price=rate.source == "none",
         quote=owned and rate.fetch_supported,
         route="Through a runner"
         if model.runner_id
@@ -222,6 +228,7 @@ def shared_registration(row: SharedResourceRead) -> DirectoryRow:
         health="Unknown",
         connection=_digest("shared", row.id),
         price="shared" if row.price else "none",
+        needs_price=not row.price,
     )
 
 
@@ -255,7 +262,8 @@ def _groups(rows: list[DirectoryRow]) -> list[DirectoryRow]:
                 quote=any(m.quote for m in members),
                 price=first.price if len({m.price for m in members}) == 1 else "mixed",
                 route=first.route,
-                unpriced=sum(m.price == "none" or m.unpriced > 0 for m in members),
+                needs_price=any(m.needs_price for m in members),
+                unpriced=sum(m.needs_price for m in members),
                 verified=max((m.verified for m in members if m.verified), default=None),
                 last_failure=max(
                     (m.last_failure for m in members if m.last_failure), default=None
@@ -305,7 +313,7 @@ def directory(
         and (not reusable or row.reusable)
         and (not credential or row.credentials == credential)
         and (not default_only or row.default)
-        and (not unpriced or row.price == "none" or row.unpriced)
+        and (not unpriced or row.needs_price)
         and (
             not query
             or query
@@ -322,7 +330,7 @@ def directory(
             total=len({r.connection for r in rows}) if group else len(rows),
             providers=sorted({r.provider for r in rows}),
             health=dict(Counter(r.health for r in visible)),
-            unpriced=sum(r.price == "none" or r.unpriced > 0 for r in selected),
+            unpriced=sum(r.needs_price for r in selected),
             requests=sum(r.requests or 0 for r in measured)
             if usage_available
             else None,

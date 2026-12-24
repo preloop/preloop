@@ -948,7 +948,7 @@ export function selectionIdFromEvent(event: Event): string | null {
  * row's own checkbox, which is a real `<input>` inside the Shoelace shadow
  * root and would otherwise swallow the key.
  */
-function isTypingTarget(event: Event): boolean {
+export function isTypingTarget(event: Event): boolean {
   return event.composedPath().some((node) => {
     const element = node as HTMLElement;
     const tag = element?.tagName?.toLowerCase();

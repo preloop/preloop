@@ -168,6 +168,26 @@ export function seenKey(row: InboxRow): string {
     : row.id;
 }
 
+const KEYS_STORAGE_KEY = 'preloop.inbox.letterKeys';
+
+/** Whether J, K, A, D and X act in the Inbox. On until turned off here. */
+export function letterKeysOn(): boolean {
+  try {
+    return window.localStorage.getItem(KEYS_STORAGE_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+/** Remember the choice in this browser. Without storage it lasts for the page. */
+export function saveLetterKeys(on: boolean): void {
+  try {
+    window.localStorage.setItem(KEYS_STORAGE_KEY, on ? 'on' : 'off');
+  } catch {
+    // The page keeps the choice until it closes.
+  }
+}
+
 function readSeen(): string[] {
   try {
     const raw = window.localStorage.getItem(SEEN_STORAGE_KEY);

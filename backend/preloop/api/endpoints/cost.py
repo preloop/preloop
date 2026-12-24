@@ -945,7 +945,12 @@ def get_spend_attention(
     response.headers["Cache-Control"] = "private, no-store"
     account = get_account_or_404(db, current_user)
     window = _spend_window(db, account, range_, month, dates)
-    return work_cost.build_attention(db, account_id=str(account.id), window=window)
+    notice = work_cost.build_attention(db, account_id=str(account.id), window=window)
+    if notice.price_gaps:
+        from preloop.services.price_gap_access import may_set_prices
+
+        notice.can_set_prices = may_set_prices(db, current_user)
+    return notice
 
 
 @router.get("/health", response_model=CostHealthResponse)

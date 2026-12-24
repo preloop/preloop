@@ -1401,7 +1401,7 @@ test('Home requires the permitted section itself, excluding unrelated actions an
     document
       .querySelector('plan-card')!
       .attachShadow({ mode: 'open' }).innerHTML =
-      '<section aria-label="Your plan"><span class="summary">1 verified · 0 skipped</span><a href="/console/plan">Open plan</a></section>';
+      '<section aria-label="Your plan"><span class="summary">1 of 4 verified</span><a href="/console/plan">Open plan</a></section>';
   });
   await page.waitForFunction(
     () => performance.getEntriesByName('console-plan').length
@@ -1904,7 +1904,7 @@ for (const frame of ['old', 'new'] as const)
       const home = journeys(frame)[0];
       const modern = frame === 'new';
       const markup = modern
-        ? '<plan-card><section aria-label="Your plan"><span class="summary">1 verified · 0 skipped</span><a href="/console/plan">Open plan</a></section></plan-card>'
+        ? '<plan-card><section aria-label="Your plan"><span class="summary">1 of 4 verified</span><a href="/console/plan">Open plan</a></section></plan-card>'
         : '<div class="slot-next"><next-steps-card><div class="next-step" data-step="step"><button class="next-step-link"><span class="next-step-label">Connect a tool</span></button></div></next-steps-card></div>';
       await page.setContent(`<console-shell><a href="#home">Home</a>
     <${home.leaf}><h1>Home</h1><div style="overflow:auto;height:80px">

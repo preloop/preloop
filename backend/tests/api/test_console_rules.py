@@ -2073,3 +2073,198 @@ def test_two_personal_destinations(
         assert readiness.status_code == 200 and readiness.json()["workflow_id"] != str(
             key
         )
+
+
+def test_identical_rules_are_one_row(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """A pattern saved once reads as one rule, and still opens to its tools."""
+    seed(db_session, test_user, 0, 60)
+    data: dict[str, Any] = {
+        "action": "deny",
+        "pattern": "s0_lookup_*",
+        "description": "Refused lookups",
+    }
+    review = editor.post(ROOT + "/review", json=data).json()
+    saved = editor.post(ROOT + "/apply", json=dict(data, revision=review["revision"]))
+    ids = saved.json()["ids"]
+    assert len(ids) == 60
+
+    def index(**params: Any) -> dict[str, Any]:
+        result = editor.get(ROOT + "/index", params=params)
+        assert result.status_code == 200, result.text
+        return dict(result.json())
+
+    [row] = index(grouped=True)["items"]
+    assert (row["name"], row["copies"], row["copies_on"]) == (
+        "Refused lookups",
+        60,
+        60,
+    )
+    assert "copy_key" not in row
+    # Counts stay counts of rules, next to the number of rows they make.
+    assert index(grouped=True, count=True) == {"total": 60, "matched": 60, "rows": 1}
+    # Without the parameter the list is what it was.
+    assert len(index()["items"]) == 50
+    first = index(copies_of=row["id"], sort="tool")
+    rest = index(copies_of=row["id"], sort="tool", cursor=first["nextCursor"])
+    names = [item["tool_name"] for item in first["items"] + rest["items"]]
+    assert len(names) == 60 and names == sorted(names)
+
+    # One tool changes on its own, and leaves the row when it reads differently.
+    def change(**fields: Any) -> dict[str, Any]:
+        draft = {
+            "action": "deny",
+            "description": "Refused lookups",
+            "rule_id": ids[0],
+            **fields,
+        }
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        done = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        )
+        assert done.status_code == 200, done.text
+        return dict(done.json())
+
+    tool = editor.get(ROOT + "/detail", params={"rule_id": ids[0]}).json()["tool"]["id"]
+    change(ids=[tool], is_enabled=False)
+    [row] = index(grouped=True)["items"]
+    assert (row["copies"], row["copies_on"]) == (60, 59)
+    assert index(grouped=True, state="on", count=True)["matched"] == 59
+
+    # A new name for all of them does not switch the one that is off back on.
+    change(copies=True, description="Refused lookups", keep_enabled=True)
+    [row] = index(grouped=True)["items"]
+    assert (row["copies"], row["copies_on"]) == (60, 59)
+
+    # All of them change together, whichever tool the change starts from.
+    assert len(change(copies=True, is_enabled=False)["ids"]) == 60
+    [row] = index(grouped=True)["items"]
+    assert (row["copies"], row["copies_on"]) == (60, 0)
+    assert len(change(copies=True, description="Closed lookups")["ids"]) == 60
+    [row] = index(grouped=True)["items"]
+    assert (row["name"], row["copies"], row["copies_on"]) == ("Closed lookups", 60, 60)
+    change(ids=[tool], description="On its own")
+    assert {r["name"]: r["copies"] for r in index(grouped=True)["items"]} == {
+        "Closed lookups": 59,
+        "On its own": 1,
+    }
+    draft = dict(
+        action="deny",
+        description="Closed lookups",
+        rule_id=ids[1],
+        copies=True,
+        remove=True,
+    )
+    stale = editor.post(ROOT + "/review", json=draft).json()["revision"]
+    change(rule_id=ids[2], copies=True, description="Closed lookups", is_enabled=False)
+    refused = editor.post(ROOT + "/apply", json=dict(draft, revision=stale))
+    assert refused.status_code == 409
+    change(rule_id=ids[1], copies=True, remove=True)
+    assert [r["name"] for r in index()["items"]] == ["On its own"]
+
+
+@pytest.mark.parametrize("name", ["route", "workflow"])
+def test_one_row_follows_either_name_of_a_route(
+    editor: TestClient, db_session: Session, test_user: models.User, name: str
+) -> None:
+    """Grouped rows, their tools and a change to all accept both names."""
+    seed(db_session, test_user, 0, 3)
+    first = workflow(db_session, test_user, users=[test_user.id])
+    second = workflow(db_session, test_user, users=[test_user.id])
+    db_session.commit()
+
+    def save(**fields: Any) -> list[str]:
+        draft = {
+            "action": "require_approval",
+            "description": "Held lookups",
+            **fields,
+        }
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        done = editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        )
+        assert done.status_code == 200, done.text
+        return list(done.json()["ids"])
+
+    ids = save(pattern="s0_lookup_*", **{name + "_id": str(first.id)})
+    save(rule_id=ids[0], copies=True, **{name + "_id": str(second.id)})
+    for flow, copies in ((first, 0), (second, 3)):
+        filters = {name: str(flow.id)}
+        rows = editor.get(ROOT + "/index", params={"grouped": True, **filters}).json()
+        assert [row["copies"] for row in rows["items"]] == ([copies] if copies else [])
+        nested = editor.get(ROOT + "/index", params={"copies_of": ids[0], **filters})
+        assert len(nested.json()["items"]) == copies
+
+
+def test_rules_without_a_name_or_with_another_route_stay_apart(
+    editor: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Only rules that read the same and act the same share a row."""
+    seed(db_session, test_user, 0, 4)
+    tools = [
+        t["id"]
+        for t in editor.get(ROOT + "/directory", params={"kind": "tools"}).json()[
+            "items"
+        ]
+        if t["name"].startswith("s0_lookup_")
+    ]
+    for tool, fields in zip(
+        tools,
+        (
+            {"description": ""},
+            {"description": ""},
+            {"description": "Same words", "condition_expression": "args.a == 1"},
+            {"description": "Same words", "condition_expression": "args.a == 2"},
+        ),
+        strict=False,
+    ):
+        draft: dict[str, Any] = {"ids": [tool], "action": "deny", **fields}
+        review = editor.post(ROOT + "/review", json=draft)
+        assert review.status_code == 200, review.text
+        editor.post(
+            ROOT + "/apply", json=dict(draft, revision=review.json()["revision"])
+        ).raise_for_status()
+    rows = editor.get(ROOT + "/index", params={"grouped": True}).json()["items"]
+    assert [row["copies"] for row in rows] == [1, 1, 1, 1]
+
+
+@pytest.mark.parametrize("lost", ["manage_tools", "manage_policies", "view_approvals"])
+def test_changing_all_copies_needs_the_full_authority(
+    editor: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    veto: set[str],
+    lost: str,
+) -> None:
+    """The account authorizer refuses the group as it refuses one rule."""
+    seed(db_session, test_user, 0, 3)
+    data: dict[str, Any] = {
+        "action": "deny",
+        "pattern": "s0_lookup_*",
+        "description": "Refused lookups",
+    }
+    review = editor.post(ROOT + "/review", json=data).json()
+    ids = editor.post(
+        ROOT + "/apply", json=dict(data, revision=review["revision"])
+    ).json()["ids"]
+    draft = dict(
+        action="deny",
+        description="Refused lookups",
+        rule_id=ids[0],
+        copies=True,
+        remove=True,
+    )
+    revision = editor.post(ROOT + "/review", json=draft).json()["revision"]
+    veto.add(lost)
+    with _no_writes(db_session):
+        assert editor.post(ROOT + "/review", json=draft).status_code == 403
+        assert (
+            editor.post(ROOT + "/apply", json=dict(draft, revision=revision))
+        ).status_code == 403
+    veto.clear()
+    veto.add("view_policies")
+    for params in ({"grouped": True}, {"copies_of": ids[0]}):
+        assert editor.get(ROOT + "/index", params=params).status_code == 403

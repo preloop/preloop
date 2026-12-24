@@ -1,5 +1,4 @@
 import { disclose, motionSettled } from '../../console-motion';
-import { inboxToolLabel } from '../../utils/tool-label';
 import '../../components/browser-alerts';
 import '../../components/pin-view';
 import { inboxPin } from '../../console-pins';
@@ -44,13 +43,13 @@ import type { NoticeDismissDetail } from '../../components/inbox-notice';
 import '../../components/inbox-summary';
 import { resetInboxStats } from '../../components/inbox-summary';
 import '../../components/spend-outlier-settings-dialog.ts';
+import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
 import {
-  askedBy,
   decisionChip,
-  ruleLink,
+  requestLine,
+  requestTitle,
   timeLeft,
-  whyHeld,
   type ApprovalEvidence,
   type DecidedLine,
   type InboxDecidedDetail,
@@ -93,8 +92,10 @@ import {
   extensionSelection,
   bulkKind,
   bulkName,
+  letterKeysOn,
   markNewSinceLastVisit,
   runBulk,
+  saveLetterKeys,
   type BulkChoice,
 } from '../../console-inbox-bulk';
 import {
@@ -108,6 +109,8 @@ import { pageTitle } from '../../utils/page-title';
 import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/select/select.js';
+import '@shoelace-style/shoelace/dist/components/switch/switch.js';
+import type SlSwitch from '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import type SlSelect from '@shoelace-style/shoelace/dist/components/select/select.js';
 import '@shoelace-style/shoelace/dist/components/option/option.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
@@ -203,10 +206,12 @@ interface ResultLine extends Omit<DecidedLine, 'href'> {
   href?: string;
   undo?: () => Promise<void>;
   after: string | null;
+  /** The height of the row it replaces, so the rows below stay put. */
+  height?: number;
 }
 
 /** Confirmations of the person's own decisions kept in the list at once. */
-const DECIDED_LINES = 5;
+const DECIDED_LINES = 20;
 /** The advisory rows somebody hid. None of them offers a decision. */
 const DISMISSED = { resource: 'console.inbox.dismissed' } as const;
 const DECISION_GROUP = 'Needs your decision';
@@ -242,39 +247,11 @@ function canDecideByKey(row: InboxRow): boolean {
   );
 }
 
-/** Reformat generated titles only. A supplied summary is user content. */
-function rowTitle(row: InboxRow): string {
-  const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (
-    row.kind === 'approvals' &&
-    evidence?.agent &&
-    row.title === evidence.agent + ' asks to run ' + evidence.tool
-  )
-    return evidence.agent + ' asks to run ' + inboxToolLabel(evidence);
-  return row.title;
-}
-
-/** The second line: for a request, who asked and why it was held. */
+/** The second line: for a request, what its title leaves out. */
 function rowDetail(row: InboxRow): string {
-  if (row.kind !== 'approvals' && row.kind !== 'questions') return row.detail;
-  const evidence = row.evidence as unknown as ApprovalEvidence;
-  if (!evidence?.agent) return row.detail;
-  const why = row.kind === 'approvals' ? whyHeld(evidence) : '';
-  return [askedBy(evidence), inboxToolLabel(evidence), why || row.detail]
-    .filter(Boolean)
-    .join(' · ');
-}
-
-/** "Rule from this call" on a closed request row, without expanding it. */
-function rowRuleLink(row: InboxRow, picking: boolean): unknown {
-  if (row.kind !== 'approvals') return nothing;
-  const evidence = row.evidence as unknown as ApprovalEvidence;
-  const rule = evidence?.request_id ? ruleLink(evidence) : null;
-  return rule
-    ? html`<div class=${picking ? 'row-rule picking' : 'row-rule'}>
-        <a href=${rule.href}>${rule.label}</a>
-      </div>`
-    : nothing;
+  return row.kind === 'approvals' || row.kind === 'questions'
+    ? requestLine(row)
+    : row.detail;
 }
 
 /** The right-hand fact of a closed row: deadline, age or decision. */
@@ -308,6 +285,9 @@ function rowMeta(row: InboxRow): unknown {
       >Waiting on others</sl-badge
     >`;
   const left = timeLeft(row.deadline);
+  // The second line of a request says it already.
+  if (left && (row.kind === 'approvals' || row.kind === 'questions'))
+    return nothing;
   if (left) return html`<span class="when">${left}</span>`;
   // A failure group is as fresh as its newest failure.
   const newest = (row.evidence as { newest_at?: string }).newest_at;
@@ -612,10 +592,45 @@ export class InboxView extends LitElement {
         font-weight: 600;
         color: var(--console-meta-color);
       }
+      .group h2 {
+        margin: 0;
+        font: inherit;
+      }
       .group .keys {
+        margin-inline: auto var(--sl-spacing-small);
         font-weight: 400;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0 var(--sl-spacing-small);
+      }
+      .group .keys sl-switch::part(base) {
+        min-height: var(--hit);
+        align-items: center;
+      }
+      .group .keys sl-switch::part(label) {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      .link-button {
+        border: 0;
+        background: none;
+        padding: 0;
+        font: inherit;
+        font-weight: 400;
+        color: var(--console-link-color);
+        cursor: pointer;
+      }
+      .bulk.quiet {
+        justify-content: flex-end;
       }
       @media (max-width: 767px), (pointer: coarse) {
+        .group .keys > span {
+          display: none;
+        }
+      }
+      /* A phone has no keys to turn off. A zoomed desktop still does. */
+      @media (max-width: 767px) and (pointer: coarse) {
         .group .keys {
           display: none;
         }
@@ -807,14 +822,10 @@ export class InboxView extends LitElement {
       }
       .row {
         display: grid;
-        grid-template-columns: 20px minmax(0, 1fr) auto 16px;
+        grid-template-columns: 20px minmax(0, 1fr) auto;
         gap: var(--sl-spacing-small);
         align-items: center;
-        /* The hover and focus fill reaches past the text on both sides
-           while the text stays aligned with the rest of the list. */
-        --row-inset: var(--sl-spacing-small);
-        width: calc(100% + 2 * var(--row-inset));
-        margin-inline: calc(-1 * var(--row-inset));
+        margin-inline-start: calc(-1 * var(--row-inset));
         padding: var(--sl-spacing-small) var(--row-inset);
         border-radius: var(--sl-border-radius-medium);
         background: none;
@@ -826,10 +837,10 @@ export class InboxView extends LitElement {
       }
       /* Hover tints; the row Review next last opened carries an accent
          edge instead, so the two never look alike. */
-      .row:hover {
+      .line:hover {
         background: var(--console-hover-tint);
       }
-      article.current .row {
+      article.current .line {
         box-shadow: inset 2px 0 0 var(--sl-color-primary-600);
       }
       .row:focus-visible {
@@ -853,9 +864,12 @@ export class InboxView extends LitElement {
         overflow-wrap: anywhere;
       }
       .chevron {
+        flex: none;
+        inline-size: 16px;
+        cursor: pointer;
         transition: transform 120ms ease;
       }
-      .row[aria-expanded='true'] .chevron {
+      .row[aria-expanded='true'] ~ .chevron {
         transform: rotate(90deg);
       }
       /* Aligned with the title: icon plus gap, and the checkbox column
@@ -939,6 +953,12 @@ export class InboxView extends LitElement {
         padding: 0;
       }
       .line {
+        /* The hover fill reaches past the text on both sides while the text
+           stays aligned with the rest of the list. */
+        --row-inset: var(--sl-spacing-small);
+        margin-inline: calc(-1 * var(--row-inset));
+        padding-inline: var(--row-inset);
+        border-radius: var(--sl-border-radius-medium);
         display: flex;
         align-items: center;
         gap: var(--sl-spacing-x-small);
@@ -947,16 +967,12 @@ export class InboxView extends LitElement {
         flex: 1 1 auto;
         min-width: 0;
       }
-      /* Under the closed row, aligned with its title: icon plus gap. */
-      .row-rule {
-        padding: 0 0 var(--sl-spacing-x-small)
-          calc(20px + var(--sl-spacing-small));
-        font-size: var(--console-text-meta);
+      .line > inbox-decision,
+      .line > .open-row {
+        flex: none;
       }
-      .row-rule.picking {
-        padding-left: calc(
-          20px + var(--sl-spacing-x-small) + 20px + var(--sl-spacing-small)
-        );
+      .line > inbox-decision {
+        max-width: 50%;
       }
       .pick {
         flex: 0 0 20px;
@@ -1079,19 +1095,40 @@ export class InboxView extends LitElement {
           padding: var(--sl-spacing-x-small) var(--sl-spacing-medium);
         }
         .row {
-          grid-template-columns: minmax(0, 1fr) auto 16px;
-          --row-inset: var(--sl-spacing-x-small);
+          grid-template-columns: minmax(0, 1fr) auto;
         }
         .row > sl-icon:first-child {
           display: none;
         }
-        .body,
-        .row-rule {
+        /* The decision stands under the words it is about. */
+        .line {
+          --row-inset: var(--sl-spacing-x-small);
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr) 16px;
+          gap: 0;
+        }
+        .line > .pick {
+          grid-area: 1 / 1;
+          margin-inline-end: var(--sl-spacing-x-small);
+        }
+        .line > .row {
+          grid-area: 1 / 2;
+        }
+        .line > .chevron {
+          grid-area: 1 / 3;
+        }
+        .line > inbox-decision,
+        .line > .open-row {
+          grid-area: 2 / 2;
+          justify-self: start;
+          max-width: none;
+          margin-bottom: var(--sl-spacing-small);
+        }
+        .body {
           --body-indent: 0px;
           padding-left: 0;
         }
-        .body.picking,
-        .row-rule.picking {
+        .body.picking {
           --body-indent: calc(44px + var(--sl-spacing-x-small));
           padding-left: var(--body-indent);
         }
@@ -1152,6 +1189,10 @@ export class InboxView extends LitElement {
       });
       this.ownCache = true;
     }
+    window.addEventListener('keydown', this.onPageKey);
+    this.cleanup.push(() =>
+      window.removeEventListener('keydown', this.onPageKey)
+    );
     const saved = returnRows.get(this.cache);
     this.returning = !!saved && saved.marker === history.state?.inboxReturn;
     if (this.returning) {
@@ -1568,6 +1609,12 @@ export class InboxView extends LitElement {
     const pager = this.pager;
     if (!pager) return;
     this.loadFinding();
+    const order = pager.rows.map((row) => row.id).join();
+    if (order !== this.order) {
+      if (this.order && !order.startsWith(this.order))
+        this.movedAt = performance.now();
+      this.order = order;
+    }
     // Waiting exposes the first actionable item. History only opens on
     // request, including an explicit deep link or a scoped Back traversal.
     const key = inboxHref(this.filters);
@@ -1982,6 +2029,9 @@ export class InboxView extends LitElement {
     const at = detail ? rows.findIndex((row) => row.id === detail.id) : -1;
     if (!detail?.text || at < 0) return;
     const after = rows[at - 1]?.id ?? null;
+    const height = this.renderRoot
+      .querySelector(`article[data-id="${CSS.escape(detail.id)}"] .line`)
+      ?.getBoundingClientRect().height;
     this.decided = [
       // A line that followed this row now follows the one before it.
       ...this.decided
@@ -1993,6 +2043,7 @@ export class InboxView extends LitElement {
         href: detail.href,
         undo: detail.undo,
         after,
+        height,
       },
     ].slice(-DECIDED_LINES);
   }
@@ -2008,7 +2059,11 @@ export class InboxView extends LitElement {
       )
       .map(
         (line) =>
-          html`<div class="decided-line" data-decided=${line.id}>
+          html`<div
+            class="decided-line"
+            data-decided=${line.id}
+            style=${line.height ? `min-height:${line.height}px` : nothing}
+          >
             <span role="status">${line.text}</span>
             ${line.href ? html`<a href=${line.href}>Open case</a>` : nothing}
             ${
@@ -2027,7 +2082,15 @@ export class InboxView extends LitElement {
 
   private onDecided(event: CustomEvent<InboxDecidedDetail>): void {
     this.notice = '';
+    const article = (event.composedPath()[0] as HTMLElement).closest('article');
+    const active = this.shadowRoot?.activeElement ?? null;
     this.keepLine(event.detail);
+    // The pressed button is gone, or the confirm dialog took focus with it.
+    // Go on from the next row itself, never from its Approve. A person who
+    // has moved on to something else stays there.
+    const decided = event.detail?.id ?? article?.dataset.id;
+    if (decided && (article?.contains(active) || this.focusNowhere()))
+      void this.focusAfter(decided);
     // Keep the decided row in place with its readback until the next read.
     void this.loadCounts();
     window.setTimeout(() => {
@@ -2117,55 +2180,97 @@ export class InboxView extends LitElement {
     }
   }
 
+  /** Escape clears the selection from anywhere in the list. */
   private onKeydown(event: KeyboardEvent): void {
-    const target = event.composedPath()[0] as HTMLElement;
-    if (event.key === 'Escape' && this.selected.size) {
-      event.preventDefault();
-      this.clearSelection();
-      return;
-    }
-    if (event.key === 'x' && target.classList?.contains('row')) {
-      const id = target.closest('article')?.getAttribute('data-id');
-      const row = this.pager?.rows.find((item) => item.id === id);
-      if (row && bulkKind(row)) {
-        event.preventDefault();
-        this.toggleSelected(row);
-      }
-      return;
-    }
+    if (event.key !== 'Escape' || !this.selected.size) return;
+    event.preventDefault();
+    this.clearSelection();
+  }
+
+  private rememberRow = (event: FocusEvent): void => {
+    this.keyRow =
+      (event.target as HTMLElement).closest('article')?.dataset.id ??
+      this.keyRow;
+  };
+
+  /** The row a person was on last, for a key pressed when nothing has focus. */
+  private keyRow?: string;
+  /** The letters can be turned off next to where they are listed. */
+  @state() private letterKeys = letterKeysOn();
+
+  /**
+   * J, K, A, D and X work as soon as the list is open. Not while typing, in a
+   * menu or with a dialog open. The arrow keys move only from a row, because
+   * elsewhere they scroll the page.
+   */
+  private onPageKey = (event: KeyboardEvent): void => {
     if (
-      ['a', 'A', 'd', 'D'].includes(event.key) &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.repeat &&
-      target.classList?.contains('row')
-    ) {
-      const id = target.closest('article')?.dataset.id;
-      const row = this.pager?.rows.find((item) => item.id === id);
-      if (row && canDecideByKey(row)) {
-        event.preventDefault();
-        void this.decideByKey(row, event.key.toLowerCase() === 'a');
-      }
+      event.defaultPrevented ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      isTypingTarget(event)
+    )
+      return;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    const arrow = key === 'ArrowDown' || key === 'ArrowUp';
+    if (
+      !arrow &&
+      (!this.letterKeys || !['j', 'k', 'a', 'd', 'x'].includes(key))
+    )
+      return;
+    const path = event
+      .composedPath()
+      .filter((node): node is HTMLElement => node instanceof HTMLElement);
+    if (
+      path.some((node) => node.matches('dialog, sl-dialog, sl-drawer, sl-menu'))
+    )
+      return;
+    const mine = path.filter((node) => node.getRootNode() === this.shadowRoot);
+    const focused = mine.some((node) => node.classList.contains('row'));
+    if (arrow && !focused) return;
+    // An open dialog holds focus, so a focused row means there is none.
+    if (
+      !focused &&
+      document.documentElement.classList.contains('sl-scroll-lock')
+    )
+      return;
+    const rows = this.pager?.rows ?? [];
+    const id =
+      mine.find((node) => node.localName === 'article')?.dataset.id ??
+      this.keyRow;
+    const index = rows.findIndex((row) => row.id === id);
+    if (arrow || key === 'j' || key === 'k') {
+      const step = key === 'j' || key === 'ArrowDown' ? 1 : -1;
+      const next = rows[index < 0 ? 0 : index + step];
+      if (!next) return;
+      event.preventDefault();
+      void this.focusRow(next.id);
       return;
     }
-    if (!['j', 'k', 'ArrowDown', 'ArrowUp'].includes(event.key)) return;
-    if (!target.classList?.contains('row')) return;
-    const id = target.closest('article')?.dataset.id;
-    const rows = this.pager?.rows ?? [];
-    const index = rows.findIndex((row) => row.id === id);
-    const step = event.key === 'j' || event.key === 'ArrowDown' ? 1 : -1;
-    const next = rows[index + step];
-    if (next) {
-      event.preventDefault();
-      const mounted = this.renderRoot.querySelector<HTMLElement>(
-        `article[data-id="${CSS.escape(next.id)}"] .row`
+    if (event.repeat) return;
+    const fits = key === 'x' ? bulkKind : canDecideByKey;
+    const row = index < 0 ? rows.find((item) => fits(item)) : rows[index];
+    if (!row || !fits(row)) return;
+    event.preventDefault();
+    if (key !== 'x') {
+      void this.decideByKey(row, key === 'a', focused);
+      return;
+    }
+    if (!focused) void this.focusRow(row.id);
+    this.toggleSelected(row);
+  };
+
+  /** Focus a row, and mount it first when it is outside the drawn window. */
+  private async focusRow(id: string): Promise<boolean> {
+    const find = (): HTMLElement | null =>
+      this.renderRoot.querySelector<HTMLElement>(
+        `article[data-id="${CSS.escape(id)}"] .row`
       );
-      if (mounted) {
-        mounted.focus();
-        return;
-      }
-      const position = index + step;
+    let row = find();
+    if (!row) {
+      const position = (this.pager?.rows ?? []).findIndex((r) => r.id === id);
+      if (position < 0) return false;
       if (
         position < this.windowStart ||
         position >= this.windowStart + 2 * CONSOLE_PAGE_SIZE
@@ -2173,14 +2278,57 @@ export class InboxView extends LitElement {
         this.windowStart =
           Math.floor(position / CONSOLE_PAGE_SIZE) * CONSOLE_PAGE_SIZE;
       this.includeRow(position - this.windowStart);
-      void this.updateComplete.then(() =>
-        this.renderRoot
-          .querySelector<HTMLElement>(
-            `article[data-id="${CSS.escape(next.id)}"] .row`
-          )
-          ?.focus()
-      );
+      await this.updateComplete;
+      row = find();
     }
+    row?.focus();
+    this.keyRow = id;
+    return !!row;
+  }
+
+  /** Nothing holds focus, or only the confirm dialog that just answered. */
+  private focusNowhere(): boolean {
+    const active = document.activeElement;
+    return (
+      !active ||
+      active === document.body ||
+      active.localName === 'confirm-dialog'
+    );
+  }
+
+  /** A closing dialog keeps focus to itself, so wait for it. */
+  private async dialogClosed(): Promise<void> {
+    if (!document.documentElement.classList.contains('sl-scroll-lock')) return;
+    await new Promise<void>((resolve) =>
+      document.addEventListener('sl-after-hide', () => setTimeout(resolve), {
+        once: true,
+      })
+    );
+  }
+
+  private async focusAfter(id: string): Promise<void> {
+    const waited =
+      document.documentElement.classList.contains('sl-scroll-lock');
+    await this.dialogClosed();
+    if (!this.isConnected || (waited && !this.focusNowhere())) return;
+    const next = this.neighbour(id);
+    if (next && (await this.focusRow(next.id))) return;
+    this.renderRoot
+      .querySelector<HTMLElement>('h1')
+      ?.focus({ preventScroll: true });
+  }
+
+  /** The next request still open after this one, else the one before it. */
+  private neighbour(id: string): InboxRow | undefined {
+    const rows = this.pager?.rows ?? [];
+    const at = rows.findIndex((row) => row.id === id);
+    const gone = new Set(this.decided.map((line) => line.id));
+    const open = (row: InboxRow): boolean =>
+      row.id !== id && !gone.has(row.id) && row.state === 'waiting';
+    return (
+      rows.slice(at + 1).find(open) ??
+      rows.slice(0, Math.max(at, 0)).reverse().find(open)
+    );
   }
 
   private toggleSelected(row: InboxRow): void {
@@ -2509,7 +2657,7 @@ export class InboxView extends LitElement {
   }
 
   /** Whether any row in view can join a bulk decision. */
-  private get selecting(): boolean {
+  private get selectable(): boolean {
     if (this.filters.state !== 'waiting') return false;
     const folding = this.folding;
     return (this.pager?.rows ?? []).some(
@@ -2517,8 +2665,38 @@ export class InboxView extends LitElement {
     );
   }
 
+  /** Checkboxes show once the person asks to decide several rows at once. */
+  private get selecting(): boolean {
+    return (this.picking || this.selected.size > 0) && this.selectable;
+  }
+
+  @state() private picking = false;
+
+  private renderSelectSeveral(): unknown {
+    return this.selectable && !this.selecting
+      ? html`<button
+          type="button"
+          class="link-button"
+          data-select-several
+          @click=${async () => {
+            this.picking = true;
+            await this.updateComplete;
+            this.renderRoot
+              .querySelector<HTMLElement>('.bulk .pick-all input')
+              ?.focus();
+          }}
+        >
+          Select several
+        </button>`
+      : nothing;
+  }
+
   private renderBulkBar(rows: readonly InboxRow[]): unknown {
-    if (!this.selecting) return nothing;
+    // With groups the control ends the heading line and takes no line itself.
+    if (!this.selecting)
+      return this.filters.kind && this.selectable
+        ? html`<div class="bulk quiet">${this.renderSelectSeveral()}</div>`
+        : nothing;
     const count = this.selected.size;
     const pickable = rows.filter((row) => bulkKind(row));
     const all =
@@ -2555,7 +2733,15 @@ export class InboxView extends LitElement {
                   @click=${() => this.clearSelection()}
                   >Clear</sl-button
                 >`
-            : html`<span class="hint">Press X on a row to select it.</span>`
+            : !this.letterKeys
+              ? nothing
+              : html`<span class="hint">Press X on a row to select it.</span>
+                  <sl-button
+                    size="small"
+                    variant="text"
+                    @click=${() => (this.picking = false)}
+                    >Done</sl-button
+                  >`
         }
       </div>
       ${
@@ -2745,18 +2931,42 @@ export class InboxView extends LitElement {
     const title = groupTitle(rows[index]);
     const before = index ? groupTitle(rows[index - 1]) : null;
     if (title === before) return nothing;
-    const keys = title === DECISION_GROUP && start + index === 0;
-    return html`<h2 class="group">
-      ${title}
-      ${keys ? html`<span class="keys" aria-hidden="true">J and K move · A approve · D deny · X select</span>` : nothing}
-    </h2>`;
+    const first = start + index === 0;
+    const letters =
+      title === DECISION_GROUP
+        ? 'J and K move · A approve · D deny · X select'
+        : 'J and K move · X select';
+    return html`<div class="group">
+      <h2>${title}</h2>
+      ${
+        first
+          ? html`<div class="keys">
+              ${this.letterKeys ? html`<span aria-hidden="true">${letters}</span>` : nothing}
+              <sl-switch
+                size="small"
+                ?checked=${this.letterKeys}
+                @sl-change=${(event: Event) => {
+                  this.letterKeys = (event.currentTarget as SlSwitch).checked;
+                  saveLetterKeys(this.letterKeys);
+                }}
+                >Letter keys</sl-switch
+              >
+            </div>`
+          : nothing
+      }
+      ${first ? this.renderSelectSeveral() : nothing}
+    </div>`;
   }
 
   /**
-   * A and D on the focused request. The call is opened first, so nothing is
-   * approved unseen; deny confirms, as its button on the case page does.
+   * A and D on a request. The call is opened and focused first, so nothing is
+   * approved unseen or by one stray key; deny confirms, as its button on the case page does.
    */
-  private async decideByKey(row: InboxRow, approve: boolean): Promise<void> {
+  private async decideByKey(
+    row: InboxRow,
+    approve: boolean,
+    focused: boolean
+  ): Promise<void> {
     if (this.keyBusy || !canDecideByKey(row)) return;
     const evidence = row.evidence as unknown as ApprovalEvidence;
     this.keyBusy = true;
@@ -2766,7 +2976,8 @@ export class InboxView extends LitElement {
         this.expanded = new Set([row.id]);
         await this.updateComplete;
       }
-      if (approve && opened) {
+      if (!focused) await this.focusRow(row.id);
+      if (approve && (opened || !focused)) {
         this.reviewSaid = 'Read the call, then press A again to approve it.';
         return;
       }
@@ -2779,12 +2990,15 @@ export class InboxView extends LitElement {
             approvalsRequired: evidence.approvals_required,
           })
         ))
-      )
+      ) {
+        await this.dialogClosed();
+        await this.focusRow(row.id);
         return;
+      }
       if (!this.isConnected || this.cache?.disposed) return;
       await this.renderRoot
         .querySelector<InboxDecision>(
-          `article[data-id="${CSS.escape(row.id)}"] inbox-decision`
+          `article[data-id="${CSS.escape(row.id)}"] .body inbox-decision`
         )
         ?.decide(approve);
     } finally {
@@ -2793,6 +3007,46 @@ export class InboxView extends LitElement {
   }
 
   private keyBusy = false;
+
+  /** When the rows last changed place, so a press in flight is not a vote. */
+  private movedAt = -Infinity;
+  private order = '';
+
+  /** What this person can do about a closed row, without opening it. */
+  private renderRowActions(row: InboxRow): unknown {
+    if (!DECISION_KINDS.has(row.kind) || !needsReview(row)) return nothing;
+    if (row.state !== 'waiting' || (row.evidence as { own?: boolean }).own)
+      return nothing;
+    if (canDecideByKey(row))
+      return html`<inbox-decision
+        bar
+        .row=${row}
+        .movedAt=${this.movedAt}
+        @inbox-review=${(event: Event) => {
+          event.preventDefault();
+          void this.openRow(row);
+        }}
+      ></inbox-decision>`;
+    const label = row.kind === 'questions' ? 'Answer' : 'Review';
+    return html`<sl-button
+      class="open-row"
+      size="small"
+      aria-label=${`${label}: ${requestTitle(row)}`}
+      @click=${() => void this.openRow(row)}
+      >${label}</sl-button
+    >`;
+  }
+
+  /** Open a row from its button and go to the first thing to read or do. */
+  private async openRow(row: InboxRow): Promise<void> {
+    if (!this.expanded.has(row.id)) this.toggle(row);
+    await this.updateComplete;
+    this.renderRoot
+      .querySelector<HTMLElement>(
+        `article[data-id="${CSS.escape(row.id)}"] .row`
+      )
+      ?.focus({ preventScroll: true });
+  }
 
   private renderRow(row: InboxRow, index: number): unknown {
     const open = this.expanded.has(row.id);
@@ -2826,7 +3080,7 @@ export class InboxView extends LitElement {
                     ? html`<input
                         type="checkbox"
                         .checked=${picked}
-                        aria-label=${`Select ${rowTitle(row)}`}
+                        aria-label=${`Select ${requestTitle(row)}`}
                         @change=${() => this.toggleSelected(row)}
                       />`
                     : nothing
@@ -2853,18 +3107,19 @@ export class InboxView extends LitElement {
                     ><span class="sr-only">New. </span></span
                   >`
                 : nothing
-            }<span class="title">${rowTitle(row)}</span><br />
+            }<span class="title">${requestTitle(row)}</span><br />
             <span class="detail">${rowDetail(row)}</span>
           </span>
           <span class="meta">${rowMeta(row)}</span>
-          <sl-icon
-            class="chevron"
-            name="chevron-right"
-            aria-hidden="true"
-          ></sl-icon>
         </button>
+        ${open ? nothing : this.renderRowActions(row)}
+        <sl-icon
+          class="chevron"
+          name="chevron-right"
+          aria-hidden="true"
+          @click=${() => this.toggle(row)}
+        ></sl-icon>
       </div>
-      ${open ? nothing : rowRuleLink(row, this.selecting)}
       ${disclose(open, () => html`<div class=${this.selecting ? 'body picking' : 'body'} id=${bodyId}>${this.renderBody(row)}</div>`)}
     </article>`;
   }
@@ -3058,6 +3313,7 @@ export class InboxView extends LitElement {
         class="list"
         @click=${this.rememberLink}
         @keydown=${this.onKeydown}
+        @focusin=${this.rememberRow}
         @inbox-decided=${this.onDecided}
         @inbox-notice-dismiss=${this.onNoticeDismiss}
         @inbox-spend-alerts=${() => (this.spendAlerts = true)}
@@ -3162,7 +3418,7 @@ export class InboxView extends LitElement {
         ${this.dismissed.map(
           (row) =>
             html`<li>
-              ${rowTitle(row)} ·
+              ${requestTitle(row)} ·
               ${
                 row.reason === 'snoozed'
                   ? `Hidden until ${row.snooze_until ? formatLocalDateTime(row.snooze_until) : 'later'}`

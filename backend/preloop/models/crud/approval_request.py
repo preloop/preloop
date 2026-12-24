@@ -503,6 +503,68 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             )
         }
 
+    def marked_destructive(
+        self, db: Session, account_id: UUID, rows: list[models.ApprovalRequest]
+    ) -> set[UUID]:
+        """Find the requests whose own server marks the called tool destructive.
+
+        Args:
+            db: Database session.
+            account_id: Account that owns the requests.
+            rows: One page of requests.
+
+        Returns:
+            The ids of requests for a tool with ``destructiveHint: true``.
+        """
+        if not rows:
+            return set()
+        config, server, tool = (
+            models.ToolConfiguration,
+            models.MCPServer,
+            models.MCPTool,
+        )
+        called = func.coalesce(config.upstream_name, self.model.tool_name)
+        return set(
+            db.scalars(
+                select(self.model.id)
+                .outerjoin(
+                    config,
+                    and_(
+                        config.id == self.model.tool_configuration_id,
+                        config.account_id == account_id,
+                    ),
+                )
+                .join(
+                    server,
+                    and_(
+                        server.account_id == account_id,
+                        or_(
+                            server.id == config.mcp_server_id,
+                            and_(
+                                config.mcp_server_id.is_(None),
+                                server.name == self.model.server_name,
+                            ),
+                        ),
+                    ),
+                )
+                .join(
+                    tool,
+                    and_(
+                        tool.mcp_server_id == server.id,
+                        or_(
+                            tool.name == called,
+                            server.tool_prefix + "_" + tool.name == called,
+                        ),
+                    ),
+                )
+                .where(
+                    self.model.account_id == account_id,
+                    self.model.id.in_([row.id for row in rows]),
+                    tool.annotations.contains({"destructiveHint": True}),
+                )
+            )
+        )
+
     def get_visible(
         self, db: Session, *, request_id: UUID, account_id: UUID, viewer_id: UUID | None
     ) -> ApprovalRequest | None:

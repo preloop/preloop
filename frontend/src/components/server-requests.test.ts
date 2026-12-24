@@ -128,6 +128,15 @@ describe('Asking for a server', () => {
     return el;
   }
 
+  it('opens on the sample server when asked to, once', async () => {
+    const el = (await fixture(
+      html`<connect-server .canList=${true} .sample=${true}></connect-server>`
+    )) as MCPServerForm;
+    await waitUntil(() => sent.some((r) => r.path === '/mcp-servers/check'));
+    expect(JSON.stringify(sent)).to.contain(SAMPLE.url);
+    expect(find(el, '[data-catalog-id]')).to.equal(null);
+  });
+
   it('shows who runs a server, how to sign in and what its tools do before connecting', async () => {
     const el = await open('connect-server');
     const text = (id: string) =>

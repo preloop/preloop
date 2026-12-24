@@ -449,6 +449,8 @@ def usage(read: Read, unit: str) -> Result:
     result = Result(unit)
     if "cost" not in read.rights:
         return result
+    from preloop.services.price_gap_access import may_set_prices
+
     current = _models(read, read.window)
     prior = _models(read, read.previous)
     result.details = {
@@ -457,6 +459,8 @@ def usage(read: Read, unit: str) -> Result:
         "current": current,
         "prior": prior if prior["requests"] else None,
         "can_manage": read.inbox.manage_budgets,
+        "can_set_prices": bool(current["unpriced"])
+        and may_set_prices(read.db, read.user),
     }
     if "audit" in read.rights:
         result.details["tool_calls"] = read.db.scalar(

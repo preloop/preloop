@@ -4,6 +4,7 @@ import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { disclose } from '../console-motion';
 import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { getConsoleReaderIdentity } from '../utils/console-auth-identity';
 import { knownState, signInError } from '../utils/mcp-sign-in';
@@ -441,6 +442,14 @@ export class MyServers extends LitElement {
       }`;
   }
 
+  private get mayAsk(): boolean {
+    const permissions = currentConsoleSession()?.permissions;
+    return (
+      hasPermission(permissions, 'view_mcp_servers') &&
+      !hasPermission(permissions, 'create_mcp_servers')
+    );
+  }
+
   render(): unknown {
     return html`<section aria-labelledby="your-servers">
       <h2 id="your-servers">Your servers</h2>
@@ -456,6 +465,7 @@ export class MyServers extends LitElement {
               </div>`
             : html`<p>
                 No servers yet. An account admin can give you access to one.
+                ${this.mayAsk ? html`<a href="/console/tools?dialog=ask">Ask for a server</a>` : nothing}
               </p>`
           : this.failed
             ? nothing

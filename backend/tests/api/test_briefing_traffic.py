@@ -97,6 +97,44 @@ def test_pricing_and_budget(
     assert "model" not in client.get(ROOT + "gateway").json()["details"]["planes"]
 
 
+@pytest.mark.parametrize("lost", [None, "edit_ai_models", "feature"])
+def test_setting_prices_is_offered_only_where_it_works(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str | None,
+) -> None:
+    """A role that may edit models is not enough: the account must agree too."""
+    from preloop.plugins import account_hooks
+    from preloop.services import price_gap_access
+
+    _save(client, new_console=True)
+    row = _seed(db_session, test_user, "paid")
+    row.total_tokens, row.estimated_cost = 10, None
+    db_session.flush()
+    monkeypatch.setattr(
+        price_gap_access, "price_overrides_available", lambda *_: lost != "feature"
+    )
+
+    def authorize(
+        ctx: account_hooks.AuthorizationContext, action: str, resource: object
+    ) -> account_hooks.Decision:
+        assert ctx.user.id == test_user.id
+        return account_hooks.Decision("deny") if action == lost else account_hooks.ALLOW
+
+    previous = account_hooks.get_authorizer()
+    account_hooks.register_authorizer(authorize)
+    try:
+        home = client.get(ROOT + "usage?range=7d").json()
+        notice = client.get("/api/v1/cost/spend/attention?range=7d").json()
+    finally:
+        account_hooks.register_authorizer(previous)
+    assert home["coverage"]["unpriced"] == 1 and notice["price_gaps"]
+    assert home["details"]["can_set_prices"] is (lost is None)
+    assert notice["can_set_prices"] is (lost is None)
+
+
 def test_gateway(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:

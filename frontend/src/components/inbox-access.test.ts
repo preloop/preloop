@@ -116,6 +116,7 @@ describe('inbox-needs-you on Home', () => {
       agent: 'Example agent',
       tool: 'example_write',
       can_approve: true,
+      high_risk: false,
       arguments_complete: true,
       arguments: { path: '/tmp/example' },
       status: 'pending',
@@ -190,7 +191,7 @@ describe('inbox-needs-you on Home', () => {
       );
       await waitUntil(
         () =>
-          el.shadowRoot!.querySelectorAll('article.decision[data-skeleton-row]')
+          el.shadowRoot!.querySelectorAll('article.held[data-skeleton-row]')
             .length === 3
       );
       const before = el.offsetHeight;
