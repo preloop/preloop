@@ -571,6 +571,38 @@ def test_client_and_gateway_renew_simultaneously(
     assert not any(token in caplog.text for token in issuer.material)
 
 
+def build_cli_once(go: str, shared: Path, timeout: float = 180) -> str:
+    """Build the CLI under a lock, so every caller of one directory shares it.
+
+    A build that ran out of time is recorded: the other test workers then fail
+    at once instead of each waiting out the limit again. A build that failed
+    quickly is not, so a test retry can still recover from it.
+    """
+    import fcntl
+
+    built = shared / "subscription-cli"
+    timed_out = shared / "subscription-cli.timed-out"
+    with (shared / "subscription-cli.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if timed_out.exists():
+            pytest.fail("The shared CLI build already ran out of time")
+        if not built.exists():
+            partial = built.with_suffix(".partial")
+            try:
+                subprocess.run(
+                    [go, "build", "-o", str(partial), "./cmd/preloop"],
+                    cwd=STUB.parents[4],
+                    check=True,
+                    env={**os.environ, "PRELOOP_DISABLE_TELEMETRY": "true"},
+                    timeout=timeout,
+                )
+            except subprocess.TimeoutExpired:
+                timed_out.touch()
+                raise
+            partial.rename(built)
+    return str(built)
+
+
 @pytest.fixture(scope="session")
 def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
     """Build the release-gating binary once, shared by every xdist worker.
@@ -586,25 +618,36 @@ def preloop_cli(tmp_path_factory: pytest.TempPathFactory) -> str:
         pytest.fail(
             "Install Go or set PRELOOP_TEST_CLI to run the subscription safety suite"
         )
-    import fcntl
-
     shared = tmp_path_factory.getbasetemp()
     if "PYTEST_XDIST_WORKER" in os.environ:
         shared = shared.parent  # each worker has its own directory below this one
-    built = shared / "subscription-cli"
-    with (shared / "subscription-cli.lock").open("w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not built.exists():
-            partial = built.with_suffix(".partial")
-            subprocess.run(
-                [go, "build", "-o", str(partial), "./cmd/preloop"],
-                cwd=STUB.parents[4],
-                check=True,
-                env={**os.environ, "PRELOOP_DISABLE_TELEMETRY": "true"},
-                timeout=240,
-            )
-            partial.rename(built)
-    return str(built)
+    return build_cli_once(go, shared)
+
+
+@pytest.mark.parametrize(
+    ("outcome", "builds"), [("success", 1), ("timeout", 1), ("failure", 2)]
+)
+def test_shared_cli_build_repeats_only_after_a_quick_failure(
+    tmp_path: Path, outcome: str, builds: int
+) -> None:
+    """Workers reuse a good build and do not wait out a stuck one twice."""
+    calls = tmp_path / "calls"
+    go = tmp_path / "go"
+    action = {"success": 'touch "$3"', "timeout": "exec sleep 30", "failure": "exit 1"}
+    go.write_text(f'#!/bin/sh\necho build >> "{calls}"\n{action[outcome]}\n')
+    go.chmod(0o700)
+    limit = 2 if outcome == "timeout" else 30
+    if outcome == "success":
+        assert build_cli_once(str(go), tmp_path, limit) == build_cli_once(
+            str(go), tmp_path, limit
+        )
+    else:
+        with pytest.raises(subprocess.SubprocessError):
+            build_cli_once(str(go), tmp_path, limit)
+        again = pytest.fail.Exception if outcome == "timeout" else Exception
+        with pytest.raises(again):
+            build_cli_once(str(go), tmp_path, limit)
+    assert calls.read_text().count("build") == builds
 
 
 @pytest.mark.parametrize("event", ["PreToolUse", "PostToolUse", "PostToolUseFailure"])

@@ -220,12 +220,13 @@ def test_self_hosted_jobs_never_download_the_hosted_npm_cache() -> None:
     """A stalled archive download held a lint job until its time limit."""
     setups = [
         step["with"]
-        for job in workflow("ci.yml")["jobs"].values()
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml"))
+        for job in workflow(path.name)["jobs"].values()
         for step in job.get("steps", [])
         if step.get("uses", "").startswith("actions/setup-node@")
         and "cache" in step["with"]
     ]
-    assert len(setups) >= 4
+    assert len(setups) >= 7
     for setup in setups:
         assert setup["cache"] == (
             "${{ runner.environment == 'github-hosted' && 'npm' || '' }}"
