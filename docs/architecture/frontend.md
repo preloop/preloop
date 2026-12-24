@@ -468,6 +468,10 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+- Home reads its rows, the notices behind them and the count with
+  `GET /api/v1/console/inbox/home`: one evaluation, the same rights and order
+  as the Inbox. A part that fails is null and named, and Home asks for it
+  alone. With an older server Home uses the separate requests.
 - The first Inbox count of a visit waits for the page's own reads
   (`src/utils/after-page-reads.ts`): 150 ms without a request, two seconds at
   most. Until then the badge shows the last known number of this person and
