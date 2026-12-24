@@ -660,6 +660,80 @@ describe('Runners grouped behind the personal switch', () => {
       expect(reads).to.equal(2);
     });
 
+    it('reads again after every gap', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      await openBuilds(root);
+      const names = () =>
+        [...root.querySelectorAll('.group .name')].map(
+          (node) => node.textContent
+        );
+      for (const round of [1, 2, 3]) {
+        route(/\/runners\/groups$/, () =>
+          json({
+            items: [group('builds', 59, 1), group(`new-${round}`, 1, 1)],
+            next_cursor: null,
+          })
+        );
+        route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+          json({
+            items: [
+              {
+                ...member(0),
+                record: { ...record(0), name: `Renamed ${round}` },
+              },
+            ],
+            next_cursor: null,
+          })
+        );
+        dropLive();
+        returnLive();
+        await waitUntil(
+          () => names().includes(`new-${round}`),
+          `groups after gap ${round}`
+        );
+        await waitUntil(
+          () => root.textContent!.includes(`Renamed ${round}`),
+          `the open group after gap ${round}`
+        );
+      }
+    });
+
+    it('reads once more when a gap ends during the read for another', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      const slow = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/runners\/groups$/, () =>
+        ++reads === 1
+          ? slow.promise
+          : json({ items: [group('newest', 1, 1)], next_cursor: null })
+      );
+      dropLive();
+      returnLive();
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads, 'no second read beside the first').to.equal(1);
+      slow.resolve(json({ items: [group('older', 1, 1)], next_cursor: null }));
+      await waitUntil(() => root.textContent!.includes('newest'));
+      expect(reads).to.equal(2);
+    });
+
+    it('reads the Classic table again after every gap', async () => {
+      let rows = [record(0)];
+      route(/\/v1\/runners$/, () => json(rows));
+      const view = await mount(false);
+      await waitUntil(() => view['runners'].length === 1);
+      for (const name of ['first', 'second', 'third']) {
+        rows = [{ ...record(0), name }];
+        dropLive();
+        returnLive();
+        await waitUntil(() => view['runners'][0].name === name, name);
+      }
+    });
+
     it('waits for the first load of the Classic table', async () => {
       const first = Promise.withResolvers<Response>();
       let reads = 0;
