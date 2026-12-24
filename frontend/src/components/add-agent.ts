@@ -262,6 +262,9 @@ export class AddAgent extends LitElement {
         padding: 0;
         margin-bottom: var(--sl-spacing-x-small);
       }
+      .tool-list ~ .field {
+        margin-top: var(--sl-spacing-small);
+      }
       .tool-list {
         list-style: none;
         margin: 0;

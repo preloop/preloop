@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cannot save rules can propose the change where proposals are allowed.
 - New console: **My access** lists your servers, your sign-in to each one and
   the tools you can call, with the reason.
+- New console: ask for a server. A member who may not connect one can ask for it
+  with one line why. Admins connect or decline it from the Inbox, and the member
+  sees the answer on Home and on **Tools**. Needs a small database migration.
+- Connecting a server: each listed server shows who runs it, how to sign in, and
+  its main tools marked as reads or changes. The list has 15 servers, search,
+  categories and one sample server without sign-in, run by a third party.
 
 - New console: **All runs** lists every run in order with sortable columns.
   Home shows what agents are working on now. The Agents list has a column
@@ -31,6 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Both editors detect changes made since the profile was opened.
 
 ### Changed
+
+- New console, first run: each step of the plan opens the matching form with what
+  is known filled in, leads on to the next step, and is ticked when you return.
+  A one-person account sees the six-step team plan only if it asks for a team.
+- New console: **Add** has one entry for agents, then asks which agent you mean.
+- New console, **Add an agent**: tools that do not say whether they change
+  anything can be chosen. Every call to them waits for approval.
 
 - New console: rows, groups, filters, banners, menus and tabs open, close and
   switch with one short motion. A page change fades once. Nothing moves on a
@@ -97,6 +110,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Saving the first rule on a tool from the rule editor no longer fails with
   "Field required".
+- Creating an account no longer records a failed sign-in when the email address
+  still has to be verified. Each mistake shows under its own field.
+- Connecting a listed server that needs no sign-in no longer waits about six
+  seconds for a sign-in check.
+- An agent that connects with its own key is no longer listed as "Not started on
+  its machine yet".
+
 - New console, Audit log: a call made with an agent's own credential names that
   agent instead of "System". Searching for an agent finds its allowed, held,
   denied, failed and refused calls, and the export holds the same events.

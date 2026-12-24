@@ -4,6 +4,11 @@ In the New UI, open **Tools → Servers** and choose **Connect a server** or
 open a server and choose **More → Edit server**. In Classic, add an MCP
 server in **Tools** or open **Connection → Edit connection**.
 
+A member who may not connect servers sees **Ask for a server** on that page in
+New. The request, with one line why, waits in the Inbox of everyone who may
+connect servers. **Connect** opens the form filled in, and **Decline** needs a
+reason. The member sees the answer on Home and under **Tools → Servers**.
+
 **Shared service connection** in New and **Shared connection** in Classic
 use one provider credential across the account. This is the default for
 existing servers.
