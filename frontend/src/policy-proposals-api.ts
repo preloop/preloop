@@ -8,7 +8,27 @@ import { REST_API_PREFIX } from './api-path';
 import { SectionRefused } from './console-read-cache';
 import { getConsoleReaderIdentity } from './utils/console-auth-identity';
 
+export interface RuleEffect {
+  caller: string | null;
+  decision: string;
+  recipient: string;
+  cadence: string;
+  condition?: string;
+  risk: 'unknown' | 'loosens' | 'tightens' | 'same';
+  groups: Array<{
+    server: string;
+    tools: string[];
+    before: string;
+    after: string;
+  }>;
+}
+
 export interface PolicyProposal {
+  proposer_name?: string;
+  decided_by?: string;
+  effect?: RuleEffect;
+  current_effect?: RuleEffect;
+  reason?: string;
   kind: 'policy_change';
   id: string;
   proposer: Record<string, string>;
@@ -66,7 +86,7 @@ export async function policyProposalPage(
   const pending = page.filter((row) => {
     if (
       row?.kind !== 'policy_change' ||
-      row.status !== 'pending' ||
+      !['pending', 'conflict'].includes(row.status) ||
       typeof row.id !== 'string' ||
       !row.id.trim() ||
       ids.has(row.id) ||

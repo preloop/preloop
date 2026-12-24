@@ -1841,7 +1841,10 @@ describe('AttentionView', () => {
       diff
         .querySelector<HTMLElement>(`sl-button[variant="${variant}"]`)!
         .click();
-      await answerConfirmDialog(true);
+      await answerConfirmDialog(
+        true,
+        decision === 'decline' ? 'Please revise' : undefined
+      );
       await waitUntil(() => text(el).includes('Nothing needs you right now.'));
       expect(readAttentionSummary()?.total).to.equal(0);
       release(json([review]));

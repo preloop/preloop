@@ -1591,7 +1591,8 @@ export class RuleDirectory extends LitElement {
             this.session.cache,
             new URL(this.address).searchParams.get('proposal'),
             this.can('manage_policies') || 'mine',
-            this.changed
+            this.changed,
+            this.filters.q
           )
         : nothing;
     if (!this.allowed && this.kind === 'rules' && this.can('view_policies'))

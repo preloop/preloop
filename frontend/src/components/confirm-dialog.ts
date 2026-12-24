@@ -14,6 +14,7 @@ export interface ConfirmDialogOptions {
   /** Extra muted line under the message, for consequences worth spelling out. */
   detail?: string;
   content?: HTMLElement;
+  validate?: () => boolean;
   /** Nested shadow DOM hides the actual trigger from document.activeElement. */
   returnFocusOnCancel?: HTMLElement;
   /** Drop a scoped question when its page or signed-in identity goes away. */
@@ -96,6 +97,27 @@ export class ConfirmDialog extends LitElement {
           align-items: center;
         }
       }
+      textarea {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px;
+        margin-top: 6px;
+        font: inherit;
+        color: inherit;
+        background: var(--sl-input-background-color);
+        border: 1px solid var(--sl-input-border-color);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      sl-dialog[data-console-form] sl-button[slot='footer']::part(label) {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.4;
+      }
+      sl-dialog[data-console-form] sl-button[slot='footer']::part(base) {
+        align-items: center;
+        height: auto;
+      }
       .message {
         color: var(--sl-color-neutral-800);
         white-space: pre-line;
@@ -169,6 +191,7 @@ export class ConfirmDialog extends LitElement {
   }
 
   private confirm(): void {
+    if (this.options?.validate && !this.options.validate()) return;
     this.returnFocusOnCancel = undefined;
     if (this.remember && this.options?.rememberKey)
       this.remembered.add(this.options.rememberKey);

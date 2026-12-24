@@ -1,3 +1,4 @@
+import type { ProposalPreview } from './components/rule-proposal-summary';
 import {
   policyProposalPage,
   policyProposalsEndpoint,
@@ -16,6 +17,7 @@ const previewKey = {
 export interface PolicyPreview {
   count: number;
   partial: boolean;
+  proposals?: ProposalPreview[];
   first?: { id: string; loosens: boolean };
   expires?: number;
   failed?: boolean;
@@ -58,6 +60,16 @@ async function load(
   });
   if (!canPreviewPolicies(cache)) throw new SectionRefused();
   const preview: PolicyPreview = { count: pending.length, partial };
+  if (pending.length)
+    preview.proposals = pending.map(
+      ({ id, status, expires_at, proposer_name, effect }) => ({
+        id,
+        status,
+        expires_at,
+        proposer_name,
+        effect,
+      })
+    );
   for (const row of pending) {
     const expires = Date.parse(row.expires_at);
     preview.first ??= { id: row.id, loosens: row.summary?.loosens === true };
