@@ -731,7 +731,8 @@ paths:
       summary: Refresh Token
       description: "Refresh an access token using a refresh token.\n\nArgs:\n    request:\
         \ Refresh token request.\n\nReturns:\n    New access token.\n\nRaises:\n \
-        \   HTTPException: If the refresh token is invalid or expired."
+        \   HTTPException: 401 if the refresh token is invalid, revoked or\n     \
+        \   expired; 503 if the database could not be asked."
       operationId: refresh_token_api_v1_auth_refresh_post
       requestBody:
         content:
