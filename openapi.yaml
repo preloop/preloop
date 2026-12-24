@@ -114211,8 +114211,12 @@ components:
           description: 'Justification parameter mode: null (inherit), ''off'', ''optional'',
             or ''required'''
         account_id:
-          type: string
+          anyOf:
+          - type: string
+          - type: 'null'
           title: Account Id
+          description: 'Ignored by the API: the configuration always belongs to the
+            caller''s account'
         upstream_name:
           anyOf:
           - type: string
@@ -114234,7 +114238,6 @@ components:
       type: object
       required:
       - tool_name
-      - account_id
       title: ToolConfigurationCreate
       description: Schema for creating tool configuration.
     ToolConfigurationResponse:
