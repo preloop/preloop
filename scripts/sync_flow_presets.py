@@ -40,6 +40,7 @@ from preloop.models.db.session import get_db_session
 from preloop.models.crud.flow import CRUDFlow
 from preloop.models.models.flow import Flow
 from preloop.models import schemas
+from preloop.models.schemas.flow import FLOW_LIMIT_FIELDS
 from preloop.flow_presets import FLOW_PRESETS, PRESETS_DIRS
 from preloop.services.flow_presets_service import (
     compute_content_hash,
@@ -80,10 +81,9 @@ PRESET_UNMANAGED_FIELDS = frozenset(
         "tools_customized",
         "preset_update_available",
         # Per-run limit fields, not columns: FlowCreate folds them into
-        # agent_config.limits (max_usd / max_turns), and agent_config is a
+        # agent_config.limits (see FLOW_LIMIT_FIELDS), and agent_config is a
         # managed row field, so a preset that sets them still syncs them.
-        "max_budget",
-        "max_iterations",
+        *FLOW_LIMIT_FIELDS,
     }
 )
 
