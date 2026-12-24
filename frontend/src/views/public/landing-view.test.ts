@@ -264,6 +264,10 @@ describe('LandingView FAQ topics', () => {
             command: 'curl -fsSL https://preloop.ai/install/cli | sh',
           },
           { step: '2. Log in', command: 'preloop login' },
+          {
+            step: 'Windows',
+            command: 'irm https://preloop.ai/install/cli.ps1 | iex',
+          },
         ],
       },
     });
@@ -277,9 +281,13 @@ describe('LandingView FAQ topics', () => {
       (code) => code.textContent
     );
     // Off preloop.ai the installer carries this instance's URL (D23).
-    expect(commands).to.deep.equal([cliInstallCommand(), 'preloop login']);
+    expect(commands).to.deep.equal([
+      cliInstallCommand(),
+      'preloop login',
+      'irm https://preloop.ai/install/cli.ps1 | iex',
+    ]);
     expect(commands[0]).to.contain('PRELOOP_URL=');
-    expect(setup.querySelectorAll('.copy-btn')).to.have.length(2);
+    expect(setup.querySelectorAll('.copy-btn')).to.have.length(3);
     // One config needs no tabs.
     expect(setup.querySelector('[role="tablist"]')).to.not.exist;
   });

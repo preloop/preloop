@@ -2261,12 +2261,13 @@ export class LandingView extends LitElement {
                               steps: this._cliSetup.map((step) => ({
                                 label: step.step,
                                 // Off preloop.ai the installer needs this
-                                // instance's URL (D23).
-                                command: step.command.includes(
-                                  'preloop.ai/install/cli'
-                                )
-                                  ? cliInstallCommand()
-                                  : step.command,
+                                // instance's URL (D23). cli.ps1 is left alone.
+                                command:
+                                  /preloop\.ai\/install\/cli(?![\w.])/.test(
+                                    step.command
+                                  )
+                                    ? cliInstallCommand()
+                                    : step.command,
                               })),
                             },
                           ]}
