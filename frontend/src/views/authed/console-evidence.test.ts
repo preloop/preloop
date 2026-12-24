@@ -348,6 +348,168 @@ describe('Audit evidence in the new console', () => {
     await waitUntil(() => note()?.textContent?.includes('30 days'));
   });
 
+  describe('grouped by call', () => {
+    const at = '2025-03-30T12:00:00Z';
+    const call = {
+      correlation_id: 'call',
+      outcome: 'executed',
+      primary_event: {
+        id: 'primary',
+        action: 'tool_call',
+        status: 'success',
+        timestamp: at,
+        details: { tool_name: 'example_tool', runtime_principal_name: 'Agent' },
+      },
+      sub_events: [
+        {
+          id: 'rule',
+          action: 'policy_require_approval',
+          status: 'require_approval',
+          timestamp: at,
+          details: { rule_description: 'Example rule' },
+        },
+        {
+          id: 'asked',
+          action: 'approval_created',
+          status: 'pending',
+          timestamp: at,
+          details: {},
+        },
+        {
+          id: 'decided',
+          action: 'approval_approved',
+          status: 'approved',
+          timestamp: '2025-03-30T12:01:00Z',
+          details: {},
+        },
+      ],
+    };
+    let answer: { groups: unknown[]; total: number; total_capped?: boolean };
+    const grouped = () =>
+      requests
+        .filter(({ url }) => url.includes('/audit-logs/grouped?'))
+        .map(({ url }) => new URL(url, location.origin).searchParams);
+    const text = (view: AuditView) =>
+      view.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    const press = (view: AuditView, label: string) =>
+      [...view.shadowRoot!.querySelectorAll('button')]
+        .find((button) => button.textContent!.includes(label))!
+        .click();
+    const open = async (query: string) => {
+      history.replaceState(null, '', '/console/audit' + query);
+      return fixture<AuditView>(html`<audit-view></audit-view>`);
+    };
+    const ready = (view: AuditView) =>
+      waitUntil(() => view.shadowRoot!.querySelector('.timeline-group'));
+
+    beforeEach(() => {
+      answer = { groups: [call], total: 1 };
+      fetchStub
+        .withArgs(sinon.match(/audit-logs\/grouped/))
+        .callsFake(async (input) => {
+          requests.push({ url: String(input), body: {} });
+          return reply(answer);
+        });
+    });
+
+    it('keeps the event list as the default and the choice in the address', async () => {
+      const view = await open('?range=7d&outcome=executed');
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      expect(grouped()).to.have.length(0);
+      const events = requests.find(({ url }) => url.includes('/events/page'))!
+        .body as { start: string; end: string };
+
+      press(view, 'Group by call');
+      await ready(view);
+      const address = new URL(location.href).searchParams;
+      expect(address.get('view')).to.equal('calls');
+      expect(address.get('range')).to.equal('7d');
+      const [asked] = grouped();
+      expect(asked.getAll('outcome')).to.deep.equal(['executed']);
+      const span =
+        Date.parse(asked.get('end_date')!) -
+        Date.parse(asked.get('start_date')!);
+      expect(span).to.equal(
+        Date.parse(events.end) - Date.parse(events.start) - 1
+      );
+      expect(text(view)).to.include('Only the last 7 days.');
+      expect(text(view)).to.include('check the newest 5,000 entries');
+
+      press(view, 'Group by call');
+      await waitUntil(() => !!table(view)?.querySelector('.name a'));
+      expect(new URL(location.href).searchParams.has('view')).to.equal(false);
+      expect(grouped()).to.have.length(1);
+    });
+
+    it('shows one line per call and opens its events', async () => {
+      const view = await open('?view=calls');
+      await ready(view);
+      const root = view.shadowRoot!;
+      expect(root.querySelectorAll('.timeline-group')).to.have.length(1);
+      expect(root.querySelector('.why')!.textContent).to.equal(
+        'Rule: Example rule · approved after 1m'
+      );
+      expect(root.querySelector('.record-count')!.textContent!.trim()).to.equal(
+        '1 entry'
+      );
+      expect(root.querySelector('.sub-event-row')).to.equal(null);
+      root.querySelector<HTMLButtonElement>('.expand-toggle')!.click();
+      await view.updateComplete;
+      expect(root.querySelectorAll('.sub-event-row')).to.have.length(3);
+      expect(requests.some(({ url }) => url.includes('/events/page'))).to.equal(
+        false
+      );
+    });
+
+    it('widens the period in the same view', async () => {
+      const view = await open('?view=calls');
+      await ready(view);
+      view
+        .shadowRoot!.querySelector<HTMLButtonElement>('[data-wider-range]')!
+        .click();
+      await waitUntil(() => grouped().length === 2);
+      const params = grouped()[1];
+      const days =
+        (Date.parse(params.get('end_date')!) -
+          Date.parse(params.get('start_date')!)) /
+        86400000;
+      expect(Math.round(days)).to.equal(7);
+      expect(new URL(location.href).search).to.include('view=calls');
+    });
+
+    it('never ignores a filter it cannot apply', async () => {
+      const view = await open('?view=calls&q=policy&agent=Example&range=30d');
+      await waitUntil(() =>
+        view.shadowRoot!.querySelector('[data-events-only]')
+      );
+      expect(text(view)).to.include(
+        'Grouping by call cannot use: search, agent.'
+      );
+      expect(grouped()).to.have.length(0);
+      press(view, 'Remove and group');
+      await ready(view);
+      const address = new URL(location.href).searchParams;
+      expect(address.has('q') || address.has('agent')).to.equal(false);
+      expect(address.get('range')).to.equal('30d');
+    });
+
+    it('says when a period is empty or the read failed', async () => {
+      answer = { groups: [], total: 0 };
+      const view = await open('?view=calls');
+      await waitUntil(() =>
+        text(view).includes('No events in the last 24 hours')
+      );
+      fetchStub
+        .withArgs(sinon.match(/audit-logs\/grouped/))
+        .callsFake(async () => reply({}, 500));
+      view
+        .shadowRoot!.querySelector<HTMLButtonElement>('[data-wider-range]')!
+        .click();
+      await waitUntil(() => text(view).includes('Could not load the calls.'));
+      expect(text(view)).not.to.include('No events');
+    });
+  });
+
   it('offers a wider range when the last 24 hours are empty', async () => {
     history.replaceState(null, '', '/console/audit');
     fetchStub.callsFake(async (input) =>
