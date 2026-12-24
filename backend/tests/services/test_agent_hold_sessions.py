@@ -6,6 +6,7 @@ every request and every lookup opens, rolls back and closes its own.
 """
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -15,10 +16,12 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import invitations
+from preloop.api.endpoints import agent_review, invitations
 from preloop.models import models
 from preloop.models.crud import (
+    action_plan,
     agent_hold,
+    agent_settings,
     crud_account,
     crud_flow,
     crud_role,
@@ -227,12 +230,12 @@ async def test_a_retry_after_a_lost_answer_returns_the_receipt(
         """Commit, then lose the answer as a dropped connection does."""
         result = await dispatch(*call, mutation=mutation)
         if mutation is not None:
-            raise ToolError("Could not verify the operation outcome.")
+            raise ConnectionError("The answer was lost.")
         return result
 
     with monkeypatch.context() as broken:
         broken.setattr(bridge.http, "dispatch", lost)
-        with pytest.raises(ToolError):
+        with pytest.raises(ConnectionError):
             await _call(live, caller, **args)
     live.db.rollback()
     assert not live.enabled(flow)
@@ -241,6 +244,63 @@ async def test_a_retry_after_a_lost_answer_returns_the_receipt(
     retried = await _call(live, caller, **args)
     assert retried == {"status": "committed", "receipts": stored.receipts}
     assert _changes(live) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("point", ["review", "commit"])
+async def test_a_parallel_approval_returns_the_same_receipt(
+    live: Fixture, monkeypatch: pytest.MonkeyPatch, point: str
+) -> None:
+    """The slower of two equal approvals reports the change, not an error."""
+    _, _, path, decision = await _held(live)
+    body = {**decision, "approve": True}
+    faster: list[Any] = []
+    bridge = live.app.state.dynamic_mcp.management_bridge
+    dispatch, review = bridge.http.dispatch, agent_review.review
+
+    async def dispatch_after(*call: Any, mutation: Any = None) -> Any:
+        """Let the other approval commit just before this one does."""
+        if mutation is not None and not faster:
+            faster.append(None)
+            await dispatch(*call, mutation=mutation)
+        return await dispatch(*call, mutation=mutation)
+
+    def review_after(*call: Any) -> Any:
+        """Let the other approval finish before this one is checked."""
+        if not faster:
+            faster.append(None)
+            faster[0] = live.client.post(path, json=body)
+        return review(*call)
+
+    if point == "commit":
+        monkeypatch.setattr(bridge.http, "dispatch", dispatch_after)
+    else:
+        monkeypatch.setattr(agent_review, "review", review_after)
+    slower = live.client.post(path, json=body)
+    assert faster and slower.status_code == 200, slower.text
+    assert slower.json()["status"] == "committed" and slower.json()["receipts"]
+    if faster[0] is not None:
+        assert slower.json() == faster[0].json()
+    assert _invitations(live) == _changes(live) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_retired_flow_does_not_make_a_name_ambiguous(live: Fixture) -> None:
+    """Only flows that can still be chosen count as a match."""
+    flow, retired = _flow(live, "Nightly Review"), _flow(live, "nightly review")
+    retired.retired_at = datetime.now(UTC)
+    live.db.commit()
+    account = live.user.account_id
+    names = "NIGHTLY review"
+    assert agent_settings.flow_targets(live.db, account, names) == [flow]
+    selector = {"action": "flow.pause", "name": names}
+    assert [row for row, _ in action_plan.candidates(live.db, account, selector)] == [
+        flow
+    ]
+    retired.retired_at = None
+    live.db.commit()
+    assert len(agent_settings.flow_targets(live.db, account, names)) == 2
+    assert len(action_plan.candidates(live.db, account, selector)) == 2
 
 
 @pytest.mark.asyncio

@@ -174,7 +174,10 @@ def flow_targets(db: Session, account_id: UUID, name: str) -> list[models.Flow]:
         db.scalars(
             select(models.Flow)
             .filter_by(account_id=account_id, builtin_agent=False, is_preset=False)
-            .where(func.lower(models.Flow.name) == func.lower(name))
+            .where(
+                models.Flow.retired_at.is_(None),
+                func.lower(models.Flow.name) == func.lower(name),
+            )
             .limit(2)
         )
     )

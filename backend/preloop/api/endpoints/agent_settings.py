@@ -307,14 +307,28 @@ def decide_agent_hold(
         digest=hold.digest,
         revision=body.revision,
     )
-    if hold.status == "committed":
-        # The change was applied, but the first answer may have been lost.
+
+    def applied() -> dict[str, Any]:
+        """Return the stored receipt of a change that is already in place."""
         return dict(
             **receipt,
             status="committed",
             decision="approved",
             receipts=verified_receipts(db, hold),
         )
+
+    def applied_meanwhile() -> bool:
+        """Whether a parallel approval of the same request was faster."""
+        db.refresh(hold)
+        return (
+            body.approve
+            and hold.status == "committed"
+            and hmac.compare_digest(hold.digest, body.digest)
+        )
+
+    if hold.status == "committed":
+        # The change was applied, but the first answer may have been lost.
+        return applied()
     bridge = agent_review.bridge_for(request)
 
     def verify(session: Session, actor: models.User, row: models.AgentHold) -> None:
@@ -327,7 +341,12 @@ def decide_agent_hold(
         ):
             raise HTTPException(409, agent_review.CHANGED)
 
-    verify(db, current_user, hold)
+    try:
+        verify(db, current_user, hold)
+    except HTTPException:
+        if applied_meanwhile():
+            return applied()
+        raise
     if not body.approve:
         event_id = crud.deny(db, hold, (body.reason or "").strip() or None)
         return dict(
@@ -342,6 +361,8 @@ def decide_agent_hold(
     try:
         result = release(bridge, hold, proof, db, verify)
     except (ToolError, LookupError) as exc:
+        if applied_meanwhile():
+            return applied()
         raise HTTPException(
             409, "Access or the request changed. Review it again."
         ) from exc

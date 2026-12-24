@@ -118,6 +118,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Built-in Preloop agent: its model and tool calls work again. They were refused
   with 401 because the check of the agent's own key could not see the private
   conversation the key belongs to. Other people still cannot read it.
+- Hosted OpenCode conversations without a repository, such as the built-in
+  Preloop agent, no longer mark a finished answer as failed. The answer, or its
+  error, is now read from the OpenCode server.
 - Built-in Preloop agent: approving a held change no longer ends in an error
   after the change was made. Approving the same request again returns the same
   receipt and changes nothing. A flow can be named in any letter case, and when

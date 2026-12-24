@@ -621,7 +621,18 @@ class ManagementBridge:
             live_plan,
             projection.changes,
         )
-        await self.http.dispatch(live, op, arguments, mutation=mutation)
+        try:
+            await self.http.dispatch(live, op, arguments, mutation=mutation)
+        except ToolError:
+            # The same request may have been applied by a parallel call, which
+            # this one then lost to. Report that receipt instead of an error.
+            applied = await run_db_async(lookup)
+            if (
+                not applied
+                or applied.status != "committed"
+                or not hmac.compare_digest(applied.digest, frozen)
+            ):
+                raise
         committed = await run_db_async(lookup)
         if not committed or committed.status != "committed":
             raise ToolError("Could not verify the operation outcome.")
