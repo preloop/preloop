@@ -413,7 +413,7 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
                     "Active",
                     "Own sign-in",
                     "own",
-                    f"/console/people/members?member={r.id}",
+                    f"/console/people/{r.id}",
                 )
             )
     elif kind == "device":
@@ -520,7 +520,7 @@ def project(db: Session, scope: MapScope, kind: Kind, rows: list[Any]) -> list[M
                     "Error" if r.status == "error" else _plural(tools, "tool"),
                     _plural(rules, "rule"),
                     "own" if r.connection_mode == "per_member" else "shared",
-                    f"/console/tools/servers/{r.id}",
+                    f"/console/tools?server={r.id}",
                 )
             )
     elif kind == "model":
