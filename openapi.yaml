@@ -18233,13 +18233,13 @@ paths:
       - Tools
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. Routes that\n\
-        Preloop made to ask an owner one question are left out unless asked for. The\n\
-        ``X-Total-Count`` header carries how many.\n\nArgs:\n    response: Receives\
-        \ the ``X-Total-Count`` header.\n    account: Current user's account (from\
-        \ dependency)\n    current_user: Authenticated user.\n    db: Database session\n\
-        \    include_generated: Also list routes made for one owner question each.\n\
-        \nReturns:\n    List of approval routes"
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
+        \ routes"
       operationId: list_approval_workflows_api_v1_approval_workflows_get
       deprecated: true
       security:
@@ -18250,10 +18250,12 @@ paths:
         required: false
         schema:
           type: boolean
-          description: Also list the routes Preloop made for one owner question each.
-          default: false
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
           title: Include Generated
-        description: Also list the routes Preloop made for one owner question each.
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
@@ -18322,13 +18324,13 @@ paths:
       - Approval routes
       summary: List Approval Routes
       description: "List all approval routes for the current user's account.\n\nThe\
-        \ endpoint returns every approval route without pagination. Routes that\n\
-        Preloop made to ask an owner one question are left out unless asked for. The\n\
-        ``X-Total-Count`` header carries how many.\n\nArgs:\n    response: Receives\
-        \ the ``X-Total-Count`` header.\n    account: Current user's account (from\
-        \ dependency)\n    current_user: Authenticated user.\n    db: Database session\n\
-        \    include_generated: Also list routes made for one owner question each.\n\
-        \nReturns:\n    List of approval routes"
+        \ endpoint returns every approval route without pagination, and marks the\n\
+        ones Preloop made to ask an owner one question as ``generated``. The\n``X-Total-Count``\
+        \ header carries how many it returns.\n\nArgs:\n    response: Receives the\
+        \ ``X-Total-Count`` header.\n    account: Current user's account (from dependency)\n\
+        \    current_user: Authenticated user.\n    db: Database session\n    include_generated:\
+        \ False leaves out the generated routes.\n\nReturns:\n    List of approval\
+        \ routes"
       operationId: list_approval_routes_api_v1_approval_routes_get
       security:
       - bearerAuth: []
@@ -18338,10 +18340,12 @@ paths:
         required: false
         schema:
           type: boolean
-          description: Also list the routes Preloop made for one owner question each.
-          default: false
+          description: Pass false to leave out the routes Preloop made for one owner
+            question each, which nothing uses since.
+          default: true
           title: Include Generated
-        description: Also list the routes Preloop made for one owner question each.
+        description: Pass false to leave out the routes Preloop made for one owner
+          question each, which nothing uses since.
       responses:
         '200':
           description: Successful Response
@@ -56340,6 +56344,16 @@ components:
           - type: number
           - type: 'null'
           title: Estimated Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
+          description: 'What a zero in these amounts stands for: use a subscription
+            covered, or too many requests to check. Null for a real zero.'
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -64499,6 +64513,13 @@ components:
           - type: string
           - type: 'null'
           title: Account Id
+        generated:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Generated
+          description: True for a route Preloop made to ask an owner one question,
+            which nothing uses since. Null when the answer did not check.
         webhook_secret:
           anyOf:
           - type: string
@@ -76477,6 +76498,14 @@ components:
           - type: number
           - type: 'null'
           title: Prior Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld
@@ -76628,6 +76657,14 @@ components:
           - type: number
           - type: 'null'
           title: Known Cost
+        zero_cost:
+          anyOf:
+          - type: string
+            enum:
+            - covered
+            - unclear
+          - type: 'null'
+          title: Zero Cost
         cost_withheld:
           type: boolean
           title: Cost Withheld

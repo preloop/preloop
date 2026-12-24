@@ -695,7 +695,7 @@ def get_model_directory(
     from sqlalchemy.exc import SQLAlchemyError
     from preloop.models.crud.resource_share import crud_resource_share
     from preloop.plugins.account_hooks import VISIBLE_AI_MODEL, filter_viewable
-    from preloop.services.model_directory import can_view_directory_cost
+    from preloop.services.model_directory import can_view_directory_cost, is_zero_cost
 
     from preloop.services.analytics_history import (
         resolve_history_window,
@@ -742,6 +742,7 @@ def get_model_directory(
     )
     usage: dict[str, dict[str, Any]] = {}
     sessions: dict[str, int] = {}
+    covered: dict[str, bool | None] = {}
     available = include_usage
     prior = None
 
@@ -768,6 +769,14 @@ def get_model_directory(
                     lambda: usage_groups(start, end),
                 )
             )
+            if can_view_cost:
+                covered = crud_api_usage.covered_models(
+                    db,
+                    account_id=account_id,
+                    ai_model_ids=[k for k, v in usage.items() if is_zero_cost(v)],
+                    start_date=start,
+                    end_date=end,
+                )
             if (
                 can_view_cost
                 and count_only
@@ -800,6 +809,7 @@ def get_model_directory(
                 rate=rates[key],
                 usage=usage.get(key, {}) if available else None,
                 sessions=sessions.get(key, 0) if available else None,
+                covered=covered.get(key, False),
             )
         )
     result = directory(

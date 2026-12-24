@@ -56,8 +56,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   call really gets: a route alone does not hold a native tool, and a tool that
   is off is refused.
 - **Approval routes**: routes that Preloop makes to ask an owner one question are
-  one counted line, and no longer appear where you choose a route.
-  `GET /approval-routes` returns them with `include_generated=true`.
+  one counted line, and no longer appear where you choose a route. One that a
+  tool, a rule, another route or an agent uses stays an ordinary route.
+  `GET /approval-routes` still returns all of them, marks these with `generated`,
+  and leaves them out with `include_generated=false`.
+- **Models**: use that a subscription covered no longer reads "$0.00".
 - Home says what its flow and model counts leave out. The cost per output is
   known again when one call failed before it used a token, and Classic no longer
   says "No budget set" when it could not read the budgets.

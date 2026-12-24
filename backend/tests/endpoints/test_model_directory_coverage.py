@@ -114,6 +114,7 @@ async def _directory(
             completion_tokens=0,
             total_tokens=item.tokens,
             estimated_cost=item.cost,
+            cost_source=None,
             cache_read_tokens=0,
             cache_creation_tokens=0,
             meta_data={},
