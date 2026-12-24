@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 import { agentsRoute } from './agent-routes';
 import '../../components/view-header';
@@ -739,39 +740,39 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           @column-toggle=${(e: CustomEvent) => this.showColumn(e.detail.id, e.detail.visible)}
           @columns-reset=${this.resetColumns}
         ></column-picker>
-        ${
-          this.filtersOpen
-            ? html`<div class="extra">
-                ${this.pick(
-                  'kind',
-                  'All kinds',
-                  (opts?.kinds || []).map((k) => [k, agentKindLabel(k)])
-                )}
-                ${this.pick(
-                  'source',
-                  'All sources',
-                  (opts?.sources || []).map((k) => [k, k.replace(/_/g, ' ')])
-                )}
-                <sl-input
-                  clearable
-                  size="small"
-                  placeholder="Owner username"
-                  aria-label="Owner username"
-                  .value=${f.owner}
-                  @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
-                ></sl-input>
-                ${this.seen('Last seen')}
-                ${this.pick('coverage', 'Coverage', [
-                  ['reported', 'Reported in 7 days'],
-                  ['missing', 'No recent report'],
-                ])}
-                ${this.phoneSort(this.offered)}
-                <small class="help"
-                  >Search by name, tags:team=build or owner:username.</small
-                >
-              </div>`
-            : nothing
-        }
+        ${disclose(
+          this.filtersOpen,
+          () =>
+            html`<div class="extra">
+              ${this.pick(
+                'kind',
+                'All kinds',
+                (opts?.kinds || []).map((k) => [k, agentKindLabel(k)])
+              )}
+              ${this.pick(
+                'source',
+                'All sources',
+                (opts?.sources || []).map((k) => [k, k.replace(/_/g, ' ')])
+              )}
+              <sl-input
+                clearable
+                size="small"
+                placeholder="Owner username"
+                aria-label="Owner username"
+                .value=${f.owner}
+                @sl-change=${(e: Event) => this.change('owner', (e.target as HTMLInputElement).value)}
+              ></sl-input>
+              ${this.seen('Last seen')}
+              ${this.pick('coverage', 'Coverage', [
+                ['reported', 'Reported in 7 days'],
+                ['missing', 'No recent report'],
+              ])}
+              ${this.phoneSort(this.offered)}
+              <small class="help"
+                >Search by name, tags:team=build or owner:username.</small
+              >
+            </div>`
+        )}
       </div>
       ${this.bulk()}${this.notice ? html`<p role="status">${this.notice}</p>` : nothing}
       ${d.render('Agents', columns, (r) => this.row(r), this.sort, this.empty('Add an agent to see what it can use and what it did.'))}

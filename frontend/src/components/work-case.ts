@@ -453,7 +453,7 @@ export class WorkCase extends LitElement {
           flex-direction: column;
           align-items: stretch;
         }
-        .pins > .stack {
+        .pins .stack {
           display: contents;
         }
         .actions.pinned {
@@ -849,36 +849,38 @@ export class WorkCase extends LitElement {
       <div class=${pinned ? 'grid pins' : 'grid'}>
         <div class="stack">
           ${this.renderTabs()}
-          ${
-            this.kind === 'approval'
-              ? html`<slot name="call"></slot><slot name="intent"></slot
-                  ><slot name="decision"></slot>${below ? actions : nothing}`
-              : nothing
-          }
-          ${timeline ? this.renderChain() : nothing}
-          ${
-            this.kind === 'session'
-              ? html`${
-                    this.loading
-                      ? html`<div class="card" aria-busy="true">
-                          ${[1, 2, 3].map(() => html`<p data-skeleton-row>${this.stroke()}</p>`)}
-                        </div>`
-                      : nothing
-                  }
-                  <slot name="reader"></slot>
-                  ${
-                    // The side panel's Record block states retention; the
-                    // line under the body is only for the compact window,
-                    // which has no side panel.
-                    this.compact
-                      ? html`<div class="meta" data-testid="record-line">
-                          ${this.renderRecordLine(this.record)}
-                        </div>`
-                      : nothing
-                  }`
-              : nothing
-          }
-          <slot></slot>
+          <div class="stack" data-tab-panel>
+            ${
+              this.kind === 'approval'
+                ? html`<slot name="call"></slot><slot name="intent"></slot
+                    ><slot name="decision"></slot>${below ? actions : nothing}`
+                : nothing
+            }
+            ${timeline ? this.renderChain() : nothing}
+            ${
+              this.kind === 'session'
+                ? html`${
+                      this.loading
+                        ? html`<div class="card" aria-busy="true">
+                            ${[1, 2, 3].map(() => html`<p data-skeleton-row>${this.stroke()}</p>`)}
+                          </div>`
+                        : nothing
+                    }
+                    <slot name="reader"></slot>
+                    ${
+                      // The side panel's Record block states retention; the
+                      // line under the body is only for the compact window,
+                      // which has no side panel.
+                      this.compact
+                        ? html`<div class="meta" data-testid="record-line">
+                            ${this.renderRecordLine(this.record)}
+                          </div>`
+                        : nothing
+                    }`
+                : nothing
+            }
+            <slot></slot>
+          </div>
         </div>
         ${
           this.compact

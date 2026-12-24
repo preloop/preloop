@@ -1,3 +1,4 @@
+import { disclose } from '../../../console-motion';
 import type { RulePanels } from '../rule-panels';
 import {
   Directory,
@@ -461,19 +462,19 @@ ${JSON.stringify(ruleDefinition(rule), null, 2)}</pre>
                 }
               }}
             >
-              ${
-                this.editing
-                  ? html`<access-rule-form
-                      ?hidden=${!!preview}
-                      .review=${true}
-                      .rule=${this.editing.rule}
-                      .subjects=${this.subjects}
-                      .busy=${this.busy}
-                      @rule-submit=${(e: CustomEvent<PolicyRule>) => this.inspectRule(e.detail)}
-                      @rule-cancel=${() => (this.editing = null)}
-                    ></access-rule-form>`
-                  : nothing
-              }
+              ${disclose(
+                this.editing,
+                (editing) =>
+                  html`<access-rule-form
+                    ?hidden=${!!preview}
+                    .review=${true}
+                    .rule=${editing.rule}
+                    .subjects=${this.subjects}
+                    .busy=${this.busy}
+                    @rule-submit=${(e: CustomEvent<PolicyRule>) => this.inspectRule(e.detail)}
+                    @rule-cancel=${() => (this.editing = null)}
+                  ></access-rule-form>`
+              )}
               ${
                 preview
                   ? html`${this.explainAccess(preview.rule, !!preview.remove)}
@@ -797,20 +798,20 @@ ${JSON.stringify(ruleDefinition(rule), null, 2)}</pre>
           </table>
         </div>
         ${this.canManage && !this.editing ? html`<button data-testid="add-rule" ?disabled=${this.busy} @click=${() => (this.editing = { rule: emptyRule() })}>Add rule</button>` : nothing}
-        ${
-          this.editing
-            ? html`<access-rule-form
-                .rule=${this.editing.rule}
-                .subjects=${this.subjects}
-                .busy=${this.busy}
-                @rule-submit=${this.saveRule}
-                @rule-cancel=${(event: Event) => {
-                  event.stopPropagation();
-                  this.editing = null;
-                }}
-              ></access-rule-form>`
-            : nothing
-        }
+        ${disclose(
+          this.editing,
+          (editing) =>
+            html`<access-rule-form
+              .rule=${editing.rule}
+              .subjects=${this.subjects}
+              .busy=${this.busy}
+              @rule-submit=${this.saveRule}
+              @rule-cancel=${(event: Event) => {
+                event.stopPropagation();
+                this.editing = null;
+              }}
+            ></access-rule-form>`
+        )}
         <div class="actions">
           <button
             data-testid="reload-rules"

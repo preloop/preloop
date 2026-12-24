@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl, readPinOptions } from '../../components/pin-view';
 import '../../components/console-route-skeleton';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
@@ -562,7 +563,7 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
         </span>
         ${group ? statusBadge(row.pending + ' waiting', row.pending ? 'warning' : 'neutral') : statusBadge(states[status!] ?? status!, status === 'pending' ? 'warning' : status === 'applied' ? 'success' : 'neutral')}
       </button>
-      ${open ? this.renderDetail(row) : nothing}`;
+      ${disclose(open, () => this.renderDetail(row))}`;
   }
   /** Only the default Waiting filter narrows a list that has history. */
   private waitingOnly(): boolean {
@@ -591,12 +592,16 @@ ${d.after == null ? 'Not set' : format(d.after)}</pre>
       <button
         class="filter-toggle"
         aria-expanded=${this.showFilters}
+        aria-controls="proposal-choices"
         @click=${() => (this.showFilters = !this.showFilters)}
       >
         <sl-icon name="sliders"></sl-icon>
         Filters${f.status !== 'pending' || this.range || this.target || f.order !== 'pending' || f.group ? ' · On' : ''}
       </button>
-      <div class=${'options actions ' + (this.showFilters ? 'shown' : '')}>
+      <div
+        id="proposal-choices"
+        class=${'options actions ' + (this.showFilters ? 'shown' : '')}
+      >
         <select
           aria-label="Status"
           ?disabled=${!!this.saving}

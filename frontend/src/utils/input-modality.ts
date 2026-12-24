@@ -10,6 +10,7 @@
 export type InputModality = 'keyboard' | 'pointer';
 
 let lastModality: InputModality = 'pointer';
+let used = false;
 let installed = false;
 
 const NAVIGATION_KEYS = new Set([
@@ -34,6 +35,7 @@ export function trackInputModality(): void {
   document.addEventListener(
     'keydown',
     (event: KeyboardEvent) => {
+      used = true;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (NAVIGATION_KEYS.has(event.key)) lastModality = 'keyboard';
     },
@@ -42,6 +44,7 @@ export function trackInputModality(): void {
   document.addEventListener(
     'pointerdown',
     () => {
+      used = true;
       lastModality = 'pointer';
     },
     true
@@ -53,7 +56,13 @@ export function lastInputModality(): InputModality {
   return lastModality;
 }
 
+/** Has the user done anything since the page loaded? */
+export function hasUserInput(): boolean {
+  return used;
+}
+
 /** Test hook: forget the recorded modality. */
 export function resetInputModalityForTests(): void {
+  used = false;
   lastModality = 'pointer';
 }

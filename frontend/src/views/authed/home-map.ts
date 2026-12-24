@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { pinControl } from '../../components/pin-view';
 /**
  * Home > Map and its table twin. Both representations read one projection,
@@ -1044,7 +1045,7 @@ export class HomeMap extends LitElement {
             : nothing
         }
       </div>
-      ${this.addFor === lane ? this.renderAddMenu() : nothing}
+      ${disclose(this.addFor === lane, () => this.renderAddMenu())}
       <div class="lane-body">
         ${data.kinds
           .filter((k) => this.visibleKind(k.kind))

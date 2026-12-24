@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
   ClassicPrices,
@@ -2606,11 +2607,7 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             ${this.renderAction(item)} ${this.renderDismiss(item)}
           </div>
         </div>
-        ${
-          expanded
-            ? html`<div class="row-evidence">${this.renderEvidence(item)}</div>`
-            : nothing
-        }
+        ${disclose(expanded, () => html`<div class="row-evidence">${this.renderEvidence(item)}</div>`)}
       </div>
     `;
   }
@@ -2777,55 +2774,55 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
             Dismissed (${dismissed.length})
           </button>
         </div>
-        ${
-          this.showDismissed
-            ? html`<div class="list">
-                ${dismissed.map(
-                  ({ item, dismissal }) => html`
-                    <div class="dismissed-row">
-                      <div class="row-body">
-                        <a class="row-title" href=${item.href}>${item.title}</a>
-                        <span class="row-detail">
-                          ${
-                            DISMISS_REASON_LABELS[dismissal.reason] ||
-                            dismissal.reason
-                          }
-                          ${
-                            dismissal.snooze_until
-                              ? ` until ${formatLocalDateTime(
-                                  dismissal.snooze_until
-                                )}`
-                              : ''
-                          }
-                          ${
-                            dismissal.dismissed_by_username
-                              ? ` · by ${dismissal.dismissed_by_username}`
-                              : ''
-                          }
-                          ${
-                            dismissal.created_at
-                              ? ` · ${formatRelativeTime(dismissal.created_at)}`
-                              : ''
-                          }
-                        </span>
-                      </div>
-                      ${
-                        this.canManageNotice(item.id)
-                          ? html`<sl-button
-                              class="row-action"
-                              size="small"
-                              ?loading=${this.busyItemId === item.id}
-                              @click=${() => void this.restore(item.id)}
-                              >${item.kind === 'pricing' ? 'Restore for account' : 'Restore'}</sl-button
-                            >`
-                          : nothing
-                      }
+        ${disclose(
+          this.showDismissed,
+          () =>
+            html`<div class="list">
+              ${dismissed.map(
+                ({ item, dismissal }) => html`
+                  <div class="dismissed-row">
+                    <div class="row-body">
+                      <a class="row-title" href=${item.href}>${item.title}</a>
+                      <span class="row-detail">
+                        ${
+                          DISMISS_REASON_LABELS[dismissal.reason] ||
+                          dismissal.reason
+                        }
+                        ${
+                          dismissal.snooze_until
+                            ? ` until ${formatLocalDateTime(
+                                dismissal.snooze_until
+                              )}`
+                            : ''
+                        }
+                        ${
+                          dismissal.dismissed_by_username
+                            ? ` · by ${dismissal.dismissed_by_username}`
+                            : ''
+                        }
+                        ${
+                          dismissal.created_at
+                            ? ` · ${formatRelativeTime(dismissal.created_at)}`
+                            : ''
+                        }
+                      </span>
                     </div>
-                  `
-                )}
-              </div>`
-            : nothing
-        }
+                    ${
+                      this.canManageNotice(item.id)
+                        ? html`<sl-button
+                            class="row-action"
+                            size="small"
+                            ?loading=${this.busyItemId === item.id}
+                            @click=${() => void this.restore(item.id)}
+                            >${item.kind === 'pricing' ? 'Restore for account' : 'Restore'}</sl-button
+                          >`
+                        : nothing
+                    }
+                  </div>
+                `
+              )}
+            </div>`
+        )}
       </sl-card>
     `;
   }

@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import '../../components/pull-request-spend';
 import { pinControl } from '../../components/pin-view';
 /**
@@ -1793,13 +1794,13 @@ export class SpendConsole extends LitElement {
           ${usageChip(group.state, stateVariant(group.state))}
         </td>
       </tr>
-      ${
-        open
-          ? html`<tr class="work">
-              <td colspan="5">${this.renderWork(group)}</td>
-            </tr>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<tr class="work">
+            <td colspan="5">${this.renderWork(group)}</td>
+          </tr>`
+      )}`;
   }
 
   private renderWork(group: SpendGroup) {

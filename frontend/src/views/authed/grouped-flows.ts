@@ -9,6 +9,7 @@
  * exclusions); a bulk change goes through the selection dialog, which
  * freezes the exact list on the server before anything is applied.
  */
+import { disclose } from '../../console-motion';
 import { statusBadge, type StatusTone } from '../../utils/status-badge';
 import { css, html, LitElement, nothing, type PropertyValues } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -926,65 +927,65 @@ export class ConsoleFlowGroups extends LitElement {
             : nothing
         }
       </div>
-      ${
-        members
-          ? html`<div class="members">
-              <div class="group-tools">
-                <span class="grow"
-                  >By name ·
-                  ${formatCount(Math.min(members.rows.length, group.flows))} of
-                  ${plural(group.flows, 'flow')}</span
-                >
-              </div>
+      ${disclose(
+        members,
+        (members) =>
+          html`<div class="members">
+            <div class="group-tools">
+              <span class="grow"
+                >By name ·
+                ${formatCount(Math.min(members.rows.length, group.flows))} of
+                ${plural(group.flows, 'flow')}</span
+              >
+            </div>
+            ${
+              members.failed
+                ? html`<div class="notice member-notice" role="alert">
+                    Could not load the flows of this group.
+                    <button
+                      type="button"
+                      class="btn"
+                      @click=${() => void members.retry()}
+                    >
+                      Retry
+                    </button>
+                  </div>`
+                : nothing
+            }
+            <div role="list" aria-label=${'Flows in ' + group.label}>
               ${
-                members.failed
-                  ? html`<div class="notice member-notice" role="alert">
-                      Could not load the flows of this group.
-                      <button
-                        type="button"
-                        class="btn"
-                        @click=${() => void members.retry()}
-                      >
-                        Retry
-                      </button>
+                !members.ready && members.loading
+                  ? html`<div class="member placeholder" aria-hidden="true">
+                      <span class="stroke wide"></span>
                     </div>`
-                  : nothing
+                  : this.memberWindow.render(
+                      members.rows,
+                      (flow) => flow.id,
+                      this.memberEstimate,
+                      [
+                        this.lastAnchor?.split(':').pop() ?? null,
+                        this.menu.open?.split(':').pop() ?? null,
+                      ],
+                      (flow, index) => this.renderFlow(flow, group, index)
+                    )
               }
-              <div role="list" aria-label=${'Flows in ' + group.label}>
-                ${
-                  !members.ready && members.loading
-                    ? html`<div class="member placeholder" aria-hidden="true">
-                        <span class="stroke wide"></span>
-                      </div>`
-                    : this.memberWindow.render(
-                        members.rows,
-                        (flow) => flow.id,
-                        this.memberEstimate,
-                        [
-                          this.lastAnchor?.split(':').pop() ?? null,
-                          this.menu.open?.split(':').pop() ?? null,
-                        ],
-                        (flow, index) => this.renderFlow(flow, group, index)
-                      )
-                }
-              </div>
-              ${
-                members.hasMore
-                  ? html`<div class="more-row">
-                      <button
-                        type="button"
-                        class="btn"
-                        ?disabled=${members.loading}
-                        @click=${() => void members.more()}
-                      >
-                        Show more
-                      </button>
-                    </div>`
-                  : nothing
-              }
-            </div>`
-          : nothing
-      }
+            </div>
+            ${
+              members.hasMore
+                ? html`<div class="more-row">
+                    <button
+                      type="button"
+                      class="btn"
+                      ?disabled=${members.loading}
+                      @click=${() => void members.more()}
+                    >
+                      Show more
+                    </button>
+                  </div>`
+                : nothing
+            }
+          </div>`
+      )}
     </div>`;
   }
 

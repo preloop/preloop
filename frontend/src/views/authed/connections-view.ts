@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { formatCount, formatCountExact } from '../../utils/count-format';
 import { pinControl } from '../../components/pin-view';
 import { sameBinding } from './connection-binding';
@@ -561,7 +562,7 @@ export class ConnectionsView extends AgentCollection<Connection> {
         >
         ${this.manager ? html`<small>Check access before a call. Nothing runs or is saved.</small><effective-access-preview collapsed></effective-access-preview>` : nothing}
       </div>
-      ${this.providers ? html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>` : nothing}
+      ${disclose(this.providers, () => html`<upstream-connections @member-connections-changed=${this.providerChanged}></upstream-connections>`)}
       ${this.recoverAssignment()}
       <div class="bar">
         ${this.search(connectionsRoute.filters[0])}

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { REST_API_PREFIX } from '../api-path';
 import { LitElement, html, css } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -145,24 +146,24 @@ export class LicenceBanner extends LitElement {
 
   render() {
     const status = this._status;
-    if (!status || !status.banner || this._dismissed) {
-      return html``;
-    }
-    return html`
-      <div class="banner" role="status">
-        <span>${status.banner}</span>
-        ${
-          status.status === 'grace'
-            ? html`<button
-                class="dismiss"
-                aria-label="Dismiss licence notice"
-                @click=${this._dismiss}
-              >
-                ✕
-              </button>`
-            : ''
-        }
-      </div>
-    `;
+    return disclose(
+      !this._dismissed && status?.banner ? status : null,
+      (status) => html`
+        <div class="banner" role="status">
+          <span>${status.banner}</span>
+          ${
+            status.status === 'grace'
+              ? html`<button
+                  class="dismiss"
+                  aria-label="Dismiss licence notice"
+                  @click=${this._dismiss}
+                >
+                  ✕
+                </button>`
+              : ''
+          }
+        </div>
+      `
+    );
   }
 }

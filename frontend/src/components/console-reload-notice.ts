@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { entryScript, pollRelease } from '../services/console-release';
@@ -96,25 +97,24 @@ export class ConsoleReloadNotice extends LitElement {
 
   render(): unknown {
     return html`<div role="status">
-      ${
-        this.ready && this.ready !== this.dismissed
-          ? html`<div class="notice">
-              <sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
-              <p>
-                A newer version of the console is ready. Reload when it suits
-                you.
-              </p>
-              <sl-button size="small" @click=${() => this.reload()}
-                >Reload</sl-button
-              >
-              <sl-icon-button
-                name="x-lg"
-                label="Dismiss"
-                @click=${() => (this.dismissed = this.ready)}
-              ></sl-icon-button>
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        !!this.ready && this.ready !== this.dismissed,
+        () =>
+          html`<div class="notice">
+            <sl-icon name="arrow-clockwise" aria-hidden="true"></sl-icon>
+            <p>
+              A newer version of the console is ready. Reload when it suits you.
+            </p>
+            <sl-button size="small" @click=${() => this.reload()}
+              >Reload</sl-button
+            >
+            <sl-icon-button
+              name="x-lg"
+              label="Dismiss"
+              @click=${() => (this.dismissed = this.ready)}
+            ></sl-icon-button>
+          </div>`
+      )}
     </div>`;
   }
 }

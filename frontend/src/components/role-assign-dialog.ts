@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { directoryRoles } from '../services/directory-roles';
 import { LitElement, css, html, nothing } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -395,14 +396,14 @@ export class RoleAssignDialog extends LitElement {
                   <p class="change" role="status" aria-live="polite">
                     ${changeSentence(change, this.titleFor)}
                   </p>
-                  ${
-                    this.confirming
-                      ? html`<p class="meta">
-                          Removing a role takes effect on the next request. Save
-                          again to confirm.
-                        </p>`
-                      : nothing
-                  }`;
+                  ${disclose(
+                    this.confirming,
+                    () =>
+                      html`<p class="meta">
+                        Removing a role takes effect on the next request. Save
+                        again to confirm.
+                      </p>`
+                  )}`;
     return html`<sl-dialog
       label=${title}
       @sl-initial-focus=${(e: Event) => {

@@ -1,4 +1,11 @@
-import { fixture, html, expect, waitUntil, aTimeout } from '@open-wc/testing';
+import {
+  fixture,
+  html,
+  expect,
+  waitUntil,
+  aTimeout,
+  nextFrame,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 
 import './flow-execution-view';
@@ -1079,7 +1086,7 @@ describe('FlowExecutionView', () => {
         const element = await load('exec-running');
         const view = element as any;
         view.wsConnected = true;
-        view.isAutoScroll = following;
+        if (!following) view.logFollow.pause();
         view.requestUpdate();
         element.remove();
         await element.updateComplete;
@@ -1683,12 +1690,12 @@ describe('FlowExecutionView', () => {
         '[data-testid="follow-live"]'
       ) as HTMLElement;
       expect(follow.textContent!.trim()).to.equal('Following live');
-      expect((element as any).followLive).to.equal(true);
+      expect((element as any).timelineFollow.following).to.equal(true);
 
       follow.click();
       await element.updateComplete;
 
-      expect((element as any).followLive).to.equal(false);
+      expect((element as any).timelineFollow.following).to.equal(false);
       expect(
         element
           .shadowRoot!.querySelector('[data-testid="follow-live"]')!
@@ -1700,7 +1707,7 @@ describe('FlowExecutionView', () => {
       ) as HTMLElement)!.click();
       await element.updateComplete;
 
-      expect((element as any).followLive).to.equal(true);
+      expect((element as any).timelineFollow.following).to.equal(true);
     });
 
     it('scrolls the stream inside itself only while the run is live', async () => {
@@ -1728,12 +1735,18 @@ describe('FlowExecutionView', () => {
         element.shadowRoot!.querySelector('[data-testid="jump-latest"]')
       ).to.equal(null);
 
-      (element as any).handleTimelineScroll({
-        currentTarget: { scrollHeight: 2000, scrollTop: 0, clientHeight: 500 },
-      });
+      const stream = element.shadowRoot!.querySelector<HTMLElement>(
+        '[data-testid="timeline-stream"]'
+      )!;
+      stream.style.height = '24px';
+      stream.style.minHeight = '0';
+      await waitUntil(() => stream.scrollTop > 0, 'the stream was not pinned');
+      stream.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 }));
+      stream.scrollTop = 0;
+      await nextFrame();
       await element.updateComplete;
 
-      expect((element as any).followLive).to.equal(false);
+      expect((element as any).timelineFollow.following).to.equal(false);
       const jump = element.shadowRoot!.querySelector(
         '[data-testid="jump-latest"]'
       ) as HTMLElement;
@@ -1741,7 +1754,138 @@ describe('FlowExecutionView', () => {
 
       jump.click();
       await element.updateComplete;
-      expect((element as any).followLive).to.equal(true);
+      expect((element as any).timelineFollow.following).to.equal(true);
+    });
+
+    describe('following a live run', () => {
+      const deliver = (element: any, count: number, from: number, text = '') =>
+        Array.from({ length: count }, (_, i) =>
+          element.handleWebSocketMessage({
+            execution_id: 'exec-running',
+            timestamp: new Date(
+              Date.UTC(2026, 0, 1) + (from + i) * 1000
+            ).toISOString(),
+            type: 'agent_log_line',
+            payload: { line: `line ${from + i} ${text}` },
+          })
+        );
+      const box = (element: Element, name: string) =>
+        element.shadowRoot!.querySelector<HTMLElement>(name)!;
+      const gap = (node: HTMLElement) =>
+        node.scrollHeight - node.scrollTop - node.clientHeight;
+      const show = async (element: any, tab: string) => {
+        await element.shadowRoot.querySelector('.execution-tabs')!
+          .updateComplete;
+        element.shadowRoot.querySelector('.execution-tabs')!.show(tab);
+        await waitUntil(
+          () => box(element, `sl-tab-panel[name="${tab}"]`).clientHeight > 0
+        );
+        await nextFrame();
+      };
+      const label = (element: Element, id: string) =>
+        box(element, `[data-testid="${id}"]`).textContent!.trim();
+
+      it('keeps the log at its end when a chunk lands before our scroll event', async () => {
+        const element = (await load('exec-running')) as any;
+        await show(element, 'logs');
+        deliver(element, 200, 0);
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        const log = box(element, '.log-container');
+        await waitUntil(() => gap(log) <= 1);
+        // Our own scroll is done, its event is still queued, and the box
+        // grows by hundreds of long lines in the same frame.
+        log.scrollTop = log.scrollHeight - 1;
+        log.scrollTop = log.scrollHeight;
+        deliver(element, 300, 200, 'wrapped '.repeat(60));
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        log.dispatchEvent(new Event('scroll'));
+        await nextFrame();
+        await nextFrame();
+        await element.updateComplete;
+        expect(label(element, 'follow-logs')).to.equal('Following live');
+        expect(gap(log)).to.be.at.most(1);
+        // Late layout, such as a font or an image, has no update of its own.
+        const late = document.createElement('div');
+        late.style.height = '900px';
+        (log.querySelector('[data-follow-content]') ?? log).append(late);
+        log.dispatchEvent(new Event('scroll'));
+        await nextFrame();
+        await nextFrame();
+        await element.updateComplete;
+        expect(label(element, 'follow-logs')).to.equal('Following live');
+        expect(gap(log)).to.be.at.most(1);
+      });
+
+      it('returns to the end after another tab and a narrower page', async () => {
+        const element = (await load('exec-running')) as any;
+        await show(element, 'logs');
+        deliver(element, 300, 0, 'wrapped '.repeat(20));
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        await show(element, 'timeline');
+        deliver(element, 300, 300, 'wrapped '.repeat(20));
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        await show(element, 'logs');
+        await nextFrame();
+        const log = box(element, '.log-container');
+        expect(gap(log)).to.be.at.most(1);
+        log.style.width = '260px';
+        await nextFrame();
+        await nextFrame();
+        expect(gap(log)).to.be.at.most(1);
+        expect(label(element, 'follow-logs')).to.equal('Following live');
+      });
+
+      it('holds the log for a reader, counts new lines and jumps back', async () => {
+        const element = (await load('exec-running')) as any;
+        await show(element, 'logs');
+        deliver(element, 200, 0);
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        const log = box(element, '.log-container');
+        await waitUntil(() => gap(log) <= 1);
+        log.dispatchEvent(new WheelEvent('wheel', { deltaY: -300 }));
+        log.scrollTop -= 300;
+        await nextFrame();
+        await element.updateComplete;
+        const held = log.scrollTop;
+        deliver(element, 40, 200);
+        element.flushLogBuffer(1000);
+        await element.updateComplete;
+        await nextFrame();
+        expect(label(element, 'follow-logs')).to.equal('Paused');
+        expect(log.scrollTop).to.equal(held);
+        const jump = box(element, '[data-testid="jump-latest-line"]');
+        expect(jump.textContent!.trim()).to.equal(
+          '40 new lines, jump to latest'
+        );
+        jump.click();
+        await element.updateComplete;
+        await nextFrame();
+        expect(gap(log)).to.be.at.most(1);
+        expect(box(element, '[data-testid="jump-latest-line"]')).to.equal(null);
+      });
+
+      it('keeps the timeline at its end when an entry grows under the scroll', async () => {
+        const element = (await load('exec-running')) as any;
+        await element.updateComplete;
+        const stream = box(element, '.timeline-stream');
+        stream.style.height = '60px';
+        stream.style.minHeight = '0';
+        await nextFrame();
+        await nextFrame();
+        const rows = stream.querySelectorAll<HTMLElement>('.timeline-row');
+        rows[rows.length - 1].style.paddingBottom = '800px';
+        stream.dispatchEvent(new Event('scroll'));
+        await nextFrame();
+        await nextFrame();
+        await element.updateComplete;
+        expect(label(element, 'follow-live')).to.equal('Following live');
+        expect(gap(stream)).to.be.at.most(1);
+      });
     });
 
     it('keeps the trigger payload and resolved prompt on the Input tab', async () => {
@@ -2312,7 +2456,7 @@ describe('FlowExecutionView', () => {
   });
 
   describe('wave 7 review fixes', () => {
-    it('puts the buffer flush and the scroll follower back after a reconnect', async () => {
+    it('puts the buffer flush back after a reconnect', async () => {
       let notifyState: ((state: string) => void) | null = null;
       const stateStub = sinon
         .stub(unifiedWebSocketManager, 'onStateChange')
@@ -2325,25 +2469,19 @@ describe('FlowExecutionView', () => {
         const element = await load('exec-running');
         const intervals = () => ({
           buffer: (element as any).bufferFlushInterval,
-          scroll: (element as any).autoScrollInterval,
         });
 
         expect(intervals().buffer, 'buffer flush runs while live').to.not.be
-          .undefined;
-        expect(intervals().scroll, 'scroll follower runs while live').to.not.be
           .undefined;
         expect(notifyState, 'the view tracks connection state').to.not.be.null;
 
         notifyState!('disconnected');
         expect(intervals().buffer).to.be.undefined;
-        expect(intervals().scroll).to.be.undefined;
 
         // The drop used to be one way: lines kept arriving into a buffer
         // nothing flushed, and the view stayed frozen for the session.
         notifyState!('connected');
         expect(intervals().buffer, 'buffer flush restarted').to.not.be
-          .undefined;
-        expect(intervals().scroll, 'scroll follower restarted').to.not.be
           .undefined;
       } finally {
         stateStub.restore();
@@ -2369,47 +2507,8 @@ describe('FlowExecutionView', () => {
         notifyState!('connected');
 
         expect((element as any).bufferFlushInterval).to.be.undefined;
-        expect((element as any).autoScrollInterval).to.be.undefined;
       } finally {
         stateStub.restore();
-      }
-    });
-
-    it('adds one scroll listener per checker and takes it back off', async () => {
-      const element = await load('exec-running');
-      const container = element.shadowRoot!.querySelector(
-        '.log-container'
-      ) as HTMLElement;
-      expect(container, 'the logs tab has its container').to.exist;
-
-      // Start from nothing attached so the count below is only what the
-      // restarts did.
-      (element as any).stopAutoScrollChecker();
-      const added = sinon.spy(container, 'addEventListener');
-      const removed = sinon.spy(container, 'removeEventListener');
-      try {
-        (element as any).startAutoScrollChecker();
-        (element as any).startAutoScrollChecker();
-        (element as any).startAutoScrollChecker();
-        (element as any).stopAutoScrollChecker();
-
-        const scrollAdds = added
-          .getCalls()
-          .filter((call) => call.args[0] === 'scroll');
-        const scrollRemoves = removed
-          .getCalls()
-          .filter((call) => call.args[0] === 'scroll');
-        // Every restart used to leave its listener behind, so the handler ran
-        // once per reconnect for the life of the page. Now each one is added
-        // and taken off in a pair, and the last stop leaves none.
-        expect(scrollAdds.length).to.be.at.least(3);
-        expect(scrollRemoves.length).to.equal(scrollAdds.length);
-        // One bound reference throughout, or nothing could be removed.
-        expect(scrollAdds[0].args[1]).to.equal(scrollRemoves[0].args[1]);
-        expect((element as any).scrollListenerTarget).to.be.undefined;
-      } finally {
-        added.restore();
-        removed.restore();
       }
     });
 

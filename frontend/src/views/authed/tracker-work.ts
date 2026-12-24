@@ -1,3 +1,4 @@
+import { disclose } from '../../console-motion';
 import { statusBadge } from '../../utils/status-badge';
 import { pinControl } from '../../components/pin-view';
 import {
@@ -2666,24 +2667,24 @@ export class TrackerWork extends LitElement {
           <sl-icon name="three-dots"></sl-icon>
         </button>
       </div>
-      ${
-        open
-          ? html`<div class="expanded stack">
-              <p>
-                ${row.host} · ${row.projects} projects · Created
-                ${time(row.created_at)}
-              </p>
-              <p>${connectionStatus(row)} · ${time(row.last_validation)}</p>
-              <p>
-                ${row.checked_at ? html`Hooks checked ${time(row.checked_at)}` : 'Hooks not checked yet'}
-                ·
-                ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet'}
-              </p>
-              ${row.token_expires_at ? html`<p>Token expiry · ${row.token_expires_at}</p>` : nothing}
-              ${this.actions(row.id)}
-            </div>`
-          : nothing
-      }`;
+      ${disclose(
+        open,
+        () =>
+          html`<div class="expanded stack">
+            <p>
+              ${row.host} · ${row.projects} projects · Created
+              ${time(row.created_at)}
+            </p>
+            <p>${connectionStatus(row)} · ${time(row.last_validation)}</p>
+            <p>
+              ${row.checked_at ? html`Hooks checked ${time(row.checked_at)}` : 'Hooks not checked yet'}
+              ·
+              ${row.delivered_at ? html`Last event ${time(row.delivered_at)}` : 'No hook receipt yet'}
+            </p>
+            ${row.token_expires_at ? html`<p>Token expiry · ${row.token_expires_at}</p>` : nothing}
+            ${this.actions(row.id)}
+          </div>`
+      )}`;
   }
   private projectRow(row: WorkItem): TemplateResult {
     const href = this.path + '?tab=issues&project=' + row.id;
@@ -2706,27 +2707,27 @@ export class TrackerWork extends LitElement {
           <sl-icon name="three-dots"></sl-icon>
         </button>
       </div>
-      ${
-        expanded
-          ? html`<div class="expanded stack">
-              <p>
-                ${row.delivered_at ? html`${row.state === 'verified' ? 'Received' : 'Earlier event'} ${row.event || 'event'} · ${time(row.delivered_at)}` : row.checked_at ? html`Last hook check ${time(row.checked_at)}` : 'No hook receipt yet.'}
-                ${row.subscription === 'provider' ? 'The provider manages this hook.' : ['denied', 'manual'].includes(row.state) ? 'Ask a provider admin to check webhook access.' : nothing}
-              </p>
-              <div class="actions">
-                ${can('edit_trackers') ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.hooks(row))}>Check hooks</button>` : nothing}
-                ${row.tracker_type !== 'jira' ? html`<a class="btn" href=${this.path + '?tab=pull-requests&project=' + row.id}>Pull requests</a>` : nothing}
-                ${can('view_issues') ? ['similar', 'compliance', 'dependencies'].map((kind) => html`<a class="btn" href=${issuePath(kind, row.id)}>${pages[kind as WorkPage][0]}</a>`) : nothing}
-                <button
-                  @click=${() => (this.policy = this.policy === row.id ? '' : row.id)}
-                >
-                  Report policy
-                </button>
-              </div>
-              ${this.policy === row.id ? html`<delivery-report-policy-settings project-id=${row.id}></delivery-report-policy-settings>` : nothing}
-            </div>`
-          : nothing
-      }`;
+      ${disclose(
+        expanded,
+        () =>
+          html`<div class="expanded stack">
+            <p>
+              ${row.delivered_at ? html`${row.state === 'verified' ? 'Received' : 'Earlier event'} ${row.event || 'event'} · ${time(row.delivered_at)}` : row.checked_at ? html`Last hook check ${time(row.checked_at)}` : 'No hook receipt yet.'}
+              ${row.subscription === 'provider' ? 'The provider manages this hook.' : ['denied', 'manual'].includes(row.state) ? 'Ask a provider admin to check webhook access.' : nothing}
+            </p>
+            <div class="actions">
+              ${can('edit_trackers') ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.hooks(row))}>Check hooks</button>` : nothing}
+              ${row.tracker_type !== 'jira' ? html`<a class="btn" href=${this.path + '?tab=pull-requests&project=' + row.id}>Pull requests</a>` : nothing}
+              ${can('view_issues') ? ['similar', 'compliance', 'dependencies'].map((kind) => html`<a class="btn" href=${issuePath(kind, row.id)}>${pages[kind as WorkPage][0]}</a>`) : nothing}
+              <button
+                @click=${() => (this.policy = this.policy === row.id ? '' : row.id)}
+              >
+                Report policy
+              </button>
+            </div>
+            ${this.policy === row.id ? html`<delivery-report-policy-settings project-id=${row.id}></delivery-report-policy-settings>` : nothing}
+          </div>`
+      )}`;
   }
   private issueRow(row: WorkItem): TemplateResult {
     const pull = this.listing === 'pull-requests';
@@ -2779,144 +2780,144 @@ export class TrackerWork extends LitElement {
           ></button
         >${chip(result)}
       </div>
-      ${
-        expanded
-          ? html`<div class="expanded stack" aria-busy=${this.busy}>
-              <h2>
-                Evidence
-                ${row.score != null ? ' · ' + Math.round(row.score * 100) + '%' : ''}
-              </h2>
-              <p>${row.decision} ${row.reason || 'No verdict yet.'}</p>
-              ${!compliance && row.suggestion ? html`<p class="text">${row.suggestion}</p>` : nothing}
-              ${this.review.map(
-                (i) =>
-                  html`<div>
-                    <a
-                      class="btn"
-                      href=${root + '/' + i.tracker_id + '/issues/' + i.id}
-                      >${i.key} · ${i.title}</a
-                    >
-                    <p class="text">
-                      ${i.description || 'The tracker supplied no description.'}
-                    </p>
-                  </div>`
-              )}
-              ${
-                this.review.length
-                  ? html`<div class="actions">
-                      ${
-                        link
+      ${disclose(
+        expanded,
+        () =>
+          html`<div class="expanded stack" aria-busy=${this.busy}>
+            <h2>
+              Evidence
+              ${row.score != null ? ' · ' + Math.round(row.score * 100) + '%' : ''}
+            </h2>
+            <p>${row.decision} ${row.reason || 'No verdict yet.'}</p>
+            ${!compliance && row.suggestion ? html`<p class="text">${row.suggestion}</p>` : nothing}
+            ${this.review.map(
+              (i) =>
+                html`<div>
+                  <a
+                    class="btn"
+                    href=${root + '/' + i.tracker_id + '/issues/' + i.id}
+                    >${i.key} · ${i.title}</a
+                  >
+                  <p class="text">
+                    ${i.description || 'The tracker supplied no description.'}
+                  </p>
+                </div>`
+            )}
+            ${
+              this.review.length
+                ? html`<div class="actions">
+                    ${
+                      link
+                        ? html`<button
+                              ?disabled=${this.busy}
+                              @click=${() =>
+                                this.run(async () => {
+                                  if (
+                                    (await confirmDialog({
+                                      title: 'Expand scan?',
+                                      message:
+                                        'Check five additional issues in this project. A model charge may apply.',
+                                      confirmLabel: 'Expand scan',
+                                      variant: 'primary',
+                                    })) &&
+                                    this.active
+                                  ) {
+                                    await workRequest(
+                                      '/issue-dependencies/extend',
+                                      undefined,
+                                      {
+                                        issue_ids: [row.issue_id],
+                                        extend_by: 5,
+                                      }
+                                    );
+                                    this.refresh();
+                                  }
+                                })}
+                            >
+                              Expand scan</button
+                            >${this.editable && !row.confirmed ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.addLinks([row]))}>Review link</button>` : nothing}`
+                        : compliance
                           ? html`<button
-                                ?disabled=${this.busy}
                                 @click=${() =>
                                   this.run(async () => {
                                     if (
                                       (await confirmDialog({
-                                        title: 'Expand scan?',
+                                        title: 'Check issue?',
                                         message:
-                                          'Check five additional issues in this project. A model charge may apply.',
-                                        confirmLabel: 'Expand scan',
+                                          row.key +
+                                          ' · This check may incur a model charge.',
+                                        confirmLabel: 'Check issue',
                                         variant: 'primary',
                                       })) &&
                                       this.active
                                     ) {
-                                      await workRequest(
-                                        '/issue-dependencies/extend',
-                                        undefined,
-                                        {
-                                          issue_ids: [row.issue_id],
-                                          extend_by: 5,
-                                        }
+                                      await getIssueCompliance(
+                                        row.issue_id,
+                                        this.prompt
                                       );
                                       this.refresh();
                                     }
                                   })}
                               >
-                                Expand scan</button
-                              >${this.editable && !row.confirmed ? html`<button ?disabled=${this.busy} @click=${() => this.run(() => this.addLinks([row]))}>Review link</button>` : nothing}`
-                          : compliance
+                                Check issue
+                              </button>
+                              ${this.editable ? html`<button @click=${() => this.run(() => this.suggest(row))}>Improve wording</button>` : nothing}`
+                          : row.pair_id === null
                             ? html`<button
-                                  @click=${() =>
-                                    this.run(async () => {
-                                      if (
-                                        (await confirmDialog({
-                                          title: 'Check issue?',
-                                          message:
-                                            row.key +
-                                            ' · This check may incur a model charge.',
-                                          confirmLabel: 'Check issue',
-                                          variant: 'primary',
-                                        })) &&
-                                        this.active
-                                      ) {
-                                        await getIssueCompliance(
-                                          row.issue_id,
-                                          this.prompt
-                                        );
-                                        this.refresh();
-                                      }
-                                    })}
-                                >
-                                  Check issue
-                                </button>
-                                ${this.editable ? html`<button @click=${() => this.run(() => this.suggest(row))}>Improve wording</button>` : nothing}`
-                            : row.pair_id === null
+                                ?disabled=${this.busy}
+                                @click=${() =>
+                                  this.run(async () => {
+                                    if (
+                                      !(await confirmDialog({
+                                        title: 'Compare issues?',
+                                        message:
+                                          'Checking these two issues may incur a model charge.',
+                                        confirmLabel: 'Compare issues',
+                                        variant: 'primary',
+                                      })) ||
+                                      !this.active
+                                    )
+                                      return;
+                                    try {
+                                      await workRequest(
+                                        '/issue-duplicates/check?issue1_id=' +
+                                          row.issue_id +
+                                          '&issue2_id=' +
+                                          row.other_id
+                                      );
+                                      this.refresh();
+                                    } catch {
+                                      this.notice =
+                                        'The verdict is unavailable. Check your default model and retry.';
+                                    }
+                                  })}
+                              >
+                                Check verdict
+                              </button>`
+                            : this.editable && !row.resolution
                               ? html`<button
-                                  ?disabled=${this.busy}
-                                  @click=${() =>
-                                    this.run(async () => {
-                                      if (
-                                        !(await confirmDialog({
-                                          title: 'Compare issues?',
-                                          message:
-                                            'Checking these two issues may incur a model charge.',
-                                          confirmLabel: 'Compare issues',
-                                          variant: 'primary',
-                                        })) ||
-                                        !this.active
-                                      )
-                                        return;
-                                      try {
-                                        await workRequest(
-                                          '/issue-duplicates/check?issue1_id=' +
-                                            row.issue_id +
-                                            '&issue2_id=' +
-                                            row.other_id
-                                        );
-                                        this.refresh();
-                                      } catch {
-                                        this.notice =
-                                          'The verdict is unavailable. Check your default model and retry.';
-                                      }
-                                    })}
-                                >
-                                  Check verdict
-                                </button>`
-                              : this.editable && !row.resolution
-                                ? html`<button
-                                      @click=${() => this.beginResolution('dismiss')}
-                                    >
-                                      Dismiss</button
-                                    ><button
-                                      @click=${() => this.beginResolution('merge')}
-                                    >
-                                      Review resolution
-                                    </button>`
-                                : nothing
-                      }
-                    </div>`
-                  : html`<button
-                      @click=${() => {
-                        this.expanded = '';
-                        void this.run(() => this.evidence(row));
-                      }}
-                    >
-                      Retry
-                    </button>`
-              }
-            </div>`
-          : nothing
-      }`;
+                                    @click=${() => this.beginResolution('dismiss')}
+                                  >
+                                    Dismiss</button
+                                  ><button
+                                    @click=${() => this.beginResolution('merge')}
+                                  >
+                                    Review resolution
+                                  </button>`
+                              : nothing
+                    }
+                  </div>`
+                : html`<button
+                    @click=${() => {
+                      this.expanded = '';
+                      void this.run(() => this.evidence(row));
+                    }}
+                  >
+                    Retry
+                  </button>`
+            }
+          </div>`
+      )}`;
   }
   private present(row: WorkItem): ConsoleRow {
     return this.line(

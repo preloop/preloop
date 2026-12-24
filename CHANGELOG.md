@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console: rows, groups, filters, banners, menus and tabs open, close and
+  switch with one short motion. A page change fades once. Nothing moves on a
+  first load, on a live update or with reduced motion.
+- New console: the account menu shows accounts as a tree, with a search box
+  when there are more than eight.
+- Live logs and transcripts stay on the newest line until you scroll away, and
+  then say how many lines arrived since. Growing output or a resized window no
+  longer stops them from following.
 - Renamed approval workflows to approval routes. The intentional observable
   change is human-readable text in errors, hook reasons, diagnostics, CLI
   output and MCP results (`Route used:`). Match `error_code`, `reason_code`,

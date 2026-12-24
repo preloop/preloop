@@ -5,6 +5,7 @@
  * Open page is the one primary. Focus stays inside; Escape or Close returns
  * focus to the originating node or row (the host restores it).
  */
+import { consoleDialogMotion } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, query, state } from 'lit/decorators.js';
 import {
@@ -64,6 +65,7 @@ export class MapNodeDrawer extends LitElement {
   static styles = [
     unsafeCSS(consoleStyles),
     reducedMotionStyles,
+    consoleDialogMotion,
     css`
       dialog {
         position: fixed;
@@ -91,7 +93,8 @@ export class MapNodeDrawer extends LitElement {
         flex-direction: column;
         background: var(--console-surface-raised, var(--console-surface));
         border-left: 1px solid var(--console-hairline);
-        animation: slide 220ms ease-out;
+        animation: slide var(--console-motion-duration)
+          var(--console-motion-easing);
       }
       @keyframes slide {
         from {

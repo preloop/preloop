@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import type { PinDescriptor } from '../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
@@ -913,18 +914,18 @@ export class BriefingSections extends LitElement {
             </div>`
           : nothing
       }
-      ${
-        open
-          ? html`<div
-              class=${ROOMY.has(id) ? 'body roomy' : 'body'}
-              id=${body}
-              role="region"
-              aria-label=${`${NAMES[id]}, ${RANGE_LABEL[read.range]}`}
-            >
-              ${this.body(id, read)}
-            </div>`
-          : nothing
-      }
+      ${disclose(
+        open,
+        () =>
+          html`<div
+            class=${ROOMY.has(id) ? 'body roomy' : 'body'}
+            id=${body}
+            role="region"
+            aria-label=${`${NAMES[id]}, ${RANGE_LABEL[read.range]}`}
+          >
+            ${this.body(id, read)}
+          </div>`
+      )}
     </li>`;
   }
 

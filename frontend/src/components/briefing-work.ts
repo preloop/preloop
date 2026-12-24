@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { pinControl } from './pin-view';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
@@ -808,7 +809,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         >
         ${timestamp(item.at)}
       </div>
-      ${open ? this.evidence(item, read) : nothing}
+      ${disclose(open, () => this.evidence(item, read))}
     </li>`;
   }
 

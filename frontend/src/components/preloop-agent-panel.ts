@@ -33,6 +33,7 @@ import { customElement, property, query, state } from 'lit/decorators.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { getFeatures, getHostedModels, getUserProfile } from '../api';
 import { consolePanelMotion } from '../console-transition';
+import { FollowLatest, jumpToLatestLabel } from '../controllers/follow-latest';
 import { serverTranscriptionAllowed } from '../utils/speech-capture';
 import { recordRead } from '../views/authed/record-list';
 import { formatUsd } from '../utils/money';
@@ -703,7 +704,13 @@ export class PreloopAgentPanel extends LitElement {
   @state() notice = '';
   @state() layout: PanelLayout = 'overlay';
   @state() private person = '';
-  @state() private following = true;
+  private readonly stream = new FollowLatest(this, {
+    container: () => this.transcript,
+    newest: () => {
+      const latest = last(this.events?.messages);
+      return latest && this.messageKey(latest);
+    },
+  });
   @state() private offline = !navigator.onLine;
   /**
    * Unsent words set aside when Find or Start began a new conversation,
@@ -1276,12 +1283,7 @@ export class PreloopAgentPanel extends LitElement {
     try {
       const next = await recordRead<AgentEvents>(eventsPath(id));
       if (generation !== this.generation || id !== this.conversationId) return;
-      const grew =
-        next.contribution?.id !== this.events?.contribution?.id ||
-        (next.messages.length ?? 0) !== (this.events?.messages.length ?? 0) ||
-        last(next.messages)?.answer !== last(this.events?.messages)?.answer;
       this.events = mergeEvents(this.events, next);
-      if (grew && this.following) void this.scrollToEnd();
     } catch (error) {
       if (generation !== this.generation) return;
       const status = (error as { status?: number }).status;
@@ -1301,17 +1303,9 @@ export class PreloopAgentPanel extends LitElement {
       );
   }
 
-  private async scrollToEnd(): Promise<void> {
-    await this.updateComplete;
-    const box = this.transcript;
-    if (box) box.scrollTop = box.scrollHeight;
+  private messageKey(message: AgentMessage): string {
+    return String(message.turn);
   }
-
-  private onScroll = (): void => {
-    const box = this.transcript;
-    if (!box) return;
-    this.following = box.scrollHeight - box.scrollTop - box.clientHeight < 24;
-  };
 
   // --- suggested pages and drafts --------------------------------------------
 
@@ -1430,7 +1424,7 @@ export class PreloopAgentPanel extends LitElement {
       }
       this.draft = this.requestId = this.requestText = '';
       this.source = 'typed';
-      this.following = true;
+      this.stream.resume();
       this.follow();
       await this.refresh();
       this.sync?.post('send', this.events?.revision ?? '');
@@ -1642,7 +1636,6 @@ export class PreloopAgentPanel extends LitElement {
       role="log"
       aria-live="polite"
       aria-relevant="additions"
-      @scroll=${this.onScroll}
     >
       ${events.messages.map(
         (message) =>
@@ -1909,16 +1902,18 @@ export class PreloopAgentPanel extends LitElement {
           .filter(Boolean)
           .join(' · ')}
         ${
-          events && !this.following
+          events && !this.stream.following
             ? html`<button
                 class="link jump"
                 type="button"
-                @click=${() => {
-                  this.following = true;
-                  void this.scrollToEnd();
-                }}
+                @click=${() => this.stream.resume()}
               >
-                Jump to latest
+                ${jumpToLatestLabel(
+                  this.stream.newSince(events.messages, (m) =>
+                    this.messageKey(m)
+                  ),
+                  'message'
+                )}
               </button>`
             : nothing
         }

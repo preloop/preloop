@@ -15,9 +15,10 @@
  * A hosted thread (`conversationId`) reads the same window from its
  * conversation; its cursors are turn numbers instead of event ids.
  *
- * Following: at the bottom the transcript follows new turns. Scrolling up or
- * focusing an older turn pauses it. New turns then only raise the unread
- * count, and "Jump to latest" (or reaching the bottom) resumes. Arrivals never
+ * Following (see FollowLatest): at the bottom the transcript follows new
+ * turns. Scrolling up or focusing an older turn pauses it. New turns then only
+ * raise the unread count, and "Jump to latest" (or reaching the bottom)
+ * resumes. Arrivals never
  * move the reader or take focus; completed replies are announced politely.
  */
 import {
@@ -35,6 +36,7 @@ import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { currentConsoleSession } from '../console-session';
+import { FollowLatest, jumpToLatestLabel } from '../controllers/follow-latest';
 import {
   readSessionTurns,
   SessionReadError,
@@ -185,7 +187,11 @@ export class SessionLiveTranscript extends LitElement {
   @state() private loading = true;
   @state() private failed = false;
   @state() private missingTurn = false;
-  @state() private following = true;
+  private readonly follow = new FollowLatest(this, {
+    container: () => this.scroller,
+    canResume: () => !this.nextAfter,
+    onResume: () => (this.unread = 0),
+  });
   @state() private unread = 0;
   @state() private nextBefore: string | null = null;
   /** Newer turns were dropped (or never read): the cursor past the last. */
@@ -195,8 +201,6 @@ export class SessionLiveTranscript extends LitElement {
   @state() private announcement = '';
 
   private watermark = 0;
-  /** Scrolls we made ourselves never change the follow state. */
-  private settling = false;
   private timer: number | null = null;
   private reads: AbortController | null = null;
   private generation = 0;
@@ -493,13 +497,12 @@ export class SessionLiveTranscript extends LitElement {
     if (window.items.length > MAX_MOUNTED_TURNS)
       this.nextBefore = this.cursor(this.turns[0]!);
     this.loading = false;
-    if (replace && (this.turnId || this.nextAfter)) this.following = false;
-    void this.updateComplete.then(() =>
-      this.settle(() => {
-        if (this.turnId) this.revealTurn(this.turnId);
-        else if (this.following) this.toBottom();
-      })
-    );
+    if (replace && (this.turnId || this.nextAfter)) this.follow.pause();
+    const reveal = this.turnId;
+    if (reveal)
+      void this.updateComplete.then(() =>
+        this.follow.move(() => this.revealTurn(reveal))
+      );
     this.poll();
   }
 
@@ -508,22 +511,6 @@ export class SessionLiveTranscript extends LitElement {
       `li[data-turn="${CSS.escape(id)}"]`
     );
     row?.scrollIntoView({ block: 'center' });
-  }
-
-  /** Run a programmatic scroll, ignoring the scroll events it causes. */
-  private settle(move: () => void): void {
-    this.settling = true;
-    move();
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        this.settling = false;
-      })
-    );
-  }
-
-  private toBottom(): void {
-    const scroller = this.scroller;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
   }
 
   private poll(): void {
@@ -596,9 +583,7 @@ export class SessionLiveTranscript extends LitElement {
     if (replies)
       this.announcement =
         replies === 1 ? 'A reply arrived.' : replies + ' replies arrived.';
-    if (this.following)
-      void this.updateComplete.then(() => this.settle(() => this.toBottom()));
-    else this.unread += added;
+    if (!this.follow.following) this.unread += added;
   }
 
   private async earlier(): Promise<void> {
@@ -620,13 +605,13 @@ export class SessionLiveTranscript extends LitElement {
       void this.loadRecordings(window.items[0]?.id ?? null);
       if (turns.length > MAX_MOUNTED_TURNS) {
         this.nextAfter = this.cursor(this.turns[this.turns.length - 1]!);
-        this.following = false;
+        this.follow.pause();
       }
       this.nextBefore = window.next_before;
       await this.updateComplete;
       // Compensate the prepended height so the reader stays where they were.
       if (scroller)
-        this.settle(() => {
+        this.follow.move(() => {
           scroller.scrollTop = scroller.scrollHeight - before;
         });
     } catch {
@@ -663,20 +648,9 @@ export class SessionLiveTranscript extends LitElement {
     }
   }
 
-  private onScroll(): void {
-    const scroller = this.scroller;
-    if (!scroller || this.settling) return;
-    const atBottom =
-      scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 24;
-    if (atBottom && !this.following && !this.nextAfter) {
-      this.following = true;
-      this.unread = 0;
-    } else if (!atBottom && this.following) this.following = false;
-  }
-
   /** Resume following at the latest reply. */
   public jumpToLatest(): void {
-    this.following = true;
+    this.follow.resume();
     this.unread = 0;
     if (this.turnId) {
       this.turnId = null;
@@ -686,9 +660,7 @@ export class SessionLiveTranscript extends LitElement {
       // The latest turns are not mounted: read the latest window again.
       this.nextAfter = null;
       void this.load();
-      return;
     }
-    this.settle(() => this.toBottom());
   }
 
   private onKey(event: KeyboardEvent): void {
@@ -836,7 +808,6 @@ export class SessionLiveTranscript extends LitElement {
         );
       }
       this.recordings = recordings;
-      if (this.following) this.settle(() => this.toBottom());
     } catch {
       // The authorized transcript remains readable without gateway history.
     }
@@ -855,9 +826,7 @@ export class SessionLiveTranscript extends LitElement {
       class="row"
       data-turn=${turn.id}
       tabindex="-1"
-      @focusin=${() => {
-        this.following = false;
-      }}
+      @focusin=${() => this.follow.pause()}
     >
       ${
         turn.prompt !== null
@@ -938,7 +907,7 @@ export class SessionLiveTranscript extends LitElement {
           this.ended
             ? nothing
             : html`<span data-testid="follow-state"
-                >${this.following ? 'Following live' : 'Paused'}</span
+                >${this.follow.following ? 'Following live' : 'Paused'}</span
               >`
         }
         ${
@@ -959,13 +928,13 @@ export class SessionLiveTranscript extends LitElement {
             : html`<button
                 type="button"
                 data-testid="follow-toggle"
-                aria-pressed=${String(!this.following)}
+                aria-pressed=${String(!this.follow.following)}
                 @click=${() =>
-                  this.following
-                    ? (this.following = false)
+                  this.follow.following
+                    ? this.follow.pause()
                     : this.jumpToLatest()}
               >
-                ${this.following ? 'Pause follow' : 'Follow live'}
+                ${this.follow.following ? 'Pause follow' : 'Follow live'}
               </button>`
         }
         <slot name="tools"></slot>
@@ -983,60 +952,61 @@ export class SessionLiveTranscript extends LitElement {
         role="log"
         aria-label="Transcript"
         aria-busy=${String(this.loading)}
-        @scroll=${this.onScroll}
         @keydown=${this.onKey}
       >
-        ${
-          this.loading && !this.turns.length
-            ? [0, 1, 2, 3].map(
-                () => html`<div class="skeleton" data-skeleton-row></div>`
-              )
-            : this.failed && !this.turns.length
-              ? html`<p class="notice" role="alert">
-                  Updates stopped. Showing the last received turn.
-                  <button
-                    type="button"
-                    class="jump"
-                    @click=${() => void this.load()}
-                  >
-                    Retry
-                  </button>
-                </p>`
-              : !this.turns.length
-                ? html`<p class="notice">
-                    This session has no recorded turns yet.
+        <div data-follow-content>
+          ${
+            this.loading && !this.turns.length
+              ? [0, 1, 2, 3].map(
+                  () => html`<div class="skeleton" data-skeleton-row></div>`
+                )
+              : this.failed && !this.turns.length
+                ? html`<p class="notice" role="alert">
+                    Updates stopped. Showing the last received turn.
+                    <button
+                      type="button"
+                      class="jump"
+                      @click=${() => void this.load()}
+                    >
+                      Retry
+                    </button>
                   </p>`
-                : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.replies.size) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
-                    <ol>
-                      ${repeat(
-                        this.turns,
-                        (turn) => turn.id,
-                        (turn) => this.renderTurn(turn)
-                      )}
-                    </ol>
-                    ${
-                      this.nextAfter
-                        ? html`<button
-                            type="button"
-                            class="later"
-                            data-testid="later-turns"
-                            ?disabled=${this.loadingLater}
-                            @click=${() => void this.later()}
-                          >
-                            Later turns
-                          </button>`
-                        : nothing
-                    }`
-        }
+                : !this.turns.length
+                  ? html`<p class="notice">
+                      This session has no recorded turns yet.
+                    </p>`
+                  : html`${this.turns.every((t) => !t.answer && !this.recordings.get(t.id)?.replies.size) ? html`<p class="missing">No reply text is available for these turns.</p>` : nothing}
+                      <ol>
+                        ${repeat(
+                          this.turns,
+                          (turn) => turn.id,
+                          (turn) => this.renderTurn(turn)
+                        )}
+                      </ol>
+                      ${
+                        this.nextAfter
+                          ? html`<button
+                              type="button"
+                              class="later"
+                              data-testid="later-turns"
+                              ?disabled=${this.loadingLater}
+                              @click=${() => void this.later()}
+                            >
+                              Later turns
+                            </button>`
+                          : nothing
+                      }`
+          }
+        </div>
         ${
-          !this.following
+          !this.follow.following
             ? html`<button
                 type="button"
                 class="jump"
                 data-testid="jump-latest"
                 @click=${() => this.jumpToLatest()}
               >
-                Jump to latest${this.unread ? ' · ' + this.unread + ' new' : ''}
+                ${jumpToLatestLabel(this.unread, 'turn')}
               </button>`
             : nothing
         }
