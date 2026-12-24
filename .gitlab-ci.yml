@@ -623,6 +623,8 @@ test:coverage:
       "
     - coverage combine
     - echo "After combine, checking combined coverage..."
+    # Lower than the 88% floor in GitHub CI on purpose: this on-demand mirror's
+    # own coverage has not been measured.
     - coverage report --fail-under=60
     - coverage xml -o coverage.xml
 

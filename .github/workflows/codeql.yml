@@ -189,7 +189,9 @@ jobs:
 
   analyze:
     name: Analyze (${{ matrix.language }})
-    runs-on: ${{ (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
+    # JavaScript queries exhaust the 2560 MiB budget of the shared local
+    # runners, which carry the same label as the AWS pool. Keep it hosted.
+    runs-on: ${{ matrix.language == 'javascript-typescript' && 'ubuntu-24.04' || (fromJSON(inputs.runner_routes || '[]')[matrix.route_index] || fromJSON(inputs.runner || '"ubuntu-24.04"')) }}
     timeout-minutes: 10
     needs: changes
     permissions:

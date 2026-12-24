@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, String, cast, select, update
+from sqlalchemy import Select, String, cast, func, select, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -169,12 +169,14 @@ def by_execution(
 
 
 def flow_targets(db: Session, account_id: UUID, name: str) -> list[models.Flow]:
-    """Refuse ambiguous selections without fetching the account's entire list."""
+    """Find a flow by its name in any case. Two results mean it is ambiguous."""
     return list(
         db.scalars(
             select(models.Flow)
-            .filter_by(
-                account_id=account_id, builtin_agent=False, name=name, is_preset=False
+            .filter_by(account_id=account_id, builtin_agent=False, is_preset=False)
+            .where(
+                models.Flow.retired_at.is_(None),
+                func.lower(models.Flow.name) == func.lower(name),
             )
             .limit(2)
         )
