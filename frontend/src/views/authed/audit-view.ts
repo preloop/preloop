@@ -606,10 +606,32 @@ export class AuditView extends AuthedElement {
     return html`<section class="record-table">
       <h2>By call</h2>
       <div class="timeline">
-        ${this._groups.map((group) => this._renderGroup(group))}
+        ${this.callGroups().map((group) => this._renderGroup(group))}
       </div>
       ${this._renderPagination()}
     </section>`;
+  }
+
+  /** One line per sign-in, like the event list. Its second record is inside. */
+  private callGroups(): AuditGroup[] {
+    const groups = new Map(this._groups.map((g) => [g.primary_event.id, g]));
+    const { rows, second } = foldSignIns(
+      this._groups.map((group) => group.primary_event)
+    );
+    return rows.map((row) => {
+      const group = groups.get(row.id)!;
+      const other = groups.get(second.get(row.id) ?? '');
+      return other
+        ? {
+            ...group,
+            sub_events: [
+              ...group.sub_events,
+              other.primary_event,
+              ...other.sub_events,
+            ],
+          }
+        : group;
+    });
   }
 
   private changeRange(range: string): void {
