@@ -61,6 +61,15 @@ func pydanticFields(t *testing.T, src, class string) map[string]bool {
 func TestEmbeddedSchemaMatchesHumanItemArguments(t *testing.T) {
 	src := backendFile(t, filepath.Join("schemas", "human_items.py"))
 	want := pydanticFields(t, src, "HumanItemArguments")
+	// RouteFields exposes the canonical spellings alongside the annotated fields.
+	if strings.Contains(src, "class HumanItemArguments(RouteFields):") {
+		aliases := backendFile(t, "route_fields.py")
+		for _, pair := range regexp.MustCompile(`(?m)^    "([a-z_]+)": "([a-z_]+)",$`).FindAllStringSubmatch(aliases, -1) {
+			if want[pair[1]] {
+				want[pair[2]] = true
+			}
+		}
+	}
 	got := map[string]bool{}
 	for k := range embeddedProps(t) {
 		got[k] = true

@@ -328,12 +328,10 @@ class CRUDPermission(CRUDBase[models.Permission]):
         Returns:
             Permission if found, None otherwise.
         """
-        return (
-            db.query(models.Permission)
-            .filter(_permission_match(name))
-            .order_by((models.Permission.name == canonical_permission(name)).desc())
-            .first()
-        )
+        query = db.query(models.Permission).filter(_permission_match(name))
+        if canonical_permission(name) == ROUTE_PERMISSION:
+            query = query.order_by((models.Permission.name == ROUTE_PERMISSION).desc())
+        return query.first()
 
     def get_by_category(
         self, db: Session, *, category: str, skip: int = 0, limit: int = 100
