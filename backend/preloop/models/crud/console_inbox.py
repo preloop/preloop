@@ -623,34 +623,35 @@ def request_askers(
     access: InboxAccess,
     rows: Sequence[models.ApprovalRequest],
 ) -> dict[UUID, str]:
-    """Name the agent or flow behind each request that stored no agent name.
+    """Name the agent, flow or key behind each request that stored no name.
 
     A request can carry only ids. The agent is found by its id, else by the
     session the call was made in, else the flow whose run made it is named.
     Being allowed to decide a request does not show who made it: a name is
-    returned only when this person may open that agent or flow. Reads nothing
-    when every request already has a name.
+    returned only when this person may open that agent or flow. A call with
+    neither was made with a plain API key, which is named instead. Reads
+    nothing when every request already has a name.
     """
     bare = [row for row in rows if not (row.managed_agent_name or "").strip()]
     if not bare:
         return {}
     agents: dict[str, str] = {}
     acting: dict[UUID, str] = {}
-    if access.view_agents:
-        session = models.RuntimeSession
-        sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
-        if sessions:
-            acting = {
-                found: principal
-                for found, principal in db.execute(
-                    select(session.id, session.runtime_principal_id).where(
-                        session.id.in_(sessions),
-                        session.account_id == user.account_id,
-                        session.runtime_principal_type == "managed_agent",
-                    )
+    session = models.RuntimeSession
+    sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
+    if sessions:
+        acting = {
+            found: principal
+            for found, principal in db.execute(
+                select(session.id, session.runtime_principal_id).where(
+                    session.id.in_(sessions),
+                    session.account_id == user.account_id,
+                    session.runtime_principal_type == "managed_agent",
                 )
-                if principal
-            }
+            )
+            if principal
+        }
+    if access.view_agents:
         wanted = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
         wanted |= set(acting.values())
         if wanted:
@@ -676,20 +677,63 @@ def request_askers(
             runs[row.id] = UUID(str(row.execution_id))
         except ValueError:
             continue
-    if runs and access.view_flows:
+    flow_of: dict[UUID, UUID] = {}
+    if runs:
         from preloop.models.crud import crud_flow_execution
 
         found = crud_flow_execution.get_for_attribution(
             db, ids=list(set(runs.values())), account_ids=[user.account_id]
         )
         flow_of = {run_id: flow.id for run_id, (_, flow) in found.items() if flow}
-        flows = visible_flows(db, user, set(flow_of.values())) if flow_of else {}
+    if flow_of and access.view_flows:
+        flows = visible_flows(db, user, set(flow_of.values()))
         for request_id, run_id in runs.items():
             if run_id in flow_of:
                 label = (flows.get(flow_of[run_id]) or "").strip()
                 if label:
                     names[request_id] = label
+    # An agent or run that stays unnamed must not show through its key's name.
+    names.update(
+        _key_names(
+            db,
+            user,
+            [
+                row
+                for row in bare
+                if row.id not in names
+                and not row.managed_agent_id
+                and runs.get(row.id) not in flow_of
+                and row.runtime_session_id not in acting
+            ],
+        )
+    )
     return names
+
+
+def _key_names(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, str]:
+    """Name the plain API key behind each request, in one read."""
+    keys = {row.api_key_id for row in rows if row.api_key_id}
+    if not keys:
+        return {}
+    found = {
+        key: name
+        for key, name, context in db.execute(
+            select(
+                models.ApiKey.id, models.ApiKey.name, models.ApiKey.context_data
+            ).where(
+                models.ApiKey.id.in_(keys),
+                models.ApiKey.account_id == user.account_id,
+            )
+        )
+        if not {"managed_agent_id", "flow_execution_id"} & set(context or {})
+    }
+    return {
+        row.id: f"API key {found[row.api_key_id]}"
+        for row in rows
+        if row.api_key_id in found
+    }
 
 
 def rule_text(context: dict[str, Any] | None) -> str | None:

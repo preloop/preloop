@@ -1139,6 +1139,84 @@ def test_a_held_call_names_its_agent_or_flow(
     }
 
 
+def test_a_call_without_an_agent_names_its_key(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A key with nothing behind it is what asked, so the Inbox says which."""
+    route = workflow(db_session, test_user, users=[test_user.id])
+    other = models.Account(organization_name="Other keys")
+    db_session.add(other)
+    db_session.flush()
+
+    def key(name: str, account: Any = None, **context: str) -> models.ApiKey:
+        row = models.ApiKey(
+            account_id=account or test_user.account_id,
+            user_id=test_user.id,
+            name=name,
+            key_hash=uuid4().hex,
+            context_data=context or None,
+        )
+        db_session.add(row)
+        db_session.flush()
+        return row
+
+    expected = {}
+    for row, label in (
+        (key("Billing bot"), "API key Billing bot"),
+        # The key belongs to an agent or a run this person was not shown.
+        (key("Agent secret", managed_agent_id=str(uuid4())), "An agent"),
+        (key("Run secret", flow_execution_id=str(uuid4())), "An agent"),
+        (key("Foreign secret", other.id), "An agent"),
+    ):
+        held = request(db_session, test_user, route, managed_agent_name=None)
+        held.api_key_id = row.id
+        expected[str(held.id)] = label
+    # A session that belongs to an agent this person may not open.
+    session = models.RuntimeSession(
+        account_id=test_user.account_id,
+        session_source_type="client",
+        session_source_id=uuid4().hex,
+        runtime_principal_type="managed_agent",
+        runtime_principal_id=str(uuid4()),
+        started_at=utcnow(),
+    )
+    db_session.add(session)
+    db_session.flush()
+    held = request(db_session, test_user, route, managed_agent_name=None)
+    held.api_key_id = key("Session secret").id
+    held.runtime_session_id = session.id
+    expected[str(held.id)] = "An agent"
+    # A run of a flow this person may not open.
+    flow = models.Flow(
+        account_id=test_user.account_id,
+        name="Flow secret",
+        prompt_template="Triage",
+        agent_type="codex",
+        agent_config={},
+    )
+    db_session.add(flow)
+    db_session.flush()
+    run = models.FlowExecution(flow_id=flow.id, status="RUNNING")
+    db_session.add(run)
+    db_session.flush()
+    held = request(db_session, test_user, route, managed_agent_name=None)
+    held.api_key_id = key("Execution secret").id
+    held.execution_id = str(run.id)
+    expected[str(held.id)] = "An agent"
+    db_session.flush()
+    for view_agents in (True, False):
+        items = page(
+            db_session,
+            test_user,
+            access=replace(EVERYTHING, view_agents=view_agents, view_flows=False),
+            kind="approvals",
+        )
+        assert {
+            item["evidence"]["request_id"]: item["evidence"]["agent"] for item in items
+        } == expected
+        assert "secret" not in str(items)
+
+
 @pytest.mark.parametrize("hidden", ["authorizer", "permission", "owner"])
 def test_a_held_call_never_names_a_hidden_agent_or_flow(
     db_session: Session,

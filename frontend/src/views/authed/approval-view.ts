@@ -2626,7 +2626,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
     const asked = html`${who}${person ? html` for ${person}` : nothing}${
-      signIn ? html`, signed in as ${signIn}` : nothing
+      signIn && who !== `API key ${signIn}`
+        ? html`, signed in as ${signIn}`
+        : nothing
     }.${
       request.session?.subject
         ? html` <span class="meta">Session: ${request.session.subject}</span>`

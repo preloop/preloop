@@ -818,6 +818,18 @@ describe('ApprovalView in the new console', () => {
     );
   });
 
+  it('names a plain key once when it is what asked', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({ agent_name: 'API key Example key' })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal(
+      'API key Example key asked to run create_refund'
+    );
+    expect(text(frame.shadowRoot)).not.to.include('signed in as');
+  });
+
   it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
     stubFetch(
       request({ managed_agent_name: null }),
