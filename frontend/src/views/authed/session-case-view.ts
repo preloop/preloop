@@ -30,6 +30,7 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/menu/menu.js';
 import '@shoelace-style/shoelace/dist/components/menu-item/menu-item.js';
 import consoleStyles from '../../styles/console-styles.css?inline';
+import { onLiveReturn } from '../../utils/live-return';
 import '../../components/work-case';
 import '../../components/preloop-session-observer';
 import '../../components/talk-composer';
@@ -104,6 +105,10 @@ export const NO_ACCESS = 'This session is unavailable to you.';
 const SESSIONS_LINK = { href: '/console/sessions', label: 'Go to Sessions' };
 export const NO_ACCESS_HELP =
   'To see it, ask an admin of this account for access to sessions.';
+/** The header rereads its values this long after a turn changed, and no */
+export const FACTS_SETTLE_MS = 500;
+/** more often than this while turns keep coming. */
+export const FACTS_REREAD_MS = 10_000;
 export const UPDATES_STOPPED =
   'Updates stopped. Showing the last received turn.';
 
@@ -623,6 +628,9 @@ export class SessionCaseView extends LitElement {
     this.media = matchMedia(SESSION_NARROW_QUERY);
     this.narrow = this.media.matches;
     this.media.addEventListener('change', this.onMedia);
+    this.stopReturn = onLiveReturn(() => {
+      if (this.row) this.followFacts();
+    });
     void consoleSessionReady().then(() => {
       if (!this.isConnected) return;
       this.ready = true;
@@ -633,6 +641,7 @@ export class SessionCaseView extends LitElement {
   disconnectedCallback(): void {
     super.disconnectedCallback();
     this.media?.removeEventListener('change', this.onMedia);
+    this.stopReturn?.();
     this.stopReads();
   }
 
@@ -678,6 +687,9 @@ export class SessionCaseView extends LitElement {
     this.aliasSync = null;
     if (this.threadTimer !== null) window.clearTimeout(this.threadTimer);
     this.threadTimer = null;
+    if (this.factsTimer !== null) window.clearTimeout(this.factsTimer);
+    this.factsTimer = null;
+    this.factsReadAt = 0;
   }
 
   /** Switch off, hosted thread or a real session case. */
@@ -1107,6 +1119,57 @@ export class SessionCaseView extends LitElement {
     this.load();
   }
 
+  private factsTimer: number | null = null;
+  private factsReadAt = 0;
+  private stopReturn?: () => void;
+
+  /** Turns changed: the header and "In this case" follow, at most so often. */
+  private followFacts = (): void => {
+    if (this.factsTimer !== null) return;
+    const wait = Math.max(
+      FACTS_SETTLE_MS,
+      this.factsReadAt + FACTS_REREAD_MS - Date.now()
+    );
+    this.factsTimer = window.setTimeout(() => void this.rereadFacts(), wait);
+  };
+
+  /** Replace the shown values in place; a failed read keeps them. */
+  private async rereadFacts(): Promise<void> {
+    const reads = this.reads;
+    const id = this.sessionId;
+    const generation = this.generation;
+    const revision = this.caseRevision;
+    const current = () =>
+      generation === this.generation && reads === this.reads && !this.noAccess;
+    this.factsReadAt = Date.now();
+    const [summary, facts] = await Promise.allSettled([
+      resolveSession(id, reads?.signal),
+      readSessionCase(id, reads?.signal),
+    ]);
+    if (generation !== this.generation) return;
+    this.factsTimer = null;
+    if (!current()) return;
+    if (summary.status === 'rejected') {
+      const { status } = (summary.reason ?? {}) as { status?: number };
+      if (status === 401 || status === 403 || status === 404) this.loseAccess();
+      return;
+    }
+    const row = summary.value;
+    if (row.cost_withheld !== false) this.refuseSpend();
+    this.freshSummary = true;
+    if (
+      facts.status === 'fulfilled' &&
+      facts.value.id === row.id &&
+      revision === this.caseRevision
+    ) {
+      this.caseData = facts.value;
+      this.freshCase = true;
+      this.caseFailed = false;
+      if (facts.value.cost?.visible !== true) this.refuseSpend();
+    }
+    this.apply(row);
+  }
+
   private onHint(hint: SessionHint): void {
     if (hint.kind === 'release') {
       this.claimed = this.sentHere = false;
@@ -1422,6 +1485,7 @@ export class SessionCaseView extends LitElement {
     if (builtin) void import('../../components/preloop-agent-panel');
     return html`<session-live-transcript
         @session-cost-withheld=${this.refuseSpend}
+        @session-turns-changed=${this.followFacts}
         .hideCost=${this.hideCost}
         .conversationId=${row.conversation_id!}
         .ended=${row.state === 'ended' || thread?.state === 'ended' || thread?.state === 'failed'}
@@ -1517,6 +1581,7 @@ export class SessionCaseView extends LitElement {
         row?.runtime_session_id && live && !this.query.requests
           ? html`<session-live-transcript
               @session-cost-withheld=${this.refuseSpend}
+              @session-turns-changed=${this.followFacts}
               .hideCost=${this.hideCost}
               .sessionId=${row.runtime_session_id}
               .ended=${row.state === 'ended'}

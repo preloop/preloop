@@ -10,6 +10,12 @@ import { Router, router } from '../../router';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import type { SessionRow } from '../../session-reader-api';
 import { resetSessionWindowsForTests } from '../../utils/session-window';
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
   caseDuration,
@@ -395,6 +401,99 @@ describe('session-case-view', () => {
     shadow(el, '[data-testid="case-end-session"]')!.click();
     await answer('End session', 'confirm');
     await waitUntil(() => Boolean(shadow(el, '.control-error')));
+  });
+
+  describe('while turns arrive', () => {
+    let current: ReturnType<typeof evidence>;
+    const live = (el: Element) => shadow(el, 'session-live-transcript')!;
+    const changed = (el: Element) =>
+      live(el).dispatchEvent(new CustomEvent('session-turns-changed'));
+    const open = async () => {
+      current = evidence();
+      current.cost.estimated_cost = 0.01;
+      current.cost.unpriced_requests = 0;
+      summary = () => json(row({ turn_count: 3 }));
+      extra = (url) =>
+        url.pathname.includes('/cases/session/') ? json(current) : null;
+      const el = await mount();
+      await waitUntil(() => frame(el)!.facts.includes('Est. $0.0100'));
+      expect(frame(el)!.facts).to.include('3 turns');
+      return el;
+    };
+
+    it('keeps the header and the case box in step', async () => {
+      const el = await open();
+      const before = resolves;
+      summary = () => json(row({ turn_count: 5, duration_seconds: 7_200 }));
+      current.cost.estimated_cost = 0.25;
+      for (let index = 0; index < 5; index++) changed(el);
+      const costs: boolean[] = [];
+      await waitUntil(
+        () => {
+          costs.push(frame(el)!.facts.some((fact) => fact.startsWith('Est.')));
+          return frame(el)!.facts.includes('5 turns');
+        },
+        'the header kept its first values',
+        { timeout: 3_000 }
+      );
+      expect(frame(el)!.facts).to.include('Est. $0.2500');
+      expect(frame(el)!.facts).to.include('2h 0m');
+      // One read for five changes, and no value went away meanwhile.
+      expect(resolves).to.equal(before + 1);
+      expect(costs).not.to.include(false);
+      // The next change waits its turn.
+      changed(el);
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      expect(resolves).to.equal(before + 1);
+    });
+
+    it('reads them again after the live connection came back', async () => {
+      startLive();
+      try {
+        const el = await open();
+        const before = resolves;
+        summary = () => json(row({ turn_count: 6 }));
+        dropLive();
+        returnLive();
+        await waitUntil(
+          () => frame(el)!.facts.includes('6 turns'),
+          'the header kept its first values',
+          { timeout: 3_000 }
+        );
+        expect(resolves).to.equal(before + 1);
+      } finally {
+        endLive();
+      }
+    });
+
+    it('keeps the last values when a read fails', async () => {
+      const el = await open();
+      const before = resolves;
+      summary = () => json({}, 500);
+      changed(el);
+      await waitUntil(() => resolves > before, '', { timeout: 3_000 });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(frame(el)!.facts).to.include('3 turns');
+      expect(frame(el)!.facts).to.include('Est. $0.0100');
+    });
+
+    it('hides the cost once the reader may not see it', async () => {
+      const el = await open();
+      summary = () => json(row({ turn_count: 5, cost_withheld: true }));
+      changed(el);
+      await waitUntil(() => frame(el)!.facts.includes('5 turns'), '', {
+        timeout: 3_000,
+      });
+      await el.updateComplete;
+      expect(frame(el)!.facts.join()).not.to.contain('Est.');
+    });
+
+    it('closes the page once access is gone', async () => {
+      const el = await open();
+      summary = () => json({ detail: 'Not found' }, 404);
+      changed(el);
+      await waitUntil(() => !!frame(el)!.noAccess, '', { timeout: 3_000 });
+    });
   });
 
   it('reads one authorized summary and never the session list', async () => {

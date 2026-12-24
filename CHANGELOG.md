@@ -241,6 +241,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reply that repeats an earlier one shows on its own turn, and a turn without
   recorded text says so. History limits and masking are those of Replay.
 
+- New console: a session's header and **In this case** keep up with the turns,
+  the cost and the time while the page is open.
+
 - New console: a session names the arguments of its tool calls and says that
   their values are not kept. A new
   account lands on its first steps even though it already has built-in rules.

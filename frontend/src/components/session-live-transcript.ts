@@ -550,6 +550,8 @@ export class SessionLiveTranscript extends LitElement {
       this.total = window.total;
       if (window.items.length) {
         this.arrive(window.items);
+        // The page around it shows counts, cost and time of the same turns.
+        this.dispatchEvent(new CustomEvent('session-turns-changed'));
         if (!this.nextAfter) void this.loadRecordings(null);
       }
     } catch (error) {
