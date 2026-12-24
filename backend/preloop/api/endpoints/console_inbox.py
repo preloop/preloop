@@ -19,6 +19,7 @@ from preloop.models.db.session import get_db_session
 from preloop.models.gateway_usage import PRICE_GAP_ITEM_ID_MAX_LENGTH
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.plugins.base import get_plugin_manager
+from preloop.services.member_scope import own_work_user_id
 from preloop.utils.permissions import members_have_full_access
 
 router = APIRouter()
@@ -62,12 +63,16 @@ class InboxCount(BaseModel):
     waiting: int
     decisions: int = 0
     routed_to_me: int = 0
+    #: What other people decide, in the state asked for. Never in ``waiting``.
+    for_others: int = 0
     partial: bool = False
     decided: int
     mine: int
     by_kind: dict[str, int]
     tools: list[str]
     mine_by_kind: dict[str, int]
+    #: How the decided approvals and questions ended, on ``state=decided``.
+    outcomes: dict[str, int | None] = {}
 
 
 class InboxDismissed(BaseModel):
@@ -116,6 +121,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
         view_policies=can("view_policies"),
+        name_people=own_work_user_id(db, user) is None,
         # Only a signed-in person can connect a server a member asked for.
         connect_servers=human and key is None and can("create_mcp_servers"),
         view_mcp_findings=(
@@ -166,7 +172,8 @@ def read_inbox(
     range_: InboxRange = Query("30d", alias="range"),
     cursor: str | None = Query(None, max_length=CURSOR_LIMIT),
     limit: int = Query(50, ge=1, le=50),
-    routed: Literal["me"] | None = None,
+    routed: Literal["me", "others"] | None = None,
+    group: Literal["requests", "problems"] | None = None,
     user: models.User = Depends(get_current_active_user),
     _operator: UUID | None = Depends(operator_id),
     db: Session = Depends(get_db_session),
@@ -175,7 +182,8 @@ def read_inbox(
 
     Authorization and routing apply before sorting, counting and paging.
     ``routed=me`` keeps only requests whose rule names the caller or one of
-    their teams.
+    their teams. ``routed=others`` lists the requests that other people decide,
+    for a caller who may see them. ``group`` keeps what a person must decide, or the problems.
     """
     _check_search(q)
     try:
@@ -194,6 +202,8 @@ def read_inbox(
             cursor=cursor,
             limit=limit,
             routed_to_me=routed == "me",
+            for_others=routed == "others",
+            group=group,
         )
     except ValueError as error:
         raise HTTPException(422, str(error)) from error

@@ -269,6 +269,48 @@ function sameItem(a: InboxRow, b: InboxRow): boolean {
   return a.kind === b.kind && decided(a) === decided(b);
 }
 
+/** How long the page is left alone before a new request may take its place. */
+const STILL_MS = 1500;
+const USE_EVENTS = [
+  'pointerdown',
+  'pointermove',
+  'keydown',
+  'wheel',
+  'scroll',
+  'touchmove',
+] as const;
+
+/** Something is being typed, chosen or answered somewhere on the page. */
+function inUse(): boolean {
+  if (document.documentElement.classList.contains('sl-scroll-lock'))
+    return true;
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement)
+    active = active.shadowRoot.activeElement;
+  return !!active?.matches(
+    'input, textarea, select, [contenteditable], [role="menuitem"], [aria-expanded="true"], dialog *'
+  );
+}
+
+/** The box that scrolls this element, through every shadow root. */
+function scrollerOf(element: Element): Element {
+  let node: Node | null = element;
+  while (node) {
+    if (
+      node instanceof Element &&
+      node.scrollHeight > node.clientHeight &&
+      /auto|scroll/.test(getComputedStyle(node).overflowY)
+    )
+      return node;
+    node =
+      (node as Element).assignedSlot ??
+      node.parentNode ??
+      (node as ShadowRoot).host ??
+      null;
+  }
+  return document.scrollingElement ?? document.documentElement;
+}
+
 /** A measured border box in layout pixels, including at fractional zoom. */
 function cssHeight(el: HTMLElement): number {
   return el.getBoundingClientRect().height / (el.currentCSSZoom || 1);
@@ -905,6 +947,11 @@ export class InboxNeedsYou extends LitElement {
     window.addEventListener(INBOX_COUNT_EVENT, this.onCount);
     // The count alone cannot say that one request replaced another.
     this.unwatch = onLiveReturn(this.catchUp);
+    for (const type of USE_EVENTS)
+      window.addEventListener(type, this.used, {
+        capture: true,
+        passive: true,
+      });
     this.shapes = this.cache?.disposed ? [] : savedShapes(this.cache);
     this.sizes = this.cache?.disposed ? undefined : savedSizes(this.cache);
     this.observer = new ResizeObserver(() => {
@@ -955,6 +1002,71 @@ export class InboxNeedsYou extends LitElement {
       this.hasContent &&
       (this.loaded || this.failed || this.policies.visible)
     );
+  }
+
+  /** When the person last pressed, typed, scrolled or moved the pointer. */
+  private usedAt = -Infinity;
+  private readonly used = (): void => {
+    this.usedAt = performance.now();
+  };
+  private revealTimer?: number;
+  private reportedFirst = false;
+
+  /**
+   * A request that arrives on an open Home becomes its card on its own, once
+   * the page has been still for a moment. Never while something is typed or
+   * a menu or dialog is open: until then the link in the header names it.
+   * Notices stay behind that link, because nobody waits for them.
+   */
+  private revealWhenStill(): void {
+    window.clearTimeout(this.revealTimer);
+    if (!this.isConnected || !this.loaded) return;
+    if (!this.deferred && !this.firstRequest) return;
+    if (!this.rows.some((row) => REQUEST_KINDS.has(row.kind))) return;
+    const still = performance.now() - this.usedAt;
+    // A pointer that rests on a notice is about to use it.
+    const held = !this.deferred && this.matches(':hover, :focus-within');
+    if (still < STILL_MS || held || inUse()) {
+      this.revealTimer = window.setTimeout(
+        () => this.revealWhenStill(),
+        Math.max(200, STILL_MS - still)
+      );
+      return;
+    }
+    void this.revealInPlace();
+  }
+
+  /**
+   * The strip shows only notices and a request has come. With a request or a
+   * confirmation on screen "Show latest" stays the way: a card must never
+   * take the place of the one somebody is about to answer.
+   */
+  private get firstRequest(): boolean {
+    return (
+      this.unseen &&
+      !this.deciding &&
+      !this.settled &&
+      !this.pending!.some(
+        (slot) => 'id' in slot && REQUEST_KINDS.has(slot.kind)
+      )
+    );
+  }
+
+  /** Show the cards. What a scrolled page has on screen stays where it is. */
+  private async revealInPlace(): Promise<void> {
+    const below = this.nextElementSibling;
+    const before = below?.getBoundingClientRect().top;
+    this.collapsed = false;
+    this.place = undefined;
+    this.overflowing = false;
+    this.pending = undefined;
+    this.requestUpdate();
+    await this.updateComplete;
+    if (!below || before === undefined || before >= 0) return;
+    scrollerOf(this).scrollBy({
+      top: below.getBoundingClientRect().top - before,
+      behavior: 'instant',
+    });
   }
 
   /** What a deferred strip holds, for the control that reveals it. */
@@ -1136,6 +1248,9 @@ export class InboxNeedsYou extends LitElement {
     window.removeEventListener(INBOX_CHANGED_EVENT, this.reload);
     window.removeEventListener(INBOX_COUNT_EVENT, this.onCount);
     this.unwatch?.();
+    for (const type of USE_EVENTS)
+      window.removeEventListener(type, this.used, { capture: true });
+    window.clearTimeout(this.revealTimer);
     this.abort?.abort();
   }
 
@@ -1362,7 +1477,18 @@ export class InboxNeedsYou extends LitElement {
       this.reportedDeferred = this.deferred;
       // Personal Home nests this strip inside a second shadow root.
       this.dispatchEvent(new Event('inbox-ready', { composed: true }));
+      if (this.deferred) {
+        // Never in the moment it arrives: a press may be on its way.
+        this.used();
+        this.revealWhenStill();
+      }
     }
+    const first = this.firstRequest;
+    if (first && !this.reportedFirst) {
+      this.used();
+      this.revealWhenStill();
+    }
+    this.reportedFirst = first;
     if (this.hidden) {
       this.place = undefined;
       this.policyHeight = undefined;

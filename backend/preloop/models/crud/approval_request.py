@@ -927,16 +927,62 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             query.with_entities(func.count(self.model.id)).order_by(None).scalar() or 0
         )
 
-    def stats_by_account(
-        self, db: Session, *, account_id: UUID | str, viewer_id: UUID | None = None
-    ) -> dict[str, Any]:
-        """Counts, human approval rate inputs and mean response for the strip.
+    def did_not_run(self) -> Any:
+        """The SQL twin of ``ApprovalRequest.did_not_run``."""
+        model = self.model
+        return and_(
+            model.status == "approved",
+            model.item_kind.is_(None),
+            model.tool_name != "ask_user",
+            model.tool_result.is_(None),
+            func.coalesce(model.rule_context["caller_stopped_at"].astext, "") != "",
+        )
 
-        One aggregate over the account's requests instead of the browser
-        counting whatever page it happened to load.
+    def released(self) -> Any:
+        """Approved calls that went on to run.
+
+        A held call runs as soon as its waiting caller hears the approval. It
+        does not run when that caller had gone, nor while an agent that polls
+        for the answer has not collected it.
         """
         model = self.model
-        scope = (model.account_id == account_id, visible_approval(viewer_id))
+        return and_(
+            model.status == "approved",
+            ~self.did_not_run(),
+            or_(
+                model.tool_result.is_not(None),
+                func.coalesce(model.rule_context["mcp_execution"].astext, "") != "poll",
+            ),
+        )
+
+    def waited(self) -> Any:
+        """Calls whose waiting caller Preloop itself serves.
+
+        It notices when such a caller hangs up. It cannot for the hook of a
+        coding agent, so what became of those calls stays unknown.
+        """
+        source = self.model.rule_context["tool_source"].astext
+        return func.coalesce(source, "").in_(("mcp", "builtin"))
+
+    def refused(self) -> Any:
+        """Calls that a person denied, as far as Preloop knows in time.
+
+        A denial does not count when the caller had gone, nor when an agent
+        polls for the answer, because nothing records that it was collected.
+        """
+        model = self.model
+        return and_(
+            model.status == "declined",
+            self.decided_by_person(),
+            model.item_kind.is_(None),
+            model.tool_name != "ask_user",
+            func.coalesce(model.rule_context["caller_stopped_at"].astext, "") == "",
+            func.coalesce(model.rule_context["mcp_execution"].astext, "") != "poll",
+        )
+
+    def decided_by_person(self) -> Any:
+        """Requests a person decided, not a rule, a timeout or an AI approver."""
+        model = self.model
         # A bare string binds as varchar; PostgreSQL has no
         # jsonb_path_exists(jsonb, varchar), so type it as jsonpath.
         recorded_response = func.jsonb_path_exists(
@@ -956,11 +1002,23 @@ class CRUDApprovalRequest(CRUDBase[ApprovalRequest]):
             )
             .exists()
         )
-        human = and_(
+        return and_(
             model.auto_approved_reason.is_(None),
             ~model.decided_by_ai,
             or_(recorded_response, recorded_event),
         )
+
+    def stats_by_account(
+        self, db: Session, *, account_id: UUID | str, viewer_id: UUID | None = None
+    ) -> dict[str, Any]:
+        """Counts, human approval rate inputs and mean response for the strip.
+
+        One aggregate over the account's requests instead of the browser
+        counting whatever page it happened to load.
+        """
+        model = self.model
+        scope = (model.account_id == account_id, visible_approval(viewer_id))
+        human = self.decided_by_person()
         decided = model.status.in_(["approved", "declined"])
         row = (
             db.query(

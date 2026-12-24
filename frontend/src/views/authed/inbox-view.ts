@@ -47,6 +47,8 @@ import '../../components/spend-outlier-settings-dialog.ts';
 import { isTypingTarget } from '../../components/list-selection';
 import '../../components/inbox-decision';
 import {
+  decidedLine,
+  decidedTitle,
   decisionChip,
   requestLine,
   requestTitle,
@@ -86,7 +88,12 @@ import {
   type InboxFilters,
   type InboxKind,
   type InboxRange,
+  type InboxGroup,
   type InboxRow,
+  groupCount,
+  groupOf,
+  groupOfItem,
+  problemsText,
 } from '../../console-inbox-item';
 import {
   bulkChoices,
@@ -128,6 +135,7 @@ import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
 import { formatLocalDateTime, formatRelativeTime } from '../../utils/date';
 import { dismissBody, dismissedText } from '../../utils/inbox-wording';
+import { Router } from '../../router';
 import { randomUuid } from '../../utils/random-uuid';
 
 /** Icons the mock uses per kind, from the product's icon set. */
@@ -173,7 +181,8 @@ function inboxKey(filters: InboxFilters): ConsoleQuery {
       q: filters.q,
       status: filters.status ?? '',
       tool: filters.tool ?? '',
-      routed: filters.routed ? 'me' : '',
+      routed: filters.others ? 'others' : filters.routed ? 'me' : '',
+      group: filters.kind ? '' : (filters.group ?? ''),
     },
     range: filters.range,
     sort: filters.state === 'decided' ? 'decided_at.desc' : 'urgency',
@@ -223,6 +232,7 @@ const STOPPING_PRIORITY = 2;
 /** Requests share one group; notices are grouped by what they are about. */
 function groupTitle(row: InboxRow): string {
   if ((row.evidence as { own?: boolean }).own) return 'Waiting on others';
+  if (row.evidence.for_others === true) return 'For other people';
   if (DECISION_KINDS.has(row.kind)) return DECISION_GROUP;
   if (row.kind === 'limits' && row.priority <= STOPPING_PRIORITY)
     return 'Limits stopping work';
@@ -251,6 +261,7 @@ function canDecideByKey(row: InboxRow): boolean {
 
 /** The second line: for a request, what its title leaves out. */
 function rowDetail(row: InboxRow): string {
+  if (row.state === 'decided' && row.evidence.agent) return decidedLine(row);
   return row.kind === 'approvals' || row.kind === 'questions'
     ? requestLine(row)
     : row.detail;
@@ -273,6 +284,7 @@ function rowMeta(row: InboxRow): unknown {
             >Declined</sl-badge
           >`;
     const question = row.kind === 'questions';
+    const at = row.decided_at;
     const answer = question && status === 'approved' ? comment?.trim() : '';
     return html`${
       answer
@@ -280,12 +292,23 @@ function rowMeta(row: InboxRow): unknown {
             >${answer.length > 40 ? answer.slice(0, 39) + '…' : answer}</span
           >`
         : nothing
-    }${decisionChip(String(status), question)}`;
+    }${decisionChip(String(status), question, row.evidence.did_not_run === true)}${
+      at
+        ? html`<time
+            class="when"
+            datetime=${at}
+            title=${formatLocalDateTime(at)}
+            >${formatRelativeTime(at)}</time
+          >`
+        : nothing
+    }`;
   }
   if ((row.evidence as { own?: boolean }).own)
     return html`<sl-badge class="chip" variant="neutral" pill
       >Waiting on others</sl-badge
     >`;
+  // The opened row names who decides it. All of them wait for others.
+  if (row.evidence.for_others === true) return nothing;
   const left = timeLeft(row.deadline);
   // The second line of a request says it already.
   if (left && (row.kind === 'approvals' || row.kind === 'questions'))
@@ -334,6 +357,7 @@ export class InboxView extends LitElement {
     this.showPolicyReviews &&
     !this.filters.q &&
     !this.filters.kind &&
+    !this.filters.others &&
     this.proposalId === null &&
     !this.lastLinked &&
     this.canReviewPolicies
@@ -815,6 +839,9 @@ export class InboxView extends LitElement {
         font-size: var(--console-text-body);
         overflow-wrap: anywhere;
       }
+      .chip + .when {
+        margin-left: var(--sl-spacing-x-small);
+      }
       .detail,
       .when {
         font-size: var(--console-text-meta);
@@ -1013,6 +1040,8 @@ export class InboxView extends LitElement {
         .header-actions sl-dropdown {
           display: inline-block;
         }
+        /* Three places and the history fill a phone; More has the routes. */
+        .tabs .routes,
         .header-actions .approvals-link {
           display: none;
         }
@@ -1060,6 +1089,13 @@ export class InboxView extends LitElement {
         .row > sl-icon:first-child {
           display: none;
         }
+        /* The outcome and its time stand under the words, not beside them. */
+        .row.history {
+          row-gap: var(--sl-spacing-2x-small);
+        }
+        .row.history > span {
+          grid-column: 1 / -1;
+        }
         /* The decision stands under the words it is about. */
         .line {
           --row-inset: var(--sl-spacing-x-small);
@@ -1104,6 +1140,7 @@ export class InboxView extends LitElement {
         sl-menu-item::part(base),
         sl-button::part(base),
         .empty a,
+        .for-others a,
         details.dismissed summary {
           display: flex;
           align-items: center;
@@ -1428,6 +1465,8 @@ export class InboxView extends LitElement {
     // and open the alert settings for someone who may change them.
     const spend = window.location.hash === '#spend-outliers';
     const next = inboxFilters(where.pathname, where.search);
+    if (next.group && !next.kind && window.location.hash.startsWith('#item-'))
+      next.group = groupOfItem(this.linkedItem());
     this.proposalId = new URLSearchParams(where.search).get('proposal');
     const id = this.linkedItem();
     const changedLink = this.lastLinked !== id;
@@ -1485,6 +1524,22 @@ export class InboxView extends LitElement {
     }
     if (next.state !== 'decided' && next.range === 'all')
       next = { ...next, range: '30d' };
+    // Only approvals and questions have a route, and what waits for others is
+    // one list: choosing another kind leaves it.
+    if (
+      next.others &&
+      next.kind &&
+      (next.state !== 'decided' ||
+        !['approvals', 'questions'].includes(next.kind))
+    )
+      next = { ...next, others: undefined };
+    if (next.state === 'decided' || next.routed || next.others)
+      next = { ...next, group: undefined };
+    else
+      next = {
+        ...next,
+        group: next.kind ? groupOf(next.kind) : (next.group ?? 'requests'),
+      };
     const same =
       this.pager &&
       next.state === this.filters.state &&
@@ -1493,7 +1548,9 @@ export class InboxView extends LitElement {
       next.tool === this.filters.tool &&
       next.q === this.filters.q &&
       next.range === this.filters.range &&
-      !!next.routed === !!this.filters.routed;
+      !!next.routed === !!this.filters.routed &&
+      !!next.others === !!this.filters.others &&
+      next.group === this.filters.group;
     this.filters = next;
     if (push) {
       this.lastLinked = null;
@@ -1506,6 +1563,7 @@ export class InboxView extends LitElement {
     if (same || this.cache?.disposed) return;
     this.reviewing = undefined;
     this.decided = [];
+    this.newer = 0;
     this.pager?.disconnect();
     this.dismissedRead?.abort();
     this.counts = cachedInboxCounts(next, this.cache!);
@@ -1696,6 +1754,10 @@ export class InboxView extends LitElement {
   private async revalidate(): Promise<void> {
     const { pager } = this;
     if (!pager || !this.isConnected || this.cache?.disposed) return;
+    if (this.filters.state === 'decided' && pager.ready) {
+      await this.lookForNewer(pager);
+      return;
+    }
     const revision = (): string =>
       pager.rows.map((row) => row.id + ':' + row.revision).join();
     await this.activity.run(async () => {
@@ -1716,6 +1778,37 @@ export class InboxView extends LitElement {
 
   /** The next passive read renews the counts even if no row moved. */
   private recount = false;
+
+  /** Decisions made since the list was read. They wait for a press. */
+  @state() private newer = 0;
+
+  /**
+   * History is read, not worked off: a new decision never pushes the rows
+   * down. It is counted, and shown when the person asks for it.
+   */
+  private async lookForNewer(pager: ConsolePager<InboxRow>): Promise<void> {
+    const { cache, filters } = this;
+    try {
+      const { items } = await readInboxPage(filters, null, CONSOLE_PAGE_SIZE);
+      if (pager !== this.pager || cache?.disposed || !this.isConnected) return;
+      const known = new Set(pager.rows.map((row) => row.id));
+      const first = items.findIndex((row) => known.has(row.id));
+      this.newer = first < 0 ? items.length : first;
+    } catch {
+      // The next event looks again.
+    }
+  }
+
+  private async showNewer(): Promise<void> {
+    this.newer = 0;
+    this.windowStart = 0;
+    this.expanded = new Set();
+    this.cache?.invalidate('console.inbox', 'console.inbox.count');
+    this.refreshPage(true);
+    (this.scroller ?? window).scrollTo({ top: 0 });
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('h1')?.focus();
+  }
 
   private async loadCounts(passive = false): Promise<void> {
     this.countAbort?.abort();
@@ -1755,6 +1848,11 @@ export class InboxView extends LitElement {
   private onChanged(): void {
     resetInboxStats();
     if (!this.isConnected || this.cache?.disposed) return;
+    if (this.filters.state === 'decided' && this.pager?.rows.length) {
+      void this.revalidate();
+      void refreshInboxCount();
+      return;
+    }
     this.cache?.invalidate(
       'console.inbox',
       'console.inbox.count',
@@ -2232,6 +2330,10 @@ export class InboxView extends LitElement {
     const row = index < 0 ? rows.find((item) => fits(item)) : rows[index];
     if (!row || !fits(row)) return;
     event.preventDefault();
+    if (key === 'd' && event.shiftKey) {
+      void this.openRow(row, true);
+      return;
+    }
     if (key !== 'x') {
       void this.decideByKey(row, key === 'a', focused);
       return;
@@ -2476,14 +2578,43 @@ export class InboxView extends LitElement {
     const counts = this.counts;
     if (!counts)
       return this.countFailed ? 'Could not count the Inbox.' : skeletonStroke();
-    const { state, kind, q } = this.filters;
+    const { state, kind, q, group } = this.filters;
+    if (state === 'decided' && this.newer)
+      return html`${this.newer === 1 ? '1 newer decision.' : `${this.newer >= CONSOLE_PAGE_SIZE ? 'At least ' : ''}${this.newer.toLocaleString()} newer decisions.`}
+        <button
+          class="link-button"
+          type="button"
+          @click=${() => void this.showNewer()}
+        >
+          Show ${this.newer === 1 ? 'it' : 'them'}
+        </button>`;
+    if (this.filters.others) {
+      const n = counts.for_others ?? 0;
+      if (state === 'decided')
+        return n
+          ? `${n.toLocaleString()} decided by others in this range.`
+          : 'Nothing decided by others in this range.';
+      return n === 1
+        ? '1 request waits for other people. You can read it, not decide it.'
+        : n
+          ? `${n.toLocaleString()} requests wait for other people. You can read them, not decide them.`
+          : 'Nothing waits for other people.';
+    }
     if (state === 'decided')
       return counts.decided
         ? `${counts.decided.toLocaleString()} decided in this range.`
         : 'Nothing decided in this range.';
     const preview = this.policies.preview;
+    if (group === 'problems' && !kind) {
+      const n = groupCount(counts, 'problems');
+      return q
+        ? `${n.toLocaleString()} matching ${n === 1 ? 'problem' : 'problems'}.`
+        : n
+          ? `${problemsText(counts).replace(/^a/, 'A')}.`
+          : 'No problems.';
+    }
     const waiting =
-      (kind ? (counts.by_kind[kind] ?? 0) : counts.waiting) +
+      (kind ? (counts.by_kind[kind] ?? 0) : groupCount(counts, 'requests')) +
       (preview?.count ?? 0);
     if (counts.partial)
       return waiting
@@ -2509,7 +2640,9 @@ export class InboxView extends LitElement {
         : 'Nothing is routed to you by name.';
     }
     if (!kind && !q && counts.decisions !== undefined)
-      return decisionSentence(counts.decisions, waiting - counts.decisions);
+      return counts.decisions
+        ? decisionSentence(counts.decisions, 0)
+        : 'Nothing needs your decision.';
     if (waiting && kind) return this.partSentence(kind, waiting, counts);
     return waiting
       ? `${waiting.toLocaleString()} waiting for you.`
@@ -2568,7 +2701,7 @@ export class InboxView extends LitElement {
         ${
           actionable
             ? html`<sl-button
-                variant="primary"
+                variant=${decided ? 'default' : 'primary'}
                 size="medium"
                 aria-busy=${this.reviewLoading ? 'true' : 'false'}
                 @click=${() => this.reviewNext()}
@@ -2588,9 +2721,16 @@ export class InboxView extends LitElement {
                   <sl-button slot="trigger" aria-label="More">
                     <sl-icon name="three-dots" label="More"></sl-icon>
                   </sl-button>
-                  <sl-menu @sl-select=${() => this.set('kind', 'approvals')}
-                    ><sl-menu-item value="approvals"
-                      >All approvals</sl-menu-item
+                  <sl-menu
+                    @sl-select=${(
+                      event: CustomEvent<{ item: { value: string } }>
+                    ) =>
+                      event.detail.item.value === 'routes'
+                        ? Router.go('/console/inbox/approval-routes')
+                        : this.set('kind', 'approvals')}
+                    ><sl-menu-item value="approvals">All approvals</sl-menu-item
+                    ><sl-menu-item value="routes"
+                      >Approval routes</sl-menu-item
                     ></sl-menu
                   >
                 </sl-dropdown>`
@@ -2601,15 +2741,29 @@ export class InboxView extends LitElement {
   }
 
   private renderTabs(): unknown {
-    const { state: current, routed } = this.filters;
-    const tab = (value: 'waiting' | 'decided', label: string, toMe = false) => {
+    const { state: current, routed, others, kind, group } = this.filters;
+    const tab = (
+      value: 'waiting' | 'decided',
+      label: string,
+      place?: InboxGroup | 'me'
+    ) => {
       const next: InboxFilters = {
         ...this.filters,
         state: value,
-        routed: toMe || undefined,
-        ...(toMe && { kind: null }),
+        routed: place === 'me' || undefined,
+        others: undefined,
+        group: place === 'me' ? undefined : place,
+        // A kind is listed in one place, so it does not come along.
+        ...((place === 'me' || (kind && place && groupOf(kind) !== place)) && {
+          kind: null,
+        }),
       };
-      const here = current === value && !!routed === toMe;
+      const here =
+        current === value &&
+        !!routed === (place === 'me') &&
+        (value === 'decided' ||
+          !!routed ||
+          (others ? place === 'requests' : group === place));
       return html`<a
         href=${inboxHref(next)}
         aria-current=${here ? 'page' : 'false'}
@@ -2621,15 +2775,22 @@ export class InboxView extends LitElement {
         >${label}</a
       >`;
     };
-    const toMe = this.counts?.routed_to_me;
+    const { counts } = this;
+    const toMe = counts?.routed_to_me;
+    // One number per place, never a zero: an empty place needs no attention.
+    const count = (n?: number): string =>
+      n ? ` (${counts?.partial ? 'at least ' : ''}${n.toLocaleString()})` : '';
     return html`<nav class="tabs page-tabs" aria-label="Inbox">
-      ${tab('waiting', 'Waiting')}
-      ${tab('waiting', toMe ? `Routed to me (${toMe.toLocaleString()})` : 'Routed to me', true)}
+      ${tab('waiting', 'Requests' + count(counts && groupCount(counts, 'requests')), 'requests')}
+      ${tab('waiting', toMe ? `Routed to me (${toMe.toLocaleString()})` : 'Routed to me', 'me')}
+      ${tab('waiting', 'Problems' + count(counts && groupCount(counts, 'problems')), 'problems')}
       ${tab('decided', 'Decided')}
       ${
         this.permissions !== undefined &&
         hasPermission(this.permissions, 'view_approvals')
-          ? html`<a href="/console/inbox/approval-routes">Approval routes</a>`
+          ? html`<a class="routes" href="/console/inbox/approval-routes"
+              >Approval routes</a
+            >`
           : nothing
       }
     </nav>`;
@@ -2811,7 +2972,7 @@ export class InboxView extends LitElement {
         id="inbox-choices"
         class=${this.filtersOpen ? 'choices open' : 'choices'}
       >
-        ${select('Kind', this.filters.kind ?? '', [['', 'All kinds'], ...INBOX_KINDS], (value) => this.set('kind', (value || null) as InboxKind | null))}
+        ${select('Kind', this.filters.kind ?? '', [['', this.filters.group === 'problems' ? 'All problems' : this.filters.group ? 'All requests' : 'All kinds'], ...INBOX_KINDS.filter(([key]) => !this.filters.group || groupOf(key) === this.filters.group)], (value) => this.set('kind', (value || null) as InboxKind | null))}
         ${
           history
             ? html`
@@ -2913,8 +3074,10 @@ export class InboxView extends LitElement {
     const first = start + index === 0;
     const letters =
       title === DECISION_GROUP
-        ? 'J and K move · A approve · D deny · X select'
-        : 'J and K move · X select';
+        ? 'J and K move · A approve · D deny · Shift+D deny with a reason · X select'
+        : this.filters.others
+          ? 'J and K move'
+          : 'J and K move · X select';
     return html`<div class="group">
       <h2>${title}</h2>
       ${
@@ -3001,9 +3164,9 @@ export class InboxView extends LitElement {
         bar
         .row=${row}
         .movedAt=${this.movedAt}
-        @inbox-review=${(event: Event) => {
+        @inbox-review=${(event: CustomEvent<{ reason?: boolean } | null>) => {
           event.preventDefault();
-          void this.openRow(row);
+          void this.openRow(row, event.detail?.reason);
         }}
       ></inbox-decision>`;
     const label = row.kind === 'questions' ? 'Answer' : 'Review';
@@ -3017,9 +3180,17 @@ export class InboxView extends LitElement {
   }
 
   /** Open a row from its button and go to the first thing to read or do. */
-  private async openRow(row: InboxRow): Promise<void> {
+  private async openRow(row: InboxRow, reason = false): Promise<void> {
     if (!this.expanded.has(row.id)) this.toggle(row);
     await this.updateComplete;
+    if (reason) {
+      const body = this.renderRoot.querySelector<InboxDecision>(
+        `article[data-id="${CSS.escape(row.id)}"] .body inbox-decision`
+      );
+      await body?.updateComplete;
+      await body?.askReason();
+      return;
+    }
     this.renderRoot
       .querySelector<HTMLElement>(
         `article[data-id="${CSS.escape(row.id)}"] .row`
@@ -3069,10 +3240,10 @@ export class InboxView extends LitElement {
         }
         <button
           type="button"
-          class="row"
+          class=${row.state === 'decided' ? 'row history' : 'row'}
           aria-expanded=${open ? 'true' : 'false'}
           aria-controls=${bodyId}
-          aria-keyshortcuts=${canDecideByKey(row) ? 'A D' : nothing}
+          aria-keyshortcuts=${canDecideByKey(row) ? 'A D Shift+D' : nothing}
           @click=${() => this.toggle(row)}
         >
           <sl-icon
@@ -3086,7 +3257,9 @@ export class InboxView extends LitElement {
                     ><span class="sr-only">New. </span></span
                   >`
                 : nothing
-            }<span class="title">${requestTitle(row)}</span><br />
+            }<span class="title"
+              >${row.state === 'decided' ? decidedTitle(row) : requestTitle(row)}</span
+            ><br />
             <span class="detail">${rowDetail(row)}</span>
           </span>
           <span class="meta">${rowMeta(row)}</span>
@@ -3152,16 +3325,15 @@ export class InboxView extends LitElement {
 
   /** With no filter, discoveries are one row, so nothing waits behind them. */
   private get folding(): boolean {
-    const { state, kind, q, routed } = this.filters;
+    const { state, kind, q, routed, others } = this.filters;
     const rows = this.pager?.rows ?? [];
     return (
       state === 'waiting' &&
       !kind &&
       !q &&
       !routed &&
+      !others &&
       !this.unfolded &&
-      // Nothing to keep apart when discoveries are all there is.
-      rows[0]?.kind !== 'discoveries' &&
       // An opened discovery (a link, Review next) stays in view.
       !rows.some(
         (row) => row.kind === 'discoveries' && this.expanded.has(row.id)
@@ -3171,6 +3343,74 @@ export class InboxView extends LitElement {
 
   /** Review next walked on into the discoveries. */
   @state() private unfolded = false;
+
+  /** An empty place names what waits in the other one, and links to it. */
+  private renderElsewhere(): unknown {
+    const { group, state, q, others } = this.filters;
+    const { counts } = this;
+    if (state !== 'waiting' || others || !counts) return undefined;
+    const other: InboxGroup = group === 'problems' ? 'requests' : 'problems';
+    const n = groupCount(counts, other);
+    if (!n) return undefined;
+    const next: InboxFilters = {
+      ...this.filters,
+      kind: null,
+      routed: undefined,
+      group: other,
+    };
+    return html`<a
+      data-elsewhere
+      href=${inboxHref(next)}
+      @click=${(event: MouseEvent) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        this.apply(next, true);
+      }}
+      >${
+        other === 'problems'
+          ? `See ${problemsText(counts)}${q ? ' that match' : ''}`
+          : `See ${n.toLocaleString()} request${n === 1 ? '' : 's'}${q ? ' that match' : ''}`
+      }</a
+    >`;
+  }
+
+  /** Someone who may see other people's requests hears how many there are. */
+  private renderOthers(): unknown {
+    const { state, kind, group, others } = this.filters;
+    const n = this.counts?.for_others ?? 0;
+    if (
+      !n ||
+      others ||
+      group === 'problems' ||
+      (kind && !['approvals', 'questions'].includes(kind))
+    )
+      return nothing;
+    const decided = state === 'decided';
+    const next: InboxFilters = {
+      ...this.filters,
+      kind: decided ? kind : null,
+      routed: undefined,
+      group: undefined,
+      others: true,
+    };
+    return html`<p class="for-others">
+      <a
+        data-others
+        href=${inboxHref(next)}
+        @click=${(event: MouseEvent) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+          event.preventDefault();
+          this.apply(next, true);
+        }}
+        >${n.toLocaleString()}
+        ${
+          decided
+            ? 'decided by others'
+            : `request${n === 1 ? ' waits' : 's wait'} for others`
+        }</a
+      >
+    </p>`;
+  }
 
   private renderFold(found: boolean): unknown {
     const count = this.counts?.by_kind.discoveries ?? 0;
@@ -3208,12 +3448,16 @@ export class InboxView extends LitElement {
         <sl-button size="small" @click=${() => pager.retry()}>Retry</sl-button>
       </div>`;
     if (!pager.ready) return this.renderSkeleton();
-    if (!pager.rows.length) {
+    if (
+      !pager.rows.length ||
+      (this.folding && pager.rows[0].kind === 'discoveries')
+    ) {
       if (
-        this.policies.visible ||
-        (this.canReviewPolicies &&
-          this.showPolicyReviews &&
-          proposalPrefix(this.filters.q))
+        !pager.rows.length &&
+        (this.policies.visible ||
+          (this.canReviewPolicies &&
+            this.showPolicyReviews &&
+            proposalPrefix(this.filters.q)))
       )
         return nothing;
       if (this.counts?.partial && this.filters.state === 'waiting')
@@ -3231,6 +3475,7 @@ export class InboxView extends LitElement {
             ${other ? `${other.toLocaleString()} other ${other === 1 ? 'item' : 'items'} waiting.` : 'Requests for you will appear here.'}
           </p>
           <a href="/console/inbox">Open Inbox</a>
+          ${this.renderOthers()}
         </div>`;
       }
       const filtered = Boolean(
@@ -3249,6 +3494,9 @@ export class InboxView extends LitElement {
                 this.apply(
                   {
                     state: this.filters.state,
+                    group: this.filters.group,
+                    routed: this.filters.routed,
+                    others: this.filters.others,
                     kind: null,
                     q: '',
                     range: '30d',
@@ -3257,17 +3505,24 @@ export class InboxView extends LitElement {
                 )}
               >Clear filters</sl-button
             >
+            ${this.renderElsewhere()} ${this.renderOthers()}
           </div>`
         : html`<div class="empty">
-            <p>
-              ${
-                this.filters.state === 'decided'
-                  ? 'Decisions you make will appear here.'
-                  : 'Requests for you will appear here.'
-              }
-            </p>
-            <a href="/console">Go Home</a>
-          </div>`;
+              <p>
+                ${
+                  this.filters.others
+                    ? 'Requests for other people will appear here.'
+                    : this.filters.state === 'decided'
+                      ? 'Decisions you make will appear here.'
+                      : this.filters.group === 'problems'
+                        ? 'Failures, limits and setup gaps will appear here.'
+                        : 'Requests for you will appear here.'
+                }
+              </p>
+              ${this.renderElsewhere() ?? html`<a href="/console">Go Home</a>`}
+              ${this.renderOthers()}
+            </div>
+            ${this.renderFold(pager.rows.length > 0)}`;
     }
     const start = this.windowStart < pager.rows.length ? this.windowStart : 0;
     const page = pager.rows.slice(start, start + 2 * CONSOLE_PAGE_SIZE);
@@ -3305,7 +3560,7 @@ export class InboxView extends LitElement {
             html`${this.renderGroup(rows, index, start)}${this.renderRow(row, index)}${this.renderDecided(row.id)}`
         )}
       </div>
-      ${more ? nothing : this.renderFold(folded)}
+      ${more ? nothing : html`${this.renderFold(folded)}${this.renderOthers()}`}
       ${
         pager.pageFailed
           ? html`<div role="alert">
@@ -3386,6 +3641,7 @@ export class InboxView extends LitElement {
   private renderDismissed(): unknown {
     if (
       this.filters.state !== 'waiting' ||
+      this.filters.others ||
       !this.dismissed.length ||
       this.permissions === undefined ||
       !hasPermission(this.permissions, 'manage_agents')
@@ -3484,7 +3740,12 @@ export class InboxView extends LitElement {
               mode="waiting"
               ?native-warning=${native}
             ></inbox-summary>`
-          : html`<inbox-summary mode="decided"></inbox-summary>`
+          : this.filters.others
+            ? nothing
+            : html`<inbox-summary
+                mode="decided"
+                .counts=${this.counts}
+              ></inbox-summary>`
       }
       ${waiting ? html`<browser-alerts offer></browser-alerts>` : nothing}
       ${this.renderFinding()} ${this.renderFilters()}

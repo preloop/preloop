@@ -63,6 +63,7 @@ import {
   approvalStatusLabel,
   pendingDeclineMessage,
   approvalStatusVariant,
+  approvedButDidNotRun,
   callerStoppedWaiting,
   formatNextWaitingLabel,
   isExpiringSoon,
@@ -1997,7 +1998,9 @@ export class ApprovalView extends AuthedElement {
         ? 'Approved at timeout'
         : request.status === 'approved' && request.auto_approved_reason
           ? 'Auto-approved'
-          : approvalStatusLabel(request.status);
+          : isNewConsole() && approvedButDidNotRun(request)
+            ? 'Approved, did not run'
+            : approvalStatusLabel(request.status);
     const autoApproved =
       request.status === 'approved' && !!request.auto_approved_reason;
     // A caller that stopped waiting has no countdown on any surface (#2818).
@@ -2587,7 +2590,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       case 'approved':
         return {
           label: displayStatus,
-          tone: request.auto_approved_reason ? '' : 'ok',
+          tone: approvedButDidNotRun(request)
+            ? 'warn'
+            : request.auto_approved_reason
+              ? ''
+              : 'ok',
         };
       case 'declined':
         return { label: 'Denied', tone: 'bad' };
@@ -2700,14 +2707,18 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const receipt = data?.receipt;
     const result =
       request.status === 'pending'
-        ? 'Waiting for a decision.'
+        ? callerStoppedWaiting(request)
+          ? 'The agent stopped waiting, so this call will not run.'
+          : 'Waiting for a decision.'
         : receipt?.state === 'received' && receipt.ran_at
           ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
               <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
           : receipt?.state === 'received'
             ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
             : receipt?.state === 'not_run'
-              ? 'The call did not run.'
+              ? approvedButDidNotRun(request)
+                ? 'The call did not run. The agent had stopped waiting.'
+                : 'The call did not run.'
               : receipt?.state === 'missing'
                 ? data?.record.can_open
                   ? 'Cannot tell yet. No result was recorded for this call.'
@@ -2735,12 +2746,17 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               ? ` · ${argCount} argument${argCount === 1 ? '' : 's'}`
               : nothing
           }${
-            request.status === 'pending'
+            request.status === 'pending' && callerStoppedWaiting(request)
               ? html`<div class="meta">
-                  Approving lets ${who} run this call
-                  once${signIn ? ` with ${signIn}` : ''}.
+                  Approve or Deny only records your decision. If the agent tries
+                  again, it asks again.
                 </div>`
-              : nothing
+              : request.status === 'pending'
+                ? html`<div class="meta">
+                    Approving lets ${who} run this call
+                    once${signIn ? ` with ${signIn}` : ''}.
+                  </div>`
+                : nothing
           }`,
       },
       {

@@ -425,7 +425,7 @@ def _receipt(db: Session, user: User, row: Any) -> ApprovalReceipt:
     stored on the request. The audit log then has the call. That record is only
     for a reader of the audit log.
     """
-    if row.status in {"declined", "expired", "cancelled"}:
+    if row.status in {"declined", "expired", "cancelled"} or row.did_not_run:
         return ApprovalReceipt(state="not_run")
     if row.status == "pending":
         return ApprovalReceipt(state="waiting")

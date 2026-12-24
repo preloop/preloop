@@ -2127,7 +2127,7 @@ describe('Needs you: a saved read that the refresh changes', () => {
       [...decision.querySelectorAll('sl-button')].map((button) =>
         button.textContent!.trim()
       )
-    ).to.deep.equal(['Deny', 'Review']);
+    ).to.deep.equal(['', 'Deny', 'Review']);
     expect(writes).to.deep.equal([]);
   });
 
@@ -2271,6 +2271,95 @@ describe('Needs you: a saved read that the refresh changes', () => {
       waiting = 1;
       returnLive();
       await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
+    });
+  });
+
+  describe('a call held while Home is open', () => {
+    /** An empty Home, then one held call. */
+    const arrive = async (item: InboxRow, host: HTMLElement) => {
+      items = [];
+      waiting = 0;
+      const el = document.createElement('inbox-needs-you') as InboxNeedsYou;
+      host.prepend(el);
+      await waitUntil(() => el.hidden);
+      el.holdPlace();
+      items = [item];
+      waiting = 1;
+      await readInboxCounts();
+      return el;
+    };
+
+    it('becomes the decision card on its own once the page is still', async () => {
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const el = await arrive(approval, host);
+      await waitUntil(() => el.deferred);
+      // Not in the moment it arrives: a press may be on its way.
+      expect(el.hidden).to.equal(true);
+      await waitUntil(
+        () => el.shadowRoot!.querySelector('inbox-decision'),
+        'no card',
+        { timeout: 4000 }
+      );
+      expect(el.hidden).to.equal(false);
+      expect(writes).to.deep.equal([]);
+    });
+
+    it('waits while something is typed, and takes no focus', async () => {
+      const host = await fixture<HTMLElement>(html`<div><input /></div>`);
+      const input = host.querySelector('input')!;
+      const el = await arrive(approval, host);
+      await waitUntil(() => el.deferred);
+      input.focus();
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(el.hidden).to.equal(true);
+      input.blur();
+      const other = document.createElement('button');
+      host.append(other);
+      other.focus();
+      await waitUntil(() => !el.hidden, 'no card', { timeout: 4000 });
+      expect(document.activeElement).to.equal(other);
+    });
+
+    it('takes its place above notices that were already there', async () => {
+      items = [row(1), row(2)];
+      waiting = 2;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 2);
+      items = [approval, row(1), row(2)];
+      waiting = 3;
+      await readInboxCounts();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      expect(ids(el)).to.have.length(2);
+      await waitUntil(() => ids(el)[0] === 'approval:r1', 'no card', {
+        timeout: 4000,
+      });
+      expect(writes).to.deep.equal([]);
+    });
+
+    it('never moves a request that is already on screen', async () => {
+      const second = { ...approval, id: 'approval:r2', case_id: 'r2' };
+      items = [approval];
+      waiting = 1;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => ids(el).length === 1);
+      items = [second, approval];
+      waiting = 2;
+      await readInboxCounts();
+      await waitUntil(() => el.shadowRoot!.querySelector('button.latest'));
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(ids(el)).to.deep.equal(['approval:r1']);
+    });
+
+    it('leaves a problem behind the link, since nobody waits for it', async () => {
+      const host = await fixture<HTMLElement>(html`<div></div>`);
+      const el = await arrive(row(1), host);
+      await waitUntil(() => el.deferred);
+      await new Promise((resolve) => setTimeout(resolve, 1900));
+      expect(el.hidden).to.equal(true);
     });
   });
 

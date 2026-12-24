@@ -130,7 +130,22 @@ export function hasDecisionFacts(row: InboxRow): boolean {
   );
 }
 
+/** How the decided approvals and questions in a list ended. */
+export interface InboxOutcomes {
+  pending: number;
+  approved: number;
+  declined: number;
+  expired: number;
+  cancelled: number;
+  /** The part of `approved` whose caller had gone. */
+  did_not_run: number;
+  by_person: number;
+  auto: number;
+  avg_response_minutes: number | null;
+}
+
 export interface InboxCounts {
+  outcomes?: Partial<InboxOutcomes>;
   scope?: string;
   count?: number;
   next_expiry?: string | null;
@@ -140,6 +155,8 @@ export interface InboxCounts {
   decisions?: number;
   /** Waiting approvals and questions whose rule names this person. */
   routed_to_me?: number;
+  /** What other people decide, in the state asked for. In no other number. */
+  for_others?: number;
   decided: number;
   mine: number;
   mine_by_kind?: Partial<Record<InboxKind, number>>;
@@ -172,6 +189,54 @@ export interface InboxFilters {
   tool?: string;
   /** Only requests whose rule names this person (`?routed=me`). */
   routed?: boolean;
+  /** Only requests that other people decide (`?routed=others`). */
+  others?: boolean;
+  /** The place on the Inbox. A read without one returns every kind. */
+  group?: InboxGroup;
+}
+
+/** What a person must decide, and what went wrong. */
+export type InboxGroup = 'requests' | 'problems';
+
+const PROBLEM_KINDS: ReadonlySet<InboxKind> = new Set([
+  'failures',
+  'limits',
+  'assignments',
+]);
+
+/** Where a kind is listed. New discoveries are a choice, so with requests. */
+export function groupOf(kind: InboxKind): InboxGroup {
+  return PROBLEM_KINDS.has(kind) ? 'problems' : 'requests';
+}
+
+/** Item ids of requests and discoveries; every other id is a problem's. */
+const REQUEST_ID = /^(approval|access|server-request|discovery|review):/;
+
+/** The place that lists one linked item or one exact notice search. */
+function groupOfLink(params: URLSearchParams): InboxGroup {
+  const q = params.get('q') ?? '';
+  if (/^(price|governor-hold):/.test(q)) return 'problems';
+  return groupOfItem(params.get('item'));
+}
+
+/** The place that lists the item a link names. */
+export function groupOfItem(id: string | null): InboxGroup {
+  return id?.includes(':') && !REQUEST_ID.test(id) ? 'problems' : 'requests';
+}
+
+/** How many wait in one place, apart from the new discoveries. */
+export function groupCount(counts: InboxCounts, group: InboxGroup): number {
+  const kinds: Iterable<InboxKind> =
+    group === 'problems' ? PROBLEM_KINDS : DECISION_KINDS;
+  let sum = 0;
+  for (const kind of kinds) sum += counts.by_kind[kind] ?? 0;
+  return sum;
+}
+
+/** "3 problems", or "at least 3 problems" when a source was cut short. */
+export function problemsText(counts: InboxCounts): string {
+  const n = groupCount(counts, 'problems');
+  return `${counts.partial ? 'at least ' : ''}${n.toLocaleString()} problem${n === 1 ? '' : 's'}`;
 }
 
 /** Waiting decisions and notices, counted apart (#3355). */
@@ -231,8 +296,22 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
       (status === 'all' ||
         status === 'decided' ||
         INBOX_STATUSES.some(([value]) => value === status)));
+  const known = kind && KIND_KEYS.has(kind) ? (kind as InboxKind) : null;
+  const routed = !decided && params.get('routed') === 'me';
+  const others = params.get('routed') === 'others';
   return {
     state: decided ? 'decided' : 'waiting',
+    ...(!decided &&
+      !routed &&
+      !others && {
+        group: known
+          ? groupOf(known)
+          : approvalsPath
+            ? 'requests'
+            : tab === 'problems'
+              ? 'problems'
+              : groupOfLink(params),
+      }),
     ...(decided &&
       status &&
       INBOX_STATUSES.some(([value]) => value === status) && { status }),
@@ -242,19 +321,19 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
       !(tool === 'all' && /^\/console\/approvals\/?$/.test(pathname)) && {
         tool,
       }),
+    // What waits for others is one list, whatever the kind.
     kind:
-      kind && KIND_KEYS.has(kind)
-        ? (kind as InboxKind)
-        : approvalsPath
-          ? 'approvals'
-          : null,
+      others && !decided
+        ? null
+        : (known ?? (approvalsPath ? 'approvals' : null)),
     q: inboxSearch(params.get('q') ?? ''),
     // Only the decided history offers all time.
     range:
       range && INBOX_RANGES.includes(range) && (decided || range !== 'all')
         ? range
         : '30d',
-    ...(!decided && params.get('routed') === 'me' && { routed: true }),
+    ...(routed && { routed: true }),
+    ...(others && { others: true }),
   };
 }
 
@@ -262,6 +341,9 @@ export function inboxFilters(pathname: string, search: string): InboxFilters {
 export function inboxHref(filters: Partial<InboxFilters>): string {
   const params = new URLSearchParams();
   if (filters.state === 'decided') params.set('state', 'decided');
+  // A kind already says which place lists it.
+  else if (filters.group === 'problems' && !filters.kind && !filters.routed)
+    params.set('tab', 'problems');
   if (filters.kind && filters.kind !== 'approvals')
     params.set('kind', filters.kind);
   if (filters.state === 'decided') {
@@ -271,7 +353,9 @@ export function inboxHref(filters: Partial<InboxFilters>): string {
   if (filters.q) params.set('q', filters.q);
   if (filters.range && filters.range !== '30d')
     params.set('range', filters.range);
-  if (filters.routed && filters.state !== 'decided') params.set('routed', 'me');
+  if (filters.others) params.set('routed', 'others');
+  else if (filters.routed && filters.state !== 'decided')
+    params.set('routed', 'me');
   const path =
     filters.kind === 'approvals'
       ? '/console/inbox/approvals'
@@ -293,7 +377,11 @@ function query(
   }
   if (filters.q) params.set('q', filters.q);
   if (filters.range) params.set('range', filters.range);
-  if (filters.routed && filters.state !== 'decided') params.set('routed', 'me');
+  if (filters.others) params.set('routed', 'others');
+  else if (filters.routed && filters.state !== 'decided')
+    params.set('routed', 'me');
+  else if (filters.group && !filters.kind && filters.state === 'waiting')
+    params.set('group', filters.group);
   return params.toString();
 }
 
@@ -420,12 +508,20 @@ export function matchedCount(
   counts: InboxCounts,
   filters: InboxFilters
 ): number {
+  if (filters.others) return counts.for_others ?? 0;
   if (filters.state === 'decided') return counts.decided;
   if (filters.routed) return counts.routed_to_me ?? 0;
   if (filters.kind)
     return (
       (counts.by_kind[filters.kind] ?? 0) +
       (counts.mine_by_kind?.[filters.kind] ?? 0)
+    );
+  if (filters.group === 'problems') return groupCount(counts, 'problems');
+  if (filters.group)
+    return (
+      groupCount(counts, 'requests') +
+      (counts.by_kind.discoveries ?? 0) +
+      counts.mine
     );
   return counts.waiting + counts.mine;
 }

@@ -541,6 +541,14 @@ def test_personal_call_is_bound_to_live_login(
         "href": f"/console/approval/{request.id}",
         "status": "Held",
     }
+    # Approved after the waiting call had gone: nothing ran.
+    request.status = "approved"
+    request.rule_context = {"caller_stopped_at": "2026-01-01T10:00:00+00:00"}
+    db_session.flush()
+    assert setup.personal_call(db_session, test_user) == {
+        "href": f"/console/approval/{request.id}",
+        "status": "Approved, did not run",
+    }
     token.is_revoked = True
     db_session.flush()
     assert setup.personal_call(db_session, test_user) is None
@@ -738,7 +746,7 @@ def test_approval_target_requires_the_same_server_rule_and_member_session(
 
     assert state(other) == "waiting"
     assert state(mine) == "needs_you"
-    request.status = "declined"
+    request.status = "approved"
     request.decided_by_ai = False
     assert state(mine) == "done"
     token.is_revoked = True
@@ -779,6 +787,70 @@ def test_a_call_held_by_a_tool_set_reaches_the_decision_step(
     request.rule_context = {"source": "tool_set"}
     key.is_active = False
     assert state(mine) == "waiting"  # the person's own agent no longer counts
+
+
+def test_the_decision_step_needs_a_call_that_ran(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An approval nobody was waiting for any more completes nothing."""
+    request = held_call(db_session, test_user)
+    request.decided_by_ai = False
+
+    def step() -> setup.Step:
+        db_session.flush()
+        return setup._decision(db_session, test_user.account_id)
+
+    stopped = {**request.rule_context, "caller_stopped_at": "2026-12-24T10:00:00Z"}
+    polled = {**request.rule_context, "mcp_execution": "poll"}
+    request.status = "approved"
+    request.rule_context = stopped
+    assert step().state == "waiting"
+    assert "did not run" in step().evidence
+    assert step().href == f"/console/approval/{request.id}"
+    request.rule_context = polled
+    assert step().state == "waiting"
+    assert "once its agent asks" in step().evidence
+    request.tool_result = {"status": "ok"}
+    assert step().state == "done"
+    request.tool_result = None
+    request.rule_context = {"rule_id": stopped["rule_id"]}
+    assert step().state == "done"
+    # Nothing shows what became of a call that a coding agent's hook held.
+    assert step().evidence == "A held call was approved."
+    request.rule_context = {**request.rule_context, "tool_source": "builtin"}
+    assert step().evidence == "An approved call ran."
+
+
+def test_a_denial_completes_the_step_when_a_caller_heard_it(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A denied call proves the gate, unless nobody was waiting any more."""
+    request = held_call(db_session, test_user)
+    request.decided_by_ai = False
+    request.status = "declined"
+    rule = dict(request.rule_context)
+    waited = {**rule, "tool_source": "mcp", "mcp_execution": "inline"}
+
+    def step() -> setup.Step:
+        db_session.flush()
+        return setup._decision(db_session, test_user.account_id)
+
+    request.rule_context = waited
+    assert step().state == "waiting"  # no person decided it
+    request.responses = [{"user_id": str(test_user.id), "decision": "declined"}]
+    assert step().state == "done"
+    assert step().evidence == "The call was denied and did not run."
+    assert step().href == f"/console/approval/{request.id}"
+    request.rule_context = {**waited, "caller_stopped_at": "2026-12-24T10:00:00Z"}
+    assert step().state == "waiting"
+    assert "nobody was waiting" in step().evidence
+    request.rule_context = {**waited, "mcp_execution": "poll"}
+    assert step().state == "waiting"
+    assert "Nothing shows" in step().evidence
+    # A hook may have given up unnoticed, so the step claims no more than this.
+    request.rule_context = rule
+    assert step().state == "done"
+    assert step().evidence == "A held call was denied."
 
 
 def oauth_token(
@@ -896,7 +968,7 @@ def test_an_agent_with_its_own_key_counts_until_it_is_revoked(
     mine = server(db_session, test_user, scanned=True)
     agent, credential, key = agent_key(db_session, test_user, used=False)
     call = held_call(db_session, test_user, target=mine, api_key_id=key.id)
-    call.status = "declined"
+    call.status = "approved"
 
     def rail(user: models.User = test_user) -> list[str]:
         db_session.flush()

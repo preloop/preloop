@@ -33,6 +33,9 @@ interface Vote {
   username?: string | null;
   approved?: boolean | null;
   at?: string | null;
+  mine?: boolean;
+  /** Somebody this reader may not see by name. */
+  hidden?: boolean;
 }
 
 /** The approval evidence the routed read projects for the caller. */
@@ -59,6 +62,12 @@ export interface ApprovalEvidence {
   votes?: Vote[];
   my_vote?: boolean | null;
   status: string;
+  /** The agent stopped waiting: approving no longer runs the call. */
+  caller_stopped?: boolean;
+  /** Approved after the agent had gone, so nothing ran. */
+  did_not_run?: boolean;
+  /** Approved without a person: "timeout", "bypass" or a setting. */
+  auto_approved_reason?: string | null;
   item_kind?: string | null;
   question?: string | null;
   options?: string[];
@@ -71,6 +80,8 @@ export interface ApprovalEvidence {
   runtime_session_id?: string | null;
   execution_id?: string | null;
   own?: boolean;
+  /** Somebody else decides it. This person may only read it. */
+  for_others?: boolean;
   can_approve?: boolean;
   /** The server marks this call as hard to undo. Unknown counts as marked. */
   high_risk?: boolean;
@@ -100,7 +111,8 @@ const clip = (text: string): string =>
 
 /**
  * What the server recorded, in the words of the control that was pressed.
- * An approval permits a call: it never says that the call ran.
+ * An approval permits a call: it never says that the call ran, and says so
+ * when it could not run any more.
  */
 export function decidedText(
   evidence: ApprovalEvidence,
@@ -108,7 +120,8 @@ export function decidedText(
   approved: boolean,
   answer?: QuestionAnswerDetail,
   recorded?: string,
-  title = ''
+  title = '',
+  didNotRun = false
 ): string {
   if (question) {
     // Several questions can wait at once, so the line says which one.
@@ -120,11 +133,92 @@ export function decidedText(
   }
   if (recorded === 'pending')
     return `Your ${approved ? 'approval' : 'denial'} of ${inboxToolLabel(evidence)} is recorded. Waiting on others.`;
+  if (approved && didNotRun)
+    return `Approved ${inboxToolLabel(evidence)}, did not run. The agent had stopped waiting.`;
   return `${approved ? 'Approved' : 'Denied'} ${inboxToolLabel(evidence)}.`;
 }
 
+/** Said before the decision, in place of the time left. */
+export const STOPPED_WAITING =
+  'The agent stopped waiting, so this call will not run';
+
+const DID_NOT_RUN = 'Approved, did not run';
+
+/** Who took part in a decision, as far as this reader may know. */
+function voter(vote: Vote): string {
+  if (vote.mine) return 'you';
+  if (vote.hidden) return 'a member you cannot see';
+  return vote.username || 'an approver';
+}
+
+/** Who or what decided: a person, a rule, an AI approver or the deadline. */
+export function decidedBy(
+  evidence: ApprovalEvidence,
+  question = false
+): string {
+  const { status, auto_approved_reason: auto } = evidence;
+  const word =
+    status === 'approved'
+      ? question
+        ? 'Answered'
+        : 'Approved'
+      : status === 'declined'
+        ? question
+          ? 'Dismissed'
+          : 'Denied'
+        : '';
+  if (status === 'expired') return 'Nobody answered in time';
+  if (status === 'cancelled') return 'Cancelled before anyone decided';
+  if (!word) return '';
+  if (auto === 'timeout') return 'Approved at the deadline, nobody answered';
+  if (auto === 'bypass') return 'Approved by a bypass, nobody looked at it';
+  if (auto) return 'Approved by a setting, nobody looked at it';
+  if (evidence.decided_by_ai) return `${word} by the AI approver`;
+  const people = (evidence.votes ?? [])
+    .filter((vote) => vote.approved === (status === 'approved'))
+    .map(voter);
+  return people.length ? `${word} by ${people.join(', ')}` : '';
+}
+
+/** What was asked, as a statement: the decision about it is made. */
+export function decidedTitle(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (!evidence?.agent) return row.title;
+  if (row.kind === 'questions')
+    return `${evidence.agent} asked: ${evidence.question || row.title}`;
+  if (row.kind !== 'approvals') return row.title;
+  return `${askedBy(evidence)} asked to run ${inboxToolLabel(evidence)}`;
+}
+
+/** Who decided, then the arguments that tell two calls apart. */
+export function decidedLine(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  const question = row.kind === 'questions';
+  const parts = [decidedBy(evidence, question)];
+  if (evidence.status === 'pending')
+    parts.push(
+      `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others`
+    );
+  if (!question) {
+    if (evidence.did_not_run) parts.push('The agent had stopped waiting');
+    const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+    if (args.line)
+      parts.push(args.line + (args.hidden ? ` · ${args.hidden} more` : ''));
+  }
+  return parts.filter(Boolean).join(' · ');
+}
+
 /** One literal chip per decision state; the chip check reads each variant. */
-export function decisionChip(status: string, question = false): unknown {
+export function decisionChip(
+  status: string,
+  question = false,
+  didNotRun = false
+): unknown {
+  // Amber: the person said yes and nothing happened.
+  if (didNotRun && status === 'approved')
+    return html`<sl-badge class="chip" variant="warning" pill
+      >${DID_NOT_RUN}</sl-badge
+    >`;
   // A question is answered or dismissed; nobody approved anything.
   if (question && status === 'approved')
     return html`<sl-badge class="chip" variant="success" pill
@@ -264,7 +358,7 @@ const voteLine = (votes: Vote[]): string =>
   votes
     .map(
       (v) =>
-        `${v.username || 'An approver'} ${v.approved ? 'approved' : 'denied'}`
+        `${voter(v).replace(/^./, (c) => c.toUpperCase())} ${v.approved ? 'approved' : 'denied'}`
     )
     .join(', ');
 
@@ -309,6 +403,8 @@ export function requestLine(row: InboxRow): string {
   const title = requestTitle(row);
   const who = askedBy(evidence);
   const parts: string[] = names(title, who) ? [] : [who];
+  const stopped = row.state === 'waiting' && !!evidence.caller_stopped;
+  if (stopped) parts.unshift(STOPPED_WAITING);
   if (row.kind === 'approvals') {
     const tool = inboxToolLabel(evidence);
     if (!names(title, tool)) parts.push(tool);
@@ -331,7 +427,8 @@ export function requestLine(row: InboxRow): string {
     const rule = heldBy(evidence) || row.detail;
     if (rule) parts.push(shortRule(rule));
   }
-  if (row.state === 'waiting') {
+  // Once nobody waits, the deadline ends nothing.
+  if (row.state === 'waiting' && !stopped) {
     const left = timeLeft(row.deadline);
     if (left) parts.push(left);
   }
@@ -438,6 +535,8 @@ export class InboxDecision extends LitElement {
   @state() private busy: 'approve' | 'deny' | null = null;
   @state() private message = '';
   @state() private done: boolean | null = null;
+  /** Approved here, and nothing ran. */
+  private idle = false;
   /** The confirmation of the decision made here. */
   private said = '';
   /** Home: the row was opened in place, with everything it left out. */
@@ -746,16 +845,27 @@ export class InboxDecision extends LitElement {
         ? approveRequest(evidence.request_id, options)
         : declineRequest(evidence.request_id, options))) as {
         status?: string;
+        rule_context?: { caller_stopped_at?: string } | null;
       } | null;
       if (this.isConnected && this.row?.id === id) {
         this.done = approved;
+        // The answer knows better than the row: the agent may have left
+        // while the person was reading.
+        this.idle =
+          approved &&
+          !question &&
+          result?.status !== 'pending' &&
+          !!(
+            result?.rule_context?.caller_stopped_at || evidence.caller_stopped
+          );
         const text = decidedText(
           evidence,
           question,
           approved,
           answer,
           result?.status,
-          this.row?.title
+          this.row?.title,
+          this.idle
         );
         this.said = text;
         // Before the counts settle: the last row must not leave the page
@@ -824,6 +934,8 @@ export class InboxDecision extends LitElement {
       needed > 1
         ? `Approve counts as one of the ${needed} approvals it needs.`
         : 'Approve lets this call run once.';
+    if (evidence.caller_stopped)
+      return `${STOPPED_WAITING}. Approve or Deny only records your decision. If the agent tries again, it asks again.`;
     const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
@@ -933,7 +1045,8 @@ export class InboxDecision extends LitElement {
   private renderReason(evidence: ApprovalEvidence): unknown {
     if (!this.reasonOpen && !evidence.require_reason) return nothing;
     return html`<label for="reason"
-        >Reason${evidence.require_reason ? ' (required)' : ''}</label
+        >Reason
+        ${evidence.require_reason ? '(required)' : '(optional). The agent reads it if you deny.'}</label
       >
       <textarea
         id="reason"
@@ -979,22 +1092,19 @@ export class InboxDecision extends LitElement {
       status === 'pending' && evidence.my_vote != null
         ? `You ${evidence.my_vote ? 'approved' : 'denied'}. Waiting on others.`
         : '';
-    const decider = (evidence.votes ?? [])
-      .map((v) => v.username)
-      .filter(Boolean)
-      .join(', ');
+    const decider = decidedBy(evidence, row.kind === 'questions');
     const when = row.decided_at;
     if (this.done !== null && this.said)
       return html`<div class="readback" role="status">
         <span>${this.said}</span>${this.renderCaseLinks(evidence)}
       </div>`;
     return html`<div class="readback" role="status">
-      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions')}
+      ${decisionChip(status === 'pending' ? 'waiting' : status, row.kind === 'questions', evidence.did_not_run)}
       ${mine ? html`<span>${mine}</span>` : nothing}
       ${
         decider || when
           ? html`<span
-              >${decider || (evidence.decided_by_ai ? 'AI approver' : '')}${
+              >${decider}${
                 when
                   ? html`${decider ? ' · ' : ''}<time
                         datetime=${when}
@@ -1024,6 +1134,23 @@ export class InboxDecision extends LitElement {
         this.decide(true, event.detail)}
       @question-dismiss=${() => this.decide(false)}
     ></question-answer-panel>`;
+  }
+
+  /** Deny with a reason: open what is left out, and ask for it. */
+  async askReason(): Promise<void> {
+    if (this.bar) {
+      this.dispatchEvent(
+        new CustomEvent('inbox-review', {
+          detail: { reason: true },
+          bubbles: true,
+          composed: true,
+          cancelable: true,
+        })
+      );
+      return;
+    }
+    this.movedAt = performance.now();
+    await this.openReason();
   }
 
   private async openReason(): Promise<void> {
@@ -1111,7 +1238,19 @@ export class InboxDecision extends LitElement {
             @click=${() => this.decide(false)}
             >Deny</sl-button
           >`;
-    if (this.bar) return html`${deny}${approve}`;
+    // Deny stays one press; the reason is its neighbour, never a step.
+    const why =
+      (this.bar || (this.compact && !this.reasonOpen)) &&
+      !evidence.require_reason
+        ? html`<sl-button
+            data-deny-reason
+            size="small"
+            ?disabled=${this.busy !== null}
+            @click=${() => void this.askReason()}
+            ><sl-icon name="chat-left-text" label="Deny with a reason"></sl-icon
+          ></sl-button>`
+        : nothing;
+    if (this.bar) return html`${why}${deny}${approve}`;
     const open = html`<a
       data-case
       @pointerdown=${pressConsoleLink}
@@ -1124,7 +1263,7 @@ export class InboxDecision extends LitElement {
       : nothing;
     return this.compact
       ? html`<span class="links">${open}${this.renderMore(evidence)}</span
-          ><span class="decide">${deny}${approve}</span>`
+          ><span class="decide">${why}${deny}${approve}</span>`
       : html`${approve}${deny}${open}${draft}${this.renderReasonLink(evidence)}`;
   }
 
@@ -1140,7 +1279,7 @@ export class InboxDecision extends LitElement {
     if (this.bar)
       return this.done !== null
         ? html`<span role="status"
-            >${decisionChip(this.done ? 'approved' : 'declined')}</span
+            >${decisionChip(this.done ? 'approved' : 'declined', false, this.idle)}</span
           >`
         : html`<div
               class="actions"
@@ -1177,9 +1316,9 @@ export class InboxDecision extends LitElement {
       ${
         decided
           ? this.renderReadback(evidence)
-          : evidence.own
+          : evidence.own || evidence.for_others
             ? html`<p class="consequence">
-                  You asked for this call.
+                  ${evidence.own ? 'You asked for this call.' : nothing}
                   ${evidence.workflow ? `${approvalRouteLabel(evidence.workflow)} decides it.` : 'Another person decides it.'}
                 </p>
                 <div class="actions">${this.renderCaseLinks(evidence)}</div>`

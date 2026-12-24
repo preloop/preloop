@@ -332,6 +332,16 @@ def test_receipt_states_never_claim_a_tool_ran(
     case = client.get(f"/api/v1/cases/approval/{declined.id}").json()
     assert case["receipt"]["state"] == "not_run"
 
+    # Approved after the waiting caller had gone: nothing was left to run it.
+    late = _request(
+        db_session,
+        test_user.account_id,
+        status="approved",
+        rule_context={"caller_stopped_at": "2026-01-01T10:00:00+00:00"},
+    )
+    case = client.get(f"/api/v1/cases/approval/{late.id}").json()
+    assert case["receipt"]["state"] == "not_run"
+
 
 @pytest.mark.parametrize("key", ["approval_id", "correlation_id"])
 def test_receipt_reads_the_call_from_the_audit_log(

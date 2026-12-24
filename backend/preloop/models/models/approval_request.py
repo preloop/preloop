@@ -511,6 +511,21 @@ class ApprovalRequest(Base):
         return None
 
     @property
+    def did_not_run(self) -> bool:
+        """Whether an approval came after the caller of this call had gone.
+
+        The waiting MCP call is the only thing that can run it, so nothing
+        did. A question is no call: its answer is delivered later.
+        """
+        return (
+            self.status == "approved"
+            and self.item_kind is None
+            and self.tool_name != "ask_user"
+            and self.tool_result is None
+            and bool((self.rule_context or {}).get("caller_stopped_at"))
+        )
+
+    @property
     def execution_notice(self) -> Optional[str]:
         """Describe what a human decision can do for this MCP caller."""
         context = self.rule_context or {}

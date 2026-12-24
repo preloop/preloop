@@ -110,6 +110,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and has one button that fixes it there. Failed requests are grouped by error
   and caller. Each model recorded at $0 is asked about on its own. A dismissed
   or fixed item leaves one line with **Undo**.
+- New console, **Inbox**: requests that need a decision and problems are separate
+  tabs with their own counts. The Inbox opens on **Requests**. Old links and
+  pinned views still work. Decided rows say what was asked, who or what decided
+  and whether an approved call ran, and the totals above them count the same
+  rows. New decisions no longer move the list while you read it.
+- New console, **Inbox**: people who may see other people's approvals are told
+  how many wait for others, and can open that list to read it. Who may decide
+  does not change.
+- New console: **Deny** offers an optional reason that the agent reads, also with
+  `Shift+D`. Denying without a reason is still one action.
+- New console, **Home**: the first held call that arrives while Home is open
+  becomes its decision card by itself once the page is still. It waits while you
+  type or use the page.
 - New console, **Home**: a closed row says whether it is fine and carries the
   fix. "Needs you" uses the same items, words and buttons as the Inbox. Activity
   shows exceptions first and folds routine events into one line.
@@ -161,6 +174,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An approval request says when the agent stopped waiting, before you decide. An
+  approval that came too late now reads **Approved, did not run** in the message,
+  the Decided list and the case. In the setup plan a decision counts only if it
+  reached the call: an approved call ran, or a denied one was refused. This also covers Preloop's own tools; before, only calls to connected
+  servers were noticed when the agent hung up.
+- **Ask agents why** in a rule draft no longer changes the whole account at once.
+  It asks for a confirmation first.
 - New console: an open page catches up after the live connection was away, for
   example during an update of the server. Requests raised in that time now appear
   in the Inbox and on Home by themselves. Runs, Sessions, the audit log, Agents,

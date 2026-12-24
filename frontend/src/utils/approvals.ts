@@ -185,6 +185,17 @@ export function callerStoppedWaiting(
   return !!request.rule_context?.caller_stopped_at;
 }
 
+/** Approved after the agent had gone: the call never ran. */
+export function approvedButDidNotRun(
+  request: Pick<ApprovalRequest, 'status' | 'tool_name' | 'rule_context'>
+): boolean {
+  return (
+    request.status === 'approved' &&
+    request.tool_name !== 'ask_user' &&
+    callerStoppedWaiting(request)
+  );
+}
+
 /**
  * Shoelace badge variant for an approval status. One map, so a denied
  * request is red on Approvals, the detail page, Audit, in a session and on

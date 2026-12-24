@@ -219,6 +219,40 @@ describe('ApprovalView in the new console', () => {
       }
     });
 
+  it('says before the decision that the agent stopped waiting', async () => {
+    stubFetch(
+      request({ rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' } }),
+      caseOf()
+    );
+    const { frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.include(
+      'The agent stopped waiting, so this call will not run.'
+    );
+    expect(said).to.include('only records your decision');
+    expect(said).not.to.include('run this call once');
+  });
+
+  it('heads an approval that came too late "Approved, did not run"', async () => {
+    stubFetch(
+      request({
+        status: 'approved',
+        rule_context: { caller_stopped_at: '2026-01-01T10:00:00Z' },
+      }),
+      caseOf({
+        status: 'approved',
+        can_decide: false,
+        receipt: { state: 'not_run', status: null, summary: null },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.chip).to.equal('Approved, did not run');
+    expect(frame.chipTone).to.equal('warn');
+    expect(text(frame.shadowRoot)).to.include(
+      'The call did not run. The agent had stopped waiting.'
+    );
+  });
+
   it('shows the request heading while case evidence is pending', async () => {
     stubFetch(request(), caseOf());
     fetchStub

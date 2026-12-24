@@ -939,9 +939,92 @@ def test_api_routed_to_me_filter(
     """The page accepts routed=me and rejects any other value."""
     request(db_session, test_user, workflow(db_session, test_user))
     assert client.get(INBOX, params={"routed": "me"}).status_code == 200
+    assert client.get(INBOX, params={"routed": "others"}).json()["items"] == []
     assert client.get(INBOX, params={"routed": "team"}).status_code == 422
     body = client.get(COUNT).json()
-    assert {"decisions", "routed_to_me"} <= set(body)
+    assert {"decisions", "routed_to_me", "for_others"} <= set(body)
+
+
+def test_what_others_decide_is_listed_apart_and_never_offered(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin sees what waits for the owner, and still cannot decide it."""
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: [notice(5)])
+    access = replace(EVERYTHING, name_people=True)
+    owner = person(db_session, test_user, "Jane Doe")
+    route = workflow(db_session, test_user, users=[owner.id])
+    mine = request(db_session, test_user, workflow(db_session, test_user))
+    theirs = request(db_session, test_user, route)
+    done = request(
+        db_session, test_user, route, status="approved", resolved_at=utcnow()
+    )
+    # The owner's private consent request stays private, also as a number.
+    request(db_session, test_user, route, tool_name="owner_consent")
+
+    assert ids(page(db_session, test_user, access=access)) == [str(mine.id)]
+    rows = page(db_session, test_user, access=access, for_others=True)
+    assert ids(rows) == [str(theirs.id)]
+    [row] = rows
+    assert row["eligible"] is False
+    assert row["evidence"]["can_approve"] is False
+    assert row["evidence"]["for_others"] is True
+    assert row["evidence"]["workflow"]
+
+    counts = crud.read_counts(db_session, test_user, access)
+    assert counts["for_others"] == 1
+    # The badge and every other number stay what this person can act on.
+    assert counts["decisions"] == 1
+    assert counts["by_kind"]["approvals"] == 1
+
+    decided = page(
+        db_session, test_user, access=access, state="decided", for_others=True
+    )
+    assert ids(decided) == [str(done.id)]
+    history = crud.read_counts(
+        db_session, test_user, access, history=True, status="approved"
+    )
+    assert history["for_others"] == 1
+    assert history["decided"] == 0
+
+
+def test_requests_outside_a_persons_access_are_not_even_counted(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Limited to their own work, or without approval access: no list, no number."""
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: [])
+    owner = person(db_session, test_user, "Jane Doe")
+    request(db_session, test_user, workflow(db_session, test_user, users=[owner.id]))
+    for access in (
+        replace(EVERYTHING, name_people=False),
+        crud.InboxAccess(name_people=True),
+        crud.InboxAccess(name_people=True, view_owner_consent=True),
+    ):
+        for state in ("waiting", "decided"):
+            assert (
+                page(db_session, test_user, access=access, state=state, for_others=True)
+                == []
+            )
+            counts = crud.read_counts(
+                db_session, test_user, access, history=state == "decided"
+            )
+            assert counts["for_others"] == 0
+
+
+def test_a_vote_of_mine_is_never_counted_as_others(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request I voted on is in my history, not in what others decide."""
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: [])
+    access = replace(EVERYTHING, name_people=True)
+    route = workflow(db_session, test_user)
+    request(
+        db_session,
+        test_user,
+        route,
+        responses=[{"user_id": str(test_user.id), "decision": "approved"}],
+    )
+    assert page(db_session, test_user, access=access, for_others=True) == []
+    assert crud.read_counts(db_session, test_user, access)["for_others"] == 0
 
 
 @pytest.mark.parametrize("configured", [True, False])
@@ -1133,3 +1216,154 @@ def test_a_held_call_never_names_a_hidden_agent_or_flow(
     assert len(items) == 3
     assert {item["evidence"]["agent"] for item in items} == {"An agent"}
     assert "Secret" not in str(items)
+
+
+STOPPED = {"rule_name": "Refunds", "caller_stopped_at": "2026-12-24T10:00:00Z"}
+
+
+def test_a_request_says_that_its_caller_stopped_waiting(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Before the decision and after it: an approval then runs nothing."""
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    held = request(db_session, test_user, flow, rule_context={"rule_name": "Refunds"})
+    first = page(db_session, test_user)[0]
+    assert first["evidence"]["caller_stopped"] is False
+    held.rule_context = STOPPED
+    db_session.flush()
+    now = page(db_session, test_user)[0]
+    assert now["evidence"]["caller_stopped"] is True
+    assert now["evidence"]["did_not_run"] is False
+    # The choice changed, so a selection made before it is read again.
+    assert now["revision"] != first["revision"]
+    held.status, held.resolved_at = "approved", utcnow()
+    held.responses = [{"user_id": str(test_user.id), "decision": "approved"}]
+    db_session.flush()
+    done = page(db_session, test_user, state="decided")[0]
+    assert done["evidence"]["did_not_run"] is True
+    held.tool_result = {"status": "ok"}
+    db_session.flush()
+    ran = page(db_session, test_user, state="decided")[0]
+    assert ran["evidence"]["did_not_run"] is False
+
+
+def test_an_answered_question_is_never_a_call_that_did_not_run(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Its answer reaches a later session instead."""
+    request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        tool_name="ask_user",
+        tool_args={"question": "Which region?"},
+        rule_context=STOPPED,
+        status="approved",
+        resolved_at=utcnow(),
+    )
+    row = page(db_session, test_user, state="decided")[0]
+    assert row["evidence"]["did_not_run"] is False
+    assert row["evidence"]["caller_stopped"] is False
+
+
+def test_a_decided_row_names_who_decided(
+    db_session: Session, test_user: models.User
+) -> None:
+    """A vote stores an id only. Members under the own-work rule see no names."""
+    voter = person(db_session, test_user, "Jane Doe")
+    row = request(
+        db_session,
+        test_user,
+        workflow(db_session, test_user),
+        status="approved",
+        resolved_at=utcnow(),
+        responses=[
+            {"user_id": str(voter.id), "decision": "approved"},
+            {"user_id": str(uuid4()), "decision": "approved"},
+            {"user_id": "anonymous", "decision": "approved"},
+        ],
+    )
+
+    def votes(access: crud.InboxAccess) -> list[dict[str, Any]]:
+        items = page(db_session, test_user, state="decided", access=access)
+        found = next(i for i in items if i["evidence"]["request_id"] == str(row.id))
+        return found["evidence"]["votes"]
+
+    named = votes(replace(EVERYTHING, name_people=True))
+    assert [v["username"] for v in named] == ["Jane Doe", None, None]
+    assert not any(v["hidden"] for v in named)
+    assert all(v["username"] is None and v["hidden"] for v in votes(EVERYTHING))
+
+
+def test_requests_and_problems_are_two_places(
+    db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each place pages its own kinds; without one the queue is as before."""
+    rows = [notice(9), *(replace(notice(n), kind="failures") for n in range(3))]
+    rows = [replace(row, id=f"{row.kind}:{n}") for n, row in enumerate(rows)]
+    monkeypatch.setattr(crud, "_grouped", lambda *_a, **_k: list(rows))
+    request(db_session, test_user, workflow(db_session, test_user))
+
+    def kinds(**filters: Any) -> list[str]:
+        return [i["kind"] for i in page(db_session, test_user, **filters)]
+
+    assert sorted(kinds()) == ["approvals", "discoveries", *["failures"] * 3]
+    assert kinds(group="requests") == ["approvals", "discoveries"]
+    assert kinds(group="problems") == ["failures"] * 3
+    assert kinds(group="problems", kind="approvals") == []
+    items, cursor = crud.read_page(
+        db_session, test_user, EVERYTHING, group="problems", limit=1
+    )
+    assert cursor
+    with pytest.raises(ValueError):
+        crud.read_page(
+            db_session, test_user, EVERYTHING, group="requests", cursor=cursor
+        )
+    with pytest.raises(ValueError):
+        page(db_session, test_user, group="other")
+
+
+def test_decided_totals_describe_the_listed_rows(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Every number shares the list's range, filters and routing."""
+    flow = workflow(db_session, test_user)
+    vote = [{"user_id": str(test_user.id), "decision": "approved"}]
+    now = utcnow()
+
+    def decided(status: str, **values: Any) -> None:
+        request(db_session, test_user, flow, status=status, resolved_at=now, **values)
+
+    decided("approved", responses=vote, requested_ago=timedelta(minutes=4))
+    decided("approved", responses=vote, rule_context=STOPPED)
+    decided("approved", auto_approved_reason="timeout")
+    decided("declined", tool_name="other_tool")
+    decided("expired")
+    request(
+        db_session,
+        test_user,
+        flow,
+        status="approved",
+        responses=vote,
+        requested_ago=timedelta(days=9),
+        resolved_at=now - timedelta(days=8),
+    )
+
+    def totals(**filters: Any) -> dict[str, Any]:
+        return crud.read_counts(
+            db_session,
+            test_user,
+            EVERYTHING,
+            since=datetime.now(UTC) - timedelta(days=7),
+            history=True,
+            **filters,
+        )
+
+    counts = totals()
+    ends = counts["outcomes"]
+    assert counts["decided"] == 5
+    assert (ends["approved"], ends["declined"], ends["expired"]) == (3, 1, 1)
+    assert (ends["did_not_run"], ends["by_person"], ends["auto"]) == (1, 2, 1)
+    assert ends["avg_response_minutes"] == 2
+    assert totals(tool="other_tool")["outcomes"]["approved"] == 0
+    assert crud.read_counts(db_session, test_user, EVERYTHING)["outcomes"] == {}
