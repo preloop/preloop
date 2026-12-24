@@ -10,7 +10,14 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import ci_import_graph  # noqa: E402
-from ci_select import SMOKE, changed_paths, impacted_tests, matches, select  # noqa: E402
+from ci_select import (  # noqa: E402
+    GUARDS,
+    SMOKE,
+    changed_paths,
+    impacted_tests,
+    matches,
+    select,
+)
 from run_backend_shard import discover_files  # noqa: E402
 
 POLICY = json.loads((ROOT / ".github/ci-policy.json").read_text())
@@ -119,11 +126,47 @@ def test_nightly_enables_windows_tests() -> None:
     assert result["live"]["windows"] is True
 
 
-def test_label_and_stack_expand_docs_only_changes() -> None:
-    """Ready state never gates coverage; stack bases and ci:full expand it."""
-    for options in ({"labels": ("ci:full",)}, {"base_ref": "feature/parent"}):
-        result = select(["docs/index.md"], POLICY, INVENTORY, **options)
-        assert every_pr_gate(result["live"])
+def test_label_expands_docs_only_changes() -> None:
+    """The ci:full label selects every job and test for any diff."""
+    result = select(["docs/index.md"], POLICY, INVENTORY, labels=("ci:full",))
+    assert every_pr_gate(result["live"])
+    assert result["backend_full"]
+
+
+def test_guard_tests_run_with_every_backend_selection() -> None:
+    """Whole-codebase checks have no import edge to the change they reject."""
+    assert set(GUARDS) <= set(INVENTORY)
+    for options in ({}, {"event": "push", "ref": "refs/heads/main"}):
+        result = select(
+            ["backend/preloop/services/chat_worker.py"], POLICY, INVENTORY, **options
+        )
+        assert set(GUARDS) <= set(result["candidate_tests"])
+        assert set(GUARDS) <= set(result["shard_tests"]) | set(result["fast_tests"])
+        assert not result["backend_full"]
+    order = select(["backend/tests/conftest.py"], POLICY, INVENTORY)["shard_order"]
+    expected = [t for t in SMOKE + GUARDS if t in order]
+    assert order[: len(expected)] == expected
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("requirements/base.txt", True),
+        ("pyproject.toml", True),
+        (".github/workflows/ci.yml", True),
+        ("scripts/ci_select.py", True),
+        ("backend/tests/conftest.py", True),
+        ("requirements/docs.txt", False),
+        ("backend/preloop/services/policy_evaluator.py", False),
+        ("backend/preloop/models/models/account.py", False),
+        ("frontend/package.json", False),
+    ],
+)
+def test_only_dependency_and_ci_changes_get_the_full_suite_at_approval(
+    path: str, expected: bool
+) -> None:
+    """Security-sensitive source still uses selected tests."""
+    assert select([path], POLICY, INVENTORY)["approval_full"] is expected
 
 
 @pytest.mark.parametrize(

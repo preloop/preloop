@@ -75,6 +75,20 @@
       "Dockerfile"
     ]
   },
+  "approval_full": [
+    "pyproject.toml",
+    "requirements/**",
+    "!requirements/docs.in",
+    "!requirements/docs.txt",
+    ".github/requirements/**",
+    ".github/ci-policy.json",
+    ".github/workflows/ci.yml",
+    ".github/actions/setup-ci-python/**",
+    ".github/actions/install-ci-python-deps/**",
+    "scripts/ci_*.py",
+    "scripts/run_backend_shard.py",
+    "backend/tests/conftest.py"
+  ],
   "sensitive": [
     ".github/**",
     ".pre-commit-config.yaml",
