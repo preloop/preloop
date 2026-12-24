@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import pytest
+
 from preloop.models.schemas.approval_request import classify_approval_risk, names_danger
 from preloop.services.approval_service import _operator_present_at_machine
 
@@ -32,6 +34,42 @@ def test_names_danger_reports_only_what_the_call_states() -> None:
     assert names_danger("delete_customer")
     assert names_danger("Bash", {"command": "git push --force"})
     assert names_danger("shell", {"cmd": "kubectl apply -f x"})
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "drop_table",
+        "deleteUser",
+        "HTTPDelete",
+        "DELETE_ROW",
+        "repo.force-push",
+        "billing/chargeCard",
+        "mcp__stripe__list_customers",
+        "create_deployment",
+        "rm",
+    ],
+)
+def test_names_danger_finds_whole_words(name: str) -> None:
+    """A word counts however the tool name joins its words."""
+    assert names_danger(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "get_product",
+        "listProducts",
+        "salesforce_query",
+        "enforce.policy",
+        "form/open",
+        "search-dropdown",
+        "raindrop",
+    ],
+)
+def test_names_danger_ignores_parts_of_words(name: str) -> None:
+    """A word inside another word says nothing about the call."""
+    assert not names_danger(name)
 
 
 def test_operator_present_skips_when_mode_is_remote() -> None:

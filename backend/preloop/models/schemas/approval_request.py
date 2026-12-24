@@ -86,6 +86,26 @@ def public_event_detail(event_type: str, detail: str) -> str:
     return _EMAIL_RE.sub("[redacted]", text)
 
 
+# Whole words of a tool name. Commands are free text and keep the wider list.
+_DANGER_WORDS = frozenset(
+    {
+        "push",
+        "deploy",
+        "redeploy",
+        "deployment",
+        "rm",
+        "delete",
+        "drop",
+        "force",
+        "prod",
+        "production",
+        "stripe",
+        "charge",
+        "transfer",
+    }
+)
+# An acronym before a capitalized word, then plain and capitalized words.
+_NAME_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
 _DANGER_TOKENS = (
     "push",
     "deploy",
@@ -108,7 +128,9 @@ def names_danger(
     """Whether the call itself names something hard to undo.
 
     Unlike ``classify_approval_risk`` this says nothing about an unknown tool:
-    it reports only what the tool name or its command states.
+    it reports only what the tool name or its command states. A name is read
+    word by word, split at every sign and at camelCase, so "product" does not
+    count as "prod".
 
     Args:
         tool_name: The called tool.
@@ -120,7 +142,9 @@ def names_danger(
     name = (tool_name or "").lower()
     args = tool_args if isinstance(tool_args, dict) else {}
     command = str(args.get("command") or args.get("cmd") or "").lower()
-    if any(token in f"{name} {command}" for token in _DANGER_TOKENS):
+    if any(
+        word.lower() in _DANGER_WORDS for word in _NAME_WORD_RE.findall(tool_name or "")
+    ) or any(token in command for token in _DANGER_TOKENS):
         return True
     return name in {"bash", "shell"} and any(
         token in command for token in ("rm", "git push", "kubectl", "terraform")
