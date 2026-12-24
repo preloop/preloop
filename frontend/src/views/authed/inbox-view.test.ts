@@ -105,9 +105,13 @@ describe('Inbox, the routed queue', () => {
       html`<inbox-view .location=${{ pathname, search }}></inbox-view>`
     );
   const root = (view: InboxView) => view.shadowRoot!;
+  // The frame hands its permissions over before the page mounts. Here they come
+  // from the profile, which may answer after the list.
   const ready = (view: InboxView) =>
-    waitUntil(() =>
-      root(view).querySelector('article, .empty, [role="alert"]')
+    waitUntil(
+      () =>
+        view['permissions'] !== undefined &&
+        root(view).querySelector('article, .empty, [role="alert"]')
     );
 
   beforeEach(async () => {
