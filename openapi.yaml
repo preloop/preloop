@@ -121,11 +121,11 @@ paths:
       description: 'Read the Overview shell in parallel without cross-user caching.
 
 
-        The update status is an instance-admin read; other users would get a
+        The update and licence states are instance-admin reads; other users would
 
-        403 on every refresh, so it is only in their manifest when they can read
+        get a 403 on every refresh, so they are only in the manifest of people who
 
-        it.'
+        can read them.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':
@@ -62579,6 +62579,11 @@ components:
         name:
           type: string
           title: Name
+        key_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key Prefix
         created_at:
           type: string
           format: date-time

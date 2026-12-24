@@ -447,6 +447,7 @@ def _build_api_key_summary(
         tool_set_id=key.tool_set_id,
         id=key.id,
         name=key.name,
+        key_prefix=getattr(key, "key_prefix", None),
         created_at=key.created_at,
         expires_at=key.expires_at,
         # Legacy phone pairings store delivery credentials alongside scope names.

@@ -2577,6 +2577,8 @@ export interface ApiKey {
   scopes?: string[];
   id: string;
   name: string;
+  /** The first characters of the key itself. */
+  key_prefix?: string | null;
   created_at: string;
   last_used_at: string | null;
   expires_at: string | null;
