@@ -17,6 +17,7 @@ import {
   AgentPageReadError,
   invalidateAgentPage,
   forgetAgentCopies,
+  beginAgentSessions,
   readAgentActivity,
   readAgentIdentity,
   readAgentTotals,
@@ -1885,8 +1886,10 @@ export class AgentDetailView extends LitElement {
     const identity = read.refresh;
     void this.loadSpend();
     if (isNewConsole()) {
-      void this.refreshPageSessions();
-      void this.loadHeaderFacts();
+      if (isSoftRefresh) {
+        void this.refreshPageSessions();
+        void this.loadHeaderFacts();
+      } else void this.openPage(identity, generation);
     }
     try {
       await Promise.all([
@@ -1908,7 +1911,8 @@ export class AgentDetailView extends LitElement {
             this.editableDisplayName = detail.agent.display_name;
           this.loading = false;
         }),
-        (isSoftRefresh
+        // Only the Change owner dialog of the new page needs the people.
+        (isSoftRefresh || isNewConsole()
           ? Promise.resolve(this.availableUsers)
           : this.fetchUsers()
         )
@@ -3564,7 +3568,21 @@ export class AgentDetailView extends LitElement {
     }
   }
 
-  private promptChangeOwner(): void {
+  /** The people to choose from: not read yet, read, or not available. */
+  @state() private ownerChoices: 'loading' | 'ready' | 'failed' = 'ready';
+
+  private async promptChangeOwner(): Promise<void> {
+    if (isNewConsole() && !this.availableUsers.length) {
+      const agentId = this.agentId;
+      this.ownerChoices = 'loading';
+      this.selectedOwnerUserId = '';
+      this.changeOwnerDialogOpen = true;
+      const users = await this.fetchUsers().catch(() => []);
+      if (agentId !== this.agentId || !this.isConnected) return;
+      this.availableUsers = users;
+      this.ownerChoices = users.length ? 'ready' : 'failed';
+      if (!users.length || !this.changeOwnerDialogOpen) return;
+    }
     const defaultVal =
       this.agent?.owner_username || this.agent?.owner_email || '';
     const user = this.availableUsers.find(
@@ -4575,7 +4593,7 @@ export class AgentDetailView extends LitElement {
       `,
       onRename: () => this.promptRename(),
       onEditTags: () => this.promptEditTags(),
-      onChangeOwner: () => this.promptChangeOwner(),
+      onChangeOwner: () => void this.promptChangeOwner(),
       onLifecycle: (_agent, move) => {
         void this.updateAgentLifecycle(move);
       },
@@ -5599,6 +5617,34 @@ export class AgentDetailView extends LitElement {
     return panels;
   }
 
+  /**
+   * The first load of the page. Its own parts are read side by side. The
+   * counts in the header follow, so they do not hold back the page.
+   */
+  private async openPage(
+    identity: Promise<unknown>,
+    generation: number
+  ): Promise<void> {
+    const parts: Promise<unknown>[] = [identity, this.loadPageActivity()];
+    const range = agentRangeWindow(this.pageRange);
+    const rows =
+      !this.pageIdentity &&
+      this.pageTab === 'activity' &&
+      !this.sessionsWithheld &&
+      this.pagePermission('view_runtime_sessions')
+        ? beginAgentSessions(this.agentId, range, this.pageStatus || null)
+        : {};
+    if (rows.answer) parts.push(rows.answer);
+    // The first row of an open range without a filter is the newest session.
+    void this.loadNewestSession(
+      false,
+      this.pageStatus || range.end ? undefined : rows
+    );
+    await Promise.allSettled(parts);
+    if (generation === this.detailLoadGeneration && this.isConnected)
+      void this.loadHeaderFacts();
+  }
+
   private async refreshPageSessions(): Promise<void> {
     await Promise.all([
       this.loadPageActivity(),
@@ -5659,7 +5705,10 @@ export class AgentDetailView extends LitElement {
   }
 
   /** The newest visible session, whatever the Activity filter: Talk's target. */
-  private async loadNewestSession(refresh = false): Promise<SessionRow | null> {
+  private async loadNewestSession(
+    refresh = false,
+    rows: ReturnType<typeof beginAgentSessions> = {}
+  ): Promise<SessionRow | null> {
     const agentId = this.agentId;
     const generation = ++this.newestGeneration;
     if (
@@ -5670,6 +5719,19 @@ export class AgentDetailView extends LitElement {
       return null;
     if (refresh) invalidateAgentPage();
     try {
+      const kept = rows.hit?.value.items[0];
+      if (kept) {
+        this.newestSession = kept;
+        this.newestLoaded = true;
+      }
+      const first = (await rows.answer)?.items[0];
+      if (agentId !== this.agentId || generation !== this.newestGeneration)
+        return null;
+      if (first) {
+        this.newestSession = first;
+        this.newestLoaded = true;
+        return first;
+      }
       const read = readNewestSession(agentId);
       if (read.hit && !refresh) {
         this.newestSession = read.hit.value.items[0] ?? null;
@@ -7570,6 +7632,9 @@ export class AgentDetailView extends LitElement {
         <sl-select
           label="Select New Owner"
           value=${this.selectedOwnerUserId || ''}
+          ?disabled=${this.ownerChoices !== 'ready'}
+          placeholder=${this.ownerChoices === 'loading' ? 'Loading people…' : ''}
+          help-text=${this.ownerChoices === 'failed' ? 'Could not load the people. Close this and try again.' : ''}
           @sl-change=${(e: any) => {
             this.selectedOwnerUserId = e.target.value;
             void this.reviewOwner();

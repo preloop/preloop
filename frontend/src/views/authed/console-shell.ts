@@ -129,6 +129,8 @@ import {
   getConsolePreferences,
   getNavigation,
   invalidateConsoleFrame,
+  forgetBadge,
+  getRememberedBadge,
   isNewConsole,
   loadNavigation,
   setConsoleFramesAvailable,
@@ -139,6 +141,7 @@ import {
   subscribeConsolePreferences,
   type PreferenceChange,
   openNewForVisit,
+  rememberBadge,
 } from '../../utils/console-preferences';
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
@@ -374,6 +377,8 @@ export class ConsoleShell extends LitElement {
   /** Waiting decisions within the count; the new frame's badge shows these. */
   private _pendingDecisions?: number;
   @state() private _partialInbox = false;
+  /** False until this scope's count arrived; the last number shows then. */
+  @state() private _waitingKnown = false;
 
   /** The person's frame choice (old or new chrome around the same page). */
   @state()
@@ -1088,7 +1093,7 @@ export class ConsoleShell extends LitElement {
     this._memberships = null;
     this._pendingApprovalsCount = 0;
     this._pendingDecisions = undefined;
-    this._partialInbox = false;
+    this._partialInbox = this._waitingKnown = false;
     this._ciSetupAvailable = false;
     this._drawerOpen = false;
     // A hidden child can keep polling with the replacement credentials.
@@ -1217,7 +1222,7 @@ export class ConsoleShell extends LitElement {
       this._memberships = null;
       this._pendingApprovalsCount = 0;
       this._pendingDecisions = undefined;
-      this._partialInbox = false;
+      this._partialInbox = this._waitingKnown = false;
       this._findTarget = undefined;
     }
     this._profile = profile;
@@ -1435,7 +1440,7 @@ export class ConsoleShell extends LitElement {
     ) {
       this._pendingApprovalsCount = 0;
       this._pendingDecisions = undefined;
-      this._partialInbox = false;
+      this._partialInbox = this._waitingKnown = false;
     }
     this._bindLaunchers(cache);
   }
@@ -2795,14 +2800,38 @@ export class ConsoleShell extends LitElement {
 
   /** Notices never inflate the Inbox badge: it counts decisions only. */
   private get _newFrameBadge(): number {
+    if (!this._waitingKnown) return getRememberedBadge()?.waiting ?? 0;
     return this._pendingDecisions ?? this._pendingApprovalsCount;
   }
+
+  private get _newFramePartial(): boolean {
+    return this._waitingKnown
+      ? this._partialInbox
+      : (getRememberedBadge()?.partial ?? false);
+  }
+
+  /** An old number is for the wait only. Without an answer it goes. */
+  private _countFailed = (): void => {
+    if (this._waitingKnown) return;
+    forgetBadge();
+    this.requestUpdate();
+  };
 
   private _handlePendingApprovals = (event: Event) => {
     this._partialInbox = event instanceof InboxCountEvent && event.partial;
     this._pendingApprovalsCount = (event as CustomEvent<number>).detail ?? 0;
     this._pendingDecisions =
       event instanceof InboxCountEvent ? event.decisions : undefined;
+    if (event instanceof InboxCountEvent) {
+      this._waitingKnown = event.known;
+      // A count dropped with this person's access takes its last number along.
+      if (!event.known) forgetBadge();
+      else
+        rememberBadge({
+          waiting: this._newFrameBadge,
+          partial: this._partialInbox,
+        });
+    } else this._waitingKnown = true;
     if (this._newFrame) this.requestUpdate();
   };
 
@@ -3651,6 +3680,7 @@ export class ConsoleShell extends LitElement {
                     .canViewRuns=${this._canAccess('/console/flows')}
                     .canDecide=${this._navAccess().can(['decide_approvals'])}
                     @inbox-count=${this._handleWaiting}
+                    @inbox-count-failed=${this._countFailed}
                   >
                     ${
                       this._newFrame
@@ -3761,7 +3791,7 @@ export class ConsoleShell extends LitElement {
                   @focusin=${this._onBarFocus}
                   .owner=${navOwner(this._currentPath, this._currentSearch)}
                   .waiting=${this._newFrameBadge}
-                  .partial=${this._partialInbox}
+                  .partial=${this._newFramePartial}
                   @console-nav-open=${this._openDrawer}
                   @console-find-open=${this._openFind}
                 ></console-bottom-bar>`
@@ -3826,7 +3856,7 @@ export class ConsoleShell extends LitElement {
         .owner=${denied ? null : navOwner(path, this._currentSearch)}
         .canStart=${access.can(['manage_account'])}
         .waiting=${this._newFrameBadge}
-        .partial=${this._partialInbox}
+        .partial=${this._newFramePartial}
         ?open=${this._drawerOpen}
         ?loading=${loading}
         .warm=${this._warmLink}
@@ -3840,7 +3870,7 @@ export class ConsoleShell extends LitElement {
   private _renderNavigationToggle(): TemplateResult {
     const hidden = this._navHidden;
     const waiting = hidden ? this._newFrameBadge : 0;
-    const more = this._partialInbox ? 'at least ' : '';
+    const more = this._newFramePartial ? 'at least ' : '';
     return html`<button
       class="frame-nav-toggle"
       type="button"
@@ -3858,7 +3888,7 @@ export class ConsoleShell extends LitElement {
       ${
         waiting
           ? html`<span class="count" aria-hidden="true"
-              >${waiting > 99 ? '99+' : `${waiting}${this._partialInbox ? '+' : ''}`}</span
+              >${waiting > 99 ? '99+' : `${waiting}${this._newFramePartial ? '+' : ''}`}</span
             >`
           : nothing
       }

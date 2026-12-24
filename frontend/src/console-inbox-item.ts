@@ -586,7 +586,9 @@ export class InboxCountEvent extends CustomEvent<number> {
     count: number,
     readonly partial: boolean,
     /** The decisions within `count`, when the server reports them. */
-    readonly decisions?: number
+    readonly decisions?: number,
+    /** False when the count was dropped, so nothing is known yet. */
+    readonly known = true
   ) {
     super(INBOX_COUNT_EVENT, { detail: count });
   }
@@ -610,7 +612,8 @@ function resetInboxCount(): void {
   const clear = published !== undefined;
   published = undefined;
   pendingDelta = 0;
-  if (clear) window.dispatchEvent(new InboxCountEvent(0, false));
+  if (clear)
+    window.dispatchEvent(new InboxCountEvent(0, false, undefined, false));
 }
 
 function bindCount(): number {

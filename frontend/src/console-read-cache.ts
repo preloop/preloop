@@ -35,7 +35,12 @@ interface Entry {
   outdated?: boolean;
   /** The read under way was started ahead of a visit. */
   ahead?: boolean;
+  /** Started for a part of this page that is not on screen yet, at this time. */
+  begun?: number;
 }
+
+/** How long an answer waits for the part of the page it was read for. */
+const BEGUN_MS = 5_000;
 
 export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
   return (
@@ -240,6 +245,26 @@ export class ConsoleReadCache {
     );
   }
 
+  /**
+   * Start a read for a part of the opening page that mounts a moment later.
+   * That part's own `read` joins it, or takes its answer without asking again.
+   * Only the first reader does. A refusal is met by that reader.
+   *
+   * @returns The answer, for a second use of it by the page itself.
+   */
+  begin<T>(
+    query: ConsoleQuery,
+    load: (signal: AbortSignal) => Promise<T>,
+    observer?: AbortSignal
+  ): Promise<T> | undefined {
+    if (this.disposed || observer?.aborted) return;
+    const { refresh } = this.read(query, load, observer);
+    const entry = this.entries.get(this.key(query));
+    if (entry) entry.begun = Date.now();
+    refresh.catch(() => undefined);
+    return refresh;
+  }
+
   /** Paint hit synchronously. All observers share the same background refresh. */
   read<T>(
     query: ConsoleQuery,
@@ -257,6 +282,17 @@ export class ConsoleReadCache {
       resource: query.resource,
       observers: 0,
     };
+    const begun = entry.begun;
+    entry.begun = undefined;
+    if (
+      !entry.pending &&
+      hit &&
+      !entry.outdated &&
+      begun !== undefined &&
+      hit.savedAt >= begun &&
+      Date.now() - begun < BEGUN_MS
+    )
+      return { hit, refresh: Promise.resolve(hit.value) };
     if (entry.pending) {
       this.observe(entry, observer);
       const pending = entry.pending as Promise<T>;

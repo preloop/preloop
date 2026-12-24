@@ -316,4 +316,60 @@ describe('ConsoleReadCache', () => {
     cache.expire('rows');
     expect(cache.peek(key)).to.equal(undefined);
   });
+
+  describe('a read begun for a part that mounts later', () => {
+    const key = { resource: 'case' };
+    const live = sinon.spy(async () => 'asked again');
+    beforeEach(() => live.resetHistory());
+
+    it('is joined while it runs', async () => {
+      const held = Promise.withResolvers<string>();
+      void cache.begin(key, () => held.promise);
+      const { hit, refresh } = cache.read(key, live);
+      expect(hit).to.equal(undefined);
+      held.resolve('early');
+      expect(await refresh).to.equal('early');
+      expect(live.called).to.equal(false);
+    });
+
+    it('answers the first reader once, then reads again', async () => {
+      await cache.begin(key, async () => 'early');
+      expect(await cache.read(key, live).refresh).to.equal('early');
+      expect(live.called).to.equal(false);
+      const next = cache.read(key, live);
+      expect(next.hit?.value).to.equal('early');
+      expect(await next.refresh).to.equal('asked again');
+    });
+
+    it('never stands for a change, a refusal or a later visit', async () => {
+      const ask = async () => cache.read(key, live).refresh;
+      await cache.begin(key, async () => 'early');
+      cache.invalidate('case');
+      expect(await ask()).to.equal('asked again');
+
+      const held = Promise.withResolvers<string>();
+      const begun = cache.begin(key, () => held.promise);
+      await Promise.resolve();
+      cache.expire('case');
+      held.resolve('early');
+      await begun;
+      expect(await ask()).to.equal('asked again');
+
+      await cache
+        .begin(key, () => Promise.reject(new Error('failed')))!
+        .catch(() => undefined);
+      expect(await ask()).to.equal('asked again');
+
+      await cache.begin(key, async () => 'early');
+      const now = Date.now();
+      sinon.stub(Date, 'now').returns(now + 6_000);
+      expect(await ask()).to.equal('asked again');
+    });
+
+    it('does nothing for a scope that has ended', () => {
+      cache.dispose();
+      expect(cache.begin(key, live)).to.equal(undefined);
+      expect(live.called).to.equal(false);
+    });
+  });
 });

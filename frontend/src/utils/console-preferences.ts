@@ -124,6 +124,11 @@ export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
  * returns it, so no page, search or write treats it as access.
  */
 export const CONSOLE_NAVIGATION_HINT_KEY = 'preloop.console.navigation';
+/**
+ * The last number on the Inbox badge, for the same person, account and
+ * permissions as the sidebar above. It is shown until the live count arrives.
+ */
+export const CONSOLE_BADGE_HINT_KEY = 'preloop.console.badge';
 let frameOwner: { id: string; account: string; access: string } | undefined;
 /** New is on screen before its choice was confirmed, so nothing is saved. */
 let provisional: 'remembered' | 'visit' | undefined;
@@ -256,6 +261,75 @@ function forgetNavigation(): void {
   navigationHint = undefined;
   try {
     localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
+    localStorage.removeItem(CONSOLE_BADGE_HINT_KEY);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** What the Inbox badge last showed. `partial` means "at least". */
+export interface InboxBadgeHint {
+  waiting: number;
+  partial: boolean;
+}
+
+/** The badge to draw until the live count arrives. */
+export function getRememberedBadge(): InboxBadgeHint | null {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    !isNewConsole() ||
+    isDelegatedLogin()
+  )
+    return null;
+  try {
+    const hint = JSON.parse(
+      localStorage.getItem(CONSOLE_BADGE_HINT_KEY) ?? 'null'
+    );
+    return hint?.owner === frameOwner.id &&
+      hint.account === frameOwner.account &&
+      hint.access === frameOwner.access &&
+      hint.scope === preferences.scope &&
+      Number.isSafeInteger(hint.waiting) &&
+      hint.waiting >= 0
+      ? { waiting: hint.waiting, partial: hint.partial === true }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Keep a number the server counted for this person in this account. */
+export function rememberBadge({ waiting, partial }: InboxBadgeHint): void {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    isDelegatedLogin()
+  )
+    return;
+  try {
+    localStorage.setItem(
+      CONSOLE_BADGE_HINT_KEY,
+      JSON.stringify({
+        owner: frameOwner.id,
+        account: frameOwner.account,
+        access: frameOwner.access,
+        scope: preferences.scope,
+        waiting,
+        partial,
+      })
+    );
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** The live count was refused or failed: an old number would mislead. */
+export function forgetBadge(): void {
+  try {
+    localStorage.removeItem(CONSOLE_BADGE_HINT_KEY);
   } catch {
     /* The hint is optional. */
   }

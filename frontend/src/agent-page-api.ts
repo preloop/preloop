@@ -130,25 +130,57 @@ export function readAgentSessions(
 ): Read<SessionPage> {
   return cached<SessionPage>(
     'agent-sessions',
-    { agent: agentId, range: range.key, state: state ?? 'all' },
-    (inner) =>
-      querySessions(
-        {
-          limit: 5,
-          nest: true,
-          filters: {
-            version: 2,
-            agent_id: agentId,
-            state,
-            start_date: range.start,
-            end_date: range.end ?? null,
-            sort: 'last_activity',
-          },
-        },
-        inner
-      ),
+    sessionsKey(agentId, range, state),
+    (inner) => queryAgentSessions(agentId, range, state, inner),
     signal
   );
+}
+
+const sessionsKey = (
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null
+) => ({ agent: agentId, range: range.key, state: state ?? 'all' });
+
+const queryAgentSessions = (
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null,
+  signal?: AbortSignal
+): Promise<SessionPage> =>
+  querySessions(
+    {
+      limit: 5,
+      nest: true,
+      filters: {
+        version: 2,
+        agent_id: agentId,
+        state,
+        start_date: range.start,
+        end_date: range.end ?? null,
+        sort: 'last_activity',
+      },
+    },
+    signal
+  );
+
+/** Read the five rows beside the agent. Their card mounts after it. */
+export function beginAgentSessions(
+  agentId: string,
+  range: AgentRangeWindow,
+  state: SessionState | null
+): { hit?: SavedRead<SessionPage>; answer?: Promise<SessionPage> } {
+  const cache = currentConsoleSession()?.cache;
+  if (!cache || cache.disposed) return {};
+  const query = {
+    resource: 'agent-sessions',
+    filters: sessionsKey(agentId, range, state),
+  };
+  const hit = cache.peek<SessionPage>(query);
+  const answer = cache.begin(query, (inner) =>
+    queryAgentSessions(agentId, range, state, inner)
+  );
+  return { hit, answer };
 }
 
 /**

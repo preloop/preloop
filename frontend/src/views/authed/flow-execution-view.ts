@@ -27,6 +27,7 @@ import { formatElapsedCompact } from '../../utils/duration';
 import {
   CaseReadError,
   invalidateCase,
+  beginRunCase,
   readRunCase,
   type CaseLink,
   type RunApprovalEvidence,
@@ -152,6 +153,7 @@ import '../../components/preloop-execution-continuation';
 import '../../components/preloop-execution-tree';
 import '../../components/view-header.ts';
 import '../../components/execution-records-card';
+import type { EarlyEvidence } from '../../components/execution-records-card';
 import '../../components/execution-report-panel';
 import '../../components/execution-platform-review';
 import '../../components/flow-precheck-decision';
@@ -3255,6 +3257,9 @@ export class FlowExecutionView extends LitElement {
       this.hostSessions = null;
     }
 
+    // The case has the run's own address, so it need not wait for the run.
+    if (isNewConsole() && !this.runCaseKey) beginRunCase(executionId, signal);
+
     let execution: FlowExecution;
     try {
       const read = readKept<FlowExecution>(
@@ -4234,6 +4239,7 @@ export class FlowExecutionView extends LitElement {
   }
 
   private evidenceRequest = 0;
+  private evidenceRead?: EarlyEvidence;
 
   private async loadEvidenceStatus(executionId: string): Promise<void> {
     const request = ++this.evidenceRequest;
@@ -4245,11 +4251,10 @@ export class FlowExecutionView extends LitElement {
       generation === this.executionGeneration &&
       this.execution?.status === run?.status &&
       this.matchesRun({ execution_id: executionId, flow_id: run?.flow_id });
+    const read = getEvidenceStatus(executionId, this.detailRead?.signal);
+    this.evidenceRead = { id: executionId, read };
     try {
-      const status = await getEvidenceStatus(
-        executionId,
-        this.detailRead?.signal
-      );
+      const status = await read;
       if (!current()) return;
       if (sameEvidencePack(this.evidenceStatus, status)) return;
       this.evidenceStatus = status;
@@ -7164,6 +7169,7 @@ ${text}</pre>`;
               <execution-records-card
                 execution-id=${execution.id}
                 run-status=${execution.status || ''}
+                .early=${this.evidenceRead}
               ></execution-records-card>
             </details>`;
       }

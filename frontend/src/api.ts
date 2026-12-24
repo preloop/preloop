@@ -1,3 +1,4 @@
+import { requestStarted } from './utils/after-page-reads';
 import { GovernanceStaleError } from './utils/governance-change';
 import { setBuiltinPrefix } from './utils/tool-label';
 import {
@@ -900,6 +901,20 @@ async function performFetchWithAuth(
   requested: AuthFetchOptions,
   page: ReadPage,
   accessToken = localStorage.getItem('accessToken')
+): Promise<Response> {
+  const answered = requestStarted();
+  try {
+    return await sendWithAuth(url, requested, page, accessToken);
+  } finally {
+    answered();
+  }
+}
+
+async function sendWithAuth(
+  url: string,
+  requested: AuthFetchOptions,
+  page: ReadPage,
+  accessToken: string | null
 ): Promise<Response> {
   // Keep the console's effect and lifetime guards out of the fetch options.
   const {

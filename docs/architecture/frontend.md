@@ -468,6 +468,13 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+- The first Inbox count of a visit waits for the page's own reads
+  (`src/utils/after-page-reads.ts`): 150 ms without a request, two seconds at
+  most. Until then the badge shows the last known number of this person and
+  account. A decision or opening the review reads the count at once. Runner
+  notices do not wait.
+- `ConsoleReadCache.begin` starts a read for a part that mounts a moment
+  later. The part's own `read` joins it or takes its answer.
 - Home reads three live sessions once for its "working now" line
   (`src/components/working-now.ts`) and again only when the person returns to
   the page after a minute. It needs `view_runtime_sessions`.
