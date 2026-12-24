@@ -6912,9 +6912,9 @@ export class AgentDetailView extends LitElement {
                     style="display: flex; flex-direction: column; gap: var(--sl-spacing-small); flex-shrink: 0; margin-bottom: var(--sl-spacing-medium);"
                   >
                     <div
-                      style="display: flex; align-items: center; justify-content: space-between; gap: var(--sl-spacing-medium);"
+                      style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sl-spacing-medium);"
                     >
-                      <div>
+                      <div style="flex: 1 1 260px; min-width: 0;">
                         <div
                           class="stat-label"
                           style="display: flex; align-items: center; gap: 6px;"
@@ -6938,7 +6938,7 @@ export class AgentDetailView extends LitElement {
                         </div>
                       </div>
                       <div
-                        style="display: flex; align-items: center; gap: var(--sl-spacing-medium); flex-shrink: 0;"
+                        style="display: flex; flex-wrap: wrap; align-items: center; gap: var(--sl-spacing-medium); min-width: 0;"
                       >
                         <sl-select
                           aria-label="Native tool approval mode"

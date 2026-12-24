@@ -311,7 +311,15 @@ describe('Budget periods and delivery', () => {
       await el.updateComplete;
       return el.shadowRoot!.querySelector('sl-dialog')!.textContent!;
     };
+    const scrolled = sinon.spy(Element.prototype, 'scrollIntoView');
     expect(await press()).to.contain('It now has a limit of $61');
+    // The footer hides the end of this form on a phone.
+    expect(
+      scrolled.thisValues.some((node: Element) =>
+        node.textContent?.includes('It now has a limit of $61')
+      )
+    ).to.equal(true);
+    scrolled.restore();
     expect(
       el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
         .value

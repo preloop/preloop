@@ -342,7 +342,12 @@ export class BudgetsView extends LitElement {
     }
   }
 
-  protected updated(): void {
+  protected updated(changed: Map<string, unknown>): void {
+    // The message sits under a long form: on a phone the footer can hide it.
+    if (changed.has('error') && this.error)
+      this.renderRoot
+        .querySelector('sl-dialog p[role="alert"].failure')
+        ?.scrollIntoView({ block: 'nearest' });
     if (
       this.launch &&
       this.capabilitiesReady &&
@@ -1407,7 +1412,7 @@ export class BudgetsView extends LitElement {
                   </p>`
                 : nothing
       }
-      ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
+      ${this.error ? html`<p class="failure" role="alert">${this.error}</p>` : nothing}
       ${form && this.review && !this.verifyId ? html`<sl-button slot="footer" ?disabled=${this.busy} @click=${() => (this.review = undefined)}>Back</sl-button>` : nothing}
       <sl-button slot="footer" ?disabled=${this.busy} @click=${this.close}
         >${this.dialog === 'detail' ? 'Close' : 'Cancel'}</sl-button
