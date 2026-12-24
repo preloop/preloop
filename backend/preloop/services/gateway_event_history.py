@@ -143,6 +143,9 @@ def elide_replayed_history(
                     signature is not None
                     and signature in seen_messages
                     and index != keep_index
+                    # A reply is new to its own call, also when an earlier
+                    # call got the same words at the same position.
+                    and message.get("source") != "response"
                 ):
                     elided += 1
                     continue

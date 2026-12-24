@@ -825,6 +825,16 @@ export class SessionLiveTranscript extends LitElement {
         .map((reply) => reply.text)
         .join('\n\n');
     const tools = [...(recording?.tools.values() ?? [])];
+    const unread =
+      !turn.answer &&
+      this.sessionId &&
+      (turn.last_gateway_id
+        ? recording?.lastEventId !== turn.last_gateway_id
+        : !answer && !recording && turn.model);
+    const prompted = turn.prompt !== null || turn.prompt_missing;
+    const facts = html`<span class="facts"
+      >${turnFacts(turn, this.hideCost || this.windowWithheld)}</span
+    >`;
     return html`<li
       class="row"
       data-turn=${turn.id}
@@ -832,14 +842,12 @@ export class SessionLiveTranscript extends LitElement {
       @focusin=${() => this.follow.pause()}
     >
       ${
-        turn.prompt !== null
+        prompted
           ? html`<div class="head">
                 <span class="who">Prompt</span>
-                <span class="facts"
-                  >${turnFacts(turn, this.hideCost || this.windowWithheld)}</span
-                >
+                ${facts}
               </div>
-              <p class="text">${turn.prompt}</p>`
+              ${turn.prompt !== null ? html`<p class="text">${turn.prompt}</p>` : html`<p class="text missing">No prompt text was recorded for this turn.</p>`}`
           : nothing
       }
       ${turn.tools.map((tool) => {
@@ -889,15 +897,21 @@ export class SessionLiveTranscript extends LitElement {
             </p>`
           : nothing
       }
-      ${!turn.answer && this.sessionId && (turn.last_gateway_id ? recording?.lastEventId !== turn.last_gateway_id : !answer && !recording && turn.model) ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
+      ${unread ? html`<button @click=${() => void this.loadRecordings(turn.id)}>Load recorded reply</button>` : nothing}
       ${
         answer
           ? html`<div class="head" style="margin-top:6px">
                 <span class="who">${this.agentName || 'Agent'}</span>
-                ${turn.prompt === null ? html`<span class="facts">${turnFacts(turn, this.hideCost || this.windowWithheld)}</span>` : nothing}
+                ${prompted ? nothing : facts}
               </div>
               <p class="text">${answer}${turn.truncated ? '…' : ''}</p>`
-          : nothing
+          : prompted || turn.tool_count || recording?.tools.size
+            ? nothing
+            : html`<div class="head">
+                  <span class="who">${this.agentName || 'Agent'}</span>
+                  ${facts}
+                </div>
+                ${unread ? nothing : html`<p class="text missing">${this.ended || turn.next_timestamp ? 'No text was recorded for this turn.' : 'Nothing is recorded for this turn yet.'}</p>`}`
       }
     </li>`;
   }

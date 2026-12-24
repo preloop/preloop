@@ -14,6 +14,7 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    column,
     func,
     null,
     or_,
@@ -23,7 +24,7 @@ from sqlalchemy import (
     tuple_,
     update,
 )
-from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH, aggregate_order_by
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -164,6 +165,26 @@ def prompt_boundary() -> Any:
             row.metadata_["source"].astext.is_distinct_from("agent_control_progress"),
         ),
     )
+
+
+#: Calls after a prompt that can carry it: harness side requests come first.
+PROMPT_CALLS = 4
+#: What a harness writes in the user role. Keep in step with the console's
+#: ``INJECTED_SEGMENT_PATTERNS`` and ``CONTEXT_PATTERNS``.
+INJECTED_TEXT = (
+    r"^\s*(\[Preloop\]|Caveat: The messages below|\[Request interrupted"
+    r"|This session is being continued from a previous conversation"
+    r"|You are Codex\M|#\s*AGENTS\.md instructions\M|<instructions>"
+    r"|<(environment_context|user_instructions|permissions instructions"
+    r"|developer_instructions|system)\M)"
+    r"|<command-name>|<local-command-stdout>|<system-reminder>"
+)
+#: The console's ``HARNESS_SIDE_REQUEST_PREFIXES``.
+SIDE_REQUESTS = (
+    "Describe your most recent action in 3-5 words",
+    "Please write a 5-10 word title for the following conversation",
+    "Analyze if this message indicates a new conversation topic",
+)
 
 
 class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
@@ -1700,6 +1721,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         changed_since: int | None,
         count_only: bool,
         costs: bool,
+        captured_since: datetime | None,
     ) -> dict[str, Any]:
         """Seek by event key and aggregate only the requested prompt intervals.
 
@@ -1710,6 +1732,9 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         Control history is never dropped. Messages recorded before the first
         prompt open one leading turn, and a session with neither prompts nor
         model calls pages its conversation messages one per row.
+
+        ``captured_since`` is the account's history cutoff. Text from captured
+        requests older than it is left out, as the gateway event reads do.
         """
         event = models.RuntimeSessionActivity
         scope = (
@@ -1846,6 +1871,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             order,
             selected,
             costs=costs,
+            captured_since=captured_since,
         )
         return result
 
@@ -1885,6 +1911,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
         selected: list[Any],
         *,
         costs: bool,
+        captured_since: datetime | None,
     ) -> list[Any]:
         """Bound each returned turn to two previews and eight tool decisions."""
         from preloop.schemas.session_reader import ToolMarker, Turn
@@ -1999,6 +2026,7 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                 ranked,
                 event.status,
                 func.left(event.tool_name, 80).label("name"),
+                case((r.role == "prompt", withheld), else_=False).label("hidden"),
                 case(
                     (
                         and_(r.role.in_(("prompt", "answer")), ~withheld),
@@ -2024,8 +2052,16 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             .where(r.ordinal <= case((r.role == "tool", 8), else_=1))
             .order_by(r.ordinal.desc())
         )
+        # Turns that a hook opened without text, or a model call opened.
+        hooked: set[UUID] = set()
+        unread: set[UUID] = set()
         for item in db.execute(facts):
             turn = turns[item.turn_id]
+            if item.role == "prompt" and not item.preview and not item.hidden:
+                hooked.add(turn.id)
+                unread.add(turn.id)
+            elif item.role == "model" and item.id == turn.id:
+                unread.add(turn.id)
             turn.next_timestamp = item.end_ts
             if item.role == "tool":
                 turn.tool_count = item.marker_count
@@ -2067,7 +2103,126 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
                     turn.prompt = preview
                 else:
                     turn.answer = preview
+        if unread:
+            captured = self._captured_prompts(
+                db, bounds, within, order, unread, withheld, captured_since
+            )
+            for turn_id, text in captured.items():
+                prompt = redact_text(text)[0]
+                turns[turn_id].prompt = (
+                    prompt if len(prompt) <= 512 else prompt[:511] + "…"
+                )
+        for turn_id in hooked:
+            turn = turns[turn_id]
+            # The first request of a running turn is stored when it ends.
+            turn.prompt_missing = turn.prompt is None and bool(
+                turn.last_gateway_id or turn.next_timestamp
+            )
         return list(turns.values())
+
+    def _captured_prompts(
+        self,
+        db: Session,
+        bounds: Any,
+        within: Any,
+        order: tuple[Any, ...],
+        turn_ids: set[UUID],
+        withheld: Any,
+        since: datetime | None,
+    ) -> dict[UUID, str]:
+        """The text a person typed, from the first requests of each turn.
+
+        Hooks report that a person prompted, never the text. The captured
+        request has it, masked when it was stored. The newest message of a
+        request is what the call adds: a prompt, or a tool's output. One
+        statement reads all turns, and a few calls of each.
+        """
+        event = models.RuntimeSessionActivity
+        meta = event.metadata_
+        calls = (
+            select(
+                event.timestamp.label("at"),
+                event.id,
+                # The newest messages only: a request can replay a long history.
+                func.jsonb_path_query_array(
+                    meta["conversation_preview"]["messages"],
+                    cast("$[last - 11 to last]", JSONPATH),
+                ).label("messages"),
+                # Rows stored before the preview kept the ids of tool calls.
+                func.jsonb_path_exists(
+                    meta,
+                    cast(
+                        '$.request.messages[last].content[*] ? (@.type == "tool_result")',
+                        JSONPATH,
+                    ),
+                ).label("tool_output"),
+            )
+            .where(
+                within,
+                event.activity_type == "model_gateway_call",
+                ~withheld,
+                event.timestamp >= since if since is not None else true(),
+            )
+            .correlate(bounds)
+            .order_by(*order)
+            .limit(PROMPT_CALLS)
+            .lateral()
+        )
+        entry = (
+            func.jsonb_array_elements(calls.c.messages)
+            .table_valued(column("value", JSONB), with_ordinality="position")
+            .render_derived()
+        )
+        message = entry.c.value
+        body = func.btrim(
+            func.regexp_replace(
+                case(
+                    (
+                        func.jsonb_typeof(message["text"]) == "string",
+                        message["text"].astext,
+                    )
+                ),
+                "<system-reminder>.*?</system-reminder>",
+                "",
+                "g",
+            ),
+            " \t\r\n",
+        )
+        newest = (
+            select(
+                func.lower(message["role"].astext).label("role"),
+                func.left(body, 1024).label("text"),
+                message.has_key("tool_call_ids").label("tool_output"),
+            )
+            .select_from(entry)
+            .where(
+                message["source"].astext.is_distinct_from("response"),
+                func.lower(message["role"].astext).notin_(("system", "developer")),
+                body != "",
+                body.op("!~")(INJECTED_TEXT),
+            )
+            .order_by(entry.c.position.desc())
+            .limit(1)
+            .lateral()
+        )
+        rows = db.execute(
+            select(bounds.c.id, newest.c.text)
+            .select_from(bounds)
+            .join(calls, true())
+            .join(newest, true())
+            .where(
+                bounds.c.id.in_(turn_ids),
+                newest.c.role == "user",
+                ~newest.c.tool_output,
+                calls.c.tool_output.is_not(True),
+            )
+            .order_by(calls.c.at, calls.c.id)
+        )
+        found: dict[UUID, str] = {}
+        for turn_id, typed in rows:
+            if not typed.startswith(SIDE_REQUESTS):
+                found.setdefault(turn_id, typed)
+        return found
 
     def list_timeline_turn_page(
         self,

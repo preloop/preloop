@@ -98,6 +98,8 @@ export interface ReaderTurn {
   id: string;
   timestamp: string;
   prompt: string | null;
+  /** A person prompted, and no text of it was recorded. */
+  prompt_missing?: boolean;
   answer: string | null;
   status: string | null;
   turn: number | null;

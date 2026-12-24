@@ -116890,6 +116890,10 @@ components:
           - type: string
           - type: 'null'
           title: Prompt
+        prompt_missing:
+          type: boolean
+          title: Prompt Missing
+          default: false
         answer:
           anyOf:
           - type: string

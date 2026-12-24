@@ -161,6 +161,8 @@ class Turn(BaseModel):
     last_gateway_id: UUID | None = None
     next_timestamp: datetime | None = None
     prompt: str | None = None
+    #: A person prompted, and no text of it was recorded.
+    prompt_missing: bool = False
     answer: str | None = None
     model: str | None = None
     total_tokens: int | None = None

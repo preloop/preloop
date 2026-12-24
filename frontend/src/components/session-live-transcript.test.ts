@@ -89,6 +89,85 @@ describe('session-live-transcript', () => {
   };
   const text = (el: Element) => el.shadowRoot!.textContent ?? '';
 
+  it('says when a prompt has no recorded text', async () => {
+    respond = () =>
+      json(
+        page([
+          turn(1, { prompt: null, prompt_missing: true, answer: 'Done' }),
+          turn(2),
+        ])
+      );
+    const el = await mount();
+    const rows = [...el.shadowRoot!.querySelectorAll('li.row')];
+    expect(rows[0]!.textContent).to.contain('Prompt');
+    expect(rows[0]!.textContent).to.contain(
+      'No prompt text was recorded for this turn.'
+    );
+    expect(rows[1]!.textContent).not.to.contain('No prompt text');
+  });
+
+  it('never leaves a turn as an empty row', async () => {
+    const bare = {
+      prompt: null,
+      answer: null,
+      model: null,
+      total_tokens: null,
+      status: null,
+    };
+    respond = (url) =>
+      url.pathname.endsWith('/turns')
+        ? json(
+            page([
+              turn(1, { ...bare, next_timestamp: '2026-01-01T10:02:00Z' }),
+              turn(2, bare),
+            ])
+          )
+        : json({ logs: [], items: [] });
+    const el = await mount();
+    const rows = [...el.shadowRoot!.querySelectorAll('li.row')];
+    expect(rows[0]!.textContent).to.contain(
+      'No text was recorded for this turn.'
+    );
+    expect(rows[1]!.textContent).to.contain(
+      'Nothing is recorded for this turn yet.'
+    );
+    for (const line of rows)
+      expect(!!line.querySelector('.head .facts')).to.equal(true);
+  });
+
+  it('gives a repeated reply to every turn that got it', async () => {
+    const turns = [1, 2].map((n) =>
+      turn(n, {
+        prompt: 'Continue',
+        answer: null,
+        last_gateway_id: 'event-' + n,
+        next_timestamp: n === 1 ? turn(2).timestamp : null,
+      })
+    );
+    respond = (url) =>
+      url.pathname.endsWith('/gateway-events')
+        ? json({
+            logs: turns.map((item) => ({
+              id: item.last_gateway_id,
+              timestamp: item.timestamp,
+              payload: {
+                conversation_preview: {
+                  messages: [
+                    { role: 'assistant', source: 'response', text: 'Done.' },
+                  ],
+                },
+              },
+            })),
+          })
+        : json(page(turns));
+    const el = await mount();
+    await waitUntil(() => text(el).includes('Done.'));
+    for (const line of el.shadowRoot!.querySelectorAll('li.row')) {
+      expect(line.textContent).to.contain('Done.');
+      expect(line.textContent).not.to.contain('Load recorded reply');
+    }
+  });
+
   it('reads response previews and pairs captured calls with their results', async () => {
     const recorded = turn(1, {
       answer: null,
