@@ -962,6 +962,7 @@ describe('deriveAttentionItems', () => {
         estimated_cost: 0,
         unpriced_request_count: 0,
         zero_priced_request_count: 4,
+        zero_price_item_id: `answer-of-${alias}`,
         last_request_at: at,
       });
       const titles = (fingerprint: string) =>
@@ -973,7 +974,7 @@ describe('deriveAttentionItems', () => {
           }),
           dismissals: [
             {
-              item_id: 'pricing:zero-priced:small',
+              item_id: 'answer-of-small',
               fingerprint,
               reason: 'expected',
               snooze_until: null,

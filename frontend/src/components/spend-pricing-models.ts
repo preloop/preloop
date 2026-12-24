@@ -6,6 +6,7 @@ import {
   dismissAttentionItem,
   getAttentionDismissals,
   restoreAttentionItem,
+  type AttentionDismissal,
 } from '../api';
 import { INBOX_CHANGED_EVENT, refreshInboxCount } from '../console-inbox-item';
 import { currentConsoleSession } from '../console-session';
@@ -20,13 +21,14 @@ import type {
   PriceSubject,
 } from './inbox-price-form';
 
-const ZERO_PRICED = 'pricing:zero-priced:';
 /** Rows shown before "Show all". */
 const FIRST_ROWS = 10;
 
 /** One model whose requests are recorded at exactly $0. */
 interface ZeroRow {
   alias: string;
+  /** Item that stores this model's answer, named by the server. */
+  itemId: string;
   requests: number;
   providers: string[];
   modelId: string | null;
@@ -68,7 +70,8 @@ export class SpendPricingModels extends LitElement {
   @state() private gaps?: PriceGap[];
   @state() private gapsComplete = true;
   @state() private gapsFailed = false;
-  @state() private free = new Set<string>();
+  /** Answers of the account that something is as it should be. */
+  @state() private answers: AttentionDismissal[] = [];
   @state() private open = '';
   @state() private receipts = new Map<string, Receipt>();
   @state() private error = '';
@@ -175,17 +178,26 @@ export class SpendPricingModels extends LitElement {
     try {
       const rows = await getAttentionDismissals(signal);
       if (signal.aborted || !Array.isArray(rows)) return;
-      this.free = new Set(
-        rows
-          .filter(
-            (row) =>
-              row.item_id.startsWith(ZERO_PRICED) && row.reason === 'expected'
-          )
-          .map((row) => row.item_id.slice(ZERO_PRICED.length))
-      );
+      this.answers = rows.filter((row) => row.reason === 'expected');
     } catch {
       // The question is asked again; the answer is not lost.
     }
+  }
+
+  /** The answer for this model only. */
+  private ownAnswer(row: ZeroRow): AttentionDismissal | undefined {
+    return this.answers.find((answer) => answer.item_id === row.itemId);
+  }
+
+  /** Older answers that accepted this model together with others. */
+  private setAnswers(row: ZeroRow): AttentionDismissal[] {
+    return this.answers.filter((answer) =>
+      answer.zero_price_models?.some((model) => model.model === row.alias)
+    );
+  }
+
+  private isFree(row: ZeroRow): boolean {
+    return !!this.ownAnswer(row) || this.setAnswers(row).length > 0;
   }
 
   private get zeroRows(): ZeroRow[] {
@@ -203,6 +215,7 @@ export class SpendPricingModels extends LitElement {
       if (!row) {
         rows.set(alias, {
           alias,
+          itemId: usage.zero_price_item_id ?? '',
           requests: count,
           providers: usage.provider_name ? [usage.provider_name] : [],
           modelId: own,
@@ -277,11 +290,7 @@ export class SpendPricingModels extends LitElement {
     this.busy = key;
     this.error = '';
     try {
-      await dismissAttentionItem(ZERO_PRICED + row.alias, {
-        fingerprint: `zero:${row.alias}`,
-        reason: 'expected',
-      });
-      this.free = new Set(this.free).add(row.alias);
+      await this.saveFree(row.itemId, row.alias);
       this.changed();
       void this.focusRow(key, '[data-ask]');
     } catch {
@@ -291,16 +300,39 @@ export class SpendPricingModels extends LitElement {
     }
   }
 
+  private async saveFree(itemId: string, alias: string): Promise<void> {
+    const saved = await dismissAttentionItem(itemId, {
+      fingerprint: `zero:${alias}`,
+      reason: 'expected',
+    });
+    this.answers = [
+      ...this.answers.filter((answer) => answer.item_id !== itemId),
+      { ...saved, item_id: itemId, reason: 'expected' },
+    ];
+  }
+
+  private async forget(itemId: string): Promise<void> {
+    await restoreAttentionItem(itemId);
+    this.answers = this.answers.filter((answer) => answer.item_id !== itemId);
+  }
+
   private async ask(row: ZeroRow): Promise<void> {
     const key = 'zero:' + row.alias;
     if (this.busy) return;
     this.busy = key;
     this.error = '';
     try {
-      await restoreAttentionItem(ZERO_PRICED + row.alias);
-      const free = new Set(this.free);
-      free.delete(row.alias);
-      this.free = free;
+      // An older answer covers several models. The others keep theirs.
+      for (const answer of this.setAnswers(row)) {
+        for (const other of answer.zero_price_models ?? [])
+          if (
+            other.model !== row.alias &&
+            !this.answers.some((own) => own.item_id === other.item_id)
+          )
+            await this.saveFree(other.item_id, other.model);
+        await this.forget(answer.item_id);
+      }
+      if (this.ownAnswer(row)) await this.forget(row.itemId);
       this.changed();
       void this.focusRow(key, '[data-free]');
     } catch {
@@ -430,7 +462,7 @@ export class SpendPricingModels extends LitElement {
   private renderZero(row: ZeroRow): unknown {
     const key = 'zero:' + row.alias;
     const receipt = this.receipts.get(key);
-    const free = this.free.has(row.alias);
+    const free = this.isFree(row);
     return html`<li data-key=${key}>
       <div class="row">
         ${
@@ -446,7 +478,7 @@ export class SpendPricingModels extends LitElement {
                 </div>
                 <div class="actions">
                   ${
-                    !this.canAccept
+                    !this.canAccept || !row.itemId
                       ? nothing
                       : free
                         ? html`<sl-button

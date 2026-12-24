@@ -411,6 +411,14 @@ def zero_price_alert_condition() -> Any:
     )
 
 
+def failed_request_condition() -> Any:
+    """Identify failed requests. One its caller cancelled (499) did not fail."""
+    return and_(
+        ApiUsage.status_code >= literal_column("400"),
+        ApiUsage.status_code != literal_column("499"),
+    )
+
+
 def cache_covered_condition(usage_model: Any = ApiUsage) -> Any:
     """Return a filter for rows whose provider reported a cache split.
 

@@ -13,6 +13,7 @@ from preloop.models.crud import (
     crud_managed_agent,
 )
 from preloop.models.crud.api_usage import ModelSessionScope
+from preloop.models.crud.console_inbox_usage import zero_price_item_id
 from preloop.models.crud.gateway_usage_search_document import without_model_charges
 from preloop.models.models.account import Account
 from preloop.models.models.ai_model import AIModel
@@ -926,18 +927,23 @@ class ModelGatewayUsageService:
 
     @staticmethod
     def _model_row_to_schema(row) -> GatewayUsageByModel:
+        zero_priced = row.get("zero_priced_request_count") or 0
+        alias = row["model_alias"]
         return GatewayUsageByModel(
             ai_model_id=row["ai_model_id"],
-            model_alias=row["model_alias"],
+            model_alias=alias,
             provider_name=row["provider_name"],
             request_count=row["request_count"],
             token_usage=GatewayTokenUsage.from_row(row),
             estimated_cost=row["estimated_cost"],
             unpriced_request_count=row.get("unpriced_request_count") or 0,
-            zero_priced_request_count=row.get("zero_priced_request_count") or 0,
+            zero_priced_request_count=zero_priced,
             subscription_request_count=row.get("subscription_request_count"),
             failed_request_count=row.get("failed_request_count") or 0,
             last_request_at=row.get("last_request_at"),
+            zero_price_item_id=zero_price_item_id(alias)
+            if zero_priced and alias
+            else None,
         )
 
     @staticmethod

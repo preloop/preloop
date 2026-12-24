@@ -28,6 +28,7 @@ from preloop.models.crud import overview_pulse as pulse
 from preloop.models.crud.api_usage import (
     crud_api_usage,
     exclude_customer_overhead_condition,
+    failed_request_condition,
     gateway_action_condition,
 )
 from preloop.models.crud.console_briefing import Read, Result
@@ -117,7 +118,7 @@ def _models(read: Read, w: pulse.Window) -> dict[str, Any]:
     totals = (
         select(
             func.count().label("requests"),
-            func.count().filter(USAGE.status_code >= 400).label("failed"),
+            func.count().filter(failed_request_condition()).label("failed"),
             func.count().filter(USAGE.status_code == 429).label("rate_limited"),
             func.sum(tokens()).label("tokens"),
             func.sum(USAGE.prompt_tokens).label("input"),
@@ -553,9 +554,7 @@ def _failures(read: Read) -> list[dict[str, Any]]:
     """
     from preloop.models.crud import console_inbox_usage as inbox
 
-    scope = and_(
-        model_scope(read, read.window), USAGE.status_code >= literal_column("400")
-    )
+    scope = and_(model_scope(read, read.window), failed_request_condition())
     rows = read.db.execute(
         select(
             USAGE.status_code,

@@ -11,6 +11,7 @@ from preloop.models import models
 from preloop.models.crud.briefing_traffic import forecast
 from preloop.models.crud.budget import get_period_start
 from preloop.models.crud.console_inbox import InboxAccess
+from preloop.models.crud.console_inbox_usage import failure_groups
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _save
 from tests.models.crud.test_overview_pulse import _audit
@@ -182,6 +183,37 @@ def test_gateway_failures_say_what_and_who(
     groups = response.json()["details"]["planes"]["model"]["failures"]
     assert groups[0]["count"] == 3 and groups[0]["callers"] == []
     assert agent.display_name not in response.text
+
+
+def test_requests_the_caller_cancelled_are_not_failures(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Home and the Inbox share one meaning of a failed request."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def send(status: int) -> None:
+        usage = _seed(db_session, test_user, "paid")
+        usage.status_code = status
+        usage.model_alias = "large-model"
+        usage.timestamp = now - timedelta(minutes=1)
+        db_session.flush()
+
+    def read() -> tuple[int, list[int], list[int]]:
+        plane = client.get(ROOT + "gateway").json()["details"]["planes"]["model"]
+        groups = failure_groups(
+            db_session, test_user, InboxAccess(view_cost=True), datetime.now(UTC)
+        )
+        return (
+            plane["failed"],
+            [g["status_code"] for g in plane.get("failures", [])],
+            [g["status_code"] for g in groups.get("large-model", [])],
+        )
+
+    send(499)
+    assert read() == (0, [], [])
+    send(502)
+    assert read() == (1, [502], [502])
 
 
 def test_threshold() -> None:

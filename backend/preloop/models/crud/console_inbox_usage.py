@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Iterable
 from uuid import UUID
 
-from sqlalchemy import Text, cast, func, literal_column, select, tuple_
+from sqlalchemy import Text, cast, func, select, tuple_
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.orm import Session, lazyload, load_only
 
@@ -85,6 +85,13 @@ def zero_price_fingerprint(alias: str) -> str:
 def accepted_in_classic(fingerprint: str) -> set[str]:
     """Models named by one Classic answer, which covers a set at once."""
     return set(fingerprint.removeprefix("zero:").split(","))
+
+
+def answered_models(item_id: str, fingerprint: str) -> list[str]:
+    """Models one Classic answer covers. Empty for every other dismissal."""
+    if item_id != ZERO_PRICE_ID or not fingerprint.startswith("zero:"):
+        return []
+    return sorted(accepted_in_classic(fingerprint) - {""})
 
 
 def zero_price_entries(
@@ -215,7 +222,7 @@ def _cause(status: int, error_class: str | None, receipts: list[Any]) -> str:
     return "refused"
 
 
-def _agents(
+def visible_agents(
     db: Session, user: models.User, keys: set[tuple[str, str]]
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """Resolve principals to agents this person may open."""
@@ -262,7 +269,7 @@ def _agents(
     return found
 
 
-def _flows(db: Session, user: models.User, ids: set[UUID]) -> dict[UUID, str]:
+def visible_flows(db: Session, user: models.User, ids: set[UUID]) -> dict[UUID, str]:
     """Name the flows this person may open."""
     from preloop.plugins import account_hooks
     from preloop.services.member_scope import own_work_user_id
@@ -301,6 +308,8 @@ def failure_groups(
         Every group per model, newest first. ``count`` is complete, while
         ``callers`` and ``cause`` come from the newest ``sampled`` receipts.
     """
+    from preloop.models.crud.api_usage import failed_request_condition
+
     usage = models.ApiUsage
     model: Any = func.coalesce(usage.model_alias, usage.provider_name)
     newest_first = aggregate_order_by(usage.id, usage.timestamp.desc(), usage.id.desc())
@@ -319,8 +328,7 @@ def failure_groups(
         .where(
             usage.account_id == user.account_id,
             usage.timestamp >= (now - WINDOW).replace(tzinfo=None),
-            usage.status_code >= literal_column("400"),
-            usage.status_code != literal_column("499"),
+            failed_request_condition(),
             model.is_not(None),
         )
         .group_by(model, usage.status_code, usage.error_class, usage.provider_name)
@@ -412,8 +420,8 @@ def callers_of(
         for row in rows
         if row.runtime_principal_type and row.runtime_principal_id
     }
-    flows = _flows(db, user, flow_ids) if access.view_flows and flow_ids else {}
-    agents = _agents(db, user, keys) if access.view_agents and keys else {}
+    flows = visible_flows(db, user, flow_ids) if access.view_flows and flow_ids else {}
+    agents = visible_agents(db, user, keys) if access.view_agents and keys else {}
 
     def caller(row: Any) -> tuple[str, str, str] | None:
         if row.flow_id:
@@ -438,11 +446,14 @@ __all__ = [
     "GROUPS_PER_MODEL",
     "ZERO_PRICE_ID",
     "accepted_in_classic",
+    "answered_models",
     "callers_of",
     "describe_group",
     "failure_groups",
     "is_over",
     "receipts_of",
+    "visible_agents",
+    "visible_flows",
     "zero_price_entries",
     "zero_price_fingerprint",
     "zero_price_item_id",

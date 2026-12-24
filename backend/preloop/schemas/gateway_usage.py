@@ -206,6 +206,13 @@ class GatewayUsageByModel(ManagedAgentUsageByModel):
     """Usage aggregate grouped by model."""
 
     estimated_cost: float = 0.0
+    zero_price_item_id: Optional[str] = Field(
+        default=None,
+        description=(
+            "Attention item that stores whether this model is really free. "
+            "Null when no request was recorded at $0."
+        ),
+    )
 
 
 class GatewayToolUsageByAgent(BaseModel):

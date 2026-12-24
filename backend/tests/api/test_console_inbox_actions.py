@@ -5,6 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -243,6 +244,49 @@ def test_long_model_names_fit_the_dismissal_id(
     assert len(row["id"]) <= 255
     answer(db_session, test_user, row["id"], row["fingerprint"])
     assert rows(db_session, test_user, "pricing:") == []
+
+
+@pytest.mark.parametrize("name", ["example-large", "m" * 250])
+def test_usage_rows_carry_the_id_of_the_free_answer(
+    db_session: Session, test_user: models.User, name: str
+) -> None:
+    """Pricing stores its answer under the same id as the Inbox."""
+    from preloop.services.model_gateway_usage import ModelGatewayUsageService
+
+    used(db_session, test_user, name)
+    item = rows(db_session, test_user, "pricing:")[0]["id"]
+    row = {
+        "ai_model_id": None,
+        "model_alias": name,
+        "provider_name": "example-provider",
+        "request_count": 1,
+        "estimated_cost": 0,
+        "zero_priced_request_count": 1,
+    }
+    read = ModelGatewayUsageService._model_row_to_schema
+    assert read(row).zero_price_item_id == item
+    row["zero_priced_request_count"] = 0
+    assert read(row).zero_price_item_id is None
+
+
+def test_a_set_answer_lists_each_model_and_its_own_id(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The older answer for a set says which models it covers."""
+    long = "m" * 250
+    answer(db_session, test_user, "pricing:zero-priced", f"zero:example-small,{long}")
+    answer(db_session, test_user, "agent:one", "zero:example-small")
+    items = {
+        item["item_id"]: item["zero_price_models"]
+        for item in client.get("/api/v1/attention/dismissals").json()["items"]
+    }
+    assert items == {
+        "agent:one": [],
+        "pricing:zero-priced": [
+            {"model": "example-small", "item_id": "pricing:zero-priced:example-small"},
+            {"model": long, "item_id": usage_reads.zero_price_item_id(long)},
+        ],
+    }
 
 
 # -- Dismissal choices -----------------------------------------------------

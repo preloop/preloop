@@ -116,6 +116,8 @@ export interface AttentionUnpricedModel {
   tokens: number;
   lastRequestAt: string | null;
   aiModelId: string | null;
+  /** Item that stores this model's own $0 answer, named by the server. */
+  zeroPriceItemId?: string | null;
 }
 
 /** One sentence about an agent, with the thing to do about it. */
@@ -1587,12 +1589,10 @@ function zeroPricedModelsOf(
     .map((model) => ({
       ...unpricedModelOf(model),
       requests: model.zero_priced_request_count || 0,
+      zeroPriceItemId: model.zero_price_item_id,
     }))
     .sort((left, right) => right.requests - left.requests);
 }
-
-/** One model's $0 answer: this prefix and the model name. */
-const ZERO_PRICED_MODEL = 'pricing:zero-priced:';
 
 /**
  * "3 models with $0 requests" - low tone, one click to accept. Kept separate from
@@ -1605,13 +1605,9 @@ function zeroPricedItem(
   now: Date
 ): AttentionItem[] {
   // A model answered on its own in the new Inbox is not asked about again.
-  const answers = new Map(
-    dismissals
-      .filter((row) => row.item_id.startsWith(ZERO_PRICED_MODEL))
-      .map((row) => [row.item_id.slice(ZERO_PRICED_MODEL.length), row])
-  );
+  const answers = new Map(dismissals.map((row) => [row.item_id, row]));
   const models = zeroPricedModelsOf(usageSummary).filter((model) => {
-    const answer = answers.get(model.alias);
+    const answer = answers.get(model.zeroPriceItemId ?? '');
     return !(
       answer &&
       dismissalHidesFingerprint(

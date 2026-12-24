@@ -1920,6 +1920,8 @@ export interface AttentionDismissal {
   dismissed_by_user_id: string | null;
   dismissed_by_username: string | null;
   created_at: string;
+  /** Models one older answer accepted at $0 together, each with its own item. */
+  zero_price_models?: { model: string; item_id: string }[];
 }
 
 /** Distinguishes "nothing is dismissed" from "this backend has no such API". */

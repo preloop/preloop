@@ -42,6 +42,8 @@ from preloop.models.crud.console_inbox_notices import (
 from preloop.models.crud.console_inbox_usage import (
     ZERO_PRICE_ID,
     accepted_in_classic,
+    visible_agents,
+    visible_flows,
 )
 from preloop.models.crud.discovered_extension import crud_discovered_extension
 from preloop.models.models.budget import BudgetPeriod
@@ -532,48 +534,49 @@ def _requesters(
 
 
 def _askers(
-    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    rows: Sequence[models.ApprovalRequest],
 ) -> dict[UUID, str]:
     """Name the agent or flow behind each request that stored no agent name.
 
     A request can carry only ids. The agent is found by its id, else by the
     session the call was made in, else the flow whose run made it is named.
-    Reads nothing when every request already has a name, and only this
-    account's records.
+    Being allowed to decide a request does not show who made it: a name is
+    returned only when this person may open that agent or flow. Reads nothing
+    when every request already has a name.
     """
     bare = [row for row in rows if not (row.managed_agent_name or "").strip()]
     if not bare:
         return {}
-    agent = models.ManagedAgent
-    session = models.RuntimeSession
-    acting: dict[UUID, str] = {}
-    sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
-    if sessions:
-        acting = {
-            found: principal
-            for found, principal in db.execute(
-                select(session.id, session.runtime_principal_id).where(
-                    session.id.in_(sessions),
-                    session.account_id == user.account_id,
-                    session.runtime_principal_type == "managed_agent",
-                )
-            )
-            if principal
-        }
-    agent_ids = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
-    agent_ids |= set(acting.values())
     agents: dict[str, str] = {}
-    if agent_ids:
-        agents = {
-            key: name.strip()
-            for key, name in db.execute(
-                select(cast(agent.id, Text), agent.display_name).where(
-                    cast(agent.id, Text).in_(agent_ids),
-                    agent.account_id == user.account_id,
+    acting: dict[UUID, str] = {}
+    if access.view_agents:
+        session = models.RuntimeSession
+        sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
+        if sessions:
+            acting = {
+                found: principal
+                for found, principal in db.execute(
+                    select(session.id, session.runtime_principal_id).where(
+                        session.id.in_(sessions),
+                        session.account_id == user.account_id,
+                        session.runtime_principal_type == "managed_agent",
+                    )
                 )
-            )
-            if (name or "").strip()
-        }
+                if principal
+            }
+        wanted = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
+        wanted |= set(acting.values())
+        if wanted:
+            agents = {
+                uid: name.strip()
+                for uid, name in visible_agents(
+                    db, user, {("managed_agent", uid) for uid in wanted}
+                ).values()
+                if (name or "").strip()
+            }
     names: dict[UUID, str] = {}
     runs: dict[UUID, UUID] = {}
     for row in bare:
@@ -589,16 +592,19 @@ def _askers(
             runs[row.id] = UUID(str(row.execution_id))
         except ValueError:
             continue
-    if runs:
+    if runs and access.view_flows:
         from preloop.models.crud import crud_flow_execution
 
         found = crud_flow_execution.get_for_attribution(
             db, ids=list(set(runs.values())), account_ids=[user.account_id]
         )
+        flow_of = {run_id: flow.id for run_id, (_, flow) in found.items() if flow}
+        flows = visible_flows(db, user, set(flow_of.values())) if flow_of else {}
         for request_id, run_id in runs.items():
-            _, flow = found.get(run_id, (None, None))
-            if flow is not None and (flow.name or "").strip():
-                names[request_id] = flow.name.strip()
+            if run_id in flow_of:
+                label = (flows.get(flow_of[run_id]) or "").strip()
+                if label:
+                    names[request_id] = label
     return names
 
 
@@ -1865,7 +1871,7 @@ def read_page(
             )
             requests = [row for row, *_ in rows]
             names = _requesters(db, user, requests)
-            askers = _askers(db, user, requests)
+            askers = _askers(db, user, access, requests)
             sources = crud_approval_request.tool_sources(db, user.account_id, requests)
             for row, own, can_approve, expired in rows:
                 candidates.append(

@@ -63881,6 +63881,13 @@ components:
           type: string
           format: date-time
           title: Created At
+        zero_price_models:
+          items:
+            $ref: '#/components/schemas/ZeroPriceModel'
+          type: array
+          title: Zero Price Models
+          description: Models this answer accepted at $0 together. Empty for every
+            other item.
       type: object
       required:
       - id
@@ -84442,6 +84449,13 @@ components:
             format: date-time
           - type: 'null'
           title: Last Request At
+        zero_price_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Zero Price Item Id
+          description: Attention item that stores whether this model is really free.
+            Null when no request was recorded at $0.
       type: object
       required:
       - token_usage
@@ -117433,6 +117447,21 @@ components:
       - content_base64
       title: WorkspaceSeedInput
       description: Inline workspace seed carried on the existing trigger contract.
+    ZeroPriceModel:
+      properties:
+        model:
+          type: string
+          title: Model
+        item_id:
+          type: string
+          title: Item Id
+          description: Item that stores an answer for this model only.
+      type: object
+      required:
+      - model
+      - item_id
+      title: ZeroPriceModel
+      description: One model covered by an answer that accepted several at $0.
     preloop__models__schemas__flow__ReviewIntegrity:
       properties:
         result_bindings:

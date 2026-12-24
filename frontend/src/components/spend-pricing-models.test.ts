@@ -36,6 +36,7 @@ const usage = (alias: string, extra: object = {}) =>
     provider_name: 'example-provider',
     request_count: 5,
     zero_priced_request_count: 5,
+    zero_price_item_id: `pricing:zero-priced:${alias}`,
     token_usage: {},
     estimated_cost: 0,
     last_request_at: '2026-12-02T00:00:00Z',
@@ -75,7 +76,7 @@ describe('spend-pricing-models', () => {
   const mount = async (extra: Partial<SpendPricingModels> = {}) => {
     const element = await fixture<SpendPricingModels>(html`
       <spend-pricing-models
-        .usage=${[usage('zero-model')]}
+        .usage=${extra.usage ?? [usage('zero-model')]}
         .periodStart=${'2026-11-20T00:00:00Z'}
         .periodEnd=${'2026-12-20T00:00:00Z'}
         .canSetPrice=${extra.canSetPrice ?? true}
@@ -158,6 +159,63 @@ describe('spend-pricing-models', () => {
     zero().querySelector<HTMLElement>('[data-ask]')!.click();
     await waitUntil(() => zero().querySelector('[data-free]'));
     expect(writes('DELETE')).to.have.length(1);
+  });
+
+  it('stores the answer under the id the server names', async () => {
+    const long = 'm'.repeat(250);
+    const item = 'pricing:zero-priced:sha256-abc';
+    const rows = [usage(long, { zero_price_item_id: item })];
+    const element = await mount({ usage: rows });
+    row(element, 'zero:' + long)
+      .querySelector<HTMLElement>('[data-free]')!
+      .click();
+    await waitUntil(() => writes('PUT').length === 1);
+    expect(decodeURIComponent(String(writes('PUT')[0].args[0]))).to.match(
+      new RegExp(item + '$')
+    );
+    // An answer given in the Inbox is recognised here.
+    dismissals = [{ item_id: item, fingerprint: '*', reason: 'expected' }];
+    const again = await mount({ usage: rows });
+    await waitUntil(() =>
+      row(again, 'zero:' + long).querySelector('[data-ask]')
+    );
+  });
+
+  it('honours an older answer for a set and reopens one model of it', async () => {
+    const id = (name: string) => 'pricing:zero-priced:' + name;
+    dismissals = [
+      {
+        item_id: 'pricing:zero-priced',
+        fingerprint: 'zero:other-model,zero-model',
+        reason: 'expected',
+        zero_price_models: ['other-model', 'zero-model'].map((model) => ({
+          model,
+          item_id: id(model),
+        })),
+      },
+    ];
+    const element = await mount({
+      usage: [usage('zero-model'), usage('other-model')],
+    });
+    const at = (name: string, selector: string) =>
+      row(element, 'zero:' + name).querySelector<HTMLElement>(selector);
+    await waitUntil(() => at('zero-model', '[data-ask]'));
+    expect(at('other-model', '[data-ask]') !== null).to.equal(true);
+    at('zero-model', '[data-ask]')!.click();
+    await waitUntil(() => at('zero-model', '[data-free]'));
+    // The other model keeps its answer, saved before the old one is removed.
+    expect(at('other-model', '[data-ask]') !== null).to.equal(true);
+    const calls = stub
+      .getCalls()
+      .filter((c) => ['PUT', 'DELETE'].includes(c.args[1]?.method))
+      .map((c) => [
+        c.args[1].method,
+        decodeURIComponent(String(c.args[0])).split('/dismissals/')[1],
+      ]);
+    expect(calls).to.eql([
+      ['PUT', id('other-model')],
+      ['DELETE', 'pricing:zero-priced'],
+    ]);
   });
 
   it('keeps the question when the answer was not saved', async () => {

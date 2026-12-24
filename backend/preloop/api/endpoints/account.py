@@ -70,6 +70,10 @@ from preloop.models.crud import (
 )
 from preloop.models.db.session import get_db_session
 from preloop.models.crud.billing import billing
+from preloop.models.crud.console_inbox_usage import (
+    answered_models,
+    zero_price_item_id,
+)
 from preloop.models import models
 from preloop.models.models.account import Account
 from preloop.models.models.attention_dismissal import AttentionDismissal
@@ -85,6 +89,7 @@ from preloop.schemas.attention import (
     AttentionDismissalListResponse,
     AttentionDismissalResponse,
     AttentionDismissalUpsertRequest,
+    ZeroPriceModel,
 )
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.schemas.spend import (
@@ -6232,6 +6237,10 @@ def _dismissal_response(
         response.dismissed_by_username = usernames.get(
             str(dismissal.dismissed_by_user_id)
         )
+    response.zero_price_models = [
+        ZeroPriceModel(model=name, item_id=zero_price_item_id(name))
+        for name in answered_models(dismissal.item_id, dismissal.fingerprint)
+    ]
     return response
 
 

@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import false
 from sqlalchemy.orm import Session
 
 from preloop.api.endpoints import console_briefing, console_navigation
@@ -177,6 +178,37 @@ def test_digest_puts_exceptions_first_and_folds_routine(
     # A filter or a later page is the list itself, never a digest.
     assert "digest" not in client.get(path + "?kind=tool").json()["details"]
     assert "digest" not in client.get(path + "?filter=errors").json()["details"]
+
+
+def test_digest_never_names_a_hidden_agent(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Folded activity follows the same visibility as the list."""
+    from preloop.models.crud import console_briefing as reads
+
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    agent.display_name = "Secret agent"
+    for status in ("executed", "failed"):
+        _audit(
+            db_session,
+            test_user.account_id,
+            "tool_call",
+            status,
+            datetime.now(UTC) - timedelta(seconds=5),
+            {"managed_agent_id": str(agent.id)},
+            "Bash",
+        )
+    db_session.flush()
+    assert "Secret agent" in client.get(ROOT + "activity").text
+    monkeypatch.setattr(reads.Read, "agents", lambda self: false())
+    response = client.get(ROOT + "activity")
+    digest = response.json()["details"]["digest"]
+    assert digest["exceptions"] and digest["routine"]
+    assert "Secret agent" not in response.text
 
 
 def test_ambiguous_activity_links(
