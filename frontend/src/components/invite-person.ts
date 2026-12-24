@@ -1316,7 +1316,11 @@ export class InvitePerson extends LitElement {
               ? 'This server cannot send email, so share the link yourself.'
               : `The email was not delivered: ${(sent.email_error ?? 'unknown error').replace(/\.$/, '')}.`
         }
-        Delivery is not access: their first call shows which sign-in they used.
+        ${
+          this.mailMissing
+            ? nothing
+            : 'Delivery is not access: their first call shows which sign-in they used.'
+        }
       </p>
       ${this.sendError ? html`<p role="alert">${this.sendError}</p>` : nothing}
       ${
@@ -1361,10 +1365,12 @@ export class InvitePerson extends LitElement {
         ?loading=${this.sending}
         ?disabled=${this.uncertain || !(this.plain || (this.preview?.fresh && !this.refused))}
         @click=${this.send}
-        >Send invite</sl-button
+        >${this.mailMissing ? 'Create invitation' : 'Send invite'}</sl-button
       >`;
     else
-      primary = html`<sl-button variant="primary" @click=${this.close}
+      primary = html`<sl-button
+        variant=${this.mailMissing ? 'default' : 'primary'}
+        @click=${this.close}
         >Done</sl-button
       >`;
     return html`<div slot="footer" class="foot">${back}${primary}</div>`;

@@ -921,7 +921,7 @@ describe('invite-person', () => {
     primary(el).click();
     await waitUntil(
       () =>
-        primary(el).textContent!.trim() === 'Send invite' &&
+        primary(el).textContent!.trim() === 'Create invitation' &&
         !primary(el).hasAttribute('disabled')
     );
     primary(el).click();
