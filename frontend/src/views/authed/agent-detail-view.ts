@@ -18,7 +18,8 @@ import {
   invalidateAgentPage,
   forgetAgentCopies,
   beginAgentSessions,
-  readAgentActivity,
+  readAgentCases,
+  readAgentFacts,
   readAgentIdentity,
   readAgentTotals,
   readNewestSession,
@@ -1361,6 +1362,9 @@ export class AgentDetailView extends LitElement {
   @state() private pageActivity: AgentActivity | null = null;
   @state() private pageActivityLoading = false;
   @state() private pageActivityError = '';
+  /** The counts of the range, read beside the cases. */
+  @state() private pageFacts: AgentActivity | null = null;
+  @state() private pageFactsError = '';
   @state() private newestSession: SessionRow | null = null;
   @state() private newestLoaded = false;
   @state() private headerRules: number | null = null;
@@ -1482,8 +1486,8 @@ export class AgentDetailView extends LitElement {
   private resetForAgent(): void {
     {
       ++this.pageGeneration;
-      this.pageActivity = null;
-      this.pageActivityError = '';
+      this.pageActivity = this.pageFacts = null;
+      this.pageActivityError = this.pageFactsError = '';
       this.newestSession = null;
       this.newestLoaded = false;
       this.headerRules = null;
@@ -1540,7 +1544,7 @@ export class AgentDetailView extends LitElement {
       ++this.spendGeneration;
       this.pageActivityController?.abort();
       this.clearSpend();
-      this.pageActivity = null;
+      this.pageActivity = this.pageFacts = null;
       this.aggregate = null;
       this.newestSession = null;
       this.headerConnections = this.headerRules = null;
@@ -5659,7 +5663,10 @@ export class AgentDetailView extends LitElement {
     ]);
   }
 
-  /** Range facts and the first five cases; a saved answer paints at once. */
+  /**
+   * The counts and the first five cases; a saved answer paints at once. They
+   * are two reads, so that a long count does not keep the cases away.
+   */
   private async loadPageActivity(): Promise<void> {
     const agentId = this.agentId;
     if (!agentId) return;
@@ -5667,47 +5674,58 @@ export class AgentDetailView extends LitElement {
     this.pageActivityController?.abort();
     const controller = new AbortController();
     this.pageActivityController = controller;
-    this.pageActivityError = '';
-    let read: ReturnType<typeof readAgentActivity>;
-    try {
-      read = readAgentActivity(
-        agentId,
-        agentRangeWindow(this.pageRange),
-        { limit: 5 },
-        controller.signal
-      );
-    } catch {
-      return;
-    }
-    if (read.hit) this.pageActivity = read.hit.value;
-    this.pageActivityLoading = true;
-    try {
-      const value = await read.refresh;
-      if (generation !== this.pageGeneration || agentId !== this.agentId)
+    const current = () =>
+      generation === this.pageGeneration && agentId === this.agentId;
+    const range = agentRangeWindow(this.pageRange);
+    const follow = async (
+      start: typeof readAgentCases,
+      show: (value: AgentActivity) => void,
+      fail: (message: string) => void
+    ): Promise<void> => {
+      fail('');
+      let read: ReturnType<typeof readAgentCases>;
+      try {
+        read = start(agentId, range, controller.signal);
+      } catch {
         return;
-      this.pageActivity = value;
-    } catch (error) {
-      if (
-        generation !== this.pageGeneration ||
-        agentId !== this.agentId ||
-        controller.signal.aborted
-      )
-        return;
-      if (
-        error instanceof AgentPageReadError &&
-        [401, 403, 404].includes(error.status)
-      ) {
-        this.pageActivity = null;
-        this.newestSession = null;
-        this.newestLoaded = false;
-        this.aggregate = null;
-        forgetAgentCopies('agent-identity', 'agent-totals');
-        invalidateAgentPage();
       }
-      this.pageActivityError = 'Could not load this agent’s activity.';
-    } finally {
-      if (generation === this.pageGeneration) this.pageActivityLoading = false;
-    }
+      if (read.hit) show(read.hit.value);
+      try {
+        const value = await read.refresh;
+        if (current()) show(value);
+      } catch (error) {
+        if (!current() || controller.signal.aborted) return;
+        if (
+          error instanceof AgentPageReadError &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          this.pageActivity = this.pageFacts = null;
+          this.newestSession = null;
+          this.newestLoaded = false;
+          this.aggregate = null;
+          forgetAgentCopies('agent-identity', 'agent-totals');
+          invalidateAgentPage();
+        }
+        fail('Could not load this agent’s activity.');
+      }
+    };
+    const cases = follow(
+      readAgentCases,
+      (value) => (this.pageActivity = value),
+      (message) => (this.pageActivityError = message)
+    );
+    this.pageActivityLoading = true;
+    void cases.then(() => {
+      if (current()) this.pageActivityLoading = false;
+    });
+    await Promise.all([
+      cases,
+      follow(
+        readAgentFacts,
+        (value) => (this.pageFacts = value),
+        (message) => (this.pageFactsError = message)
+      ),
+    ]);
   }
 
   /** The newest visible session, whatever the Activity filter: Talk's target. */
@@ -5848,7 +5866,7 @@ export class AgentDetailView extends LitElement {
 
   private setPageRange(choice: AgentRangeChoice): void {
     this.pageRange = choice;
-    this.pageActivity = null;
+    this.pageActivity = this.pageFacts = null;
     this.aggregate = null;
     this.pageCustomDraft = null;
     this.rememberPageQuery();
@@ -6310,25 +6328,28 @@ export class AgentDetailView extends LitElement {
     action?.onClick?.();
   }
 
-  /** Six facts for the range; all six change together. */
+  /**
+   * Six facts for the range. The counts and the cost are two reads, and each
+   * shows when it is known. A new range drops both, so ranges never mix.
+   */
   private renderPageFacts(): TemplateResult {
     const canSpend = !this.hideCost && this.pagePermission('view_cost');
     const canSeeSessions =
       !this.sessionsWithheld && this.pagePermission('view_runtime_sessions');
     const canSeeCases =
-      this.pagePermission('view_approvals') &&
-      !!this.pageActivity?.cases_visible;
+      this.pagePermission('view_approvals') && !!this.pageFacts?.cases_visible;
     const aggregate = canSpend ? this.aggregate : null;
-    const activity = this.pageActivity;
-    const ready =
-      !!activity && (!canSpend || !!aggregate || !this.spendLoading);
+    const activity = this.pageFacts;
+    const spent = !canSpend || !!aggregate || !this.spendLoading;
+    const ready = !!activity && spent;
     const count = (
       value: number | null | undefined,
       permitted: boolean
     ): string => (permitted && value != null ? formatCount(value) : '—');
     // Kept facts are readable while the live ones load behind them.
-    const busy = !ready && (this.spendLoading || this.pageActivityLoading);
-    const unknown = !!this.spendError || !!this.pageActivityError;
+    const failed = !!this.pageFactsError;
+    const unknown = !!this.spendError || failed;
+    const busy = !ready && !((failed || !!activity) && spent);
     const seen = [
       canSeeSessions || (canSeeCases && activity?.totals.sessions == null)
         ? activity?.totals.last_seen
@@ -6343,12 +6364,12 @@ export class AgentDetailView extends LitElement {
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
     const factSpend = aggregate ? this.spendLabel(aggregate) : null;
-    const fact = (label: string, value: unknown, title = '') =>
+    const fact = (label: string, known: boolean, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
         <dd title=${title}>
           ${
-            ready
+            known
               ? value
               : unknown
                 ? html`<span title="Could not load">—</span>`
@@ -6363,12 +6384,13 @@ export class AgentDetailView extends LitElement {
       data-testid="agent-facts"
     >
       <dl>
-        ${fact('Sessions', count(activity?.totals.sessions, canSeeSessions))}
-        ${fact('Tool calls', count(activity?.totals.tool_calls, canSeeSessions))}
-        ${fact('Held', count(activity?.totals.held, canSeeCases))}
-        ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
+        ${fact('Sessions', !!activity, count(activity?.totals.sessions, canSeeSessions))}
+        ${fact('Tool calls', !!activity, count(activity?.totals.tool_calls, canSeeSessions))}
+        ${fact('Held', !!activity, count(activity?.totals.held, canSeeCases))}
+        ${fact('Denied', !!activity, count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
           'Cost',
+          spent,
           !aggregate
             ? '—'
             : notMetered
@@ -6378,6 +6400,7 @@ export class AgentDetailView extends LitElement {
         )}
         ${fact(
           'Last seen',
+          ready,
           seen
             ? formatRelativeTime(seen)
             : activity?.totals.sessions == null && !canSeeCases

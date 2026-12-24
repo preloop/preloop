@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are read side by side, and nothing is read twice. The Inbox badge shows its
   last known number until the page has loaded, two seconds at most.
   Home reads the Inbox rows and count in one request.
+  On a busy agent, recent cases show at once and no longer wait for the
+  counts. Those, and the cost, are counted several times faster. A Spend
+  breakdown reads its rows beside the totals.
 - New console: one wording for what use cost, on Agents, Sessions, Spend and
   Home. Use that a subscription covers says **Covered by subscription** with its
   value at list price where there is one, instead of $0.00. **Spend** also shows

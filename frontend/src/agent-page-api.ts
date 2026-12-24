@@ -73,17 +73,40 @@ function cached<T>(
   return cache.read<T>({ resource, filters }, (inner) => load(inner), signal);
 }
 
-/** Range facts and the first page of recent cases of one agent. */
+/** The counts of the range. A busy agent has many calls to count. */
+export function readAgentFacts(
+  agentId: string,
+  range: AgentRangeWindow,
+  signal?: AbortSignal
+): Read<AgentActivity> {
+  return readAgentActivity(agentId, range, { part: 'facts' }, signal);
+}
+
+/** The first page of recent cases of one agent, which is read at once. */
+export function readAgentCases(
+  agentId: string,
+  range: AgentRangeWindow,
+  signal?: AbortSignal
+): Read<AgentActivity> {
+  return readAgentActivity(agentId, range, { part: 'cases', limit: 5 }, signal);
+}
+
+/** One part of the activity. An older server answers with all of it. */
 export function readAgentActivity(
   agentId: string,
   range: AgentRangeWindow,
-  options: { limit?: number; cursor?: string | null } = {},
+  options: {
+    part?: 'facts' | 'cases';
+    limit?: number;
+    cursor?: string | null;
+  } = {},
   signal?: AbortSignal
 ): Read<AgentActivity> {
   const params = new URLSearchParams({ start_date: range.start });
   if (range.end) params.set('end_date', range.end);
   params.set('limit', String(options.limit ?? 5));
   if (options.cursor) params.set('cursor', options.cursor);
+  if (options.part) params.set('parts', options.part);
   return cached<AgentActivity>(
     'agent-activity',
     {
@@ -91,6 +114,7 @@ export function readAgentActivity(
       range: range.key,
       cursor: options.cursor ?? '',
       limit: options.limit ?? 5,
+      part: options.part ?? '',
     },
     async (inner) => {
       const response = await fetchWithAuth(

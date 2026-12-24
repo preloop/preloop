@@ -1515,6 +1515,68 @@ describe('AgentDetailView in the new console', () => {
       expect($(el, '[data-testid="agent-connections-link"]')).to.exist;
     });
 
+    it('shows the cases while the counts are still being read', async () => {
+      const facts = Promise.withResolvers<Response>();
+      const value = world.activity as Json;
+      world.activity = () =>
+        world.requests.at(-1)!.url.includes('parts=facts')
+          ? facts.promise
+          : Promise.resolve(
+              json({ ...value, totals: { sessions: null }, parts: ['cases'] })
+            );
+      const el = await mount();
+      const list = () => $(el, 'agent-page-activity')!.textContent!;
+      await waitUntil(() => list().includes('Read a customer record'));
+      const strip = () => $(el, '[data-testid="agent-facts"]')!;
+      await waitUntil(() => strip().textContent!.includes('$'));
+      // Not known yet is a placeholder, never a dash or a zero.
+      expect(strip().querySelectorAll('sl-skeleton').length).to.equal(5);
+      expect(strip().textContent).not.to.match(/—|\b0\b/);
+      facts.resolve(json({ ...value, cases: [], parts: ['facts'] }));
+      await waitUntil(() => !strip().querySelector('sl-skeleton'));
+      expect(strip().textContent).to.contain('742');
+      expect(list()).to.contain('Read a customer record');
+      expect(
+        world.requests.filter((r) => r.url.includes('/activity')).length
+      ).to.equal(2);
+    });
+
+    for (const failing of ['facts', 'cases'])
+      it(`keeps the other part when only the ${failing} fail`, async () => {
+        const value = world.activity as Json;
+        world.activity = async () =>
+          world.requests.at(-1)!.url.includes('parts=' + failing)
+            ? json({ detail: 'busy' }, 500)
+            : json(value);
+        const el = await mount();
+        const strip = () => $(el, '[data-testid="agent-facts"]')!;
+        const list = () => $(el, 'agent-page-activity')!.textContent!;
+        await waitUntil(() =>
+          failing === 'facts'
+            ? strip().querySelector('[title="Could not load"]')
+            : list().includes('Could not load')
+        );
+        await waitUntil(() =>
+          failing === 'facts'
+            ? list().includes('Read a customer record')
+            : strip().textContent!.includes('742')
+        );
+      });
+
+    it('holds the place of the five cases it is about to show', async () => {
+      const waiting = Promise.withResolvers<Response>();
+      const value = world.activity;
+      world.activity = () => waiting.promise;
+      const el = await mount();
+      await waitUntil(() => $(el, 'agent-page-activity li.ap-row'));
+      expect(
+        el.renderRoot.querySelectorAll(
+          'agent-page-activity li.ap-row[aria-hidden="true"]'
+        ).length
+      ).to.be.at.least(5);
+      waiting.resolve(json(value));
+    });
+
     it('takes the newest session from the list it reads anyway', async () => {
       const el = await mount();
       await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
