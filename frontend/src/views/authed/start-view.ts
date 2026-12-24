@@ -43,6 +43,7 @@ import {
 } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { acceptedReader, sameReader } from '../../utils/console-reader';
+import { disclose } from '../../console-motion';
 import { enterConsolePage } from '../../console-transition';
 import { Router } from '../../router';
 import { findWords } from '../../components/agent-ask';
@@ -304,6 +305,12 @@ export class StartView extends LitElement {
           min-height: 44px;
         }
       }
+      .joining {
+        margin: var(--sl-spacing-medium) 0 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+        overflow-wrap: anywhere;
+      }
       .error {
         margin-top: var(--sl-spacing-medium);
         color: var(--sl-color-danger-600);
@@ -348,19 +355,24 @@ export class StartView extends LitElement {
         header {
           flex-direction: column;
         }
-        /* The cards are longer than a phone screen: keep Continue in reach. */
+        /* The cards are longer than a phone screen. Continue waits below them
+           until a choice makes it useful, then stays in reach. */
         .beside {
           display: none;
         }
         .reach {
           display: block;
-          position: sticky;
-          bottom: 0;
-          z-index: 1;
           margin-top: var(--sl-spacing-medium);
+        }
+        .reach.held {
+          position: sticky;
+          /* The page keeps this padding below: no card shows under the bar. */
+          bottom: calc(-1 * var(--sl-spacing-medium));
+          z-index: 1;
           padding: var(--sl-spacing-small) 0
             calc(var(--sl-spacing-small) + env(safe-area-inset-bottom));
           background: var(--console-page);
+          border-top: 1px solid var(--console-hairline);
         }
         .below {
           width: 100%;
@@ -645,34 +657,22 @@ export class StartView extends LitElement {
       >${sentence ? html` · ${sentence}` : nothing}`;
   }
 
-  /** The six steps, always listed; state fills in when the preview returns. */
+  /** The six steps of the team card; state fills in with the preview. */
   private renderSteps(): unknown {
     const derived = new Map(
       (this.preview?.team.steps ?? []).map((step) => [step.key, step])
     );
     return html`<ol class="steps" aria-label="Rollout steps">
-        ${TEAM_ORDER.map((key, index) => {
-          const words = TEAM_STEPS[key];
-          return html`<li data-step=${key}>
-            <span class="number">${index + 1}</span>
-            <span class="title">${words.title}</span>
-            <span class="need">${words.need}</span>
-            <span class="state">${this.renderStepState(derived.get(key))}</span>
-          </li>`;
-        })}
-      </ol>
-      ${
-        this.previewFailed
-          ? html`<div class="preview-error" role="status">
-              Could not check what is already set up.
-              <sl-button
-                size="small"
-                @click=${this.scoped(() => void this.loadPreview())}
-                >Retry</sl-button
-              >
-            </div>`
-          : nothing
-      }`;
+      ${TEAM_ORDER.map((key, index) => {
+        const words = TEAM_STEPS[key];
+        return html`<li data-step=${key}>
+          <span class="number">${index + 1}</span>
+          <span class="title">${words.title}</span>
+          <span class="need">${words.need}</span>
+          <span class="state">${this.renderStepState(derived.get(key))}</span>
+        </li>`;
+      })}
+    </ol>`;
   }
 
   private renderLinks(choice: OutcomeChoice): unknown {
@@ -765,7 +765,7 @@ export class StartView extends LitElement {
         <div class="needs">${card.needs}</div>
         <div class="excludes">${card.excludes}</div>
       </button>
-      ${card.choice === 'team' ? this.renderSteps() : nothing}
+      ${card.choice === 'team' ? disclose(pressed || running, () => this.renderSteps()) : nothing}
       ${running ? this.renderLinks(card.choice) : nothing}
     </div>`;
   }
@@ -805,17 +805,6 @@ export class StartView extends LitElement {
         ${denied ? nothing : next('beside')}
       </header>
       ${
-        this.ownerEmail &&
-        this.outcomes?.landing === 'start' &&
-        !this.outcomes.choices.length &&
-        this.outcomes.can_edit
-          ? html`<p style="overflow-wrap:anywhere">
-              Waiting for an invitation? Ask your admin to invite
-              <strong>${this.ownerEmail}</strong>
-            </p>`
-          : nothing
-      }
-      ${
         denied
           ? html`<div class="denied" role="status">
               Only an admin can change account setup.
@@ -824,7 +813,21 @@ export class StartView extends LitElement {
           : html`<div class="cards" role="group" aria-label="Outcomes">
                 ${OUTCOME_CARDS.map((card) => this.renderCard(card))}
               </div>
-              <div class="reach">${next('below')}</div>
+              <div class=${this.selected.size ? 'reach held' : 'reach'}>
+                ${next('below')}
+              </div>
+              ${
+                this.previewFailed
+                  ? html`<div class="preview-error" role="status">
+                      Could not check what is already set up.
+                      <sl-button
+                        size="small"
+                        @click=${this.scoped(() => void this.loadPreview())}
+                        >Retry</sl-button
+                      >
+                    </div>`
+                  : nothing
+              }
               ${
                 this.saveError
                   ? html`<div class="error" role="alert">
@@ -862,6 +865,17 @@ export class StartView extends LitElement {
                   Search help
                 </button>
               </div>
+              ${
+                this.ownerEmail &&
+                this.outcomes?.landing === 'start' &&
+                !this.outcomes.choices.length &&
+                this.outcomes.can_edit
+                  ? html`<p class="joining">
+                      Joining an account that already exists? Its admin can
+                      invite ${this.ownerEmail}.
+                    </p>`
+                  : nothing
+              }
               <outcome-stop
                 .choice=${this.stopping}
                 .revision=${this.outcomes?.revision ?? ''}

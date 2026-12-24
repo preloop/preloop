@@ -855,7 +855,7 @@ export class ServerInventory extends LitElement {
     this.reload(url.searchParams);
     this.requestUpdate();
   }
-  async openForm(signal?: AbortSignal): Promise<void> {
+  async openForm(signal?: AbortSignal, sample = false): Promise<void> {
     if (signal?.aborted || !this.isConnected || this.session.cache.disposed)
       return;
     if (!this.can('create_mcp_servers')) {
@@ -868,6 +868,7 @@ export class ServerInventory extends LitElement {
     this.launch = signal;
     this.editing = undefined;
     this.resume = '';
+    this.sample = sample;
     this.form = true;
     signal?.addEventListener(
       'abort',
@@ -884,6 +885,8 @@ export class ServerInventory extends LitElement {
   @state() private asking = false;
   /** The request an admin opened from the Inbox. */
   private request = '';
+  /** Open the connect dialog on the sample server. */
+  private sample = false;
   private closeAsking = (): void => {
     this.asking = false;
     const url = new URL(location.href);
@@ -1618,6 +1621,7 @@ export class ServerInventory extends LitElement {
             .useApiKey=${!!this.editing && this.editWithKey}
             .resume=${this.resume}
             .request=${this.request}
+            .sample=${this.sample}
             .resumeMode=${this.resume ? this.resumeMode : undefined}
             .canList=${this.can('view_mcp_servers')}
             .canManageDiscovery=${(this.source ?? this.list)?.confirmedCount?.can_manage === true && !(this.source ?? this.list)?.pager.countFailed}
@@ -1962,7 +1966,31 @@ export class ServerInventory extends LitElement {
               ? this.connections()
               : empty
                 ? html`<div class="empty">
-                    ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'No servers yet. Ask an admin for the one you need.'}
+                    ${
+                      this.can('create_mcp_servers')
+                        ? html`<p>
+                              Connect a server to see which tools it offers.
+                            </p>
+                            <sl-button
+                              size="small"
+                              @click=${() => this.openForm()}
+                              >Connect a server</sl-button
+                            >
+                            <sl-button
+                              size="small"
+                              data-sample
+                              @click=${() => this.openForm(undefined, true)}
+                              >Try the sample server</sl-button
+                            >`
+                        : html`<p>
+                              No servers yet. Ask an admin for the one you need.
+                            </p>
+                            <sl-button
+                              size="small"
+                              @click=${() => (this.asking = true)}
+                              >Ask for a server</sl-button
+                            >`
+                    }
                   </div>`
                 : html` ${this.server && this.panel === 'tools' && !waitingForSignIn && totals?.total !== 0 ? this.toolGroups(totals) : nothing}
                   ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}

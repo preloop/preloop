@@ -145,7 +145,7 @@ describe('Home in the new frame', () => {
     invalidateApiCaches();
   });
 
-  it('shows the owner hint on first-run Home when the route stays put', async () => {
+  it('asks the owner nothing about an invitation on first-run Home', async () => {
     const original = location.href;
     history.replaceState({}, '', '/console?tab=overview');
     try {
@@ -156,7 +156,10 @@ describe('Home in the new frame', () => {
         .resolves(json({ email: 'owner@example.com', is_account_owner: true }));
       const view = await mount();
       await waitUntil(() =>
-        view.shadowRoot!.textContent!.includes('owner@example.com')
+        view.shadowRoot!.querySelector('a[href="/console/start"]')
+      );
+      expect(view.shadowRoot!.textContent).not.to.match(
+        /invitation|owner@example\.com/
       );
       expect(go.calledWith('/console/start')).to.equal(false);
     } finally {

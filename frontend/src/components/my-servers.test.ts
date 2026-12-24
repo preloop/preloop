@@ -5,6 +5,7 @@ import {
   endTestSession,
   startTestSession,
 } from '../test-helpers/console-session';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { callableSummary } from './my-servers';
 import type { MyServers } from './my-servers';
 
@@ -115,6 +116,18 @@ describe('Your servers', () => {
     items = [];
     const empty = await fixture<MyServers>(html`<my-servers></my-servers>`);
     await waitUntil(() => text(empty).includes('No servers yet'));
+    // Someone who may connect one is not sent to ask for it.
+    expect(empty.shadowRoot!.querySelector('a')).to.equal(null);
+    setConsoleSession({
+      enabled: true,
+      permissions: ['view_mcp_servers'],
+      cache: currentConsoleSession()!.cache,
+    });
+    const member = await fixture<MyServers>(html`<my-servers></my-servers>`);
+    await waitUntil(() => text(member).includes('No servers yet'));
+    const ask = member.shadowRoot!.querySelector('a')!;
+    expect(ask.textContent!.trim()).to.equal('Ask for a server');
+    expect(ask.getAttribute('href')).to.equal('/console/tools?dialog=ask');
     (window.fetch as sinon.SinonStub).callsFake(
       async () => new Response('', { status: 500 })
     );
