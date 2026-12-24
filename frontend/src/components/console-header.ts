@@ -1,3 +1,11 @@
+import {
+  PersonalNotices,
+  markNoticesRead,
+  noticeWords,
+  personalNotices,
+  setPersonalNotices,
+  type PersonalNotice,
+} from '../utils/personal-notices';
 import { callLabel } from '../utils/tool-label';
 import { isAbandoned, NO_LONGER_WAITING } from '../utils/approvals';
 import { onLiveReturn } from '../utils/live-return';
@@ -141,24 +149,6 @@ interface FlowExecution {
 }
 
 type BellCheck = 'checking' | 'ready' | 'failed';
-
-interface UserNotification {
-  id: string;
-  type:
-    | 'team_added'
-    | 'team_removed'
-    | 'policy_added'
-    | 'policy_removed'
-    | 'role_changed'
-    | 'system';
-  title: string;
-  message: string;
-  created_at: string;
-  read: boolean;
-  /** Console route this notification is about, when it is about something. */
-  href?: string;
-  metadata?: Record<string, unknown>;
-}
 
 @customElement('console-header')
 export class ConsoleHeader extends LitElement {
@@ -350,8 +340,20 @@ export class ConsoleHeader extends LitElement {
   @state()
   private _pendingApprovalsLoaded = false;
 
-  @state()
-  private _userNotifications: UserNotification[] = [];
+  private readonly personalNotices = new PersonalNotices(this);
+  constructor() {
+    super();
+    // They belong to the session of the header that hears about them.
+    setPersonalNotices([]);
+  }
+
+  /** Shared with the Inbox, which lists and counts the same notices. */
+  private get _userNotifications(): PersonalNotice[] {
+    return [...personalNotices()];
+  }
+  private set _userNotifications(next: PersonalNotice[]) {
+    setPersonalNotices(next);
+  }
 
   @state()
   private _processingApproval: string | null = null;
@@ -1336,19 +1338,14 @@ export class ConsoleHeader extends LitElement {
   }
 
   private markNotificationAsRead(notificationId: string) {
-    this._userNotifications = this._userNotifications.map((n) =>
-      n.id === notificationId ? { ...n, read: true } : n
-    );
-    // Read state lives in this tab only. Bell notifications are delivered
-    // over the WebSocket for the current session and the backend keeps no
-    // notification store, so there is nothing server-side to update.
+    markNoticesRead(notificationId);
   }
 
   /**
    * Open what the notification is about, then mark it read. A bell item that
    * names an approval and goes nowhere when clicked is a dead end.
    */
-  private handleNotificationClick(notification: UserNotification) {
+  private handleNotificationClick(notification: PersonalNotice) {
     this.markNotificationAsRead(notification.id);
     if (notification.href) {
       Router.go(notification.href);
@@ -1567,7 +1564,7 @@ export class ConsoleHeader extends LitElement {
           message.type === 'policy_assigned' ||
           message.type === 'role_changed'
         ) {
-          const notification: UserNotification = {
+          const notification: PersonalNotice = {
             id: message.id || randomUuid(),
             type: this.mapMessageTypeToNotificationType(message.type),
             title: message.title || this.getNotificationTitle(message.type),
@@ -1584,8 +1581,8 @@ export class ConsoleHeader extends LitElement {
 
   private mapMessageTypeToNotificationType(
     messageType: string
-  ): UserNotification['type'] {
-    const typeMap: Record<string, UserNotification['type']> = {
+  ): PersonalNotice['type'] {
+    const typeMap: Record<string, PersonalNotice['type']> = {
       team_member_added: 'team_added',
       team_member_removed: 'team_removed',
       policy_assigned: 'policy_added',
@@ -2187,8 +2184,8 @@ export class ConsoleHeader extends LitElement {
     `;
   }
 
-  private getNotificationIcon(type: UserNotification['type']): string {
-    const iconMap: Record<UserNotification['type'], string> = {
+  private getNotificationIcon(type: PersonalNotice['type']): string {
+    const iconMap: Record<PersonalNotice['type'], string> = {
       team_added: 'people',
       team_removed: 'people',
       policy_added: 'file-earmark-text',
@@ -2314,9 +2311,7 @@ export class ConsoleHeader extends LitElement {
     const pending = this.unexpiredPendingApprovals().length;
     const attention = this.liveAttentionSummary();
     const attentionCount = attention?.total ?? pending;
-    const bellCount = this._userNotifications.filter(
-      (item) => !item.read
-    ).length;
+    const bellCount = this.personalNotices.unread;
     const label = [
       'Notifications',
       bellCount && `${bellCount} unread`,
@@ -2439,11 +2434,10 @@ export class ConsoleHeader extends LitElement {
               slot="trigger"
               class="user-menu-trigger"
               type="button"
-              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}` : ''}` : 'User Menu'}
+              aria-label=${this.newFrame ? `Person menu${bellCount ? `, ${noticeWords(bellCount)}` : ''}` : 'User Menu'}
             >
               ${
-                // Role, team and policy notices have no page of their own:
-                // Review Inbox in this menu lists them.
+                // The Inbox and Review Inbox in this menu list them.
                 this.newFrame && bellCount
                   ? html`<span aria-hidden="true" class="notification-badge"
                       >${bellCount > 99 ? '99+' : bellCount}</span
@@ -2504,7 +2498,7 @@ export class ConsoleHeader extends LitElement {
                     >
                       <sl-icon name="inbox" slot="prefix"></sl-icon>
                       Review Inbox
-                      ${bellCount ? html`<span class="notice-words">${bellCount} new ${bellCount === 1 ? 'notice' : 'notices'}</span>` : nothing}
+                      ${bellCount ? html`<span class="notice-words">${noticeWords(bellCount)}</span>` : nothing}
                       <span slot="suffix">Alt+I</span>
                     </sl-menu-item>`
                   : nothing
