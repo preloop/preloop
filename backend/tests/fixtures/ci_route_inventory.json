@@ -1110,5 +1110,11 @@
   "POST /api/v1/console/briefing/delivery/preview": "deny",
   "PUT /api/v1/console/briefing/delivery/definition": "deny",
   "GET /api/v1/console/plan/preview": "deny",
-  "DELETE /api/v1/console/outcomes/{choice}": "deny"
+  "DELETE /api/v1/console/outcomes/{choice}": "deny",
+  "GET /api/v1/auth/users/me/servers": "deny",
+  "GET /api/v1/auth/users/me/servers/{server_id}/tools": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/apply": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/propose": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/review": "deny",
+  "POST /api/v1/mcp-servers/{server_id}/tool-outcomes/undo": "deny"
 }

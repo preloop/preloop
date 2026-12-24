@@ -7,10 +7,12 @@ import {
   consoleSessionReady,
   currentConsoleSession,
 } from '../../../console-session';
+import { isNewConsole } from '../../../utils/console-preferences';
 import { getConsoleReaderIdentity } from '../../../utils/console-auth-identity';
 import { roleLabel, roleTitle } from '../../../utils/role-label';
 import consoleStyles from '../../../styles/console-styles.css?inline';
 import '../../../components/view-header';
+import '../../../components/my-servers';
 
 interface MyAccess {
   unrestricted: boolean;
@@ -181,7 +183,7 @@ export class MyAccessView extends LitElement {
       ])
     );
     return html`<main>
-      ${header}
+      ${header} ${isNewConsole() ? html`<my-servers></my-servers>` : nothing}
       <div class="columns">
         <section>
           <h2>Roles</h2>

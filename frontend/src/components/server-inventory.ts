@@ -7,7 +7,15 @@ import {
   serverColumns as columns,
   toolColumns,
   serverTabs,
+  serverToolColumns,
 } from './tools-route';
+import {
+  kindWords,
+  outcomeFilter,
+  type OutcomeTotals,
+  type SavedOutcome,
+} from './tool-outcomes';
+import type { EffectiveAccessPreview } from './effective-access-preview';
 import { pinControl } from './pin-view';
 import { anyOfLine, withoutValue, type AnyOfGroup } from './any-of-filters';
 import { returnToSetup } from './connection-setup-page';
@@ -73,6 +81,7 @@ import type { McpDefault } from '../types';
 import { statusBadge, type StatusTone } from '../utils/status-badge';
 import './connect-server';
 import './upstream-connections';
+import './tool-outcomes';
 import './tool-list-item';
 
 const root = '/console/tools';
@@ -277,6 +286,7 @@ function toolRow(
   session: ConsoleSession,
   tool: ToolRoute,
   version: number,
+  totals?: OutcomeTotals,
   cases?: CaseLink[]
 ): ConsoleRow {
   const write = canConfigureTool(session.permissions) && !tool.shared;
@@ -286,19 +296,16 @@ function toolRow(
     id: tool.id,
     name: tool.name,
     href,
+    annotation: html`<small title=${tool.description || nothing}
+      >${[tool.kind && kindWords[tool.kind], tool.description].filter(Boolean).join(' · ')}</small
+    >`,
     facts: [
-      tool.coverage === 'no_rules'
-        ? html`<sl-badge class="chip" pill variant="warning">No rule</sl-badge>`
-        : html`<sl-badge class="chip" pill variant="neutral"
-            >${coverage.find(([key]) => key === tool.coverage)?.[1]}</sl-badge
-          >`,
-      tool.shadowed
-        ? 'Shadowed'
-        : !tool.is_enabled
-          ? 'Disabled'
-          : tool.read_hint
-            ? 'Read hint'
-            : 'No read hint',
+      html`<tool-outcome
+        .tool=${tool}
+        .access=${tool.shared ? null : (totals?.rule_access ?? null)}
+        ?rules=${hasPermission(session.permissions, 'view_policies')}
+        ?test=${!tool.shared && totals?.can_manage === true}
+      ></tool-outcome>`,
       cases
         ? recentToolCall(tool, cases)
         : html`<a href=${serverHref(tool.source_id)}>${tool.source_name}</a>`,
@@ -317,12 +324,18 @@ export async function warmTools(session: ConsoleSession): Promise<void> {
   if (
     hasPermission(session.permissions, 'view_tools') &&
     hasPermission(session.permissions, 'view_mcp_servers')
-  )
+  ) {
+    // The server list has no tool filters, and the cache key must match it.
+    const { outcome, kind, ...filters } = inventoryFilters(
+      new URLSearchParams(),
+      ''
+    );
     await primeDirectory(session.cache, inventory, {
-      ...inventoryFilters(new URLSearchParams(), ''),
+      ...filters,
       server_id: '',
       sort: 'name',
     });
+  }
 }
 
 @customElement('server-tool-rows')
@@ -334,7 +347,12 @@ export class ServerToolRows extends LitElement {
   private list?: Directory<ToolRoute>;
   @state() private order = 'name';
   protected willUpdate(): void {
-    const filters = { ...this.filters, tools: 'true', sort: this.order };
+    const filters = {
+      ...this.filters,
+      tools: 'true',
+      outcomes: 'true',
+      sort: this.order,
+    };
     const key = JSON.stringify([filters, this.version]);
     if (this.last === key) return;
     this.last = key;
@@ -354,7 +372,7 @@ export class ServerToolRows extends LitElement {
       ${this.list?.render(
         'Tools',
         toolColumns,
-        (t) => toolRow(this.session, t, this.version),
+        (t) => toolRow(this.session, t, this.version, this.list?.totals),
         (order) => (this.order = order),
         'No matching tools.',
         true
@@ -718,10 +736,15 @@ export class ServerInventory extends LitElement {
       params.get('scope') === 'all' ||
       Object.keys(many).length > 0;
     this.loadNames(many);
-    const sort = params.get('mcp_sort') || 'name';
-    const allowed = (tools ? toolColumns : columns).map((c) => c.sort);
-    const filters = {
-      ...this.filters,
+    const sort = params.get('mcp_sort') || (this.server ? 'kind' : 'name');
+    // Old bookmarks may still sort tools by their rule state.
+    const allowed = tools
+      ? [...toolColumns.map((c) => c.sort), 'kind', 'coverage']
+      : columns.map((c) => c.sort);
+    const { outcome, kind, ...shared } = this.filters;
+    const filters: Record<string, string> = {
+      ...shared,
+      ...(tools ? { outcome, kind } : {}),
       server_id: single,
       sort: allowed.includes(sort.replace(/^-/, '')) ? sort : 'name',
     };
@@ -739,6 +762,7 @@ export class ServerInventory extends LitElement {
         this.tools = new Directory(this, this.session, inventory, {
           ...filters,
           tools: 'true',
+          outcomes: 'true',
           ...(this.panel === 'rules' ? { coverage: 'with_rules' } : {}),
         });
     } else this.list = new Directory(this, this.session, inventory, filters);
@@ -1421,6 +1445,7 @@ export class ServerInventory extends LitElement {
           }}
         ></sl-input>
         ${this.list ? filter('All states', f.state, states, (v) => this.updateFilter('state', v)) : nothing}
+        ${this.tools ? filter('All outcomes', f.outcome.includes(',') ? '' : f.outcome, outcomeFilter, (v) => this.updateFilter('mcp_outcome', v)) : nothing}
         ${this.panel !== 'rules' ? filter('All rules', f.coverage, coverage, (v) => this.updateFilter('mcp_rule', v)) : nothing}
         <sl-button
           size="small"
@@ -1429,7 +1454,7 @@ export class ServerInventory extends LitElement {
           >Filters</sl-button
         >
         <span class="pin-slot">
-          ${Object.keys(this.many()).length ? nothing : pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort })}
+          ${Object.keys(this.many()).length ? nothing : pinControl('tools', { scope: this.tools ? 'all' : '', mcp_status: f.status, state: f.state, mode: f.mode, mcp_rule: this.panel === 'rules' ? 'with_rules' : f.coverage, hint: f.hint, mcp_workflow: f.workflow, mcp_server: this.server || this.listFilters.server_id, mcp_sort: this.listFilters.sort, ...(this.tools ? { mcp_outcome: f.outcome, mcp_kind: f.kind } : {}) })}
         </span>
         ${this.selected ? html`<a href=${reset}>Clear filters</a>` : nothing}
         ${this.list && !global ? html`<span class="reserve"><sl-skeleton effect="none"></sl-skeleton></span>` : nothing}
@@ -1678,6 +1703,64 @@ export class ServerInventory extends LitElement {
     >`;
   }
 
+  private toolGroups(totals?: OutcomeTotals): unknown {
+    const { kind, ...others } = this.filters;
+    return html`<tool-groups
+      .server=${this.server}
+      .serverName=${this.row?.name ?? ''}
+      .totals=${this.row?.shared && totals ? { ...totals, rule_access: null } : totals}
+      .kind=${kind}
+      .filtered=${Object.values(others).some(Boolean)}
+      @kind-picked=${(event: CustomEvent<string>) => this.updateFilter('mcp_kind', event.detail)}
+    ></tool-groups>`;
+  }
+
+  /** What an account outcome leaves out, said once under the list. */
+  private outcomeNote(): string {
+    return 'This is what the account’s rules do for any agent. A tool set or an agent’s own settings can still narrow a call.';
+  }
+
+  /** Show the saved answer in place. Undo stays with the row that changed. */
+  private outcomesChanged = (event: CustomEvent<SavedOutcome[]>): void => {
+    const pager = this.tools?.pager;
+    for (const { id, ...saved } of event.detail)
+      pager?.patch(id, (row) => Object.assign(row, saved));
+    invalidateTools(this.session.cache);
+    invalidateRules(this.session);
+    // An outcome filter would drop the row, and its Undo, from under the hand.
+    if (!this.filters.outcome) void pager?.revalidate(true);
+    void this.source?.pager.revalidate(true);
+  };
+
+  @state() private testing?: ToolRoute;
+  private async openTest(tool: ToolRoute): Promise<void> {
+    this.testing = tool;
+    void import('./effective-access-preview');
+    await this.updateComplete;
+    void focusTitle(this);
+    await customElements.whenDefined('effective-access-preview');
+    if (this.testing !== tool) return;
+    this.renderRoot
+      .querySelector<EffectiveAccessPreview>('effective-access-preview')
+      ?.chooseTool(tool.source_id + '/' + tool.upstream_name);
+  }
+
+  private testDialog(): unknown {
+    const tool = this.testing;
+    if (!tool) return nothing;
+    return html`<sl-dialog
+      open
+      data-console-form
+      label=${'Test a call · ' + tool.name}
+      @sl-after-hide=${(event: Event) => {
+        if (event.target === event.currentTarget) this.testing = undefined;
+      }}
+    >
+      <p>Nothing runs. Choose who calls it to see the answer they would get.</p>
+      <effective-access-preview></effective-access-preview>
+    </sl-dialog>`;
+  }
+
   private reviewDialog(): unknown {
     const review = this.review;
     if (!review || !this.canReview) return nothing;
@@ -1719,7 +1802,7 @@ export class ServerInventory extends LitElement {
     )
       return html`<p role="alert">
           You cannot view servers here. An account admin can review your access.
-          ${!this.session.cache.disposed && this.can('view_tools') ? html`<a href="/console/tools?editor=advanced">What you can call</a>` : nothing}
+          ${!this.session.cache.disposed ? html`<a href="/console/settings/my-access">What you can call</a>` : nothing}
           <a href="/console">Home</a>
         </p>
         ${this.form && this.can('create_mcp_servers') && !this.session.cache.disposed ? this.connectDialog() : nothing}
@@ -1727,10 +1810,10 @@ export class ServerInventory extends LitElement {
     const row = this.row;
     const all = !!this.tools && !this.server;
     const uncovered = all && this.filters.coverage === 'no_rules';
-    const recent =
-      this.server && this.can('view_audit_logs')
-        ? [...toolColumns.slice(0, 3), { label: 'Recent call' }]
-        : toolColumns;
+    const recent = this.server
+      ? serverToolColumns(this.can('view_audit_logs'))
+      : toolColumns;
+    const totals = this.tools?.totals as OutcomeTotals | undefined;
     const empty = this.list?.totals?.total === 0;
     const noMatches = html`No matches.
       <a href=${this.server ? serverHref(this.server) : root}
@@ -1743,7 +1826,12 @@ export class ServerInventory extends LitElement {
     const canWrite = canReviewToolRule(this.session.permissions);
     return keyed(
       this.server || all,
-      html`<div class="page" @member-connections-changed=${this.refresh}>
+      html`<div
+        class="page"
+        @member-connections-changed=${this.refresh}
+        @outcomes-changed=${this.outcomesChanged}
+        @test-call=${(event: CustomEvent<ToolRoute>) => void this.openTest(event.detail)}
+      >
         ${this.server || all ? html`<div class="links"><a href="/console/tools">← Tools</a></div>` : nothing}
         <header>
           <div>
@@ -1843,7 +1931,8 @@ export class ServerInventory extends LitElement {
                 ? html`<div class="empty">
                     ${this.can('create_mcp_servers') ? 'Connect a server to see which tools it offers.' : 'An account admin can connect a server.'}
                   </div>`
-                : html` ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}
+                : html` ${this.server && this.panel === 'tools' && !waitingForSignIn && totals?.total !== 0 ? this.toolGroups(totals) : nothing}
+                  ${waitingForSignIn && !this.selected ? nothing : this.toolbar()}
                   ${this.list?.render('Servers', columns, (r) => this.serverRow(r), sort, noMatches)}
                   ${this.tools?.render(
                     'Tools',
@@ -1853,6 +1942,7 @@ export class ServerInventory extends LitElement {
                         this.session,
                         t,
                         this.generation,
+                        totals,
                         this.server && this.can('view_audit_logs')
                           ? (this.cases ?? [])
                           : undefined
@@ -1865,9 +1955,10 @@ export class ServerInventory extends LitElement {
                           ${this.canScan(row) ? html`<sl-button size="small" @click=${() => this.act(row, 'scan')}>Scan tools</sl-button>` : nothing}`
                       : noMatches
                   )}
-                  ${this.tools && !waitingForSignIn ? html`<small>Conditional rules may cover only some calls. A read hint comes from the server.</small>` : nothing}`
+                  ${this.tools && !waitingForSignIn ? html`<small>${this.outcomeNote()}</small>` : nothing}`
         }
         ${this.recent()} ${this.connectDialog()} ${this.reviewDialog()}
+        ${this.testDialog()}
       </div>`
     );
   }

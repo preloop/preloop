@@ -91,6 +91,15 @@ def may_write_rules(db: Session, user: models.User) -> bool:
     )
 
 
+def rule_access(db: Session, user: models.User) -> Literal["write", "propose"] | None:
+    """Say whether the user saves tool rules, proposes them, or only reads."""
+    if may_write_rules(db, user):
+        return "write"
+    if may(db, user, "view_policies") and may(db, user, "view_tools"):
+        return "propose"
+    return None
+
+
 def check_agent(db: Session, user: models.User, agent_id: UUID) -> None:
     """Resolve the selected agent in the same scope for a case or editor."""
     ensure_can_manage_agent(db, user, agent_id)

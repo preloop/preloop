@@ -59,6 +59,7 @@ from preloop.services.upstream_mcp_oauth import (
     authorization_url,
     request_tokens,
 )
+from preloop.services import tool_outcomes
 from preloop.utils.secret_scrubbing import scrub_secrets
 
 from preloop.models.schemas.mcp_server import (
@@ -916,6 +917,10 @@ class InventoryFilter(BaseModel):
     coverages: str = Field("", max_length=256)
     statuses: str = Field("", max_length=256)
     workflows: str = Field("", max_length=4096)
+    # What happens when an agent calls the tool. Only tool pages carry it.
+    outcomes: bool = False
+    outcome: str = Field("", max_length=64)
+    kind: Literal["", "read", "change", "unmarked"] = ""
 
     def crud_filters(self) -> dict[str, Any]:
         """Return CRUD keyword arguments with the lists parsed and checked.
@@ -936,7 +941,7 @@ class InventoryFilter(BaseModel):
             },
             "statuses": {"enabled", "disabled", "unavailable"},
         }
-        data = self.model_dump()
+        data = self.model_dump(exclude={"outcomes", "outcome"})
         for key in ("servers", "coverages", "statuses", "workflows"):
             values = [v for v in data[key].split(",") if v]
             if key in allowed:
@@ -946,6 +951,70 @@ class InventoryFilter(BaseModel):
             else:
                 data[key] = [UUID(v) for v in values]
         return data
+
+
+def _with_outcomes(
+    db: Session,
+    user: models.User,
+    filters: InventoryFilter,
+    params: dict[str, Any],
+    *,
+    rules: bool,
+    caller_rules: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Add what a call would do to a page, a filter and the counts per group.
+
+    A page decides only its own rows. An outcome filter and the counts decide
+    every matching tool once, from rows read in bulk.
+    """
+    from preloop.api.endpoints import console_rules
+
+    chosen = {value for value in filters.outcome.split(",") if value}
+    if not chosen <= set(tool_outcomes.OUTCOMES):
+        raise ValueError("outcome")
+
+    def decide(rows: list[dict[str, Any]]) -> dict[UUID, tool_outcomes.ToolOutcome]:
+        if not rules:
+            return {
+                row["id"]: tool_outcomes.ToolOutcome(
+                    "unknown", "The rules could not be read. Try again."
+                )
+                for row in rows
+            }
+        return tool_outcomes.account_outcomes(
+            db,
+            user.account_id,
+            rows,
+            caller_rules=caller_rules,
+            show_conditions=console_rules.may(db, user, "view_policies"),
+            show_routes=console_rules.may(db, user, "view_approvals"),
+        )
+
+    def read(**changes: Any) -> dict[str, Any]:
+        return tool_inventory.inventory(
+            db, user, rules=rules, caller_rules=caller_rules, **{**params, **changes}
+        )
+
+    decided: dict[UUID, tool_outcomes.ToolOutcome] = {}
+    groups = None
+    if chosen or filters.count:
+        rows = read(kind="", everything=True)["items"]
+        decided = decide(rows)
+        groups = tool_outcomes.count_groups(rows, lambda key: decided[key].outcome)
+    ids = (
+        [key for key, found in decided.items() if found.outcome in chosen]
+        if chosen
+        else None
+    )
+    result = read(ids=ids)
+    if filters.count:
+        result["groups"] = groups
+        result["rule_access"] = console_rules.rule_access(db, user)
+        return result
+    decided = decided or decide(result["items"])
+    for row in result["items"]:
+        row.update(decided[row["id"]].view())
+    return result
 
 
 def _caller_rules(db: Session, user: models.User) -> dict[str, list[dict[str, Any]]]:
@@ -975,25 +1044,37 @@ def read_inventory(
         params = filters.crud_filters()
     except ValueError as exc:
         raise HTTPException(422, "Invalid inventory filter") from exc
+
+    def read(
+        rules: bool, caller_rules: dict[str, list[dict[str, Any]]]
+    ) -> dict[str, Any]:
+        if filters.tools and (filters.outcomes or filters.outcome):
+            return _with_outcomes(
+                db,
+                current_user,
+                filters,
+                params,
+                rules=rules,
+                caller_rules=caller_rules,
+            )
+        return tool_inventory.inventory(
+            db, current_user, rules=rules, caller_rules=caller_rules, **params
+        )
+
     try:
         try:
             with db.begin_nested():
-                result = tool_inventory.inventory(
-                    db,
-                    current_user,
-                    caller_rules=_caller_rules(db, current_user),
-                    **params,
-                )
+                result = read(True, _caller_rules(db, current_user))
         except DBAPIError:
             logger.warning(
                 "Rule coverage unavailable, retrying inventory without rules"
             )
-            result = tool_inventory.inventory(db, current_user, rules=False, **params)
+            result = read(False, {})
         if filters.count:
             result["can_manage"] = tool_sets.can_manage(db, current_user)
         return result
     except ValueError as exc:
-        raise HTTPException(422, "Invalid inventory cursor or sort") from exc
+        raise HTTPException(422, "Invalid inventory filter, cursor or sort") from exc
 
 
 @router.get("/mcp-servers/inventory/{tool_id}")

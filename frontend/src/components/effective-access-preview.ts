@@ -637,6 +637,24 @@ export class EffectiveAccessPreview extends LitElement {
     void this.ensureChoices();
   }
 
+  /** Preselect a tool, with its inputs, and leave who calls it open. */
+  chooseTool(toolId: string): void {
+    this.wantedTool = toolId;
+    this.open = true;
+    if (this.choices) this.takeWantedTool();
+    else void this.ensureChoices();
+  }
+
+  private wantedTool = '';
+  private takeWantedTool(): void {
+    const id = this.wantedTool;
+    this.wantedTool = '';
+    if (!id) return;
+    if (this.choices?.tools.some((tool) => tool.id === id))
+      void this.selectTool(id);
+    else this.error = 'This tool cannot be tested here. Choose another tool.';
+  }
+
   /** Whether the host drives the whole call (subject and tool). */
   private get composed(): boolean {
     return !!this.subject && !!this.toolId;
@@ -745,7 +763,8 @@ export class EffectiveAccessPreview extends LitElement {
       const choices = await refresh;
       if (signal.aborted) return;
       this.choices = choices;
-      if (
+      if (this.wantedTool) this.takeWantedTool();
+      else if (
         this.pickedTool &&
         !choices.tools.some((t) => t.id === this.pickedTool)
       )
