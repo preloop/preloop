@@ -217,6 +217,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real prefix.
 - New console, adding an agent: **Treat as read** lists the tools a server does
   not mark, so you can let the ones you know run without approval.
+- New console: going back to **Classic** asks only when you have work that would
+  stop, and Classic pages load their list after the switch.
+- New console: **Map** opens from **Agents**, and the name of a discovered agent
+  opens its details.
+- Approving an extension names the version and the devices behind each content.
+- New console: review flows are named by repository, and a review that could not
+  be posted says why.
+- The built-in agent tells members that it is for owners and admins.
+- Inbox: a failure leaves once a later run of the same schedule, manual flow or
+  retry succeeds.
+- New console on a phone: a session's header shrinks while you read or write,
+  with **Details** to open it. A run has one **Cancel run**.
 - An approval request says when the agent stopped waiting, before you decide. An
   approval that came too late now reads **Approved, did not run** in the message,
   the Decided list and the case. In the setup plan a decision counts only if it
