@@ -298,7 +298,7 @@ describe('inbox-needs-you on Home', () => {
     expect(updated[1] === decisions[0]).to.equal(false);
   });
 
-  it('shows the first three of more, with View all opening the Inbox', async () => {
+  it('shows the first three of more, with Open Inbox', async () => {
     waiting = 7;
     items = Array.from({ length: 7 }, (_, i) => approval(i));
     const el = await mount();
@@ -307,7 +307,7 @@ describe('inbox-needs-you on Home', () => {
       '3 of 7 waiting'
     );
     const link = Array.from(el.shadowRoot!.querySelectorAll('a')).find(
-      (a) => a.textContent === 'View all'
+      (a) => a.textContent === 'Open Inbox'
     )!;
     expect(link.getAttribute('href')).to.equal('/console/inbox');
     expect(needsYouLabel(3, 3)).to.equal('3 waiting');
@@ -330,8 +330,9 @@ describe('inbox-needs-you on Home', () => {
   });
 
   for (const [viewport, width, maxHeight] of [
-    [820, 760, 180],
-    [390, 358, 325],
+    [1440, 1080, 180],
+    [820, 760, 230],
+    [390, 358, 400],
   ] as const)
     it(`reserves the compact notice height from a count the shell holds at ${viewport}`, async () => {
       await setViewport({ width: viewport, height: 900 });
@@ -366,7 +367,7 @@ describe('inbox-needs-you on Home', () => {
       );
       const root = el.shadowRoot!;
       await waitUntil(
-        () => root.querySelectorAll('.reserved article.notice').length === 3
+        () => root.querySelectorAll('.reserved article.agent').length === 3
       );
       const reserved = el.offsetHeight;
       finish();

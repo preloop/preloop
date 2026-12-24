@@ -725,6 +725,11 @@ export class InboxNeedsYou extends LitElement {
           margin-top: 0;
         }
       }
+      @container (min-width: 63rem) {
+        .reserved article.agent span.line {
+          display: none;
+        }
+      }
       @media (max-width: 767px) {
         .reserved article.ruled {
           padding-block-end: calc(

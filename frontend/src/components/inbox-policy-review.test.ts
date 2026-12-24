@@ -43,6 +43,15 @@ const routed: InboxRow = {
   state: 'waiting',
 };
 
+/** An item a person has to answer, so Review next stops at it. */
+const found: InboxRow = {
+  ...routed,
+  id: 'discovery:example',
+  kind: 'discoveries',
+  title: 'New agent',
+  evidence: { count: 1 },
+};
+
 describe('Pending policy reviews in the new Inbox', () => {
   let cache: ConsoleReadCache;
   let answer: () => Promise<Response> | Response;
@@ -163,10 +172,7 @@ describe('Pending policy reviews in the new Inbox', () => {
   });
 
   it('keeps the first native row open, then reaches a review and the next native item', async () => {
-    rows = [
-      routed,
-      { ...routed, id: 'failure:second', title: 'Second failure' },
-    ];
+    rows = [found, { ...found, id: 'discovery:second' }];
     const view = await inbox();
     await waitUntil(() => view.shadowRoot!.querySelector('article.current'));
     next(view)!.click();
@@ -176,7 +182,7 @@ describe('Pending policy reviews in the new Inbox', () => {
     next(view)!.click();
     await waitUntil(() =>
       view.shadowRoot!.querySelector(
-        'article.current[data-id="failure:second"]'
+        'article.current[data-id="discovery:second"]'
       )
     );
     expect(view['selected'].size).to.equal(0);
@@ -337,7 +343,7 @@ describe('Pending policy reviews in the new Inbox', () => {
   });
 
   it('does not lose an optional reply that arrives after the last routed item', async () => {
-    rows = [routed];
+    rows = [found];
     let reply!: (response: Response) => void;
     answer = () => new Promise((resolve) => (reply = resolve));
     const view = await inbox();

@@ -30,6 +30,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live logs and transcripts stay on the newest line until you scroll away, and
   then say how many lines arrived since. Growing output or a resized window no
   longer stops them from following.
+- New console, **Inbox**: every item says what happened, names the likely cause
+  and has one button that fixes it there. Failed requests are grouped by error
+  and caller. Each model recorded at $0 is asked about on its own. A dismissed
+  or fixed item leaves one line with **Undo**.
+- New console, **Home**: a closed row says whether it is fine and carries the
+  fix. "Needs you" uses the same items, words and buttons as the Inbox. Activity
+  shows exceptions first and folds routine events into one line.
+- New console, **Spend**: **Pricing** has its own tab with models without a
+  price, models at $0, price overrides and **Apply to past usage**. **Breakdowns**
+  and **Imports and reconciliation** are pages under Spend instead of a second
+  page below the chart. Old links open the matching page.
 
 - New console: an approval page shows the whole held call next to the decision,
   and an agent's question opens as its form. **Deny** asks for confirmation.

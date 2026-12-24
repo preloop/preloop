@@ -122,40 +122,6 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-/** A server price gap for `alias`, as GET /console/price-gaps lists it. */
-function serverGap(
-  alias: string,
-  editor: string | null,
-  cause = 'unknown_price'
-) {
-  return {
-    id: `price:${alias}`,
-    model_alias: alias,
-    requests: 1,
-    first_at: '2026-12-15T00:00:00+00:00',
-    last_at: '2026-12-15T01:00:00+00:00',
-    providers: ['example-provider'],
-    cause,
-    ai_model_id: editor,
-    model_name: null,
-    current_alias: alias,
-    fingerprint: 'f'.repeat(64),
-    editor: { available: editor !== null, ai_model_id: editor },
-    historical: { available: false, reason: 'use_editor' },
-    dismissed: false,
-  };
-}
-
-/** The links a price-gap-fix resolved to, once the server answered. */
-async function fixLinks(root: ParentNode): Promise<HTMLAnchorElement[]> {
-  const fixes = [...root.querySelectorAll('price-gap-fix')];
-  await waitUntil(
-    () => fixes.every((f) => !f.shadowRoot?.querySelector('[aria-busy]')),
-    'price targets resolve'
-  );
-  return fixes.flatMap((f) => [...f.shadowRoot!.querySelectorAll('a')]);
-}
-
 describe('spend-console', () => {
   let fetchStub: sinon.SinonStub;
   let cache: ConsoleReadCache;
@@ -187,8 +153,6 @@ describe('spend-console', () => {
     routes = {
       '/cost/spend/series': () => json(series()),
       '/cost/spend/attention': () => json(ATTENTION),
-      '/console/price-gaps': () =>
-        json({ items: [serverGap('example-model', 'model-1')] }),
       '/cost/spend/groups': (url) =>
         json(groups(50, Number(url.searchParams.get('offset') ?? 0))),
       '/cost/spend/groups/count': () =>
@@ -459,12 +423,24 @@ describe('spend-console', () => {
     expect(element.shadowRoot!.querySelector('.tip')).to.not.exist;
   });
 
-  it('combines both notices in one strip with one Review action', async () => {
+  it('puts budgets above the chart and missing prices below it', async () => {
     const element = await mount();
     const strips = element.shadowRoot!.querySelectorAll('.strip');
     expect(strips).to.have.length(1);
-    expect(strips[0].textContent).to.contain(
-      'Budget warning at $1,200.00. One model needs a price.'
+    expect(strips[0].textContent).to.contain('Budget warning at $1,200.00.');
+    expect(strips[0].textContent).to.not.contain('price');
+    const missing = element.shadowRoot!.querySelector('.missing-prices')!;
+    const chart = element.shadowRoot!.querySelector(
+      '[aria-label="Spend over time"]'
+    )!;
+    expect(
+      Boolean(
+        chart.compareDocumentPosition(missing) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).to.equal(true);
+    expect(missing.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/spend/pricing?show=missing'
     );
     const buttons = strips[0].querySelectorAll('sl-button');
     expect(buttons).to.have.length(1);
@@ -474,17 +450,38 @@ describe('spend-console', () => {
       'sl-dialog[label="Review"]'
     )!;
     expect(dialog.hasAttribute('open')).to.be.true;
-    const fix = (await fixLinks(dialog)).find(
-      (a) => a.textContent === 'Fix price'
-    )!;
-    const url = new URL(fix.href);
-    expect(url.searchParams.get('pricing')).to.equal('edit');
-    expect(url.searchParams.get('back')).to.equal('/console/spend');
     expect(
       [...dialog.querySelectorAll('a')].some(
         (a) => a.textContent === 'Open budget'
       )
     ).to.be.true;
+  });
+
+  it('shows no strip for a missing price alone', async () => {
+    routes['/cost/spend/attention'] = () =>
+      json({ ...ATTENTION, message: 'One model needs a price.', budgets: [] });
+    const element = await mount();
+    await waitUntil(() => element.shadowRoot!.querySelector('.missing-prices'));
+    expect(element.shadowRoot!.querySelector('.strip') === null).to.equal(true);
+  });
+
+  it('only opens Apply to past usage when another page mounts it for that', async () => {
+    const element = await fixture<SpendConsole>(
+      html`<spend-console
+        repriceOnly
+        .canManageBudgets=${true}
+      ></spend-console>`
+    );
+    expect(calls('/cost/spend/series')).to.have.length(0);
+    expect(calls('/cost/spend/attention')).to.have.length(0);
+    expect(element.shadowRoot!.querySelector('.card') === null).to.equal(true);
+    element.openReprice('2026-11-03');
+    await element.updateComplete;
+    expect(
+      element
+        .shadowRoot!.querySelector('sl-dialog[label="Apply to past usage"]')!
+        .hasAttribute('open')
+    ).to.equal(true);
   });
 
   it('shows no strip when nothing needs attention', async () => {

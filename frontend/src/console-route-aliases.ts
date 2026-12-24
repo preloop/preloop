@@ -118,6 +118,24 @@ export const CONSOLE_ROUTE_ALIASES: readonly ConsoleRouteAlias[] = [
     component: 'cost-view',
     panel: 'budgets',
   },
+  {
+    legacy: 'cost/spend',
+    path: 'spend/pricing',
+    component: 'cost-view',
+    panel: 'pricing',
+  },
+  {
+    legacy: 'cost/spend',
+    path: 'spend/breakdowns',
+    component: 'cost-view',
+    panel: 'breakdowns',
+  },
+  {
+    legacy: 'cost/spend',
+    path: 'spend/imports',
+    component: 'cost-view',
+    panel: 'imports',
+  },
   // Who
   {
     legacy: 'settings/ci-identities',
@@ -423,8 +441,40 @@ export function consolePanel(
   if (path === '/console/tools' && params.has('edit_workflow'))
     return 'workflows';
   if (path === '/console/spend' || path === '/console/cost/spend')
-    return params.get('panel') ?? undefined;
+    return (
+      params.get('panel') ??
+      // Only the breakdowns answer for a tab, a provider or another account.
+      (['tab', 'provider', 'account_id'].some((key) => params.has(key))
+        ? 'breakdowns'
+        : undefined)
+    );
   return params.get('tab') ?? undefined;
+}
+
+/**
+ * The page that took over a part of the old Spend page, for a link that still
+ * names the part in its query. Undefined when the address is already right.
+ */
+export function spendPartTarget(
+  pathname: string,
+  search: string,
+  hash: string
+): string | undefined {
+  const path = normalizePath(pathname);
+  if (!['/console/spend', '/console/cost/spend'].includes(path)) return;
+  const params = new URLSearchParams(search);
+  // A link to the pricing card means pricing, whatever tab it also names.
+  const part =
+    params.get('panel') ??
+    (hash.startsWith('#panel-pricing')
+      ? 'pricing'
+      : (consolePanel(pathname, params) ??
+        (hash.startsWith('#panel-') ? 'breakdowns' : undefined)));
+  const target = 'spend/' + part;
+  if (!CONSOLE_ROUTE_ALIASES.some((a) => a.panel && a.path === target)) return;
+  params.delete('panel');
+  const query = params.toString();
+  return '/console/' + target + (query ? '?' + query : '') + hash;
 }
 
 // Redirect-only bookmarks have no reusable route of their own.
@@ -458,7 +508,7 @@ export function consoleHref(href: string): string {
       'tab',
       path.endsWith('by-issue') ? 'issues' : 'work-items'
     );
-    return '/console/spend' + url.search + url.hash;
+    return '/console/spend/breakdowns' + url.search + url.hash;
   }
   const params = rest.startsWith('?')
     ? new URLSearchParams(rest.split('#', 1)[0])

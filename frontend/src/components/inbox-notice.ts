@@ -326,6 +326,7 @@ export class InboxNotice extends LitElement {
       p.short {
         grid-area: short;
         margin: 0;
+        line-height: 1.25;
         font-size: var(--console-text-meta);
         color: var(--console-meta-color);
       }
@@ -333,6 +334,13 @@ export class InboxNotice extends LitElement {
         .head {
           grid-template-columns: minmax(0, 1fr);
           grid-template-areas: 'title' 'short' 'links';
+        }
+      }
+      /* Room for the whole notice on one line. */
+      @container (min-width: 60rem) {
+        .head {
+          grid-template-columns: fit-content(40%) minmax(0, 1fr) auto;
+          grid-template-areas: 'title short links';
         }
       }
       .counted {
