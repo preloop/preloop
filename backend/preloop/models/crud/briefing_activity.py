@@ -484,7 +484,8 @@ def _events(
     return union_all(*sources).subquery()
 
 
-ApprovalLinks = dict[tuple[str, str], tuple[str, str]]
+#: Request id, tool and state now, by explicit id or by correlation.
+ApprovalLinks = dict[tuple[str, str], tuple[str, str, str]]
 
 
 def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
@@ -509,27 +510,28 @@ def _links(read: Read, rows: list[Any]) -> tuple[ApprovalLinks, set[str]]:
             approval.requested_at < read.window.until,
         )
         if keys:
-            for uid, name in read.db.execute(
-                select(approval.id, approval.tool_name).where(
-                    *allowed, approval.id.cast(String).in_(keys)
-                )
+            for uid, name, state in read.db.execute(
+                select(
+                    approval.id, approval.tool_name, approval.status.cast(String)
+                ).where(*allowed, approval.id.cast(String).in_(keys))
             ):
-                approvals["id", str(uid)] = str(uid), name
+                approvals["id", str(uid)] = str(uid), name, state
         if cids:
             # One correlation may span several requests. A match is useful
             # only if unambiguous. Return at most one row per preview key.
-            for cid, uid, name in read.db.execute(
+            for cid, uid, name, state in read.db.execute(
                 select(
                     approval.correlation_id,
                     func.min(approval.id.cast(String)),
                     func.min(approval.tool_name),
+                    func.min(approval.status.cast(String)),
                 )
                 .where(*allowed, approval.correlation_id.in_(cids))
                 .group_by(approval.correlation_id)
                 .having(func.count() == 1)
             ):
                 if cid:
-                    approvals["call", cid] = uid, name
+                    approvals["call", cid] = uid, name, state
     runs = {r.execution for r in rows if r.execution}
     if "flows" in read.rights and runs:
         executions = {
@@ -689,12 +691,22 @@ def _call_chart(read: Read) -> Result | None:
 MAX_EXCEPTIONS = 4
 MAX_ROUTINE = 5
 WAITING_STATES = (pulse.HELD_STATUS, "pending", "held")
+#: A held call is recorded with one of these when its caller stops waiting.
+#: What became of it is on the request.
+UNDECIDED_CALL = ("declined", "denied", "expired", "cancelled", pulse.HELD_STATUS)
+
+
+def _state(row: Any, approval: tuple[str, str, str] | None) -> str | None:
+    """Return the state of an event now: a request that waits is not denied."""
+    if approval and row.kind == "tool" and row.status in UNDECIDED_CALL:
+        return approval[2]
+    return row.status
 
 
 def _digest(
     rows: list[Any],
     item: Callable[[Any], dict[str, Any]],
-    request: Callable[[Any], str | None],
+    request: Callable[[Any], tuple[str, str, str] | None],
     denials: dict[str, str],
 ) -> dict[str, Any]:
     """Put what failed, was refused or waits first, and fold the rest by caller.
@@ -705,7 +717,8 @@ def _digest(
     Args:
         rows: The newest events already read for the list, newest first.
         item: Builds the list entry of one row.
-        request: The tool of the approval request a row belongs to, if any.
+        request: The approval request a row belongs to, if any. Several
+            records of one request count once.
         denials: Why each refused model request was refused, by event id.
 
     Returns:
@@ -713,15 +726,17 @@ def _digest(
         kinds exist, the ``events`` read, and one ``routine`` line per caller.
     """
     unusual: dict[Any, tuple[Any, Counter[str], list[str]]] = {}
+    requests: dict[Any, set[str]] = {}
     routine: dict[Any, tuple[Any, Counter[str]]] = {}
     for row in rows:
         who = row.actor or row.caller
-        bad = row.status in ERROR_STATES or row.subject == "policy_deny"
-        if bad or row.status in WAITING_STATES:
+        asked = request(row)
+        status = _state(row, asked)
+        bad = status in ERROR_STATES or row.subject == "policy_deny"
+        if bad or status in WAITING_STATES:
             rule = row.kind == "audit" and row.subject in POLICY_ACTIONS
-            asked = request(row)
             key = (
-                ("request", asked, bad)
+                ("request", asked[1], bad)
                 if asked
                 else (
                     who,
@@ -732,6 +747,8 @@ def _digest(
             )
             first, counts, ids = unusual.setdefault(key, (row, Counter(), []))
             counts[row.subject if row.kind == "audit" else row.kind] += 1
+            if asked:
+                requests.setdefault(key, set()).add(asked[0])
             if len(ids) < 50 and row.kind == first.kind:
                 ids.append(row.id)
         else:
@@ -743,15 +760,21 @@ def _digest(
                 if row.subject == "policy_allow"
                 else "other"
             ] += 1
-    shown = list(unusual.values())[:MAX_EXCEPTIONS]
+    shown = list(unusual.items())[:MAX_EXCEPTIONS]
     lines = sorted(
         routine.values(),
         key=lambda line: -max(line[1]["calls"], line[1]["allowed"], line[1]["other"]),
     )
     return {
         "exceptions": [
-            {**item(row), "count": max(counts.values()), "ids": ids}
-            for row, counts, ids in shown
+            {
+                **item(row),
+                "count": len(requests[key])
+                if key in requests
+                else max(counts.values()),
+                "ids": ids,
+            }
+            for key, (row, counts, ids) in shown
         ],
         "more": len(unusual) - len(shown),
         "events": len(rows),
@@ -863,7 +886,7 @@ def activity(
             "id": row.id,
             "kind": row.kind,
             "at": pulse.aware(row.at),
-            "status": row.status,
+            "status": _state(row, approval),
             "subject": row.subject,
             "count": 1,
             "ids": [row.id],
@@ -891,7 +914,7 @@ def activity(
         result.details["digest"] = _digest(
             rows[:MAX_EVENTS],
             item,
-            lambda row: (context(row)[0] or (None, None))[1],
+            lambda row: context(row)[0],
             denials,
         )
     previous = None
@@ -899,7 +922,8 @@ def activity(
     for row in rows[:MAX_EVENTS]:
         approval, run, refused = context(row)
         aid = approval[0] if approval else None
-        fold = (row.subject, row.actor, row.caller, row.status, aid, run, refused)
+        state = _state(row, approval)
+        fold = (row.subject, row.actor, row.caller, state, aid, run, refused)
         if row.kind == "tool" and previous == fold:
             entry = result.items[-1]
             entry["count"] += 1

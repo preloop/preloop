@@ -180,6 +180,54 @@ def test_digest_puts_exceptions_first_and_folds_routine(
     assert "digest" not in client.get(path + "?filter=errors").json()["details"]
 
 
+def test_digest_says_what_became_of_each_held_call(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """One approved, one denied and one waiting call are not three blocked calls."""
+    _save(client, new_console=True)
+    workflow = _seed(db_session, test_user, "workflow")
+    stamp = datetime.now(UTC)
+    requests = {}
+    for state in ("approved", "declined", "pending"):
+        request = models.ApprovalRequest(
+            account_id=test_user.account_id,
+            approval_workflow_id=workflow.id,
+            status=state,
+            tool_name="send_report",
+            tool_args={},
+            correlation_id=f"call-{state}",
+        )
+        db_session.add(request)
+        db_session.flush()
+        requests[state] = str(request.id)
+        # The caller stopped waiting, twice, before anybody decided.
+        for seconds in (5, 6):
+            _audit(
+                db_session,
+                test_user.account_id,
+                "tool_call",
+                "declined",
+                stamp - timedelta(seconds=seconds),
+                {"correlation_id": f"call-{state}"},
+                "send_report",
+            )
+    db_session.flush()
+    data = client.get(ROOT + "activity").json()
+    found = {
+        row["approval_id"]: (row["status"], row["count"])
+        for row in data["details"]["digest"]["exceptions"]
+    }
+    assert found == {
+        requests["declined"]: ("declined", 1),
+        requests["pending"]: ("pending", 1),
+    }
+    assert {
+        (row["approval_id"], row["status"])
+        for row in data["items"]
+        if row["kind"] == "tool"
+    } == {(uid, state) for state, uid in requests.items()}
+
+
 def test_digest_never_names_a_hidden_agent(
     client: TestClient,
     db_session: Session,
