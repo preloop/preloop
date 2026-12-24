@@ -502,7 +502,10 @@ export class SessionCaseView extends LitElement {
   private readonly condenseToWrite = (event: Event): void => {
     if (event.composedPath()[0] instanceof HTMLTextAreaElement) this.condense();
   };
-  private readonly condense = (): void => {
+  private readonly condense = (event?: Event): void => {
+    // Moving through the subagents is not reading the conversation.
+    const list = this.renderRoot.querySelector('session-subagents');
+    if (list && event?.composedPath().includes(list)) return;
     if (this.narrow && this.query.mode === 'live') this.condensed = true;
   };
 
@@ -542,6 +545,10 @@ export class SessionCaseView extends LitElement {
            the message box. */
         .reader.condensed {
           --session-chrome: 300px;
+        }
+        /* The subagents fold away with the header; "Details" brings both back. */
+        .reader.condensed session-subagents {
+          display: none;
         }
         .reader.condensed:has(.dock:not([hidden])) {
           --session-chrome: 432px;

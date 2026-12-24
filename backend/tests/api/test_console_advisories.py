@@ -120,9 +120,13 @@ def test_failures_leave_once_a_later_run_settles_them(
     def shown(target: models.Flow) -> int:
         return sum(
             row["evidence"]["count"]
-            for row in items(db_session, test_user, kind="failures")
+            for row in items(db_session, test_user, kind="failures", group="problems")
             if row["evidence"]["flow_id"] == str(target.id)
         )
+
+    def count() -> int:
+        found = crud.read_counts(db_session, test_user, ADVISORY)
+        return found["by_kind"]["failures"]
 
     def succeed(target: models.Flow, **fields: object) -> None:
         run = fail(db_session, target, None, status="SUCCEEDED", ago=timedelta())
@@ -141,10 +145,12 @@ def test_failures_leave_once_a_later_run_settles_them(
     fail(db_session, reviews, "tool_error")
     db_session.flush()
     assert (shown(nightly), shown(reviews)) == (1, 3)
+    before = count()
 
     succeed(nightly)
     succeed(reviews)
     assert (shown(nightly), shown(reviews)) == (0, 3)
+    assert count() == before - 1
     succeed(reviews, retry_of_execution_id=again.id)
     assert shown(reviews) == 1
     fail(db_session, nightly, "tool_error", ago=timedelta(seconds=-5))

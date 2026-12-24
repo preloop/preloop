@@ -882,6 +882,29 @@ describe('session-case-view', () => {
     expect(frame.condensed).to.equal(false);
   });
 
+  it('folds the subagents away with the header on a phone', async () => {
+    summary = () =>
+      json(row({ subagents: { total: 2, running: 1, finished: 1 } }));
+    const el = await mount();
+    await setViewport({ width: 390, height: 844 });
+    await waitUntil(() => !shadow(el, '[data-testid="case-open-window"]'));
+    const list = shadow(el, '[data-testid="case-subagents"]')!;
+    const move = (target: Element) =>
+      target.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, composed: true })
+      );
+    // Scrolling the list itself keeps it open.
+    move(list);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+    move(shadow(el, 'session-live-transcript')!);
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).to.equal('none');
+    shadow(el, 'work-case')!.dispatchEvent(new CustomEvent('case-expand'));
+    await el.updateComplete;
+    expect(getComputedStyle(list).display).not.to.equal('none');
+  });
+
   it('follows Live with the turn window and mounts requests on intent', async () => {
     const el = await mount();
     await waitUntil(() => !!shadow(el, 'session-live-transcript'));
