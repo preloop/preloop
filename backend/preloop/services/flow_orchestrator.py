@@ -79,6 +79,7 @@ from preloop.services.flow_failure_category import (
     FAILURE_CATEGORY_AGENT_TOOL_LOOP,
     FAILURE_CATEGORY_PUBLICATION_MISSING,
     FAILURE_CATEGORY_RESULT_SCHEMA_INVALID,
+    FAILURE_CATEGORY_REVIEW_NOT_POSTED,
     FAILURE_CATEGORY_RESULT_SELECTION_FAILED,
     FAILURE_CATEGORY_MODEL_STREAM_IDLE,
     FAILURE_CATEGORY_MODEL_TRANSIENT,
@@ -8525,7 +8526,7 @@ class FlowExecutionOrchestrator:
                 "error_message": (
                     f"{REVIEW_PUBLICATION_INCOMPLETE}: {outcome.get('reason')}"
                 ),
-                "failure_category": FAILURE_CATEGORY_PUBLICATION_MISSING,
+                "failure_category": FAILURE_CATEGORY_REVIEW_NOT_POSTED,
             }
         return final_status, agent_result, merged_result
 

@@ -218,6 +218,21 @@ def test_the_same_request_returns_the_same_reviewer(
     assert first["flow_id"] not in hidden.text
 
 
+def test_reviewer_names_say_the_repository_not_its_id(
+    client, db_session, test_user, model, preset
+):
+    tracker = _tracker(db_session, test_user, "github")
+    first, second = _project(db_session, tracker), _project(db_session, tracker)
+
+    names = []
+    for project in (first, second):
+        flow_id = _enable(client, tracker, project, model).json()["flow_id"]
+        names.append(crud_flow.get(db_session, id=flow_id).name)
+        assert str(project.id) not in names[-1]
+
+    assert names == ["PR review · api", f"PR review · {second.slug}"]
+
+
 def test_a_second_admin_gets_the_existing_reviewer_not_a_duplicate(
     client, db_session, test_user, model, preset
 ):
