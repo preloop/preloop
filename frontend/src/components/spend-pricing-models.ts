@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/button/button.js';
@@ -355,16 +356,19 @@ export class SpendPricingModels extends LitElement {
   }
 
   private renderForm(key: string, subject: PriceSubject): unknown {
-    if (this.open !== key) return nothing;
-    return html`<inbox-price-form
-      .subject=${subject}
-      @price-cancel=${() => {
-        this.open = '';
-        void this.focusRow(key, '[data-fix]');
-      }}
-      @price-set=${(event: CustomEvent<PriceSetDetail>) =>
-        this.priced(key, event.detail)}
-    ></inbox-price-form>`;
+    return disclose(
+      this.open === key,
+      () =>
+        html`<inbox-price-form
+          .subject=${subject}
+          @price-cancel=${() => {
+            this.open = '';
+            void this.focusRow(key, '[data-fix]');
+          }}
+          @price-set=${(event: CustomEvent<PriceSetDetail>) =>
+            this.priced(key, event.detail)}
+        ></inbox-price-form>`
+    );
   }
 
   private setPriceButton(key: string, alias: string): unknown {

@@ -1,3 +1,4 @@
+import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -695,27 +696,34 @@ export class InboxNotice extends LitElement {
 
   /** The dialog or form behind the notice's button. */
   private renderFix(): unknown {
+    return html`${disclose(this.fixing === 'price', () => this.renderPriceForm())}${this.renderFixDialog()}`;
+  }
+
+  private renderPriceForm(): unknown {
+    const e = this.evidence;
+    return html`<inbox-price-form
+      .subject=${{
+        alias: String(e.model ?? ''),
+        modelId: typeof e.ai_model_id === 'string' ? e.ai_model_id : null,
+        provider:
+          Array.isArray(e.providers) && e.providers.length === 1
+            ? String(e.providers[0])
+            : null,
+        firstAt: known(e.first_at),
+        lastAt: known(e.newest_at ?? e.last_at),
+        onlyUnpriced: e.source !== 'zero_price',
+      }}
+      @price-cancel=${this.closeFix}
+      @price-set=${(event: CustomEvent<PriceSetDetail>) => {
+        this.fixing = '';
+        this.settled(event.detail.text, event.detail.undo);
+      }}
+    ></inbox-price-form>`;
+  }
+
+  private renderFixDialog(): unknown {
     const e = this.evidence;
     switch (this.fixing) {
-      case 'price':
-        return html`<inbox-price-form
-          .subject=${{
-            alias: String(e.model ?? ''),
-            modelId: typeof e.ai_model_id === 'string' ? e.ai_model_id : null,
-            provider:
-              Array.isArray(e.providers) && e.providers.length === 1
-                ? String(e.providers[0])
-                : null,
-            firstAt: known(e.first_at),
-            lastAt: known(e.newest_at ?? e.last_at),
-            onlyUnpriced: e.source !== 'zero_price',
-          }}
-          @price-cancel=${this.closeFix}
-          @price-set=${(event: CustomEvent<PriceSetDetail>) => {
-            this.fixing = '';
-            this.settled(event.detail.text, event.detail.undo);
-          }}
-        ></inbox-price-form>`;
       case 'limit':
         return html`<budget-limits-dialog
           open
