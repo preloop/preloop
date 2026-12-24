@@ -64,10 +64,14 @@ import {
   canWriteToolRules,
   permissionErrorFromResponse,
 } from '../../permissions';
-import { parseUTCDate } from '../../utils/date';
+import { formatDurationBetween, parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
-import { withoutApprovalMetadata } from '../../utils/approval-identity';
+import {
+  visibleApprovalArguments,
+  withoutApprovalMetadata,
+} from '../../utils/approval-identity';
+import { argumentSummary } from '../../utils/argument-summary';
 import { ruleArgumentIssue } from '../../utils/rule-arguments';
 import {
   ConnectionState,
@@ -118,8 +122,11 @@ interface AuditEvent extends AuditLog {
   retention: Retention;
   approval?: {
     id: string;
+    /** Where the request stands now, not when the event was written. */
+    status?: string;
     workflow: string;
     connection?: string;
+    requested_at?: string;
     resolved_at?: string;
     rule?: unknown;
     retention: Retention;
@@ -877,8 +884,58 @@ export class AuditView extends AuthedElement {
       .filter(Boolean)
       .join(' · ');
   }
+  /** The arguments of a call as its record shows them, on one short line. */
+  private argumentLine(row: AuditEvent): unknown {
+    const args = row.details?.tool_args ?? row.details?.arguments;
+    if (
+      !args ||
+      typeof args !== 'object' ||
+      Array.isArray(args) ||
+      '_preloop_reference' in args
+    )
+      return nothing;
+    const { line, hidden } = argumentSummary(visibleApprovalArguments(args));
+    return line
+      ? html`<div class="meta" data-arguments>
+          ${line}${hidden ? ` · ${hidden} more` : ''}
+        </div>`
+      : nothing;
+  }
+
+  /** Who made a call and with which key; for the rest, who decided or acted. */
+  private whoFor(row: AuditEvent): string {
+    if (row.action !== 'tool_call')
+      return (!this.isNotice(row) && row.decider) || this.actorFor(row);
+    const key = row.actor && row.details?.api_key_name;
+    return this.actorFor(row) + (key ? ` with key ${key}` : '');
+  }
+
+  /** Who decided the request behind a call, and how long that took. */
+  private decided(row: AuditEvent): unknown {
+    const request = row.approval;
+    if (
+      !request ||
+      row.action !== 'tool_call' ||
+      !['approved', 'declined'].includes(request.status ?? '')
+    )
+      return nothing;
+    const took = request.resolved_at
+      ? formatDurationBetween(request.requested_at, request.resolved_at)
+      : '';
+    return html`<div data-decided>
+      ${approvalStatusLabel(request.status!)}${row.decider ? ` by ${row.decider}` : ''}${took ? ` after ${took}` : ''}
+    </div>`;
+  }
+
   private eventBadge(row: AuditEvent): unknown {
-    const state = row.details?.outcome ?? row.status;
+    const recorded = row.details?.outcome ?? row.status;
+    // A record written while the call waited says "pending" for ever.
+    const state =
+      ['pending', 'pending_approval'].includes(recorded) &&
+      row.approval?.status &&
+      row.approval.status !== 'pending'
+        ? row.approval.status
+        : recorded;
     const label =
       (
         {
@@ -888,6 +945,8 @@ export class AuditView extends AuthedElement {
           allow: 'Allowed',
           require_approval: 'Held',
           deny: 'Blocked',
+          declined: approvalStatusLabel('declined'),
+          expired: approvalStatusLabel('expired'),
         } as Record<string, string>
       )[state] || humaniseAction(state);
     return badge(
@@ -967,11 +1026,11 @@ export class AuditView extends AuthedElement {
       activate: () => this.openGroup(row.id),
       busy: this.focusBusy && row.id === this._deepLinkEventId,
       warm: () => this.warmGroup(row.id),
-      annotation: this.agentActions(row),
+      annotation: html`${this.argumentLine(row)}${this.agentActions(row)}`,
       facts: [
         this.eventBadge(row),
-        html`${(!this.isNotice(row) && row.decider) || this.actorFor(row)} ·
-        ${relativeTime(row.timestamp)}
+        html`${this.whoFor(row)} · ${relativeTime(row.timestamp)}
+        ${this.decided(row)}
         ${row.action === 'model_gateway_request' ? this.spent(row.details) : nothing}`,
       ],
       actions: html`<div>Actor · ${this.actorFor(row)}</div>
@@ -1288,7 +1347,7 @@ export class AuditView extends AuthedElement {
                 ? this.renderCalls(none)
                 : list.render(
                     'Events',
-                    ['Event', 'Outcome', 'Details'],
+                    ['Event', 'Outcome', { label: 'Details', wrap: true }],
                     (row) => this.eventRow(row),
                     none,
                     (rows) => this.withoutTwins(rows)
