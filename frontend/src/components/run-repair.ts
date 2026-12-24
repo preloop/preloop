@@ -3,7 +3,7 @@ import { pressConsoleLink } from '../console-transition';
  * Fix and run again (#3260): a guided repair of one failed run.
  *
  * 1. Cause: the first recorded failure and which branch fixes it.
- * 2. Fix: edit the prompt or model inline, or fix the sign-in or rule in its
+ * 2. Fix: edit the prompt, the model or the limit that stopped the run inline, or fix the sign-in or rule in its
  *    owning dialog (with a return marker) and recheck here.
  * 3. Review: the server preview of the exact change, revision, original
  *    trigger, estimate and what may repeat. Nothing is written before this.
@@ -35,14 +35,32 @@ import {
 import { consoleDialogStyles } from '../styles/console-dialog';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { AIModel } from '../types';
+import {
+  LIMIT_FIELDS,
+  limitAdvice,
+  limitAmount,
+  limitPredicate,
+  limitSettingHref,
+  suggestedLimit,
+  type RunLimit,
+} from '../utils/run-limit';
 
-export type RepairBranch = 'signin' | 'rule' | 'prompt' | 'external';
+export type RepairBranch = 'signin' | 'rule' | 'prompt' | 'limit' | 'external';
 
 const STEPS = ['Cause', 'Fix', 'Review', 'Receipt'] as const;
 const STALE = 'This changed since you opened it. Compare again.';
 
-/** Pick the branch the failure category points to; prompt when unknown. */
-export function branchFor(category: string | null | undefined): RepairBranch {
+/**
+ * Pick the branch the cause points to; prompt when unknown. A limit comes
+ * first: "token limit" is not a sign-in.
+ */
+export function branchFor(
+  category: string | null | undefined,
+  limit: RunLimit | null = null
+): RepairBranch {
+  if (limit?.setting) return 'limit';
+  // Another model has another hosted limit. Nothing on the flow changes the rest.
+  if (limit) return limit.key === 'limit_hosted' ? 'prompt' : 'external';
   const value = (category || '').toLowerCase();
   if (/(auth|credential|token|sign|permission|forbidden|tracker)/.test(value))
     return 'signin';
@@ -137,6 +155,7 @@ export class RunRepair extends LitElement {
         font-weight: 600;
       }
       textarea,
+      input[type='number'],
       select {
         font: inherit;
         font-weight: 400;
@@ -203,6 +222,7 @@ export class RunRepair extends LitElement {
           min-height: 44px;
         }
         select,
+        input[type='number'],
         sl-button::part(base) {
           min-height: 44px;
         }
@@ -214,6 +234,8 @@ export class RunRepair extends LitElement {
   @property() flowId = '';
   @property() errorLine = '';
   @property() failureCategory = '';
+  /** The limit that stopped the run, as the server recorded it. */
+  @property({ attribute: false }) limit: RunLimit | null = null;
   @property({ type: Boolean }) open = false;
   @property({ type: Boolean }) canEditFlows = false;
   @property({ type: Boolean }) canViewCost = false;
@@ -227,6 +249,8 @@ export class RunRepair extends LitElement {
   @state() private branch: RepairBranch = 'prompt';
   @state() private prompt = '';
   @state() private model = '';
+  @state() private allowance = '';
+  @state() private savedAllowance: number | null = null;
   @state() private savedPrompt = '';
   @state() private savedModel = '';
   @state() private models: AIModel[] = [];
@@ -367,7 +391,7 @@ export class RunRepair extends LitElement {
       this.opener = opener;
       this.branch = this.trackerReturn
         ? 'signin'
-        : branchFor(this.failureCategory);
+        : branchFor(this.failureCategory, this.limit);
       if (this.trackerReturn) this.step = 1;
       try {
         this.requestId =
@@ -404,7 +428,9 @@ export class RunRepair extends LitElement {
         false;
     this.models = [];
     this.previewed = {};
-    this.prompt =
+    this.savedAllowance = null;
+    this.allowance =
+      this.prompt =
       this.model =
       this.savedModel =
       this.savedPrompt =
@@ -436,17 +462,46 @@ export class RunRepair extends LitElement {
       }
       this.savedPrompt = this.prompt = flow.prompt_template || '';
       this.savedModel = this.model = flow.ai_model_id || '';
+      if (this.limit?.setting) {
+        const saved = flow[this.limit.setting];
+        this.savedAllowance = typeof saved === 'number' ? saved : null;
+        this.allowance = String(
+          suggestedLimit(this.limit, this.savedAllowance) ?? ''
+        );
+      }
       this.models = models as AIModel[];
       this.loadedFor = this.flowId;
       this.flowReady = true;
     } catch {
       if (generation !== this.generation) return;
-      this.loadError = 'Could not read the flow. Retry to edit the prompt.';
+      this.loadError = 'Could not read the flow. Retry to edit it.';
     }
   }
 
-  /** Only the fields that differ from the saved flow, and only on the prompt branch. */
+  /** Why the typed limit cannot be used, or an empty string. */
+  private get limitError(): string {
+    const limit = this.limit;
+    if (this.branch !== 'limit' || !limit?.setting || !this.canEditFlows)
+      return '';
+    const { min, max, step } = LIMIT_FIELDS[limit.setting];
+    const value = Number(this.allowance);
+    if (!this.allowance.trim() || !Number.isFinite(value))
+      return 'Enter the new limit.';
+    if (value < min || value > max || (step === 1 && !Number.isInteger(value)))
+      return `Enter ${step === 1 ? 'a whole number' : 'an amount'} from ${min.toLocaleString('en-US')} to ${max.toLocaleString('en-US')}.`;
+    if (limit.allowed !== null && value <= limit.allowed)
+      return `Enter more than ${limitAmount(limit.setting, limit.allowed)}. The run stopped there.`;
+    return '';
+  }
+
+  /** Only the fields that differ from the saved flow, on the chosen branch. */
   private get changes(): RepairChanges {
+    if (this.branch === 'limit' && this.limit?.setting && this.canEditFlows) {
+      const value = Number(this.allowance);
+      return value === this.savedAllowance
+        ? {}
+        : { [this.limit.setting]: value };
+    }
     if (this.branch !== 'prompt' || !this.canEditFlows) return {};
     const changes: RepairChanges = {};
     if (this.prompt !== this.savedPrompt) changes.prompt_template = this.prompt;
@@ -464,7 +519,7 @@ export class RunRepair extends LitElement {
   }
 
   private async check(): Promise<void> {
-    if (this.busy || this.pending || this.denied) return;
+    if (this.busy || this.pending || this.denied || this.limitError) return;
     const generation = this.generation;
     this.confirmed = false;
     this.busy = true;
@@ -594,6 +649,7 @@ export class RunRepair extends LitElement {
       >`;
     return html`<div class="stack">
       <p><b>${cause}</b></p>
+      ${this.renderLimitNote()}
       <p class="meta">
         The failed run stays as it is. A new attempt is linked to it.
         <a
@@ -612,11 +668,63 @@ export class RunRepair extends LitElement {
       </p>
       <fieldset>
         <legend>What fixes it</legend>
+        ${this.limit?.setting ? option('limit', 'A higher limit', `Raise "${LIMIT_FIELDS[this.limit.setting].label}" on this flow and run again.`) : nothing}
         ${option('signin', 'Tracker sign-in', 'Replace or renew the sign-in the run used.')}
         ${option('rule', 'A rule', 'Change the rule that refused or held a call.')}
         ${option('prompt', 'Prompt or model', 'Edit the flow and run again with the change.')}
         ${option('external', 'Already fixed elsewhere', 'Run again with the current settings.')}
       </fieldset>
+    </div>`;
+  }
+
+  /** Where the limit is set, when the error line alone does not say it. */
+  private renderLimitNote() {
+    if (!this.limit) return nothing;
+    const place = limitSettingHref(this.limit, this.flowId);
+    const advice = limitAdvice(this.limit);
+    if (!place && !advice) return nothing;
+    return html`<p>
+      ${advice}
+      ${place ? html`<a href=${consoleHref(place.href)}>${place.label}</a>` : nothing}
+    </p>`;
+  }
+
+  private renderLimitField() {
+    const setting = this.limit!.setting!;
+    const field = LIMIT_FIELDS[setting];
+    const { allowed } = this.limit!;
+    const raised =
+      allowed !== null &&
+      this.savedAllowance !== null &&
+      this.savedAllowance > allowed;
+    return html`<div class="stack">
+      <p>The run ${limitPredicate(this.limit!)}.</p>
+      <label class="field"
+        >${field.label}
+        <input
+          type="number"
+          name=${setting}
+          min=${field.min}
+          max=${field.max}
+          step=${field.step}
+          ?disabled=${this.busy}
+          .value=${this.allowance}
+          @input=${(event: Event) =>
+            (this.allowance = (event.target as HTMLInputElement).value)}
+        />
+      </label>
+      ${this.limitError ? html`<p role="alert">${this.limitError}</p>` : nothing}
+      <p class="meta">
+        ${
+          raised
+            ? `The flow already allows ${limitAmount(setting, this.savedAllowance!)} now. `
+            : ''
+        }Future
+        runs of this flow use this limit.
+        <a href=${consoleHref(limitSettingHref(this.limit!, this.flowId)!.href)}
+          >Open this setting</a
+        >
+      </p>
     </div>`;
   }
 
@@ -653,7 +761,7 @@ export class RunRepair extends LitElement {
       </p>`;
     if (!this.canEditFlows)
       return html`<div class="stack">
-        <p>Editing the prompt needs flow edit access.</p>
+        <p>Editing the flow needs flow edit access.</p>
         <p>
           <a href=${this.flowEditHref}>Open the flow</a> to ask its owner, then
           recheck here.
@@ -675,6 +783,7 @@ export class RunRepair extends LitElement {
       return html`<div class="stack" aria-busy="true">
         <span class="meta">Prompt</span><span class="meta">Model</span>
       </div>`;
+    if (this.branch === 'limit') return this.renderLimitField();
     return html`<div class="stack">
       <label class="field"
         >Prompt
@@ -904,10 +1013,13 @@ export class RunRepair extends LitElement {
         ?loading=${this.busy}
         ?disabled=${
           this.busy ||
-          (this.branch === 'prompt' && this.canEditFlows && !this.flowReady)
+          !!this.limitError ||
+          (['prompt', 'limit'].includes(this.branch) &&
+            this.canEditFlows &&
+            !this.flowReady)
         }
         @click=${() => void this.check()}
-        >${this.branch === 'prompt' && this.canEditFlows ? 'Check change' : 'Recheck'}</sl-button
+        >${['prompt', 'limit'].includes(this.branch) && this.canEditFlows ? 'Check change' : 'Recheck'}</sl-button
       >`;
     else if (this.step === 2) {
       const stale = this.stale;

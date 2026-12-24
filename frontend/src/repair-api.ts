@@ -13,7 +13,7 @@ import { previewAction } from './services/action-preview';
 import type { AccessSample } from './components/what-this-allows';
 
 export type ReviewTemplate = Action['preview'];
-export type CheckBranch = 'signin' | 'rule' | 'prompt' | 'external';
+export type CheckBranch = 'signin' | 'rule' | 'prompt' | 'limit' | 'external';
 
 /** Present the catalogue wording only with the server's evaluated samples. */
 export function reviewSentence(
@@ -53,7 +53,14 @@ export class RepairApiError extends Error {
 }
 
 /** Fields a repair may save before the new attempt. */
-export type RepairChanges = { prompt_template?: string; ai_model_id?: string };
+export type RepairChanges = {
+  prompt_template?: string;
+  ai_model_id?: string;
+  max_iterations?: number;
+  max_total_tokens?: number;
+  max_budget?: number;
+  timeout_seconds?: number;
+};
 
 export type RepairPlan = {
   execution_id: string;

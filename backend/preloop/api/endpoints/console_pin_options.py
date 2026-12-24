@@ -301,7 +301,9 @@ OPTIONS = {
             "approval_unavailable hook_binding_invalid resume_failed "
             "gateway_bypassed timeout cancelled unknown agent_tool_loop flow_config "
             "runner_unavailable ci_authorization agent_reported_failure "
-            "orchestrator_error execution_error model_policy precheck_failed none "
+            "orchestrator_error execution_error model_policy precheck_failed "
+            "limit_turns limit_tokens limit_spend limit_budget limit_hosted "
+            "limit_unpriced limit_unknown provider_rate_limit none "
         ),
         "status": "* waiting running succeeded failed cancelled skipped",
         "exact_status": "RUNNING PENDING WAITING_FOR_HUMAN SUCCEEDED FAILED "

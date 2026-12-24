@@ -63,6 +63,13 @@ import {
   type PlanStep,
   type StepState,
 } from '../console-plan-api';
+import { consoleHref } from '../console-route-aliases';
+import {
+  limitAdvice,
+  limitPredicate,
+  limitSettingHref,
+  type RunLimit,
+} from '../utils/run-limit';
 import './plan-handback';
 import { STATE_LABEL, TEAM_STEPS } from '../utils/plan-catalogue';
 
@@ -748,6 +755,7 @@ export class InboxNotice extends LitElement {
           .flowId=${String(e.flow_id)}
           .errorLine=${`${this.row.title}. Cause: ${this.row.detail.toLowerCase()}.`}
           .failureCategory=${String(e.cause ?? '')}
+          .limit=${(e.limit as RunLimit | null) ?? null}
           .canEditFlows=${this.may('edit_flows')}
           .canEditRules=${this.may('manage_policies')}
           .canEditTrackers=${this.may('edit_trackers')}
@@ -900,19 +908,25 @@ export class InboxNotice extends LitElement {
     const e = this.evidence;
     const flowId = encodeURIComponent(String(e.flow_id ?? ''));
     const count = Number(e.count ?? 0);
-    const limit = e.cause === 'budget_exceeded' && e.can_edit_limits === true;
+    const limit = (e.limit as RunLimit | null | undefined) ?? null;
+    const budget = limit?.key === 'limit_budget' && e.can_edit_limits === true;
     const repair =
-      !limit && typeof e.execution_id === 'string' && this.may('edit_flows');
+      !budget && typeof e.execution_id === 'string' && this.may('edit_flows');
+    const place = limit && limitSettingHref(limit, String(e.flow_id ?? ''));
+    const advice = limit && limitAdvice(limit);
     const cause = this.row.detail.toLowerCase();
     return this.notice({
-      text:
-        e.cause === 'budget_exceeded'
-          ? html`${e.flow} was stopped by a spending limit
-            ${count === 1 ? 'once' : `${count} times`} in the last 7 days, last
-            ${when(e.newest_at)}.`
-          : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
-            the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
-      primary: limit
+      text: limit
+        ? html`${e.flow} ${limitPredicate(limit)}
+          ${count === 1 ? 'once' : `${count} times`} in the last 7 days, last
+          ${when(e.newest_at)}.${advice ? ` ${advice}` : ''}${
+            place && !this.compact
+              ? html` <a href=${consoleHref(place.href)}>${place.label}</a>`
+              : nothing
+          }`
+        : html`${e.flow} failed ${count === 1 ? 'once' : `${count} times`} in
+          the last 7 days, last ${when(e.newest_at)}. Cause: ${cause}.`,
+      primary: budget
         ? html`<sl-button
             size="small"
             variant=${this.compact ? 'default' : 'primary'}
@@ -926,7 +940,7 @@ export class InboxNotice extends LitElement {
               variant=${this.compact ? 'default' : 'primary'}
               data-fix
               @click=${() => void this.openRepair()}
-              >Repair flow</sl-button
+              >${limit?.setting ? 'Raise limit' : 'Repair flow'}</sl-button
             >`
           : undefined,
       evidence: {

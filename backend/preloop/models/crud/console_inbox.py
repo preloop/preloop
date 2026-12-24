@@ -969,15 +969,15 @@ def _failure_entries(
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
-    from preloop.services.flow_failure_category import (
-        FAILURE_STATUSES,
-        failure_category_label,
-    )
+    from preloop.models.crud.flow_execution import failure_cause_expression
+    from preloop.services.flow_failure_category import FAILURE_STATUSES
     from preloop.services.member_scope import own_work_user_id
+    from preloop.services.run_limits import cause_label, describe_limit
 
     run, flow = models.FlowExecution, models.Flow
     since = (now - FAILURE_WINDOW).replace(tzinfo=None)
-    cause: Any = func.coalesce(run.failure_category, "unknown")
+    # The key the grouped runs view filters on, so the link shows this group.
+    cause: Any = failure_cause_expression()
     started: Any = run.start_time
     owner = own_work_user_id(db, user)
     allowed = [flow.account_id == user.account_id]
@@ -1029,11 +1029,25 @@ def _failure_entries(
         .order_by(func.max(ranked.start_time).desc())
         .limit(GROUP_LIMIT + 1)
     ).all()
+    # The value of the limit is only in the newest run's own message.
+    stopped = {
+        row.id: describe_limit(row.failure_category, row.error_message)
+        for row in db.execute(
+            select(run.id, run.failure_category, run.error_message).where(
+                run.id.in_([row[6] for row in rows]),
+                or_(
+                    run.failure_category == "timeout",
+                    cause.like("limit!_%", escape="!"),
+                    cause == "provider_rate_limit",
+                ),
+            )
+        )
+    }
     entries = []
     for flow_id, name, category, count, newest, oldest, newest_run in bounded(
         rows, GROUP_LIMIT, coverage
     ):
-        label = failure_category_label(category)
+        label = cause_label(category)
         entries.append(
             InboxEntry(
                 id=f"failure:{flow_id}:{category}",
@@ -1053,6 +1067,7 @@ def _failure_entries(
                     "first_at": _iso(oldest),
                     "newest_at": _iso(newest),
                     "execution_id": str(newest_run),
+                    "limit": stopped.get(newest_run),
                     "can_edit_limits": access.view_cost and access.manage_budgets,
                 },
                 # The newest failure changes the fingerprint: a new failure of

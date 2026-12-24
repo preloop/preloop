@@ -208,7 +208,19 @@ def zero_price_entries(
 def _cause(status: int, error_class: str | None, receipts: list[Any]) -> str:
     """State a cause only when every receipt read records it."""
     from preloop.services.model_allowlist import is_model_not_allowed_detail
+    from preloop.services.run_limits import (
+        LIMIT_BUDGET,
+        LIMIT_UNKNOWN,
+        limit_of_message,
+    )
 
+    if error_class == "budget_exceeded" and receipts:
+        # The same class covers a run's turns, tokens and dollars.
+        limits = {limit_of_message(row.detail) for row in receipts}
+        if len(limits) > 1:
+            return LIMIT_UNKNOWN
+        found = limits.pop()
+        return "budget" if found == LIMIT_BUDGET else found
     if error_class in _CAUSES:
         return _CAUSES[error_class]
     if error_class == "upstream_error":
@@ -218,7 +230,7 @@ def _cause(status: int, error_class: str | None, receipts: list[Any]) -> str:
     if all(is_model_not_allowed_detail(row.detail) for row in receipts):
         return "model_not_allowed"
     if all(row.budget_denied == "true" for row in receipts):
-        return "budget"
+        return LIMIT_UNKNOWN
     return "refused"
 
 

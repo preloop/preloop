@@ -82341,6 +82341,16 @@ components:
             Stored as agent_config.limits.max_turns and enforced by the gateway; OpenHands
             also uses it for its own iteration cap. Null clears the limit; unset leaves
             it unchanged.
+        max_total_tokens:
+          anyOf:
+          - type: integer
+            maximum: 2000000000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Total Tokens
+          description: Maximum input and output tokens for one execution, cached input
+            included. Stored as agent_config.limits.max_total_tokens and enforced
+            by the gateway. Null clears the limit; unset leaves it unchanged.
       type: object
       required:
       - name
@@ -83146,6 +83156,17 @@ components:
             fails for another reason while that read-back is still owed, and is null
             once the publication is posted or no read-back has failed. Null without
             the opt-in.'
+        stop_limit:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Stop Limit
+          description: 'The limit that stopped a failed execution: key, label, the
+            flow setting that holds it (null when it is not a setting of the flow),
+            the allowed value when recorded, and whether that value is the instance
+            default. Null when no limit was involved.'
+          readOnly: true
         precheck:
           anyOf:
           - additionalProperties: true
@@ -83170,6 +83191,7 @@ components:
       - id
       - created_at
       - updated_at
+      - stop_limit
       - precheck
       title: FlowExecutionResponse
     FlowFailureNotifications:
@@ -84063,6 +84085,11 @@ components:
           - type: integer
           - type: 'null'
           title: Max Iterations
+        max_total_tokens:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Max Total Tokens
         id:
           anyOf:
           - type: string
@@ -84714,6 +84741,16 @@ components:
             Stored as agent_config.limits.max_turns and enforced by the gateway; OpenHands
             also uses it for its own iteration cap. Null clears the limit; unset leaves
             it unchanged.
+        max_total_tokens:
+          anyOf:
+          - type: integer
+            maximum: 2000000000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Total Tokens
+          description: Maximum input and output tokens for one execution, cached input
+            included. Stored as agent_config.limits.max_total_tokens and enforced
+            by the gateway. Null clears the limit; unset leaves it unchanged.
       type: object
       title: FlowUpdate
     FollowUpFiling-Input:
@@ -100684,6 +100721,7 @@ components:
           - signin
           - rule
           - prompt
+          - limit
           - external
           title: Check
           default: external
@@ -100720,6 +100758,34 @@ components:
             format: uuid
           - type: 'null'
           title: Ai Model Id
+        max_iterations:
+          anyOf:
+          - type: integer
+            maximum: 1000000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Iterations
+        max_total_tokens:
+          anyOf:
+          - type: integer
+            maximum: 2000000000.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Total Tokens
+        max_budget:
+          anyOf:
+          - type: number
+            maximum: 1000000.0
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Max Budget
+        timeout_seconds:
+          anyOf:
+          - type: integer
+            maximum: 86400.0
+            minimum: 60.0
+          - type: 'null'
+          title: Timeout Seconds
       type: object
       title: RepairChanges
       description: Fields a repair saves to the flow before the new attempt.
@@ -100733,6 +100799,7 @@ components:
           - signin
           - rule
           - prompt
+          - limit
           - external
           title: Check
           default: external

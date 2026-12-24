@@ -590,6 +590,24 @@ class FlowExecutionResponse(FlowExecutionBase, ExecutionModelProjection):
         ),
     )
 
+    @computed_field(
+        description=(
+            "The limit that stopped a failed execution: key, label, the flow "
+            "setting that holds it (null when it is not a setting of the "
+            "flow), the allowed value when recorded, and whether that value "
+            "is the instance default. Null when no limit was involved."
+        )
+    )
+    @property
+    def stop_limit(self) -> Optional[Dict[str, Any]]:
+        """Name the limit from the stored refusal, never by guessing."""
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+        from preloop.services.run_limits import describe_limit
+
+        if (self.status or "").upper() not in FAILURE_STATUSES:
+            return None
+        return describe_limit(self.failure_category, self.error_message)
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def precheck(self) -> Optional[Dict[str, Any]]:

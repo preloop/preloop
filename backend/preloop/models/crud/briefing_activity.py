@@ -137,6 +137,42 @@ def _refusing_sets(read: Read, rows: list[Any]) -> dict[str, str]:
     }
 
 
+def _denials(read: Read, rows: list[Any]) -> dict[str, str]:
+    """Say why each refused model request was refused.
+
+    Args:
+        read: The scoped reader.
+        rows: Rows already selected for this reader.
+
+    Returns:
+        ``model_not_allowed`` or a limit key, by event id.
+    """
+    from preloop.services.run_limits import denied_by
+
+    log = models.AuditLog
+    ids = [
+        UUID(row.id)
+        for row in rows
+        if row.kind == "audit"
+        and row.subject == "model_gateway_request"
+        and row.status == "budget_denied"
+    ]
+    if not ids:
+        return {}
+    return {
+        str(row.id): denied_by(
+            {"error_type": row.error_type, "error_detail": row.error_detail}
+        )
+        for row in read.db.execute(
+            select(
+                log.id,
+                log.details["error_type"].astext.label("error_type"),
+                log.details["error_detail"].astext.label("error_detail"),
+            ).where(log.account_id == read.account, log.id.in_(ids))
+        )
+    }
+
+
 def _audit_object(read: Read) -> Any:
     """Select only resource fields whose stored meaning is known."""
     log = models.AuditLog
@@ -659,6 +695,7 @@ def _digest(
     rows: list[Any],
     item: Callable[[Any], dict[str, Any]],
     request: Callable[[Any], str | None],
+    denials: dict[str, str],
 ) -> dict[str, Any]:
     """Put what failed, was refused or waits first, and fold the rest by caller.
 
@@ -669,6 +706,7 @@ def _digest(
         rows: The newest events already read for the list, newest first.
         item: Builds the list entry of one row.
         request: The tool of the approval request a row belongs to, if any.
+        denials: Why each refused model request was refused, by event id.
 
     Returns:
         ``exceptions`` as list entries with their number, how many ``more``
@@ -685,7 +723,12 @@ def _digest(
             key = (
                 ("request", asked, bad)
                 if asked
-                else (who, row.object_name if rule else row.subject, bad)
+                else (
+                    who,
+                    row.object_name if rule else row.subject,
+                    bad,
+                    denials.get(row.id),
+                )
             )
             first, counts, ids = unusual.setdefault(key, (row, Counter(), []))
             counts[row.subject if row.kind == "audit" else row.kind] += 1
@@ -801,6 +844,7 @@ def activity(
             )
         }
     refused_by = _refusing_sets(read, rows[:MAX_EVENTS])
+    denials = _denials(read, rows[:MAX_EVENTS])
 
     def context(row: Any) -> tuple[Any, str | None, str | None]:
         approval = approvals.get(
@@ -832,6 +876,7 @@ def activity(
             "actor_name": callers.get(row.caller) if not row.actor else None,
             "object_name": target,
             **({"tool_set": refused} if refused else {}),
+            **({"denied_by": denials[row.id]} if row.id in denials else {}),
             **(
                 {"estimated_cost": costs.get(row.id)}
                 if row.kind == "run" and "cost" in read.rights
@@ -844,7 +889,10 @@ def activity(
 
     if read.anchor is None and kind is None and mode == "all":
         result.details["digest"] = _digest(
-            rows[:MAX_EVENTS], item, lambda row: (context(row)[0] or (None, None))[1]
+            rows[:MAX_EVENTS],
+            item,
+            lambda row: (context(row)[0] or (None, None))[1],
+            denials,
         )
     previous = None
     last = None

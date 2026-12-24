@@ -99,12 +99,12 @@ export const FAILURE_CATEGORY_META: Record<string, FailureCategoryMeta> = {
   budget_exceeded: {
     label: 'budget exceeded',
     tooltip:
-      'The run reached a token, USD or turn ceiling configured for it, so the gateway refused further model calls.',
+      'The run reached a limit set for it or a budget. The error on the run names which one.',
   },
   default_limit_reached: {
     label: 'default limit reached',
     tooltip:
-      'The run reached a default token, USD or turn ceiling the flow did not set. Raise it under Advanced limits when you edit the flow.',
+      'The run reached a default turn, token or spend limit the flow did not set. Set one under Advanced limits when you edit the flow.',
   },
   repeated_upstream_failure: {
     label: 'repeated upstream failure',

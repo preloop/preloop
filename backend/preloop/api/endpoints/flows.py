@@ -843,7 +843,7 @@ class ConfirmFlowCreation(BaseModel):
 def _draft_digest(flow: schemas.FlowCreate) -> str:
     """Bind the fields sent, including omission versus explicit clearing."""
     fields = flow.model_dump(mode="json", exclude_unset=True)
-    for key in ("max_iterations", "max_budget"):
+    for key in FLOW_LIMIT_FIELDS:
         if key in flow.model_fields_set:
             fields[key] = getattr(flow, key)
     return review_checks.digest(fields)
@@ -6215,7 +6215,14 @@ async def retry_flow_execution(
 
 #: Fields Fix and run again may change before retrying. Rules and sign-ins
 #: are repaired in their owning dialogs and come back as "Run again".
-REPAIR_FIELDS: Dict[str, str] = {"prompt_template": "Prompt", "ai_model_id": "Model"}
+REPAIR_FIELDS: Dict[str, str] = {
+    "prompt_template": "Prompt",
+    "ai_model_id": "Model",
+    "max_iterations": "Model calls per run",
+    "max_total_tokens": "Tokens per run",
+    "max_budget": "Spend limit per run (USD)",
+    "timeout_seconds": "Execution timeout (seconds)",
+}
 REPAIR_EFFECT = (
     "This change affects future reviews. Running again uses the original event "
     "and can post another comment."
@@ -6228,11 +6235,33 @@ class RepairChanges(BaseModel):
 
     prompt_template: Optional[str] = Field(default=None, max_length=200_000)
     ai_model_id: Optional[uuid.UUID] = None
+    # The limits of one run, bounded as the flow bounds them.
+    max_iterations: Optional[int] = Field(default=None, ge=1, le=1_000_000)
+    max_total_tokens: Optional[int] = Field(default=None, ge=1, le=2_000_000_000)
+    max_budget: Optional[float] = Field(default=None, gt=0, le=1_000_000)
+    timeout_seconds: Optional[int] = Field(default=None, ge=60, le=86_400)
 
     def sent(self) -> Dict[str, Any]:
         """Return only the fields the caller set, as JSON-safe values."""
         data = self.model_dump(exclude_unset=True, exclude_none=True)
-        return {key: str(value) for key, value in data.items()}
+        return {key: _repair_text(value) for key, value in data.items()}
+
+
+def _repair_text(value: Any) -> str:
+    """Write a value the same way whether it was sent or stored: 5 is 5.0."""
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value)
+
+
+def _repair_before(flow: Any, key: str) -> Optional[str]:
+    """Return the flow's stored value of one repair field."""
+    if key in FLOW_LIMIT_FIELDS:
+        config = flow.agent_config if isinstance(flow.agent_config, dict) else {}
+        value = (config.get("limits") or {}).get(FLOW_LIMIT_FIELDS[key])
+    else:
+        value = getattr(flow, key, None)
+    return None if value is None else _repair_text(value)
 
 
 class RepairPreviewRequest(BaseModel):
@@ -6240,7 +6269,7 @@ class RepairPreviewRequest(BaseModel):
 
     changes: RepairChanges = Field(default_factory=RepairChanges)
 
-    check: Literal["signin", "rule", "prompt", "external"] = "external"
+    check: Literal["signin", "rule", "prompt", "limit", "external"] = "external"
 
 
 class RepairApplyRequest(RepairPreviewRequest):
@@ -6454,8 +6483,7 @@ def preview_run_repair(
         blockers.append("Saving this change needs flow edit access.")
     diff = []
     for key, value in changes.items() if can_save else []:
-        raw = getattr(flow, key, None)
-        before = str(raw) if raw is not None else None
+        before = _repair_before(flow, key)
         if before != value:
             diff.append(
                 {

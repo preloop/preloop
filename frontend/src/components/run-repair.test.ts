@@ -469,6 +469,75 @@ describe('Fix and run again', () => {
     opener.remove();
   });
 
+  const turnLimit = {
+    key: 'limit_turns',
+    label: 'Turn limit reached',
+    setting: 'max_iterations' as const,
+    allowed: 40,
+    instance_default: false,
+  };
+  const field = (el: RunRepair) =>
+    root(el).querySelector<HTMLInputElement>('input[name="max_iterations"]')!;
+
+  it('offers the limit that stopped the run and saves only that', async () => {
+    reply['flows/flow'] = () =>
+      json({ id: 'flow', prompt_template: 'Review it', max_iterations: 40 });
+    const el = await open({
+      failureCategory: 'limit_turns',
+      limit: turnLimit,
+    });
+    expect(root(el).textContent).to.contain('Maximum model calls per run');
+    await click(el, 'Continue');
+    await waitUntil(() => field(el));
+    expect(field(el).value).to.equal('80');
+    expect(
+      root(el).querySelector('a[href*="setting=max_iterations"]')
+    ).to.not.equal(null);
+    field(el).value = '40';
+    field(el).dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Enter more than 40 turns');
+    expect(button(el, 'Check change')!.hasAttribute('disabled')).to.equal(true);
+    field(el).value = '90';
+    field(el).dispatchEvent(new Event('input'));
+    await el.updateComplete;
+    await click(el, 'Check change');
+    await waitUntil(() => root(el).textContent!.includes('Step 3 of 4'));
+    expect(posts.at(-1)!.body).to.deep.equal({
+      changes: { max_iterations: 90 },
+      check: 'limit',
+    });
+  });
+
+  it('keeps a limit someone already raised', async () => {
+    reply['flows/flow'] = () =>
+      json({ id: 'flow', prompt_template: 'Review it', max_iterations: 200 });
+    const el = await open({ limit: turnLimit });
+    await click(el, 'Continue');
+    await waitUntil(() => field(el));
+    expect(field(el).value).to.equal('200');
+    expect(root(el).textContent).to.contain('already allows 200 turns');
+    await click(el, 'Check change');
+    await waitUntil(() => posts.length === 1);
+    expect(posts[0].body.changes).to.deep.equal({});
+  });
+
+  it('offers no flow limit for a limit that is not on the flow', async () => {
+    const elsewhere = (key: string) => ({ ...turnLimit, key, setting: null });
+    const el = await open({ limit: elsewhere('limit_unknown') });
+    expect(root(el).textContent).to.contain('did not record which one');
+    expect(root(el).textContent).to.not.contain('A higher limit');
+    expect(branchFor('x', elsewhere('limit_budget'))).to.equal('external');
+    expect(branchFor('x', elsewhere('limit_hosted'))).to.equal('prompt');
+    expect(
+      branchFor('limit_tokens', {
+        ...turnLimit,
+        key: 'limit_tokens',
+        setting: 'max_total_tokens',
+      })
+    ).to.equal('limit');
+  });
+
   it('chooses the branch from the failure category', () => {
     expect(branchFor('tracker_auth')).to.equal('signin');
     expect(branchFor('policy_denied')).to.equal('rule');

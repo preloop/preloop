@@ -416,9 +416,42 @@ describe('inbox-notice: fixes in place', () => {
       execution_id: 'run-1',
       can_edit_limits: true,
     };
-    const stopped = await mount(row({ ...evidence, cause: 'budget_exceeded' }));
-    expect(text(stopped)).to.contain('stopped by a spending limit 3 times');
-    expect(!!button(stopped, 'Raise limit')).to.equal(true);
+    const limit = (key: string, setting: string | null, allowed?: number) => ({
+      key,
+      label: key,
+      setting,
+      allowed: allowed ?? null,
+      instance_default: false,
+    });
+    const stop = (key: string, setting: string | null, allowed?: number) =>
+      mount(
+        row({ ...evidence, cause: key, limit: limit(key, setting, allowed) })
+      );
+    const turns = await stop('limit_turns', 'max_iterations', 40);
+    expect(text(turns)).to.contain(
+      'stopped at its own turn limit of 40 turns (model calls) per run 3 times'
+    );
+    expect(text(turns)).to.not.contain('spending');
+    expect(
+      turns.shadowRoot!.querySelector('a[href*="setting=max_iterations"]')
+    ).to.not.equal(null);
+    button(turns, 'Raise limit')!.click();
+    await waitUntil(() => turns.shadowRoot!.querySelector('run-repair'));
+    expect(!!turns.shadowRoot!.querySelector('budget-limits-dialog')).to.equal(
+      false
+    );
+    const stopped = await stop('limit_budget', null);
+    expect(text(stopped)).to.contain('was stopped by a budget 3 times');
+    button(stopped, 'Raise limit')!.click();
+    await waitUntil(() =>
+      stopped.shadowRoot!.querySelector('budget-limits-dialog')
+    );
+    const provider = await stop('provider_rate_limit', null);
+    expect(text(provider)).to.contain('The provider sets this limit');
+    expect(!!button(provider, 'Raise limit')).to.equal(false);
+    const unknown = await stop('limit_unknown', null);
+    expect(text(unknown)).to.contain('The run did not record which one');
+    expect(!!button(unknown, 'Raise limit')).to.equal(false);
     const repeated = await mount(row({ ...evidence, cause: 'timeout' }));
     expect(!!button(repeated, 'Repair flow')).to.equal(true);
     const viewer = await mount(row({ ...evidence, cause: 'timeout' }), []);
