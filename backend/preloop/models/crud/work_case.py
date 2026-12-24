@@ -59,6 +59,10 @@ _RULE_KEYS = (
 #: Most audit records a case shows before it says there are more.
 RECORD_LIMIT = 50
 
+#: Recorded ends of a call that was let through. A call held again or refused
+#: is not one of them.
+ENDED_CALL = ("executed", "upstream_error", "failed", "cancelled")
+
 #: Most held calls a session case lists under Rules evaluated.
 SESSION_RULE_LIMIT = 5
 
@@ -454,6 +458,55 @@ class CRUDWorkCase:
                 .limit(limit + 1)
             )
         )
+
+    def approved_call(
+        self, db: Session, *, account_id: Any, request: ApprovalRequest
+    ) -> Optional[Row[Any]]:
+        """The recorded end of the call one request held, or None.
+
+        The audit row names the request, or carries the correlation id of the
+        held call. A correlation id shared by several requests names none of
+        them, and a call that was held again or refused did not run.
+
+        Args:
+            db: Database session.
+            account_id: The caller's account.
+            request: An approved request of that account.
+
+        Returns:
+            ``status`` and ``timestamp`` of the newest such row, or None.
+        """
+        own = str(request.id)
+        approval_id = AuditLog.details.op("->>")(literal_column("'approval_id'"))
+        correlation = AuditLog.details.op("->>")(literal_column("'correlation_id'"))
+
+        def rows(named: Any) -> list[Row[Any]]:
+            """Finish one indexed equality lookup before reading the time."""
+            return list(
+                db.execute(
+                    select(
+                        AuditLog.action,
+                        AuditLog.status,
+                        AuditLog.timestamp,
+                        approval_id.label("approval_id"),
+                    )
+                    .where(AuditLog.account_id == account_id, named)
+                    .offset(0)
+                )
+            )
+
+        found = rows(approval_id == own)
+        if request.correlation_id:
+            call = rows(correlation == request.correlation_id)
+            if all(row.approval_id in (None, own) for row in call):
+                found += call
+        found = [
+            row
+            for row in found
+            if row.action in ("tool_call", "approval_tool_executed")
+            and row.status in ENDED_CALL
+        ]
+        return max(found, key=lambda row: row.timestamp, default=None)
 
     def users(
         self, db: Session, *, account_id: Any, user_ids: Sequence[Any]

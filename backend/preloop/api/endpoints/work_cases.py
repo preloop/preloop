@@ -49,6 +49,7 @@ from preloop.models.crud.work_case import DECISION_EVIDENCE_VERSION, RECORD_LIMI
 from preloop.models.db.session import get_db_session
 from preloop.models.models.user import User
 from preloop.models.schemas.flow_execution import ExecutionRetryKind
+from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.route_fields import RouteFields
 from preloop.services.member_scope import (
     ensure_execution_visible,
@@ -148,6 +149,10 @@ class ApprovalReceipt(BaseModel):
     state: Literal["waiting", "received", "missing", "not_run"]
     status: Optional[str] = None
     summary: Optional[str] = None
+    ran_at: Optional[datetime] = Field(
+        default=None,
+        description="Set when the audit log, not the tool's own result, says so.",
+    )
 
 
 class RuleDraft(BaseModel):
@@ -286,12 +291,18 @@ def _name(user: Any) -> str:
 
 
 def _may(db: Session, user: User, permission: str) -> bool:
-    """Soft permission check: True when the caller holds ``permission``."""
+    """Soft check: the caller holds ``permission`` and the account allows it."""
     try:
         ensure_permission_in_oss(db, user, permission)
     except HTTPException:
         return False
-    return user_holds_permission(db, user, permission)
+    return (
+        user_holds_permission(db, user, permission)
+        and authorize(
+            AuthorizationContext(db=db, user=user, account_id=user.account_id),
+            permission,
+        ).allowed
+    )
 
 
 def _naming(db: Session, user: User) -> Any:
@@ -406,15 +417,29 @@ def _rule_facts(row: Any) -> ApprovalRuleFacts:
     )
 
 
-def _receipt(row: Any) -> ApprovalReceipt:
-    """Approval alone does not prove the tool ran: read the correlated result."""
+def _receipt(db: Session, user: User, row: Any) -> ApprovalReceipt:
+    """Approval alone does not prove the tool ran: read the correlated result.
+
+    A caller that waits for the decision gets the result itself, so nothing is
+    stored on the request. The audit log then has the call. That record is only
+    for a reader of the audit log.
+    """
     if row.status in {"declined", "expired", "cancelled"}:
         return ApprovalReceipt(state="not_run")
     if row.status == "pending":
         return ApprovalReceipt(state="waiting")
     result = row.tool_result if isinstance(row.tool_result, dict) else None
     if not result:
-        return ApprovalReceipt(state="missing")
+        call = (
+            crud_work_case.approved_call(db, account_id=user.account_id, request=row)
+            if _may(db, user, "view_audit_logs")
+            else None
+        )
+        if call is None:
+            return ApprovalReceipt(state="missing")
+        return ApprovalReceipt(
+            state="received", status=call.status, ran_at=_aware(call.timestamp)
+        )
     status = result.get("status") or ("error" if result.get("error") else "ok")
     summary = result.get("summary") or result.get("error")
     return ApprovalReceipt(
@@ -714,7 +739,7 @@ def read_approval_case(
             or crud_chat.eligible_approver(db, current_user, row.id)
         ),
         cannot_decide_reason=reason,
-        receipt=_receipt(row),
+        receipt=_receipt(db, current_user, row),
         own_refusal=own_refusal,
         access_request_state=existing.state if existing else None,
         rule_draft=draft,

@@ -133,6 +133,14 @@ export interface ApprovalTimelineEntry {
   timestamp: string;
 }
 
+/** How the audit log says an approved call ended. */
+const CALL_END: Record<string, string> = {
+  executed: 'The call ran.',
+  upstream_error: 'The call ran. The server returned an error.',
+  failed: 'The call was let through and failed.',
+  cancelled: 'The call was cancelled by its caller.',
+};
+
 @customElement('approval-view')
 export class ApprovalView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -2646,13 +2654,18 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     const result =
       request.status === 'pending'
         ? 'Waiting for a decision.'
-        : receipt?.state === 'received'
-          ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
-          : receipt?.state === 'not_run'
-            ? 'The call did not run.'
-            : receipt?.state === 'missing'
-              ? 'Cannot tell yet. No tool receipt was recorded for this call.'
-              : html`<span class="stroke"></span>`;
+        : receipt?.state === 'received' && receipt.ran_at
+          ? html`${CALL_END[receipt.status ?? ''] ?? 'The call ended.'}
+              <span class="meta">${formatRelativeTime(receipt.ran_at)}</span>`
+          : receipt?.state === 'received'
+            ? (receipt.summary ?? `The tool reported ${receipt.status}.`)
+            : receipt?.state === 'not_run'
+              ? 'The call did not run.'
+              : receipt?.state === 'missing'
+                ? data?.record.can_open
+                  ? 'Cannot tell yet. No result was recorded for this call.'
+                  : 'Cannot tell. The audit log may show whether this call ran, and you cannot open it.'
+                : html`<span class="stroke"></span>`;
     return [
       { id: 'asked', label: 'Asked by', body: asked },
       {
@@ -2689,7 +2702,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         body: result,
         tone:
           receipt?.state === 'received'
-            ? 'ok'
+            ? receipt.ran_at && receipt.status !== 'executed'
+              ? 'warn'
+              : 'ok'
             : receipt?.state === 'missing'
               ? 'warn'
               : undefined,

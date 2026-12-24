@@ -63304,6 +63304,13 @@ components:
           - type: string
           - type: 'null'
           title: Summary
+        ran_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Ran At
+          description: Set when the audit log, not the tool's own result, says so.
       type: object
       required:
       - state
