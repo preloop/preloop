@@ -11,15 +11,16 @@ class ApprovalReadiness(RouteFields):
     """Configured human route, independent of enforcement or notification delivery."""
 
     enforced: bool = True
-    claude_code_prompts: Literal["ask", "terminal"] = Field(
-        default="ask",
+    claude_code_prompts: Literal["ask", "terminal"] | None = Field(
+        default=None,
         description=(
             "Where prompts Claude Code raises itself are answered: by a person "
-            "in Preloop, or in the terminal. Independent of enforced."
+            "in Preloop, or in the terminal. Independent of enforced. Null where "
+            "it is not evaluated, as for one request."
         ),
     )
-    claude_code_prompts_source: Literal["agent", "account", "default"] = Field(
-        default="default",
+    claude_code_prompts_source: Literal["agent", "account", "default"] | None = Field(
+        default=None,
         description=(
             "What decides claude_code_prompts: the agent's own setting, the "
             "account default, or nothing set."

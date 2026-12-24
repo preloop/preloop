@@ -52,9 +52,13 @@ func runAgentsApprovalsEnable(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	// The command states a choice either way. The update offer has no such
+	// flag and keeps an earlier opt-out.
+	var choice *bool
 	noPrompts := false
 	if flag := cmd.Flags().Lookup("no-claude-prompts"); flag != nil {
 		noPrompts = flag.Value.String() == "true"
+		choice = &noPrompts
 	}
 	if noPrompts && !isClaudeCodeAgent(agent) {
 		return errors.New("--no-claude-prompts applies to Claude Code only")
@@ -75,7 +79,7 @@ func runAgentsApprovalsEnable(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(out, "The approval hooks of %s are already installed.\n", agent.Name) //nolint:errcheck
 		return nil
 	}
-	return addApprovalHooks(out, agent, noPrompts)
+	return addApprovalHooks(out, agent, choice)
 }
 
 // setClaudePromptHook adds or removes only the PermissionRequest hook of a
@@ -150,7 +154,7 @@ func approvalsEnableClient(agent AgentConfig, baseURL string) (*api.Client, stri
 
 // addApprovalHooks installs the approval hooks with the key the agent already
 // uses for MCP, after checking that it belongs to this agent.
-func addApprovalHooks(out io.Writer, agent AgentConfig, noClaudePrompts bool) error {
+func addApprovalHooks(out io.Writer, agent AgentConfig, noClaudePrompts *bool) error {
 	state, err := loadLocalEnrollmentState(agent)
 	if err != nil {
 		return fmt.Errorf("set up %s with preloop agents onboard first", agent.Name)
@@ -181,16 +185,20 @@ func addApprovalHooks(out io.Writer, agent AgentConfig, noClaudePrompts bool) er
 	if err := verifyManualAgentKey(client, managed.ID, token); err != nil {
 		return err
 	}
-	if noClaudePrompts {
+	if noClaudePrompts != nil && isClaudeCodeAgent(agent) {
 		previous := noClaudePromptsChoice
-		noClaudePromptsChoice = &noClaudePrompts
+		noClaudePromptsChoice = noClaudePrompts
 		defer func() { noClaudePromptsChoice = previous }()
 	}
 	if err := installApprovalHooks(agent, base, token, out); err != nil {
 		return err
 	}
 	if isClaudeCodeAgent(agent) {
+		// Prints nothing when the prompt hook was left out.
 		printClaudePromptNotice(out, agent, client, base, managed.ID)
+		if !claudePromptHookInstalled() {
+			fmt.Fprintln(out, "  Claude Code's own prompts stay in the terminal.") //nolint:errcheck
+		}
 		if _, err := enablePermissionPromptBuiltin(client, managed.ID, out); err != nil {
 			fmt.Fprintf(out, "  Warning: %v\n", err) //nolint:errcheck
 		}

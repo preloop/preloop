@@ -159,6 +159,7 @@ from preloop.schemas.gateway_usage import (
     DashboardTelemetryResponse,
 )
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_ASK,
     AccountGovernanceDefaults,
     AccountGovernanceDefaultsResponse,
     FlowGovernanceResponse,
@@ -6697,6 +6698,8 @@ def get_native_approval_readiness(
         or defaults.get("native_tool_approvals")
         or "enforce"
     ) != "off"
+    result.claude_code_prompts = CLAUDE_CODE_PROMPTS_ASK
+    result.claude_code_prompts_source = "default"
     for source, values in (("agent", config), ("account", defaults)):
         if choice := claude_code_prompts_value(values.get("claude_code_prompts")):
             result.claude_code_prompts = choice

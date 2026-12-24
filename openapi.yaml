@@ -63047,24 +63047,27 @@ components:
           title: Enforced
           default: true
         claude_code_prompts:
-          type: string
-          enum:
-          - ask
-          - terminal
+          anyOf:
+          - type: string
+            enum:
+            - ask
+            - terminal
+          - type: 'null'
           title: Claude Code Prompts
           description: 'Where prompts Claude Code raises itself are answered: by a
-            person in Preloop, or in the terminal. Independent of enforced.'
-          default: ask
+            person in Preloop, or in the terminal. Independent of enforced. Null where
+            it is not evaluated, as for one request.'
         claude_code_prompts_source:
-          type: string
-          enum:
-          - agent
-          - account
-          - default
+          anyOf:
+          - type: string
+            enum:
+            - agent
+            - account
+            - default
+          - type: 'null'
           title: Claude Code Prompts Source
           description: 'What decides claude_code_prompts: the agent''s own setting,
             the account default, or nothing set.'
-          default: default
         workflow_name:
           anyOf: &id008
           - type: string

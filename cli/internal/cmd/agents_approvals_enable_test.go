@@ -331,3 +331,46 @@ func TestApprovalsEnableLeavesManagedSettingsAlone(t *testing.T) {
 		t.Errorf("changed %v", got)
 	}
 }
+
+// Where approval hooks are missing too, the command still states a choice
+// about Claude Code's own prompts, and the update offer keeps the old one.
+func TestAddingApprovalHooksAppliesThePromptChoice(t *testing.T) {
+	f, agent, _ := onboardedClaude(t, toolsOnlySelection())
+	settings, err := approvalHookConfigPath(permissionSourceClaudeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name      string
+		run       func(io.Writer) error
+		installed bool
+	}{
+		{"opt out", func(w io.Writer) error { return approvalsEnable(t, w, true) }, false},
+		{"update offer keeps the opt-out", func(w io.Writer) error {
+			cmd := &cobra.Command{}
+			cmd.SetOut(w)
+			offer := updateOffer{agent: agent, targeted: true, missing: []string{"approvals"}}
+			return reviewUpdateOffer(cmd, nil, offer, f.rig.server.URL)
+		}, false},
+		{"opt in", func(w io.Writer) error { return approvalsEnable(t, w, false) }, true},
+	} {
+		doc, err := loadJSONDocument(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(doc, "hooks")
+		if err := writeJSONDocument(settings, doc); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := step.run(&out); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if !nativeApprovalGatesInstalled(agent) || claudePromptHookInstalled() != step.installed || claudePromptsOptedOut(agent) == step.installed {
+			t.Errorf("%s: wrong hooks", step.name)
+		}
+		if strings.Contains(out.String(), "also asked in Preloop") != step.installed || strings.Contains(out.String(), "stay in the terminal") == step.installed {
+			t.Errorf("%s: output contradicts the choice: %s", step.name, out.String())
+		}
+	}
+}
