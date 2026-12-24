@@ -47100,6 +47100,98 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/mine:
+    get:
+      tags:
+      - Policies
+      summary: Mine
+      description: List my pending requests or follow a link to one of my past requests.
+      operationId: mine_api_v1_policies_proposals_mine_get
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: proposal
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Proposal
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: true
+                title: Response Mine Api V1 Policies Proposals Mine Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/withdraw:
+    post:
+      tags:
+      - Policies
+      summary: Withdraw
+      description: Cancel only the signed-in member's pending request without applying
+        it.
+      operationId: withdraw_api_v1_policies_proposals__pid__withdraw_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Withdraw Api V1 Policies Proposals  Pid  Withdraw
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/decline:
     post:
       tags:

@@ -43,10 +43,11 @@ describe('Rule proposals', () => {
     },
   };
 
-  it('shows the proposer the full diff without decision controls', async () => {
+  it('allows a proposer who cannot review their batch to withdraw it', async () => {
     const row = {
       ...proposal,
       own_proposal: true,
+      can_withdraw: true,
       diff: {
         changes: [
           ...proposal.diff.changes,
@@ -59,7 +60,10 @@ describe('Rule proposals', () => {
     );
     expect(view.shadowRoot!.querySelectorAll('.diff')).to.have.length(2);
     expect(view.shadowRoot!.textContent).to.include('Another reviewer');
-    expect(view.shadowRoot!.querySelector('.actions')).not.to.exist;
+    const actions = view.shadowRoot!.querySelectorAll('.actions sl-button');
+    expect(Array.from(actions, (button) => button.textContent?.trim())).to.eql([
+      'Withdraw',
+    ]);
   });
 
   describe('review deadlines', () => {

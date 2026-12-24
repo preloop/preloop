@@ -30,7 +30,7 @@ the console. No CLI is required.
 | `simulate_policy` | No draft compares recorded decisions with current policy. Supply `yaml`, `operations` or your `proposal_id` to compare current and proposed decisions. Set `limit` to 1–100, default 50. |
 | `propose_policy_change` | Supply either complete `yaml` or ordered `operations`. Returns `id`, the diff, checks, simulation, risk summary, expiry and `console_url`. It never applies a change. |
 | `get_policy_proposal` | Pass `proposal_id` to read one of your proposals and its status. |
-| `list_policy_proposals` | Your proposals, newest first. Optional `offset` and `limit` (1–100). Use the same user and calling credential. |
+| `list_policy_proposals` | Your proposals, newest first. Optional `offset` and `limit` (1–100). Includes your console requests and proposals made with the current credential. |
 
 For example, find approval decisions for a tool and an exact stored rule
 description. A decision and the eventual outcome can be separate events.
@@ -92,6 +92,18 @@ It makes no upstream tool calls. Missing arguments, redactions, ambiguous routes
 and unavailable evaluation context can prevent comparisons. A sample cannot
 predict future calls or reconstruct every historical identity, grant or set
 assignment. Review the diff even when the sample shows no changes.
+
+## Withdraw a pending proposal
+
+In either console, open **Rules**, expand your pending proposal and select
+**Withdraw**. Confirm to remove it from review. Active rules stay unchanged.
+Preloop records the withdrawal and notifies reviewers through the configured
+channels. A reviewer who follows the original link sees the withdrawn status.
+
+Members can use `list_policy_proposals` and `get_policy_proposal` when enabled
+to check their own requests, including withdrawn ones. The summary identifies
+the affected targets without exposing replay data. Withdrawal requires a
+signed-in console session.
 
 ## Review and decide
 

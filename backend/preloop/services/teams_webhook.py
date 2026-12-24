@@ -16,6 +16,7 @@ def approval_card(
     *,
     rows: list[tuple[str, str]] | None = None,
     timeout_notice: str | None = None,
+    action_title: str = "Review",
 ) -> dict[str, Any]:
     """Build a Workflows card with one review action within the wire limit.
 
@@ -42,7 +43,7 @@ def approval_card(
             *notice,
         ],
         review_url,
-        "Review",
+        action_title,
         "Teams approval notice exceeds 28 KB",
     )
 
