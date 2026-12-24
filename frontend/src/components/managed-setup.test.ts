@@ -1,4 +1,11 @@
-import { expect, fixture, html, oneEvent, waitUntil } from '@open-wc/testing';
+import {
+  expect,
+  fixture,
+  html,
+  oneEvent,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import { sendKeys, setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 import type { LitElement } from 'lit';
@@ -200,6 +207,11 @@ describe('Managed setup across console entry points', () => {
   async function toggle(root: ShadowRoot, enabled = true): Promise<void> {
     const control = root.querySelector<HTMLInputElement>('sl-switch')!;
     expect(control.checked).to.equal(!enabled);
+    const more = control.closest('details');
+    if (more && !more.open) {
+      more.open = true;
+      await nextFrame();
+    }
     control.focus();
     await sendKeys({ press: 'Space' });
     await waitUntil(() => control.checked === enabled);
@@ -271,39 +283,35 @@ describe('Managed setup across console entry points', () => {
     await toggle(root);
     for (const client of clients) {
       edit(root, 'select:has(option[value="cursor"])', client);
+      // No server needs a sign-in, so the command follows the choice.
       await advance(root, 2);
-      await advance(root, 3);
-      expect(root.querySelector('code')?.textContent).to.equal(
-        baseUrl + '/discovery'
-      );
-      await advance(root, 4);
-      const url = await copied(root, 'Copy endpoint');
-      expect(url).to.equal(baseUrl + '/discovery');
-      expect(root.querySelector('code')?.textContent).to.equal(url);
+      const url = baseUrl + '/discovery';
       const code = root.querySelector('pre')?.textContent;
       if (code) expect(await copied(root, 'Copy setup command')).to.equal(code);
+      else expect(await copied(root, 'Copy endpoint')).to.equal(url);
+      expect(root.querySelector('code')?.textContent).to.equal(url);
+      expect(root.querySelector('details')?.textContent).to.include(
+        'What this allows'
+      );
       checkCommand(client, code || url, url);
       expect(root.textContent)
         .to.include('search_tools')
         .and.include('call_tool');
-      for (let i = 3; i > 0; i--) {
-        root.querySelector<HTMLElement>('footer sl-button')!.click();
-        await waitUntil(() =>
-          root.querySelector('.steps')?.textContent?.includes('Step ' + i)
-        );
-      }
+      root.querySelector<HTMLElement>('footer sl-button')!.click();
+      await waitUntil(() =>
+        root.querySelector('.steps')?.textContent?.includes('Step 1')
+      );
     }
+    edit(root, 'select:has(option[value="cursor"])', 'other');
     await toggle(root, false);
     await advance(root, 2);
-    await advance(root, 3);
-    await advance(root, 4);
     expect(await copied(root, 'Copy endpoint')).to.equal(baseUrl);
   });
 
   it('keeps an existing binding scoped, never starts registration, and refuses a missing set', async () => {
     const root = await connect();
     await toggle(root);
-    edit(root, 'select', 'key');
+    edit(root, 'select[data-auth]', 'key');
     await waitUntil(() => root.querySelector('option[value="key:binding"]'));
     edit(root, 'select:has(option[value="key:binding"])', 'key:binding');
     await waitUntil(() => root.querySelector('sl-switch'));
@@ -1663,7 +1671,7 @@ describe('Managed setup across console entry points', () => {
     expect(
       root.querySelector('select:has(option[value="selection"])')
     ).to.have.property('value', docs.id);
-    edit(root, 'select', 'key');
+    edit(root, 'select[data-auth]', 'key');
     await waitUntil(
       () => root.querySelector('option[value="cursor"]') === null
     );

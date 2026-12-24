@@ -102,6 +102,9 @@ describe('Provider sign-in in the server inventory', () => {
       const p = url.searchParams;
       const method =
         init?.method || (input instanceof Request ? input.method : 'GET');
+      // The page's own list of asked servers, not a read per row.
+      if (method === 'GET' && path === '/server-requests')
+        return Response.json({ items: [] });
       if (
         method !== 'GET' ||
         (url.protocol !== 'data:' && path !== '/console/me')

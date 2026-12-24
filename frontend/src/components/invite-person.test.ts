@@ -69,6 +69,8 @@ function stubApi(
     mail?: boolean;
     setsStatus?: number;
     canManage?: boolean;
+    privateSet?: boolean;
+    samples?: unknown[];
   } = {}
 ) {
   const writes: { url: string; body: unknown }[] = [];
@@ -115,7 +117,8 @@ function stubApi(
       writes.push({ url, body: null });
       return options.delayed ?? json({ email_sent: true });
     }
-    if (url.includes('/effective-access/samples')) return json({ samples: [] });
+    if (url.includes('/effective-access/samples'))
+      return json({ samples: options.samples ?? [] });
     if (url.includes('/effective-access/choices'))
       return json({
         subjects: [],
@@ -170,7 +173,14 @@ function stubApi(
     if (url.includes('/tool-sets'))
       return options.setsStatus
         ? json({ detail: 'Forbidden' }, options.setsStatus)
-        : json(sets);
+        : json(
+            options.privateSet
+              ? [
+                  ...sets,
+                  { ...sets[0], id: 'own', name: 'Agent own', private: true },
+                ]
+              : sets
+          );
     if (url.includes('/approval-routes'))
       return json([{ id: 'wf-1', name: 'Support review' }]);
     return json({});
@@ -475,6 +485,63 @@ describe('invite-person', () => {
     await waitUntil(() => !primary(el).hasAttribute('disabled'));
     return el;
   }
+
+  it('never offers a person the private selection of an agent', async () => {
+    stubApi({ privateSet: true });
+    localStorage.setItem('accessToken', 'local');
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    expect(root(el).textContent).to.contain('Support tools');
+    expect(root(el).textContent).not.to.contain('Agent own');
+  });
+
+  it('does not send an invitation the review says is refused', async () => {
+    const stage = {
+      key: 'private_selection',
+      label: 'Tool set',
+      outcome: 'block',
+      detail: 'This tool selection belongs to one agent',
+    };
+    // Reached through a team, which no list on this page can filter.
+    const writes = stubApi({
+      samples: [
+        {
+          tool_id: 'srv-1/refund',
+          tool_name: 'refund',
+          server_name: 'Payments',
+          arguments: {},
+          preview: {
+            scope: 'proposed',
+            outcome: 'blocked',
+            controlling: stage,
+            stages: [stage],
+            assignments: [],
+            credential: {},
+            unknowns: [],
+            signin: [],
+            approval_route: null,
+          },
+        },
+      ],
+    });
+    localStorage.setItem('accessToken', 'local');
+    const el = await openDialog();
+    await fillPerson(el);
+    primary(el).click();
+    await el.updateComplete;
+    root(el).querySelector<HTMLInputElement>('input[name="set"]')!.click();
+    primary(el).click();
+    await el.updateComplete;
+    await waitUntil(() =>
+      root(el).textContent!.includes('belongs to one agent')
+    );
+    expect(root(el).textContent).to.contain('Go back');
+    expect(primary(el).hasAttribute('disabled')).to.be.true;
+    await el.send();
+    expect(writes).to.be.empty;
+  });
 
   for (const status of [402, 503]) {
     it(`requires explicit retry after refusal and stops on uncertainty (${status})`, async () => {

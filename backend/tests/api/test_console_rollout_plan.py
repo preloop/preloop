@@ -495,6 +495,7 @@ def test_plan_without_team_counts_only_the_chosen_outcomes(
     client: TestClient, db_session: Session, test_user: models.User
 ) -> None:
     """Acceptance 21."""
+    member(db_session, test_user.account_id)
     client.put(OUTCOMES, json={"choices": ["review", "approve"]})
     body = client.get(PLAN).json()
     team = body["team"]
@@ -522,9 +523,13 @@ def test_plan_without_team_counts_only_the_chosen_outcomes(
 
 
 def test_both_rails_done_completes_the_plan(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Acceptance 21: two complete outcomes complete the plan."""
+    member(db_session, test_user.account_id)
     client.put(OUTCOMES, json={"choices": ["review", "approve"]})
 
     def done(_db: Any, _account: Any, outcome: str, *_args: Any) -> list[setup.Step]:

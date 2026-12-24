@@ -6,7 +6,7 @@ import {
 } from './people-controls';
 import { pinControl } from '../../components/pin-view';
 import { focusFormTitle, type FormRequest } from '../../services/console-form';
-import { Router } from '../../router';
+import { LOCATION_CHANGED, Router } from '../../router';
 import { LitElement, css, html, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
@@ -331,6 +331,8 @@ export class MembersView extends LitElement {
   @state() private session: ConsoleSession | null = null;
   @state() private query: PeopleQuery = { q: '', state: '' };
   @state() private inviting = false;
+  /** An invite link brought a person here who may not invite. */
+  @state() private inviteDenied = false;
   /** Invite several people: drafts live only inside that dialog. */
   @state() private invitingSeveral = false;
   @state() private resumed?: ReviewedDraft;
@@ -406,6 +408,7 @@ export class MembersView extends LitElement {
     const params = new URLSearchParams(location.search);
     this.accessLost = false;
     this.directoryDenied = false;
+    window.addEventListener(LOCATION_CHANGED, this.followLink);
     const activation = ++this.activation;
     this.pending = location.pathname.endsWith('/invitations');
     this.query = {
@@ -427,6 +430,8 @@ export class MembersView extends LitElement {
           this.pending ? 'Pending invitations' : 'People'
         );
       this.inviting = invite && this.canInvite;
+      this.inviteDenied =
+        (invite || several) && !!session?.enabled && !this.canInvite;
       this.invitingSeveral = several && this.allowed && this.canInvite;
       if (this.allowed && hasPermission(session?.permissions, 'manage_users')) {
         void getFeatures()
@@ -465,6 +470,7 @@ export class MembersView extends LitElement {
 
   disconnectedCallback(): void {
     ++this.activation;
+    window.removeEventListener(LOCATION_CHANGED, this.followLink);
     this.clearInvite();
     for (const release of this.cleanup.splice(0)) release();
     this.pager?.disconnect();
@@ -593,6 +599,16 @@ export class MembersView extends LitElement {
     this.launch = undefined;
     this.initialEmail = undefined;
     this.inviting = false;
+  };
+
+  /** The menu link can lead to the page that is already shown. */
+  private readonly followLink = (): void => {
+    const people = location.pathname.replace(/\/invitations\/?$/, '');
+    if (
+      people === '/console/people' &&
+      new URLSearchParams(location.search).get('dialog') === 'invite'
+    )
+      this.openInvite();
   };
 
   private openInvite(): void {
@@ -1030,6 +1046,14 @@ export class MembersView extends LitElement {
         }}
       >
         ${this.renderFilters()}
+        ${
+          this.inviteDenied
+            ? html`<p slot="notice" role="status" data-invite-denied>
+                Inviting people needs permission. Ask an account admin to invite
+                them, or to review your access.
+              </p>`
+            : nothing
+        }
         ${
           failed || this.message
             ? html`<div slot="notice" role="alert">

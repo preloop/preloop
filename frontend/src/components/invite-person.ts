@@ -484,8 +484,9 @@ export class InvitePerson extends LitElement {
       this.roles = options.roles;
       this.teams = options.teams;
       this.workflows = options.workflows;
-      this.sets = sets;
-      if (this.resumed) this.restoreChoices(this.resumed, sets);
+      // One agent's own selection refuses everyone else.
+      this.sets = sets.filter((set) => !set.private);
+      if (this.resumed) this.restoreChoices(this.resumed, this.sets);
       this.toolNames = new Map(
         (choices.tools ?? []).map((t) => [
           t.id,
@@ -695,6 +696,16 @@ export class InvitePerson extends LitElement {
     return word ? word.charAt(0).toUpperCase() + word.slice(1) : 'They';
   }
 
+  /** The review found a selection that no person can use, so do not send. */
+  private get refused(): boolean {
+    return !!this.preview?.samples.some((sample) =>
+      sample.preview.stages.some(
+        (stage) =>
+          stage.key === 'private_selection' && stage.outcome === 'block'
+      )
+    );
+  }
+
   private get setName(): string {
     if (this.delegated) return 'No tool set planned';
     if (this.toolSet === NO_TOOLS) return 'No tools';
@@ -755,7 +766,7 @@ export class InvitePerson extends LitElement {
       this.sent ||
       this.uncertain ||
       !this.validatePerson() ||
-      !(this.plain || (this.toolSet && this.preview?.fresh))
+      !(this.plain || (this.toolSet && this.preview?.fresh && !this.refused))
     )
       return;
     this.sending = true;
@@ -1233,6 +1244,15 @@ export class InvitePerson extends LitElement {
             ></what-this-allows>`
       }
       ${
+        this.refused
+          ? html`<p class="error" role="alert">
+              This access includes a tool selection that belongs to one agent,
+              so every call by ${name} would be refused. Go back and choose
+              ${this.teamIds.length ? 'another tool set or team' : 'another tool set'}.
+            </p>`
+          : nothing
+      }
+      ${
         this.sendError
           ? html`<div class="error" role="alert" tabindex="-1">
               ${this.sendError}
@@ -1295,7 +1315,7 @@ export class InvitePerson extends LitElement {
       primary = html`<sl-button
         variant="primary"
         ?loading=${this.sending}
-        ?disabled=${this.uncertain || !(this.plain || this.preview?.fresh)}
+        ?disabled=${this.uncertain || !(this.plain || (this.preview?.fresh && !this.refused))}
         @click=${this.send}
         >Send invite</sl-button
       >`;

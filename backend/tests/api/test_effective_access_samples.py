@@ -634,3 +634,39 @@ def test_key_ceiling_rechecks_agent_permission(
             f"{ROOT}/preview", json=body | {"tool_id": f"{server.id}/lookup"}
         )
         assert response.status_code == 403
+
+
+def test_a_private_agent_selection_is_marked_and_refused_for_a_person(
+    admin_client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """The list marks an agent's own set, and the review names that refusal."""
+    server = _server(db_session, test_user.account_id)
+    members = {(server.id, None)}
+    own = _set(db_session, test_user.account_id, test_user.id, "Agent own", members)
+    named = _set(db_session, test_user.account_id, test_user.id, "Support", members)
+    agent = _agent(db_session, test_user.account_id, test_user.id)
+    db_session.add(
+        models.AgentAccess(
+            account_id=test_user.account_id,
+            user_id=test_user.id,
+            operation_id=uuid4(),
+            agent_id=agent.id,
+            tool_set_id=own.id,
+        )
+    )
+    db_session.commit()
+
+    rows = {row["id"]: row for row in admin_client.get("/api/v1/tool-sets").json()}
+    assert rows[str(own.id)]["private"] is True
+    assert rows[str(named.id)]["private"] is False
+
+    def refusals(set_id: UUID) -> list[str]:
+        return [
+            sample["preview"]["controlling"]["key"]
+            for sample in _samples(admin_client, **_invitee(tool_set_id=str(set_id)))
+            if sample["preview"]["controlling"]
+            and sample["preview"]["outcome"] == "blocked"
+        ]
+
+    assert set(refusals(own.id)) == {"private_selection"}
+    assert "private_selection" not in refusals(named.id)

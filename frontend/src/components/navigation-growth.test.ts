@@ -387,7 +387,7 @@ describe('sidebar growth', () => {
         'invite',
         ['invite_users'],
         ['team_management'],
-        '/console/people/invitations',
+        '/console/people/invitations?dialog=invite',
       ],
       ['emergency', ['manage_kill_switch'], [], '/console/emergency'],
     ];

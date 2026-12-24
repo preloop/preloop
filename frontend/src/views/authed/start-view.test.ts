@@ -1,4 +1,11 @@
-import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
+import {
+  aTimeout,
+  expect,
+  fixture,
+  html,
+  nextFrame,
+  waitUntil,
+} from '@open-wc/testing';
 import sinon from 'sinon';
 import { setViewport } from '@web/test-runner-commands';
 import {
@@ -190,6 +197,14 @@ describe('Start: What should Preloop do first?', () => {
   });
 
   it('saves a multi-selection and opens the rollout plan', async () => {
+    save = (body) => {
+      const choices = body.choices.map((choice) => ({
+        choice,
+        chosen_at: '2026-12-16T00:00:00Z',
+        chosen_by_you: true,
+      }));
+      return json(outcomes({ choices, landing: 'briefing', plan: true }));
+    };
     const view = await mount();
     cards(view)[1].click();
     cards(view)[0].click();
@@ -201,10 +216,50 @@ describe('Start: What should Preloop do first?', () => {
     expect(go.firstCall.args[0]).to.equal('/console/plan');
   });
 
-  it('opens Home for a single rail and the plan for the team card alone', () => {
-    expect(continueTarget(['govern'])).to.equal('/console');
-    expect(continueTarget(['team'])).to.equal('/console/plan');
-    expect(continueTarget(['review', 'automate'])).to.equal('/console/plan');
+  it('opens the rollout plan only when the server says there is one', () => {
+    expect(continueTarget(false, ['govern'])).to.equal(
+      '/console?outcome=govern'
+    );
+    expect(continueTarget(true, ['team'])).to.equal('/console/plan');
+    // A one-person account with two outcomes keeps them on Home.
+    expect(continueTarget(false, ['review', 'automate'])).to.equal(
+      '/console?outcome=review'
+    );
+  });
+
+  it('keeps Continue in reach below the cards on a phone', async () => {
+    await setViewport({ width: 390, height: 844 });
+    const view = await mount();
+    const [beside, below] = ['.beside', '.below'].map((name) =>
+      root(view).querySelector<HTMLElement>(name)!
+    );
+    expect(getComputedStyle(beside).display).to.equal('none');
+    expect(below.getBoundingClientRect().bottom).to.be.at.most(innerHeight);
+    cards(view)[0].click();
+    await view.updateComplete;
+    below.click();
+    await waitUntil(() => go.called);
+    await setViewport({ width: 1280, height: 800 });
+  });
+
+  it('drops the invitation line once something was chosen', async () => {
+    read = outcomes({
+      landing: 'start',
+      choices: [
+        {
+          choice: 'approve',
+          chosen_at: '2026-12-01T00:00:00Z',
+          chosen_by_you: true,
+        },
+      ],
+    });
+    fetchStub
+      .withArgs(sinon.match(/auth\/users\/me$/))
+      .resolves(json({ is_account_owner: true, email: 'owner@example.com' }));
+    const view = await mount();
+    await waitUntil(() => root(view).textContent!.includes('Already chosen'));
+    await aTimeout(50);
+    expect(root(view).textContent).not.to.include('Waiting for an invitation');
   });
 
   it('keeps the selection and offers Retry when saving fails', async () => {

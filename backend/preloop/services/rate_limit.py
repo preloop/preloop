@@ -150,6 +150,8 @@ CLAUDE_ORG_DEVICE = Rule("claude_org.device", 120, 60)
 TELEMETRY_OTLP_INGEST = Rule("telemetry.otlp_ingest", 600, 60)
 # Admin test push notifications per user.
 NOTIFICATIONS_TEST_PUSH = Rule("notifications.test_push", 5, 60)
+# Requests one member may send for servers an admin has to connect.
+SERVER_REQUEST = Rule("server.request", 10, 3600)
 # Account deletion requests, one budget per client address and one per
 # target (signed-in account, or the address a signed-out request names).
 ACCOUNT_DELETION_REQUEST = Rule("account.deletion_request", 3, 3600)
@@ -770,6 +772,7 @@ __all__ = [
     "AUTH_RESET_PASSWORD",
     "MemoryStore",
     "NOTIFICATIONS_TEST_PUSH",
+    "SERVER_REQUEST",
     "OAUTH_AUTHORIZE",
     "OAUTH_REGISTER",
     "OAUTH_REVOKE",

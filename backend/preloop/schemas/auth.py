@@ -232,6 +232,14 @@ class AuthUserResponse(BaseModel):
     email: EmailStr
     full_name: Optional[str] = None
     email_verified: bool
+    email_verification_required: bool = Field(
+        False,
+        description=(
+            "True in the registration response when this address must be "
+            "verified before the first sign-in. A client that would sign in "
+            "right after registering should ask for the verification instead."
+        ),
+    )
     is_superuser: bool = False
     is_account_owner: bool = False
     prefix_builtin_tools: bool = False

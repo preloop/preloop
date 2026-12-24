@@ -231,6 +231,7 @@ describe('New Tools · server preset', () => {
     for (const [name, value] of [
       ['url', 'https://example.com/mcp'],
       ['name', 'Records'],
+      ['tool_prefix', ''],
     ]) {
       const input = form.querySelector<HTMLInputElement>(
         '[name=' + name + ']'

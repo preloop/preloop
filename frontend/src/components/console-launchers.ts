@@ -1937,6 +1937,43 @@ export class ConsoleFindDialog extends LitElement {
  * selection closes the menu and opens the page that holds the form.
  * Hidden when nothing is addable.
  */
+const AGENT_ENTRY: AddAction = {
+  id: 'agent',
+  label: 'Add an agent',
+  place: 'Agents',
+  icon: 'robot',
+  consequence: 'An app you use, or an agent you run.',
+  href: '/console/agents',
+  phrases: [],
+};
+
+/** The one choice behind it, in the words of what the person has. */
+const AGENT_KINDS: Record<
+  string,
+  Pick<AddAction, 'label' | 'icon' | 'consequence'>
+> = {
+  'agent.connect': {
+    label: 'An app I use',
+    icon: 'plug',
+    consequence: 'Give Claude Code, Cursor or another app your tools.',
+  },
+  'agent.onboard': {
+    label: 'Agents on a computer',
+    icon: 'laptop',
+    consequence: 'Find the coding agents already installed and manage them.',
+  },
+  'agent.add': {
+    label: 'An agent I build or host',
+    icon: 'robot',
+    consequence: 'Give it its own key and a short list of tools.',
+  },
+  'agent.create': {
+    label: 'An agent I build or host',
+    icon: 'robot',
+    consequence: 'Give it its own key and a short list of tools.',
+  },
+};
+
 @customElement('console-add-menu')
 export class ConsoleAddMenu extends LitElement {
   @property({ attribute: false }) launch?: LaunchAction;
@@ -1944,6 +1981,8 @@ export class ConsoleAddMenu extends LitElement {
   @property({ type: Boolean }) pending = false;
   @state() private _open = false;
   @state() private _filter = '';
+  /** The second step: which kind of agent to add. */
+  @state() private _agents = false;
 
   @query('button.add') private _trigger?: HTMLButtonElement;
 
@@ -2049,6 +2088,7 @@ export class ConsoleAddMenu extends LitElement {
     if (!this._open) return;
     this._open = false;
     this._filter = '';
+    this._agents = false;
     document.removeEventListener('pointerdown', this._outside, true);
     if (restoreFocus) this._trigger?.focus();
   }
@@ -2070,7 +2110,8 @@ export class ConsoleAddMenu extends LitElement {
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.close();
+      if (this._agents) void this._step(false);
+      else this.close();
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const step = event.key === 'ArrowDown' ? 1 : -1;
@@ -2104,9 +2145,34 @@ export class ConsoleAddMenu extends LitElement {
     void this.launch?.(action.id);
   }
 
+  private async _step(agents: boolean): Promise<void> {
+    this._agents = agents;
+    this._filter = '';
+    await this.updateComplete;
+    (agents
+      ? this._items()[0]
+      : this.renderRoot.querySelector<HTMLElement>('[data-agents]')
+    )?.focus();
+  }
+
+  /**
+   * Three forms add an agent. The menu offers one entry for them and then
+   * asks which kind it is. Typing still finds each form by its own name.
+   */
+  private _entries(): AddAction[] {
+    const kinds = this.actions.filter((a) => a.id in AGENT_KINDS);
+    if (kinds.length < 2) return this.actions;
+    if (this._agents) return kinds.map((a) => ({ ...a, ...AGENT_KINDS[a.id] }));
+    if (this._filter) return this.actions;
+    const first = this.actions.indexOf(kinds[0]);
+    return this.actions.flatMap((a, i) =>
+      i === first ? [AGENT_ENTRY] : kinds.includes(a) ? [] : [a]
+    );
+  }
+
   render() {
     if (!this.pending && this.actions.length === 0) return nothing;
-    const matches = this.actions.filter((a) =>
+    const matches = this._entries().filter((a) =>
       a.label.toLocaleLowerCase().includes(this._filter)
     );
     return html`<button
@@ -2131,8 +2197,22 @@ export class ConsoleAddMenu extends LitElement {
           >
             <div class="menu-head" role="presentation">
               <b aria-live="polite"
-                >Add ${this._filter ? ' · ' + this._filter : ''}</b
+                >${this._agents ? 'Which agent?' : 'Add'}
+                ${this._filter ? ' · ' + this._filter : ''}</b
               >
+              ${
+                this._agents
+                  ? html`<button
+                      class="icon-button"
+                      type="button"
+                      aria-label="Back to Add"
+                      tabindex="-1"
+                      @click=${() => this._step(false)}
+                    >
+                      <sl-icon name="arrow-left" aria-hidden="true"></sl-icon>
+                    </button>`
+                  : nothing
+              }
               <button
                 class="icon-button"
                 type="button"
@@ -2153,15 +2233,18 @@ export class ConsoleAddMenu extends LitElement {
                   data-id=${action.id}
                   data-label=${action.label}
                   data-href=${action.href}
+                  ?data-agents=${action === AGENT_ENTRY}
+                  aria-haspopup=${action === AGENT_ENTRY ? 'menu' : nothing}
                   @pointerenter=${() => warmDestination(action.href)}
                   @focus=${() => warmDestination(action.href)}
-                  @click=${() => this._choose(action)}
+                  @click=${() => (action === AGENT_ENTRY ? this._step(true) : this._choose(action))}
                 >
                   <sl-icon name=${action.icon} aria-hidden="true"></sl-icon>
                   <span class="grow"
                     ><span class="label">${action.label}</span
                     ><span class="meta">${action.consequence}</span></span
                   >
+                  ${action === AGENT_ENTRY ? html`<sl-icon name="chevron-right" aria-hidden="true"></sl-icon>` : nothing}
                 </button>`
             )}
             <button class="foot" type="button" @click=${() => this.close()}>

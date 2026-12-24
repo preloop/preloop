@@ -2,9 +2,11 @@ import './capability-extension';
 import './upstream-connections';
 import { css, html, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
-import { scanMCPServer } from '../api';
+import type SlInput from '@shoelace-style/shoelace/dist/components/input/input.js';
+import { scanMCPServer, type CatalogServer } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import { currentConsoleSession } from '../console-session';
+import type { ConsolePlan } from '../console-plan-api';
 import type { PresetDiscovery } from './plan-rule-review';
 import {
   watchPendingSignIns,
@@ -19,11 +21,29 @@ import {
   rememberRuleSuggestions,
 } from '../utils/pending-rule-suggestions';
 import { formatLocalDateTime } from '../utils/date';
+import { prefixFrom, serverNameFrom } from '../utils/server-catalog';
+import {
+  answerServerRequest,
+  forgetServerRequest,
+  keepServerRequest,
+  keptServerRequest,
+  readServerRequest,
+  type ServerRequest,
+} from '../utils/server-requests';
+import {
+  keepPlanReturn,
+  planOf,
+  planStepLink,
+  rereadPlan,
+  withPlan,
+} from '../utils/plan-return';
+import { showToast } from './confirm-dialog';
 import { MCPServerForm, normalizeToolPrefix } from './mcp-server-form';
 import {
   toolsStyles,
   withMemberStates,
   request,
+  DirectoryError,
   inventory,
   focusTitle,
   type Totals,
@@ -58,6 +78,7 @@ interface Receipt {
   auth_type?: string;
   agent_key_header?: string;
   grant_revision?: string;
+  last_error?: string | null;
 }
 
 const value = (e: Event): string => (e.target as HTMLInputElement).value;
@@ -75,6 +96,10 @@ export class ConnectServer extends MCPServerForm {
   ) => void;
   @property() resume = '';
   @property() resumeMode?: Receipt['connection_mode'];
+  /** The waiting request this dialog answers; its server is filled in. */
+  @property() request = '';
+  @state() private asked?: ServerRequest;
+  @state() private askedNotice = '';
   @state() private step = 0;
   @state() private impact?: Impact;
   @state() private saved?: Receipt;
@@ -84,6 +109,10 @@ export class ConnectServer extends MCPServerForm {
     tools: ToolRoute[];
     time: string;
   };
+  /** What the check knew about a private address, which it did not contact. */
+  @state() private privateImpact?: Impact;
+  /** The person goes on without a check of this address. */
+  @state() private unchecked = false;
   private switching = false;
   private checkedUrl = '';
   private readonly lifetime = new AbortController();
@@ -179,6 +208,25 @@ export class ConnectServer extends MCPServerForm {
       .catalog-card {
         overflow-wrap: anywhere;
       }
+      .private {
+        display: grid;
+        gap: var(--sl-spacing-small);
+        margin-top: var(--sl-spacing-medium);
+      }
+      .private small {
+        color: var(--console-meta-color);
+      }
+      code,
+      .reason {
+        overflow-wrap: anywhere;
+      }
+      .facts {
+        display: grid;
+        gap: var(--sl-spacing-2x-small);
+      }
+      .facts small {
+        color: var(--console-meta-color);
+      }
     `,
   ];
 
@@ -192,6 +240,89 @@ export class ConnectServer extends MCPServerForm {
       void this.verify(false);
     }
     void focusTitle(this);
+  }
+  protected willUpdate(): void {
+    if (this.request && this._catalogLoaded && !this.askStarted) {
+      this.askStarted = true;
+      void this.fillFromRequest();
+    }
+  }
+  private askStarted = false;
+  /** The request whose server the admin left for the list. */
+  private leftRequest?: ServerRequest;
+  private returned = false;
+  /** Start with the server a member asked for, not with the list. */
+  private async fillFromRequest(): Promise<void> {
+    try {
+      const asked = await readServerRequest(this.request, this.lifetime.signal);
+      if (
+        this.lifetime.signal.aborted ||
+        this.returned ||
+        !this._choosing ||
+        this.step
+      )
+        return;
+      if (asked.state !== 'pending') {
+        this.askedNotice = 'This request already has an answer.';
+        return;
+      }
+      this.asked = asked;
+      const entry = this._catalog.find((item) => item.id === asked.catalog_id);
+      this._pickCatalog(entry ?? null);
+      if (!entry) {
+        this.serverName = asked.name;
+        this.serverUrl = asked.url ?? '';
+        this.toolPrefix = prefixFrom(asked.name);
+      }
+    } catch {
+      if (!this.lifetime.signal.aborted)
+        this.askedNotice =
+          'Could not load the request. Choose the server here.';
+    }
+  }
+  /** The server works now, so the people who asked for it can know. */
+  private async answerRequest(server: string): Promise<void> {
+    const request = this.asked?.id ?? keptServerRequest(server);
+    if (!request) return;
+    try {
+      await answerServerRequest(request, { server_id: server });
+      forgetServerRequest();
+      this.asked = undefined;
+      this.askedNotice = 'The people who asked for this server can see it now.';
+    } catch (error) {
+      this.askedNotice = `The server works, but the request still waits in the Inbox. ${(error as Error).message}`;
+      if (!this.isConnected) showToast(this.askedNotice, 'warning');
+    }
+  }
+
+  /** Another server is not an answer to the request, and starts clean. */
+  protected _showCatalog(): void {
+    this.returned = true;
+    if (this.asked) {
+      this.leftRequest = this.asked;
+      this.askedNotice = `The request for ${this.asked.name} still waits in the Inbox.`;
+      this.asked = undefined;
+      forgetServerRequest();
+    }
+    this.privateImpact = undefined;
+    this.unchecked = false;
+    this.checkedUrl = this.suggestedName = '';
+    super._showCatalog();
+  }
+
+  protected _pickCatalog(entry: CatalogServer | null): void {
+    super._pickCatalog(entry);
+    if (entry && entry.id === this.leftRequest?.catalog_id) {
+      this.asked = this.leftRequest;
+      this.leftRequest = undefined;
+      this.askedNotice = '';
+    }
+    // Nothing to fill in and no sign-in to choose: go and look at it.
+    if (
+      entry?.auth_type === 'none' &&
+      !Object.keys(entry.endpoint_options ?? {}).length
+    )
+      void this.check();
   }
   private async loadConnections(): Promise<void> {
     // The filtered inventory page cannot establish whether a server is connected.
@@ -241,7 +372,7 @@ export class ConnectServer extends MCPServerForm {
       return;
     }
     this.serverUrl = url.href;
-    this.serverName = this.serverName.trim() || url.hostname.split('.')[0];
+    this.serverName = this.serverName.trim() || serverNameFrom(url.href);
     const prefix = normalizeToolPrefix(this.toolPrefix);
     if (prefix && !/^[a-z0-9_]{1,32}$/.test(prefix)) {
       this.errorMessage =
@@ -250,6 +381,7 @@ export class ConnectServer extends MCPServerForm {
     }
     this.isLoading = true;
     this.errorMessage = '';
+    this.privateImpact = undefined;
     try {
       const data = {
         url: this.serverUrl,
@@ -266,32 +398,79 @@ export class ConnectServer extends MCPServerForm {
           signal: this.lifetime.signal,
         }
       );
-      if (this.server?.connection_mode === 'per_member' && !result.can_manage)
-        throw new Error('An account admin can edit this discovery connection.');
-      this.impact = result;
-      if (
-        (!this.server || this.server.url !== this.serverUrl) &&
-        this.checkedUrl !== this.serverUrl
-      ) {
-        this.agentKeyHeader = this.server?.agent_key_header || 'Authorization';
-        this.bearerToken = this.oauthClientSecret = '';
-        this.authType = result.oauth
+      this.accept(result);
+    } catch (error) {
+      const refused = error instanceof DirectoryError ? error : undefined;
+      if (refused?.code === 'private_address' && refused.detail?.impact)
+        this.privateImpact = refused.detail.impact as Impact;
+      else this.errorMessage = (error as Error).message;
+    } finally {
+      this.isLoading = false;
+    }
+  }
+  /** Go on to the sign-in with what is known about this address. */
+  private accept(result: Impact, unchecked = false): void {
+    if (this.server?.connection_mode === 'per_member' && !result.can_manage) {
+      this.errorMessage =
+        'An account admin can edit this discovery connection.';
+      return;
+    }
+    this.privateImpact = undefined;
+    this.unchecked = unchecked;
+    this.impact = result;
+    if (
+      (!this.server || this.server.url !== this.serverUrl) &&
+      this.checkedUrl !== this.serverUrl
+    ) {
+      this.agentKeyHeader = this.server?.agent_key_header || 'Authorization';
+      this.bearerToken = this.oauthClientSecret = '';
+      // A server that answers without sign-in may still offer one.
+      const open = this._catalogEntry?.auth_type === 'none' && !result.required;
+      this.authType = open
+        ? 'none'
+        : result.oauth
           ? 'oauth'
           : this._catalogEntry?.auth_type === 'bearer' || result.required
             ? 'bearer'
             : 'none';
-        this.connectionMode =
-          result.can_manage && this.authType !== 'none'
-            ? 'per_member'
-            : 'shared';
-      }
-      this.checkedUrl = this.serverUrl;
-      this.go(1);
-    } catch (error) {
-      this.errorMessage = (error as Error).message;
-    } finally {
-      this.isLoading = false;
+      this.connectionMode =
+        result.can_manage && this.authType !== 'none' ? 'per_member' : 'shared';
     }
+    const first = this.checkedUrl !== this.serverUrl;
+    this.checkedUrl = this.serverUrl;
+    this.go(
+      first && this._catalogEntry?.auth_type === 'none' && !result.required
+        ? 2
+        : 1
+    );
+  }
+  /** Only for a private address: every other refusal has to be put right. */
+  private privateNotice(): unknown {
+    const impact = this.privateImpact;
+    if (!impact) return nothing;
+    return html`<div role="alert" class="private">
+      <p>
+        This address is on a private network, so it was not checked. You can
+        connect it anyway. Preloop then contacts it when you save, and shows
+        what the first scan finds.
+      </p>
+      <small
+        >To have private addresses checked, an operator can allow the network
+        with the setting <code>MCP_OAUTH_ALLOWED_CIDRS</code>.</small
+      >
+      <div>
+        <sl-button
+          size="small"
+          data-unchecked
+          @click=${() => this.accept(impact, true)}
+          >${this.server ? 'Continue without checking' : 'Connect without checking'}</sl-button
+        >
+      </div>
+    </div>`;
+  }
+  /** Why the server could not be read, in the words of the last attempt. */
+  private get scanFailure(): string {
+    return (this.saved?.status === 'error' && this.saved.last_error) || '';
   }
   private review(): void {
     if (
@@ -455,6 +634,8 @@ export class ConnectServer extends MCPServerForm {
   private async authorize(): Promise<void> {
     if (!this.saved || !this.isConnected) return;
     rememberRuleSuggestions(this.saved.id);
+    keepPlanReturn();
+    if (this.asked) keepServerRequest(this.asked.id, this.saved.id);
     await this._startOAuthFlow(this.saved.id, this.switching);
     if (this.errorMessage) {
       clearRuleSuggestions();
@@ -507,13 +688,33 @@ export class ConnectServer extends MCPServerForm {
         tools: first.items,
         time: server.last_scan_at,
       };
+      void this.answerRequest(id);
+      this.plan = await rereadPlan(!!this.resume);
+      if (opts.signal.aborted) return;
       this.dispatchEvent(new CustomEvent('inventory-change'));
     } catch {
       this.errorMessage =
         'Could not verify discovery. Check the connection and try again.';
+      if (rescan) await this.readScanFailure();
     } finally {
       this.isLoading = false;
     }
+  }
+  /** A failed scan saves its reason on the server: show that one. */
+  private async readScanFailure(): Promise<void> {
+    const id = this.saved?.id;
+    if (!id) return;
+    const row = await request<Receipt>(
+      '/mcp-servers/' + encodeURIComponent(id),
+      { signal: this.lifetime.signal, cache: 'no-store' }
+    ).catch(() => undefined);
+    if (row?.id !== id || this.saved?.id !== id) return;
+    this.saved = {
+      ...this.saved,
+      status: row.status,
+      last_error: row.last_error,
+    };
+    if (this.scanFailure) this.errorMessage = '';
   }
   /** Refresh coverage on the same receipt without scanning or leaving setup. */
   refreshCoverage(): void {
@@ -663,9 +864,22 @@ export class ConnectServer extends MCPServerForm {
           : nothing
       }`;
   }
+  private suggestedName = '';
+  /** The prefix follows the name of a new server until someone edits it. */
+  private rename(name: string): void {
+    if (
+      !this.server &&
+      !this._catalogEntry &&
+      this.toolPrefix === prefixFrom(this.serverName)
+    )
+      this.toolPrefix = prefixFrom(name);
+    this.serverName = name;
+  }
   private serverFields(): unknown {
     const entry = this._catalogEntry;
     return html` ${entry ? html`<p>${entry.description} <a href=${entry.docs_url} target="_blank" rel="noopener noreferrer">Setup guide</a></p>` : nothing}
+      ${this.asked ? html`<p>Asked for: “${this.asked.reason}”</p>` : nothing}
+      ${entry && !this.server ? html`<div class="facts">${this._toolFacts(entry)}</div>` : nothing}
       ${
         entry && Object.keys(entry.endpoint_options || {}).length
           ? html`<sl-select
@@ -684,15 +898,16 @@ export class ConnectServer extends MCPServerForm {
         label="Server address"
         placeholder="https://example.com/mcp"
         .value=${this.serverUrl}
-        @sl-input=${(e: Event) => (this.serverUrl = value(e))}
-        @sl-change=${() => {
-          const host = URL.parse(this.serverUrl)?.hostname.split('.')[0];
-          if (host && !this.server && !this.serverName) {
-            this.serverName = host;
-            this.toolPrefix = host
-              .toLowerCase()
-              .replace(/[^a-z0-9_]/g, '_')
-              .slice(0, 32);
+        @sl-input=${(e: Event) => {
+          this.serverUrl = value(e);
+          this.privateImpact = undefined;
+          if (
+            !this.server &&
+            !this._catalogEntry &&
+            this.serverName === this.suggestedName
+          ) {
+            this.suggestedName = serverNameFrom(this.serverUrl);
+            this.rename(this.suggestedName);
           }
         }}
       ></sl-input>
@@ -702,7 +917,19 @@ export class ConnectServer extends MCPServerForm {
         label="Display name"
         maxlength="255"
         .value=${this.serverName}
-        @sl-input=${(e: Event) => (this.serverName = value(e))}
+        @sl-input=${(e: Event) => this.rename(value(e))}
+        @sl-focus=${(e: Event) => {
+          // Typing replaces a suggestion instead of adding to it. A click sets
+          // the cursor after this event, so select once more when it has,
+          // unless the person has begun to type.
+          const field = e.target as SlInput;
+          const select = (): void => {
+            if (this.serverName && this.serverName === this.suggestedName)
+              field.select();
+          };
+          select();
+          requestAnimationFrame(select);
+        }}
       ></sl-input>
       <sl-input
         name="tool_prefix"
@@ -720,6 +947,7 @@ export class ConnectServer extends MCPServerForm {
   }
   private signin(): unknown {
     return html`<p>Choose how people will sign in to ${this.serverName}.</p>
+      ${this.unchecked ? html`<p>The address was not checked, so Preloop cannot suggest a sign-in. Choose the one this server needs.</p>` : nothing}
       <sl-select
         name="auth_type"
         label="Authentication"
@@ -777,6 +1005,8 @@ export class ConnectServer extends MCPServerForm {
         >${this.serverName} · ${this.serverUrl.split('?')[0]} ·
         ${this._prefixPreview()}</small
       >
+      ${this.unchecked ? html`<p>This address is on a private network and was not checked.</p>` : nothing}
+      ${this._catalogEntry && !this.server ? html`<div class="facts">${this._toolFacts(this._catalogEntry)}</div>` : nothing}
       <h2>What this allows</h2>
       ${this.connectionMode === 'per_member' && this.authType === 'oauth' ? (!this.headerSupported ? html`<p>Header unavailable. This change leaves any saved agent key header in place.</p>` : html`<p>All dedicated keys on this server use ${!this.agentKeyHeader.trim() || this.agentKeyHeader.trim().toLowerCase() === 'authorization' ? 'a Bearer token in Authorization' : 'the raw key in ' + this.agentKeyHeader.trim()}. Member and service account sign-ins stay separate.</p>`) : nothing}
       ${this.server && this.server.connection_mode !== this.connectionMode ? html`<p>Changing sign-in may require new consent for ${impact.connections ?? 'existing'} connections.</p>` : nothing}
@@ -788,6 +1018,23 @@ export class ConnectServer extends MCPServerForm {
         Access also depends on the caller, discovered tools and provider
         permissions. No call has run.
       </div>`;
+  }
+  /** The plan as it stands after this server was scanned. */
+  @state() private plan?: ConsolePlan;
+  private get planRule(): string {
+    return withPlan(
+      '/console/rules?dialog=write&server=' + this.saved!.id,
+      !!this.resume
+    );
+  }
+  /** The plan's next step is this server's rule: offer it as the main action. */
+  private get nextRule(): boolean {
+    return (
+      this.step === 3 &&
+      !!this.verification &&
+      this.canWrite &&
+      !!planStepLink(this.plan, 'rule', !!this.resume)
+    );
   }
   private receipt(): unknown {
     const r = this.verification;
@@ -809,18 +1056,41 @@ export class ConnectServer extends MCPServerForm {
               ${this.presetAction()}`
           : html`
               <p role="status">
-                ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : 'Server saved, discovery unverified.'}
+                ${this.saved?.status === 'unknown' ? 'Server status unavailable.' : this.scanFailure ? 'Server saved, but the scan failed.' : 'Server saved, discovery unverified.'}
               </p>
+              ${this.scanFailure ? html`<p class="reason">${this.scanFailure}</p>` : nothing}
               ${!this.scanAllowed && this.saved?.status !== 'unknown' ? html`<p>Ask an account admin to check discovery.</p>` : nothing}
             `
       }
       <div class="links">
-        ${r && this.canWrite ? html`<a href=${'/console/rules/edit?server=' + this.saved!.id}>Write a rule</a>` : nothing}
+        ${
+          r && this.canWrite && !this.nextRule
+            ? html`<a
+                href=${
+                  planOf(!!this.resume)
+                    ? this.planRule
+                    : '/console/rules/edit?server=' + this.saved!.id
+                }
+                >Write a rule</a
+              >`
+            : nothing
+        }
         <a href=${'/console/tools?server=' + this.saved!.id}
           >Open ${this.saved!.name}</a
         >
       </div>`;
   }
+  /** What the wait is for; the button alone only shows a spinner. */
+  private get progress(): string {
+    if (!this.isLoading) return '';
+    const host = URL.parse(this.serverUrl)?.host || 'the server';
+    if (this.step === 0)
+      return `Asking ${host} how to sign in. This can take a few seconds.`;
+    if (this.step === 2)
+      return `Connecting to ${this.serverName} and reading its tools.`;
+    return '';
+  }
+
   render(): TemplateResult<1> {
     // Keep the verified state with only one focus trap and Escape handler.
     if (this.reviewing) return html``;
@@ -872,6 +1142,10 @@ export class ConnectServer extends MCPServerForm {
         ${choosing ? this._renderCatalog() : this.step === 0 ? this.serverFields() : this.step === 1 ? this.signin() : this.step === 2 ? this.impactReview() : this.receipt()}
       </div>
       ${this.errorMessage ? html`<p role="alert">${this.errorMessage}</p>` : nothing}
+      ${this.step === 0 ? this.privateNotice() : nothing}
+      <p role="status" ?hidden=${!this.progress && !this.askedNotice}>
+        ${this.progress || this.askedNotice}
+      </p>
       <footer slot="footer">
         <sl-button
           size="small"
@@ -887,26 +1161,34 @@ export class ConnectServer extends MCPServerForm {
             else if (this.step === 0) this._showCatalog();
             else this.go(this.step - 1);
           }}
-          >${this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
+          >${this.nextRule ? 'Done' : this.unverifiedSave || this.step === 3 ? 'Close' : choosing || (this.step === 0 && this.server) ? 'Cancel' : 'Back'}</sl-button
         >
         ${
-          !choosing
+          this.nextRule
             ? html`<sl-button
                 size="small"
                 variant="primary"
-                ?disabled=${this.unverifiedSave}
-                ?loading=${this.isLoading || this.oauthConnecting}
-                @click=${() => {
-                  if (this.step === 0) void this.check();
-                  else if (this.step === 1) this.review();
-                  else if (this.step === 2) void this.handleSave();
-                  else if (label === 'Done') this.closeModal(true);
-                  else if (consent) void this.authorize();
-                  else void this.verify(true);
-                }}
-                >${label}</sl-button
+                data-next
+                href=${this.planRule}
+                >Write a rule</sl-button
               >`
-            : nothing
+            : !choosing
+              ? html`<sl-button
+                  size="small"
+                  variant="primary"
+                  ?disabled=${this.unverifiedSave}
+                  ?loading=${this.isLoading || this.oauthConnecting}
+                  @click=${() => {
+                    if (this.step === 0) void this.check();
+                    else if (this.step === 1) this.review();
+                    else if (this.step === 2) void this.handleSave();
+                    else if (label === 'Done') this.closeModal(true);
+                    else if (consent) void this.authorize();
+                    else void this.verify(true);
+                  }}
+                  >${label}</sl-button
+                >`
+              : nothing
         }
       </footer></sl-dialog
     >`;

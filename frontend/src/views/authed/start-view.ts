@@ -82,11 +82,14 @@ export function inPlace(
   return `${progress.verified} of ${progress.total} already in place`;
 }
 
-/** Where Continue goes: the team plan for the team card or several choices. */
-export function continueTarget(choices: OutcomeChoice[]): string {
-  return choices.length > 1 || choices.includes('team')
-    ? '/console/plan'
-    : '/console';
+/**
+ * Where Continue goes: the rollout plan when the server says there is one,
+ * otherwise Home with the plan of the outcome chosen just now open.
+ */
+export function continueTarget(plan: boolean, chosen: OutcomeChoice[]): string {
+  if (plan) return '/console/plan';
+  const [first] = chosen;
+  return first && first !== 'team' ? '/console?outcome=' + first : '/console';
 }
 
 function validPlan(plan: ConsoleOutcomes | null): plan is ConsoleOutcomes {
@@ -308,6 +311,9 @@ export class StartView extends LitElement {
         gap: var(--sl-spacing-small);
         align-items: center;
       }
+      .reach {
+        display: none;
+      }
       .denied {
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
@@ -341,6 +347,23 @@ export class StartView extends LitElement {
         }
         header {
           flex-direction: column;
+        }
+        /* The cards are longer than a phone screen: keep Continue in reach. */
+        .beside {
+          display: none;
+        }
+        .reach {
+          display: block;
+          position: sticky;
+          bottom: 0;
+          z-index: 1;
+          margin-top: var(--sl-spacing-medium);
+          padding: var(--sl-spacing-small) 0
+            calc(var(--sl-spacing-small) + env(safe-area-inset-bottom));
+          background: var(--console-page);
+        }
+        .below {
+          width: 100%;
         }
         .card {
           min-height: 44px;
@@ -581,8 +604,7 @@ export class StartView extends LitElement {
       this.outcomes = saved;
       void loadNavigation().catch(() => undefined);
       announcePlanChange(currentConsoleSession()?.cache);
-      const all = saved.choices.map((c) => c.choice);
-      Router.go(continueTarget(all));
+      Router.go(continueTarget(saved.plan, choices));
     } catch (error) {
       if (signal.aborted) return;
       this.saveError =
@@ -762,27 +784,27 @@ export class StartView extends LitElement {
         Your access changed. <a href="/console">Return to Home</a>
       </p>`;
     const denied = this.outcomes && !this.outcomes.can_edit;
+    const next = (place: string): unknown =>
+      html`<sl-button
+        class=${place}
+        variant="primary"
+        ?disabled=${!this.selected.size}
+        ?loading=${this.saving}
+        @click=${this.scoped(this.save)}
+        >Continue</sl-button
+      >`;
     return html`<div class="page">
       <header>
         <div>
           <h1 tabindex="-1">What should Preloop do first?</h1>
           <div class="state">Choose one or more. You can come back later.</div>
         </div>
-        ${
-          denied
-            ? nothing
-            : html`<sl-button
-                variant="primary"
-                ?disabled=${!this.selected.size}
-                ?loading=${this.saving}
-                @click=${this.scoped(this.save)}
-                >Continue</sl-button
-              >`
-        }
+        ${denied ? nothing : next('beside')}
       </header>
       ${
         this.ownerEmail &&
         this.outcomes?.landing === 'start' &&
+        !this.outcomes.choices.length &&
         this.outcomes.can_edit
           ? html`<p style="overflow-wrap:anywhere">
               Waiting for an invitation? Ask your admin to invite
@@ -799,6 +821,7 @@ export class StartView extends LitElement {
           : html`<div class="cards" role="group" aria-label="Outcomes">
                 ${OUTCOME_CARDS.map((card) => this.renderCard(card))}
               </div>
+              <div class="reach">${next('below')}</div>
               ${
                 this.saveError
                   ? html`<div class="error" role="alert">
