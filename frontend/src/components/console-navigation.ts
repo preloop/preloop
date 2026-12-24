@@ -17,7 +17,7 @@ import { consolePanelMotion } from '../console-transition';
 
 /**
  * The new console frame: sidebar (232 px), icon rail (64 px, 768 to
- * 1199 px), drawer (labels over the page) and the phone bottom bar, plus
+ * 1199 px), either of which the person can hide, drawer (labels over the page) and the phone bottom bar, plus
  * the Find and Add placeholders of the top bar.
  *
  * The frame only links and highlights. Routing, guards and the routed page
@@ -646,6 +646,8 @@ export class ConsoleNavigation extends LitElement {
   @property({ type: Boolean }) partial = false;
   @property({ type: Boolean, reflect: true }) open = false;
   @property({ type: Boolean }) loading = false;
+  /** The person hid the sidebar and the rail. The drawer still opens. */
+  @property({ type: Boolean, reflect: true }) collapsed = false;
   /** The account name, shown first in the phone and rail drawer. */
   @property({ type: String }) account = '';
   /** Called on a link's focus or pointer intent (passive warming only). */
@@ -705,6 +707,22 @@ export class ConsoleNavigation extends LitElement {
       .static {
         width: 232px;
         flex: none;
+        overflow: clip;
+        /* The shell sets the time for a click only; it is 0 otherwise. */
+        transition: width var(--console-nav-motion, 0ms)
+          var(--console-motion-easing, ease-out);
+      }
+      /* The rows keep their width and are cut off, so they do not squeeze. */
+      .static > nav {
+        min-width: 231px;
+      }
+      :host([collapsed]) .static {
+        width: 0;
+        border-right-width: 0;
+      }
+      /* The shell's button stands left of the mark, on the bar's middle. */
+      .static .logo {
+        margin: calc(14px - var(--frame-hit) / 2) 20px 16px 60px;
       }
       /* A full-size target (44 px in the drawer) around a 24 px mark. */
       .logo {
@@ -897,6 +915,10 @@ export class ConsoleNavigation extends LitElement {
         .static {
           width: 64px;
         }
+        .static > nav,
+        .static > .compact {
+          min-width: 63px;
+        }
         .static .logo,
         .static .nav-label,
         .static .label,
@@ -937,7 +959,8 @@ export class ConsoleNavigation extends LitElement {
           justify-content: center;
           flex: none;
           height: 34px;
-          margin-bottom: 8px;
+          /* Below the shell's button. */
+          margin: 42px 0 8px;
         }
       }
       @media (max-width: 767px) {
@@ -1399,7 +1422,7 @@ export class ConsoleNavigation extends LitElement {
       aria-modal=${popup ? 'true' : nothing}
       aria-label=${popup ? 'Menu' : nothing}
       ?data-more=${this._moreOpen}
-      ?inert=${!popup && this.open}
+      ?inert=${!popup && (this.open || this.collapsed)}
       @keydown=${popup ? this._onKeydown : nothing}
     >
       ${
@@ -1416,12 +1439,13 @@ export class ConsoleNavigation extends LitElement {
           : html`<button
               class="nav-item compact"
               type="button"
-              aria-label="Menu"
-              title="Menu"
+              aria-label="Show labels"
+              title="Show labels"
+              aria-haspopup="dialog"
               aria-expanded="false"
               @click=${this._requestOpen}
             >
-              <sl-icon name="list" aria-hidden="true"></sl-icon>
+              <sl-icon name="chevron-double-right" aria-hidden="true"></sl-icon>
             </button>`
       }
       <a

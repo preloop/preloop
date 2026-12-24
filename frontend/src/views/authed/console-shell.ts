@@ -1,4 +1,5 @@
-import { installConsoleMotion } from '../../console-motion';
+import { installConsoleMotion, tooMany } from '../../console-motion';
+import { MOTION } from '../../motion-tokens';
 import { canStartRunnerSession, hasPermission } from '../../permissions';
 import { sessionsShape, sessionsPath } from './sessions-route';
 import type { FormHost } from '../../services/console-form';
@@ -15,6 +16,7 @@ import {
   type TemplateResult,
 } from 'lit';
 import { customElement, query, state } from 'lit/decorators.js';
+import { classMap } from 'lit/directives/class-map.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import '@shoelace-style/shoelace/dist/components/icon-button/icon-button.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
@@ -141,6 +143,10 @@ import {
 import { consolePage, type ConsolePage } from '../../components/console-page';
 import { legacyConsolePath } from '../../console-route-aliases';
 import { personalAccessRequest } from '../../access-request-route';
+import {
+  navigationHidden,
+  saveNavigationHidden,
+} from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
 import { clearPendingAsk } from '../../components/agent-ask';
@@ -377,6 +383,14 @@ export class ConsoleShell extends LitElement {
   @state()
   private _drawerOpen = false;
 
+  /** The person closed the sidebar or the rail (768 px and wider). */
+  @state()
+  private _navHidden = navigationHidden();
+  /** True while a click opens or closes it, so nothing else ever animates. */
+  @state()
+  private _navMoving = false;
+  private _navMotion?: number;
+
   private _drawerTrigger: HTMLElement | null = null;
   private _unsubscribePreferences?: () => void;
   private _unsubscribeProfile?: () => void;
@@ -527,6 +541,72 @@ export class ConsoleShell extends LitElement {
           display: grid;
         }
       }
+      /* From 768 px one button hides and shows the sidebar or the rail. It
+         stands over the corner both share with the top bar, so it does not
+         move. Its centre is the middle of the 64 px rail and of the bar. */
+      .frame-new {
+        position: relative;
+      }
+      .frame-nav-toggle {
+        display: none;
+        position: absolute;
+        z-index: 1;
+        top: 28px;
+        left: 32px;
+        transform: translate(-50%, -50%);
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        padding: 0;
+        background: none;
+        border: 0;
+        border-radius: 4px;
+        color: var(--console-body-color);
+        cursor: pointer;
+        font-size: 18px;
+      }
+      .frame-nav-toggle:hover {
+        background: var(--console-hover-tint);
+      }
+      .frame-nav-toggle:focus-visible {
+        outline: 2px solid var(--console-link-color);
+        outline-offset: -2px;
+      }
+      .frame-nav-toggle .count {
+        position: absolute;
+        top: -3px;
+        left: 17px;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        box-sizing: border-box;
+        border-radius: 8px;
+        background: var(--console-action);
+        color: var(--console-page);
+        font-size: 11px;
+        font-weight: 600;
+        line-height: 16px;
+        font-variant-numeric: tabular-nums;
+      }
+      @media (min-width: 768px) {
+        .frame-nav-toggle {
+          display: grid;
+        }
+        .frame-new.nav-hidden {
+          --console-bar-start: 64px;
+          /* Without it the page may use the whole window. */
+          --console-page-width: 100vw;
+        }
+        .frame-new.nav-moving {
+          --console-nav-motion: var(--console-motion-duration);
+        }
+      }
+      @media (pointer: coarse) {
+        .frame-nav-toggle {
+          width: 44px;
+          height: 44px;
+        }
+      }
       .frame-new .main-view .main-content {
         scroll-padding: 18px;
       }
@@ -672,6 +752,8 @@ export class ConsoleShell extends LitElement {
       .main-content > ::slotted(*) {
         width: 100%;
         max-width: var(--console-page-max-width);
+        transition: max-width var(--console-nav-motion, 0ms)
+          var(--console-motion-easing, ease-out);
       }
 
       .main-content.full-bleed > ::slotted(*) {
@@ -2128,6 +2210,21 @@ export class ConsoleShell extends LitElement {
     this._publishMainOffset();
   };
 
+  /** Hide or show the sidebar or the rail, and remember it here. */
+  private _toggleNavigation = (event: Event): void => {
+    this._navHidden = !this._navHidden;
+    saveNavigationHidden(this._navHidden);
+    // The page reflows on every frame, so a very long one switches at once.
+    this._navMoving = !tooMany([...this.children]);
+    window.clearTimeout(this._navMotion);
+    this._navMotion = window.setTimeout(() => {
+      this._navMoving = false;
+    }, MOTION.duration + 50);
+    this._publishMainOffset();
+    // Safari leaves focus where it was, which may be inside the hidden part.
+    (event.currentTarget as HTMLElement).focus();
+  };
+
   private _openDrawer = (event: Event) => {
     const detail = (event as CustomEvent<{ trigger?: HTMLElement }>).detail;
     this._drawerTrigger =
@@ -2871,7 +2968,10 @@ export class ConsoleShell extends LitElement {
    */
   private _publishMainOffset() {
     if (this._newFrame) {
-      const px = this._windowMode ? 0 : newFrameOffset(window.innerWidth);
+      const px =
+        this._windowMode || this._navHidden
+          ? 0
+          : newFrameOffset(window.innerWidth);
       this.style.setProperty('--console-main-offset', `${px}px`);
       return;
     }
@@ -2883,6 +2983,8 @@ export class ConsoleShell extends LitElement {
   }
 
   disconnectedCallback() {
+    window.clearTimeout(this._navMotion);
+    this._navMoving = false;
     closeOverviewShell();
     this._warmer.leave();
     this._cancelPages?.();
@@ -3061,7 +3163,12 @@ export class ConsoleShell extends LitElement {
         >${this._navigationAnnouncement}</span
       >
       <div
-        class="console-container ${this._newFrame ? 'frame-new' : ''}"
+        class=${classMap({
+          'console-container': true,
+          'frame-new': this._newFrame,
+          'nav-hidden': this._newFrame && this._navHidden,
+          'nav-moving': this._newFrame && this._navMoving,
+        })}
         ?hidden=${this._profileUnavailable}
       >
         ${
@@ -3704,22 +3811,53 @@ export class ConsoleShell extends LitElement {
       this._profileUnavailable ||
       router.location?.route.component === 'not-found-view' ||
       this._deniedPermissionForPath(path);
-    return html`<console-navigation
-      .tree=${loading ? [] : navigationTree(access)}
-      .foot=${loading ? [] : navigationFoot(access)}
-      .path=${path}
-      .search=${this._currentSearch}
-      .owner=${denied ? null : navOwner(path, this._currentSearch)}
-      .canStart=${access.can(['manage_account'])}
-      .waiting=${this._newFrameBadge}
-      .partial=${this._partialInbox}
-      ?open=${this._drawerOpen}
-      ?loading=${loading}
-      .warm=${this._warmLink}
-      account=${this._accountName}
-      @console-nav-open=${this._openDrawer}
-      @console-nav-close=${this._closeDrawer}
-    ></console-navigation>`;
+    return html`${this._renderNavigationToggle()}<console-navigation
+        id="console-frame-nav"
+        ?collapsed=${this._navHidden}
+        .tree=${loading ? [] : navigationTree(access)}
+        .foot=${loading ? [] : navigationFoot(access)}
+        .path=${path}
+        .search=${this._currentSearch}
+        .owner=${denied ? null : navOwner(path, this._currentSearch)}
+        .canStart=${access.can(['manage_account'])}
+        .waiting=${this._newFrameBadge}
+        .partial=${this._partialInbox}
+        ?open=${this._drawerOpen}
+        ?loading=${loading}
+        .warm=${this._warmLink}
+        account=${this._accountName}
+        @console-nav-open=${this._openDrawer}
+        @console-nav-close=${this._closeDrawer}
+      ></console-navigation>`;
+  }
+
+  /** The one button for the sidebar or the rail; not shown on a phone. */
+  private _renderNavigationToggle(): TemplateResult {
+    const hidden = this._navHidden;
+    const waiting = hidden ? this._newFrameBadge : 0;
+    const more = this._partialInbox ? 'at least ' : '';
+    return html`<button
+      class="frame-nav-toggle"
+      type="button"
+      aria-controls="console-frame-nav"
+      aria-expanded=${hidden ? 'false' : 'true'}
+      aria-label=${
+        (hidden ? 'Show navigation' : 'Hide navigation') +
+        (waiting ? `, ${more}${waiting} waiting in Inbox` : '')
+      }
+      title=${hidden ? 'Show navigation' : 'Hide navigation'}
+      ?inert=${this._drawerOpen}
+      @click=${this._toggleNavigation}
+    >
+      <sl-icon name="list" aria-hidden="true"></sl-icon>
+      ${
+        waiting
+          ? html`<span class="count" aria-hidden="true"
+              >${waiting > 99 ? '99+' : `${waiting}${this._partialInbox ? '+' : ''}`}</span
+            >`
+          : nothing
+      }
+    </button>`;
   }
 
   /**

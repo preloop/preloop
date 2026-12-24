@@ -630,6 +630,172 @@ describe('console frame in the shell', () => {
     });
   }
 
+  describe('hiding the navigation', () => {
+    const KEY = 'preloop.console.navigation';
+    const toggle = (el: ConsoleShell) =>
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.frame-nav-toggle')!;
+    const side = (el: ConsoleShell) =>
+      nav(el).shadowRoot!.querySelector<HTMLElement>('aside.static')!;
+    const main = (el: ConsoleShell) =>
+      el.shadowRoot!.querySelector<HTMLElement>('.main-view')!;
+    /** Where the page starts, from the shell's own left edge. */
+    const start = (el: ConsoleShell) =>
+      main(el).getBoundingClientRect().left - el.getBoundingClientRect().left;
+    const spot = (node: Element) => {
+      const { left, top, width } = node.getBoundingClientRect();
+      return [left, top, width];
+    };
+    /** Compared as a boolean: a failed comparison would print the page. */
+    const focused = (el: ConsoleShell, node: Element) =>
+      el.shadowRoot!.activeElement === node;
+    beforeEach(() => {
+      localStorage.removeItem(KEY);
+      choice = true;
+    });
+    afterEach(() => localStorage.removeItem(KEY));
+
+    for (const [width, full] of [
+      [1440, 232],
+      [1024, 64],
+    ] as const) {
+      it(`gives the page the whole ${width} px and remembers it`, async () => {
+        await setViewport({ width, height: 800 });
+        let el = await mount();
+        const button = toggle(el);
+        const place = spot(button);
+        expect(button.getAttribute('aria-expanded')).to.equal('true');
+        expect(button.getAttribute('aria-label')).to.equal('Hide navigation');
+        expect(nav(el).id).to.equal(button.getAttribute('aria-controls'));
+        expect(start(el)).to.equal(full);
+
+        button.focus();
+        await sendKeys({ press: 'Enter' });
+        await waitUntil(() => start(el) === 0);
+        expect(side(el).getBoundingClientRect().width).to.equal(0);
+        expect(main(el).getBoundingClientRect().width).to.equal(
+          el.getBoundingClientRect().width
+        );
+        expect(el.style.getPropertyValue('--console-main-offset')).to.equal(
+          '0px'
+        );
+        expect(button.getAttribute('aria-expanded')).to.equal('false');
+        expect(button.getAttribute('aria-label')).to.equal('Show navigation');
+        expect(spot(button)).to.deep.equal(place);
+
+        // Another visit, with the navigation still hidden.
+        el.remove();
+        el = await mount();
+        expect(start(el)).to.equal(0);
+        expect(spot(toggle(el))).to.deep.equal(place);
+        toggle(el).click();
+        await waitUntil(() => start(el) === full);
+        expect(localStorage.getItem(KEY)).to.equal('shown');
+      });
+    }
+
+    it('uses a wide window fully only while it is hidden', async () => {
+      await setViewport({ width: 1920, height: 900 });
+      const el = await mount();
+      // Real views import the console styles, which declare the token again.
+      await import('./agents-view');
+      el.replaceChildren(document.createElement('agents-view'));
+      const page = () => el.firstElementChild!.getBoundingClientRect().width;
+      expect(page()).to.equal(1280);
+      toggle(el).click();
+      const free = main(el).getBoundingClientRect().width;
+      expect(free).to.be.greaterThan(1280);
+      await waitUntil(() => page() > el.clientWidth - 80);
+      toggle(el).click();
+      await waitUntil(() => page() === 1280);
+    });
+
+    it('is hidden from the first paint on, without a transition', async () => {
+      await setViewport({ width: 1440, height: 800 });
+      localStorage.setItem(KEY, 'hidden');
+      const widths: number[] = [];
+      let watching = true;
+      const watch = () => {
+        const shell = document.querySelector('console-shell');
+        const aside = shell && nav(shell)?.shadowRoot?.querySelector('.static');
+        if (aside) widths.push(aside.getBoundingClientRect().width);
+        if (watching) requestAnimationFrame(watch);
+      };
+      watch();
+      const el = await mount();
+      await waitUntil(() => widths.length > 2);
+      watching = false;
+      expect([...new Set(widths)]).to.deep.equal([0]);
+      expect(getComputedStyle(side(el)).transitionDuration).to.equal('0s');
+      expect(el.style.getPropertyValue('--console-main-offset')).to.equal(
+        '0px'
+      );
+    });
+
+    it('never leaves focus or a tab stop in the hidden part', async () => {
+      await setViewport({ width: 1440, height: 800 });
+      const el = await mount();
+      await waitUntil(() => side(el).querySelector('a.nav-item'));
+      side(el).querySelector<HTMLElement>('a.nav-item')!.focus();
+      expect(focused(el, nav(el))).to.equal(true);
+      // Safari does not focus a button it clicks; neither does click().
+      toggle(el).click();
+      await el.updateComplete;
+      await nav(el).updateComplete;
+      expect(focused(el, toggle(el))).to.equal(true);
+      expect(side(el).inert).to.equal(true);
+      await sendKeys({ press: 'Tab' });
+      expect(focused(el, nav(el))).to.equal(false);
+      toggle(el).click();
+      await el.updateComplete;
+      await nav(el).updateComplete;
+      expect(side(el).inert).to.equal(false);
+      await sendKeys({ press: 'Tab' });
+      expect(focused(el, nav(el))).to.equal(true);
+    });
+
+    it('shows the Inbox count on the button while it is hidden', async () => {
+      await setViewport({ width: 1440, height: 800 });
+      localStorage.setItem(KEY, 'hidden');
+      fetchStub
+        .withArgs(sinon.match(/\/console\/inbox\/count$/))
+        .callsFake(async () =>
+          json({ scope: 'synthetic-scope', waiting: 1251, count: 1251 })
+        );
+      const el = await mount();
+      await waitUntil(() => nav(el).waiting === 1251);
+      await el.updateComplete;
+      expect(toggle(el).getAttribute('aria-label')).to.equal(
+        'Show navigation, 1251 waiting in Inbox'
+      );
+      expect(toggle(el).textContent!.trim()).to.equal('99+');
+      toggle(el).click();
+      await el.updateComplete;
+      expect(toggle(el).getAttribute('aria-label')).to.equal('Hide navigation');
+      expect(toggle(el).textContent!.trim()).to.equal('');
+    });
+
+    it('leaves the phone and Classic as they are', async () => {
+      localStorage.setItem(KEY, 'hidden');
+      await setViewport({ width: 390, height: 844 });
+      const el = await mount();
+      expect(getComputedStyle(toggle(el)).display).to.equal('none');
+      el.shadowRoot!.querySelector<HTMLButtonElement>('.frame-menu')!.click();
+      await waitUntil(() => nav(el).shadowRoot!.querySelector('aside.vnav'));
+      expect(
+        nav(el).shadowRoot!.querySelector<HTMLElement>('aside.vnav')!.inert
+      ).to.equal(false);
+      await setViewport({ width: 1440, height: 800 });
+      await setNewConsole(false);
+      await el.updateComplete;
+      expect(!!toggle(el)).to.equal(false);
+      await waitUntil(
+        () =>
+          el.shadowRoot!.querySelector('.sidebar')!.getBoundingClientRect()
+            .width === 250
+      );
+    });
+  });
+
   it('reserves the rail badge before the count arrives', async () => {
     await setViewport({ width: 820, height: 900 });
     choice = true;
