@@ -4,6 +4,7 @@ import {
   consoleHref,
   legacyConsolePath,
   consolePanel,
+  spendPartTarget,
 } from '../../console-route-aliases';
 import {
   consoleSessionReady,
@@ -112,6 +113,8 @@ import { formatProviderLookupSummary } from '../../components/reprice-job-status
 import '../../components/time-range-select.ts';
 import '../../components/budget-policy-editor.ts';
 import '../../components/budget-health-card.ts';
+import '../../components/spend-pricing-models';
+import type { ApplyPastEvent } from '../../components/spend-pricing-models';
 import '../../components/tool-cost-flags-panel.ts';
 import '../../components/copilot-usage-panel.ts';
 import '../../components/copilot-activity-panel.ts';
@@ -273,6 +276,45 @@ type CostHeadlineSnapshot = Pick<
 > & { fetched_at: string };
 
 export { ceilToMinute };
+
+type SpendPart = 'breakdowns' | 'pricing' | 'imports';
+
+/** Title and one line for each part of Spend with a page of its own. */
+const SPEND_PARTS: Record<SpendPart, readonly [string, string]> = {
+  pricing: [
+    'Pricing',
+    'What each model costs this account, and the models still missing a price.',
+  ],
+  breakdowns: [
+    'Breakdowns',
+    'Estimated gateway spend by agent, model, tool, session, person or issue.',
+  ],
+  imports: [
+    'Imports and reconciliation',
+    'Usage that did not pass the gateway, and what providers say they charged. Not included in Spend.',
+  ],
+};
+
+const BREAKDOWN_NAMES: Record<string, string> = {
+  agents: 'agent',
+  models: 'model',
+  tools: 'tool',
+  sessions: 'session',
+  users: 'user',
+  'work-items': 'work item',
+  issues: 'issue',
+  teams: 'team',
+};
+
+/** The part this address names in the new console. */
+function spendPart(): SpendPart | undefined {
+  if (!isNewConsole()) return undefined;
+  const panel = consolePanel(
+    location.pathname,
+    new URLSearchParams(location.search)
+  );
+  return panel && panel in SPEND_PARTS ? (panel as SpendPart) : undefined;
+}
 
 @customElement('cost-view')
 export class CostView extends AuthedElement {
@@ -524,15 +566,21 @@ export class CostView extends AuthedElement {
           margin-bottom: 0;
         }
 
-        .console-breakdowns > summary {
-          cursor: pointer;
-          color: var(--console-meta-color);
+        .spend-part h2,
+        .past-usage h2,
+        .results > [data-breakdown] {
+          margin: 0 0 var(--sl-spacing-x-small);
           font-size: var(--console-text-body);
-          padding: var(--sl-spacing-small) 0;
+          font-weight: var(--sl-font-weight-semibold);
         }
 
-        .console-breakdowns[open] > summary {
-          margin-bottom: var(--sl-spacing-medium);
+        #panel-pricing .action-card-body > sl-tooltip > sl-button {
+          align-self: start;
+        }
+
+        .past-usage p {
+          margin: 0 0 var(--sl-spacing-small);
+          font-size: var(--console-text-body);
         }
 
         .analytics-stack,
@@ -1005,6 +1053,16 @@ export class CostView extends AuthedElement {
   onAfterEnter(): void {
     // The router reuses a budget page when only the subject changes.
     this.requestUpdate();
+    // It also reuses Spend for an address that names another part of it.
+    if (
+      isNewConsole() &&
+      !consoleSessionResolving() &&
+      this.isConnected &&
+      this.section !== spendPart()
+    ) {
+      this.stopSpend();
+      this.openSpend();
+    }
   }
 
   connectedCallback() {
@@ -1087,6 +1145,16 @@ export class CostView extends AuthedElement {
   }
 
   private openSpend(): void {
+    if (isNewConsole()) {
+      // An old link to a part of the page opens the page that part became.
+      const target = spendPartTarget(
+        location.pathname,
+        location.search,
+        location.hash
+      );
+      if (target) history.replaceState(history.state, '', target);
+    }
+    this.section = spendPart();
     const run = new URLSearchParams(location.search).get('flow_execution_id');
     if (isNewConsole() && run && /^[\w-]+$/.test(run)) {
       this.releaseRun = bindSpendScope(
@@ -1122,31 +1190,41 @@ export class CostView extends AuthedElement {
       this.loading = false;
       return;
     }
-    const params = new URLSearchParams(location.search);
-    if (
-      !isNewConsole() ||
-      params.has('tab') ||
-      params.has('panel') ||
-      // Spend itself reads dates, a flow, an agent or a model.
-      params.has('provider') ||
-      params.has('account_id') ||
-      location.hash.startsWith('#panel-')
-    ) {
+    if (!isNewConsole() || this.section) {
       this.startBreakdowns();
     } else {
       // The Spend body reads and reports its own state. Nothing of this
-      // view's is loading until More opens the breakdowns.
+      // view's is loading.
       this.loading = false;
       this.contextLoading = false;
     }
   }
 
   @state() private breakdownsStarted = false;
+  /** The part of Spend the new console shows. Undefined in Classic. */
+  @state() private section?: SpendPart;
+
+  /** Model records that belong to this account, so it may price them. */
+  private get ownModels(): ReadonlySet<string> {
+    if (this.ownModelsOf !== this.aiModels) {
+      this.ownModelsOf = this.aiModels;
+      this.ownModelIds = new Set(
+        this.aiModels
+          .filter((m) => !m.is_built_in && !m.is_shared && !m.read_only)
+          .map((m) => m.id)
+      );
+    }
+    return this.ownModelIds;
+  }
+  private ownModelsOf?: unknown;
+  private ownModelIds: ReadonlySet<string> = new Set();
 
   private startBreakdowns(): void {
     if (this.breakdownsStarted) return;
     this.breakdownsStarted = true;
-    this.requestedPanel = new URLSearchParams(location.search).get('panel');
+    this.requestedPanel = this.section
+      ? null
+      : new URLSearchParams(location.search).get('panel');
     this.readUrlPeriod();
     this.unsubscribeSnapshotReset = onApiCachesInvalidated(() => {
       // Token refresh also fires this hook. Only invalidate saved totals here.
@@ -1157,7 +1235,7 @@ export class CostView extends AuthedElement {
     });
     window.addEventListener('popstate', this.restoreUrlPeriod);
     void this.load();
-    void this.loadCopilotConnection();
+    if (!this.section) void this.loadCopilotConnection();
   }
 
   /** Tabs a `?tab=` link may open directly. */
@@ -1203,9 +1281,10 @@ export class CostView extends AuthedElement {
 
   private get copilotTabShown(): boolean {
     return (
-      this.copilotConnected ||
-      this.copilotRevealed ||
-      this.activeTab === 'copilot'
+      !this.section &&
+      (this.copilotConnected ||
+        this.copilotRevealed ||
+        this.activeTab === 'copilot')
     );
   }
 
@@ -1242,6 +1321,11 @@ export class CostView extends AuthedElement {
   }
 
   disconnectedCallback() {
+    this.stopSpend();
+    super.disconnectedCallback();
+  }
+
+  private stopSpend(): void {
     this.position.stop();
     this.breakdownsStarted = false;
     ++this.loadGeneration;
@@ -1253,7 +1337,6 @@ export class CostView extends AuthedElement {
     this.selectedRun = undefined;
     window.removeEventListener('popstate', this.restoreUrlPeriod);
     window.removeEventListener('keydown', this.onExpandedKeydown);
-    super.disconnectedCallback();
   }
 
   /**
@@ -1502,6 +1585,9 @@ export class CostView extends AuthedElement {
     this.budgetContextReady = false;
     this.pricingContextReady = false;
     this.overrideRemoved = null;
+    // Overrides do not depend on the totals, so Pricing does not wait for them.
+    const contextStarted = this.section === 'pricing' && !!this.requestedPeriod;
+    if (contextStarted) void this.loadContext(generation);
     const scope = this.digestBlocked
       ? Promise.resolve(null)
       : getConsoleSnapshotScope(['view_cost']);
@@ -1562,7 +1648,8 @@ export class CostView extends AuthedElement {
       });
       // Health covers the last 24 hours independently of the page window.
       // Start after the digest account check, alongside the headline.
-      void this.loadAccountingFindings();
+      if (!this.section || this.section === 'imports')
+        void this.loadAccountingFindings();
       const summary = await headline;
       settled = true;
       if (generation !== this.loadGeneration) return;
@@ -1593,14 +1680,21 @@ export class CostView extends AuthedElement {
         });
       });
       this.loading = false;
-      void this.loadTab(this.activeTab, generation);
-      // Imported is a separate card. Older servers return its totals inline.
-      if (summary.has_imported_usage ?? summary.imported_usage?.event_count)
-        void this.loadTab('imported', generation);
-      void this.loadTab('subscription', generation);
-      if (summary.unpriced_requests) void this.loadTab('pricing', generation);
-      void this.loadContext(generation);
-      if (previousPeriod)
+      const part = this.section;
+      if (part === 'pricing') void this.loadTab('models', generation);
+      else if (part === 'imports') void this.loadTab('copilot', generation);
+      else void this.loadTab(this.activeTab, generation);
+      if (!part || part === 'imports') {
+        // Imported is a separate card. Older servers return its totals inline.
+        if (summary.has_imported_usage ?? summary.imported_usage?.event_count)
+          void this.loadTab('imported', generation);
+        void this.loadTab('subscription', generation);
+      }
+      if (!part && summary.unpriced_requests)
+        void this.loadTab('pricing', generation);
+      if (part !== 'pricing' || !contextStarted)
+        void this.loadContext(generation);
+      if (previousPeriod && (!part || part === 'breakdowns'))
         void this.loadPreviousRange(previousPeriod, generation);
     } catch (error) {
       if (generation !== this.loadGeneration) return;
@@ -1693,6 +1787,8 @@ export class CostView extends AuthedElement {
           if (generation !== this.loadGeneration) return;
           this.featureFlags = features.features || {};
           if (this.teamBudgetsEnabled) void this.loadTeamNames(generation);
+          if (this.section === 'imports' && this.reconciliationEnabled)
+            void this.loadTab('reconciliation', generation);
           // The whole list, not only the active rows: an expired or disabled
           // override is exactly what somebody reading this table came to
           // find, and the summary count still counts the active ones.
@@ -3556,7 +3652,7 @@ export class CostView extends AuthedElement {
               : nothing
           }
           ${
-            this.reconciliationEnabled
+            this.reconciliationEnabled && !this.section
               ? html`<sl-tab slot="nav" panel="reconciliation"
                   >Reconciliation</sl-tab
                 >`
@@ -3614,7 +3710,7 @@ export class CostView extends AuthedElement {
               : nothing
           }
           ${
-            this.reconciliationEnabled
+            this.reconciliationEnabled && !this.section
               ? html`<sl-tab-panel name="reconciliation"
                   >${this.renderTab('reconciliation', () => this.renderReconciliationTab())}</sl-tab-panel
                 >`
@@ -4784,7 +4880,7 @@ export class CostView extends AuthedElement {
         ${this.contextError ? html`<sl-alert variant="warning" open>${this.contextError}<sl-button @click=${() => void this.loadContext()}>Retry</sl-button></sl-alert>` : nothing}
         ${this.contextLoading ? html`<div role="status"><sl-spinner></sl-spinner> Loading cost settings…</div>` : nothing}
         ${this.budgetContextReady ? this.renderBudgets() : nothing}
-        ${this.pricingContextReady && this.modelPriceOverridesEnabled && !(isNewConsole() && new URLSearchParams(location.search).get('panel') === 'pricing') ? this.renderPricing() : nothing}
+        ${this.pricingContextReady && this.modelPriceOverridesEnabled ? this.renderPricing() : nothing}
       </div>
     `;
   }
@@ -5172,6 +5268,61 @@ export class CostView extends AuthedElement {
     `;
   }
 
+  private renderToolbar() {
+    return html`
+      <div class="toolbar">
+        <time-range-select
+          ariaLabel="Cost date range"
+          .value=${this.digestPeriod ? 'digest' : this.selectedRange}
+          .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
+          @range-change=${this.handleRangeChange}
+        ></time-range-select>
+        ${this.requestedPeriod && !this.section ? this.renderPicker() : nothing}
+        ${this.requestedPeriod ? customDates(this.investigate) : nothing}
+        <span class="range-window" title=${this.rangeWindowTitle()}
+          >${this.rangeWindowLabel()}</span
+        >
+        ${this.section ? nothing : this.renderSpendSettings()}
+        ${!this.section || this.section === 'breakdowns' ? this.requestLink(this.scope) : nothing}
+        ${this.section === 'breakdowns' ? html`<a href=${SPEND_OUTLIERS_HREF}>Outlier alerts</a>` : nothing}
+        ${
+          Object.keys(this.scope).length
+            ? html`<div class="investigation">
+                Gateway request filters ·
+                ${Object.entries(this.scope)
+                  .map(([key, value]) => key + ' ' + value)
+                  .join(' · ')}
+                <sl-button
+                  size="small"
+                  @click=${() => {
+                    this.scope = {};
+                    replaceListFilters({
+                      agent: null,
+                      model: null,
+                      provider: null,
+                      flow: null,
+                      flow_id: null,
+                    });
+                  }}
+                  >Clear filters</sl-button
+                >
+              </div>`
+            : nothing
+        }
+      </div>
+    `;
+  }
+
+  private renderLoadError() {
+    return this.error
+      ? html`<sl-alert variant="danger" open role="alert" aria-live="assertive"
+          >${this.error}<sl-button @click=${() => void this.load()}
+            >Retry</sl-button
+          ></sl-alert
+        >`
+      : nothing;
+  }
+
   render() {
     if (consoleSessionResolving() && !this.breakdownsStarted)
       return html`<view-header headerText="Spend"></view-header>`;
@@ -5217,8 +5368,7 @@ export class CostView extends AuthedElement {
         )}
       </div>`;
     }
-    if (isNewConsole() && !this.breakdownsStarted)
-      return this.renderConsoleSpend(html``, params);
+    if (isNewConsole()) return this.renderConsoleSpend(params);
     // A slower call never blanks a card that already has an answer: the first
     // load gets the spinner, a range change keeps the previous numbers at 60%
     // with aria-busy until the new ones arrive.
@@ -5227,59 +5377,8 @@ export class CostView extends AuthedElement {
     const showDetails = hasAnswer && !this.usingSnapshot;
     const body = html`
       ${this.activeAccountLabel ? html`<p class="active-account">Active account: ${this.activeAccountLabel}</p>` : nothing}
-      ${this.renderDigestNotice()}
-      <div class="toolbar">
-        <time-range-select
-          ariaLabel="Cost date range"
-          .value=${this.digestPeriod ? 'digest' : this.selectedRange}
-          .options=${this.digestPeriod ? [{ value: 'digest', label: this.custom ? 'Custom' : 'Digest period' }, ...DATE_RANGE_OPTIONS] : DATE_RANGE_OPTIONS}
-          @range-change=${this.handleRangeChange}
-        ></time-range-select>
-        ${this.requestedPeriod ? this.renderPicker() : nothing}
-        ${this.requestedPeriod ? customDates(this.investigate) : nothing}
-        <span class="range-window" title=${this.rangeWindowTitle()}
-          >${this.rangeWindowLabel()}</span
-        >
-        ${this.renderSpendSettings()} ${this.requestLink(this.scope)}
-        ${
-          Object.keys(this.scope).length
-            ? html`<div class="investigation">
-                Gateway request filters ·
-                ${Object.entries(this.scope)
-                  .map(([key, value]) => key + ' ' + value)
-                  .join(' · ')}
-                <sl-button
-                  size="small"
-                  @click=${() => {
-                    this.scope = {};
-                    replaceListFilters({
-                      agent: null,
-                      model: null,
-                      provider: null,
-                      flow: null,
-                      flow_id: null,
-                    });
-                  }}
-                  >Clear filters</sl-button
-                >
-              </div>`
-            : nothing
-        }
-      </div>
-
-      ${
-        this.error
-          ? html`<sl-alert
-              variant="danger"
-              open
-              role="alert"
-              aria-live="assertive"
-              >${this.error}<sl-button @click=${() => void this.load()}
-                >Retry</sl-button
-              ></sl-alert
-            >`
-          : null
-      }
+      ${this.renderDigestNotice()} ${this.renderToolbar()}
+      ${this.renderLoadError()}
       ${
         hasAnswer || (this.loading && !this.error)
           ? html`
@@ -5369,7 +5468,6 @@ export class CostView extends AuthedElement {
           : nothing
       }
     `;
-    if (isNewConsole()) return this.renderConsoleSpend(body, params);
     return html`
       <div class="page">
         <view-header
@@ -5382,22 +5480,11 @@ export class CostView extends AuthedElement {
   }
 
   /**
-   * The new console: the header with one primary action, the grouped Spend
-   * body, then today's breakdowns, pricing, imports and reconciliation under
-   * one disclosure, so every existing action stays reachable. Old `tab` and
-   * `panel` links open it directly.
+   * The new console: Spend itself, or the one part of it the address names.
+   * Each part loads only what it shows.
    */
-  private renderConsoleSpend(
-    body: ReturnType<typeof html>,
-    params: URLSearchParams
-  ) {
-    const deepLink =
-      params.has('tab') ||
-      (params.has('panel') && params.get('panel') !== 'budgets') ||
-      // Only the breakdowns can answer for a provider or another account.
-      params.has('provider') ||
-      params.has('account_id') ||
-      location.hash.startsWith('#panel-');
+  private renderConsoleSpend(params: URLSearchParams) {
+    if (this.section) return this.renderSpendPart(this.section, params);
     const canBudget = this.editPermissions.allows('manage_budgets');
     return html`
       <div class="page console-page-body">
@@ -5411,51 +5498,165 @@ export class CostView extends AuthedElement {
             >Set a budget</sl-button
           >
         </view-header>
-        ${
-          params.get('panel') === 'pricing'
-            ? html`<section id="pricing-target">
-                <h2>Pricing</h2>
-                ${
-                  this.contextError
-                    ? html`<p role="alert">
-                        ${this.contextError}<button
-                          @click=${() => this.loadContext()}
-                        >
-                          Retry
-                        </button>
-                      </p>`
-                    : this.error
-                      ? html`<p role="alert">
-                          Could not load pricing.
-                          <button @click=${() => this.load()}>Retry</button>
-                        </p>`
-                      : !this.pricingContextReady
-                        ? html`<p role="status">Loading pricing…</p>`
-                        : this.modelPriceOverridesEnabled
-                          ? this.renderPricing()
-                          : html`<p>Price overrides are unavailable.</p>`
-                }
-              </section>`
-            : nothing
-        }
         <spend-console .canManageBudgets=${canBudget}></spend-console>
-        <details
-          class="console-breakdowns"
-          id="panel-breakdowns"
-          ?open=${deepLink}
-          @toggle=${(event: Event) => {
-            if ((event.currentTarget as HTMLDetailsElement).open)
-              this.startBreakdowns();
-          }}
-        >
-          <summary>
-            More: breakdowns, pricing, imports and reconciliation
-          </summary>
-          ${canBudget ? html`<sl-button size="small" @click=${() => this.renderRoot.querySelector('spend-console')?.openReprice()}>Apply to past usage</sl-button>` : nothing}
-          ${body}
-        </details>
-        ${this.breakdownsStarted ? this.renderDialogs() : nothing}
       </div>
+    `;
+  }
+
+  private renderSpendPart(part: SpendPart, params: URLSearchParams) {
+    const [title, description] = SPEND_PARTS[part];
+    const updating = this.loading && this.summary !== null;
+    const body =
+      part === 'pricing'
+        ? this.renderPricingPart(params)
+        : !this.summary
+          ? this.error || !this.loading
+            ? nothing
+            : html`<div class="loading-state" role="status" aria-busy="true">
+                <sl-spinner></sl-spinner>
+                <span>Loading ${title.toLowerCase()}…</span>
+              </div>`
+          : html`<div
+              class="results ${updating ? 'is-updating' : ''}"
+              aria-busy=${updating ? 'true' : 'false'}
+            >
+              ${part === 'imports' ? this.renderImportsPart() : this.renderBreakdownsPart()}
+            </div>`;
+    return html`
+      <div class="page console-page-body">
+        <view-header
+          headerText=${title}
+          description=${description}
+        ></view-header>
+        ${this.activeAccountLabel ? html`<p class="active-account">Active account: ${this.activeAccountLabel}</p>` : nothing}
+        ${this.renderDigestNotice()}
+        ${this.digestBlocked ? nothing : html`${this.renderToolbar()} ${this.renderLoadError()} ${body}`}
+        ${this.renderDialogs()}
+      </div>
+    `;
+  }
+
+  /** What the prices are, which ones are missing, and what they change. */
+  private renderPricingPart(params: URLSearchParams) {
+    const canApply =
+      this.editPermissions.allows('manage_budgets') && this.billingEnabled;
+    return html`
+      ${this.renderContextError()}
+      ${
+        this.pricingContextReady && !this.modelPriceOverridesEnabled
+          ? html`<p>
+              This server uses catalog prices only, so a model outside the
+              public catalog cannot be priced here.
+              <a href=${MODEL_PRICING_DOCS_URL} target="_blank" rel="noopener"
+                >How model prices work</a
+              >
+            </p>`
+          : nothing
+      }
+      <spend-pricing-models
+        .usage=${this.sectionStates.models === 'ready' ? (this.summary?.usage_by_model ?? []) : undefined}
+        .usageFailed=${this.error !== null || this.sectionStates.models === 'error'}
+        .periodStart=${this.currentPeriod?.startDate ?? ''}
+        .periodEnd=${this.currentPeriod?.endDate ?? ''}
+        .ownModels=${this.ownModels}
+        .canSetPrice=${this.modelPriceOverridesEnabled && this.editPermissions.allows('edit_ai_models')}
+        .canAccept=${this.editPermissions.allows('manage_agents')}
+        .canApplyPast=${canApply}
+        .openFirst=${params.get('show') === 'missing'}
+        @price-saved=${() => void this.loadContext()}
+        @apply-past=${(event: ApplyPastEvent) => this.pastUsage?.openReprice(event.detail.since)}
+      ></spend-pricing-models>
+      ${this.sectionStates.models === 'error' ? this.renderSectionState('models') : nothing}
+      ${this.pricingContextReady && this.modelPriceOverridesEnabled ? this.renderPricing() : nothing}
+      ${
+        canApply
+          ? html`<section class="past-usage">
+              <h2>Past usage</h2>
+              <p>
+                Prices apply to new requests only. To use them for requests
+                already made, review the change first.
+              </p>
+              <sl-button size="small" @click=${() => void this.handleReprice()}
+                >Apply to past usage</sl-button
+              >
+            </section>`
+          : nothing
+      }
+      ${this.renderCatalogInfo()}
+      <spend-console
+        repriceOnly
+        .canManageBudgets=${this.editPermissions.allows('manage_budgets')}
+        @past-usage-applied=${() => void this.load()}
+      ></spend-console>
+    `;
+  }
+
+  private get pastUsage() {
+    return this.renderRoot.querySelector('spend-console');
+  }
+
+  private renderContextError() {
+    return this.contextError
+      ? html`<sl-alert variant="warning" open
+          >${this.contextError}<sl-button
+            @click=${() => void this.loadContext()}
+            >Retry</sl-button
+          ></sl-alert
+        >`
+      : nothing;
+  }
+
+  /** The breakdown first: it is what the page is for. Totals follow. */
+  private renderBreakdownsPart() {
+    const period = this.currentPeriod ?? this.requestedPeriod;
+    return html`
+      <h2 data-breakdown tabindex="-1">
+        Spend by ${BREAKDOWN_NAMES[this.activeTab] ?? this.activeTab}
+      </h2>
+      <div class="main-column ${this.mainExpanded ? 'expanded' : ''}">
+        ${this.renderBreakdown()}
+      </div>
+      ${this.renderMetrics()}
+      ${
+        period
+          ? html`<spend-chart
+              .period=${period}
+              .investigate=${(next: DigestPeriod) => this.investigate(next, true)}
+              .snapshotWindow=${this.snapshotWindow}
+            ></spend-chart>`
+          : nothing
+      }
+      <div class="actions-stack">
+        <hosted-allowance compact></hosted-allowance>
+        ${this.renderContextError()}
+        ${this.budgetContextReady ? this.renderBudgets() : nothing}
+      </div>
+    `;
+  }
+
+  /** Usage the gateway did not meter, and what providers say they charged. */
+  private renderImportsPart() {
+    const pending = ['subscription', 'imported'].filter(
+      (section) =>
+        this.sectionStates[section] && this.sectionStates[section] !== 'ready'
+    );
+    return html`
+      ${this.currentPeriod ? this.renderAccountingFindings() : nothing}
+      ${this.renderContextError()}
+      ${
+        this.reconciliationEnabled
+          ? html`<section class="spend-part">
+              <h2>Reconciliation</h2>
+              ${this.renderTab('reconciliation', () => this.renderReconciliationTab())}
+            </section>`
+          : nothing
+      }
+      <section class="spend-part">
+        <h2>Copilot and Claude Code</h2>
+        ${this.renderTab('copilot', () => this.renderCopilotTab())}
+      </section>
+      ${pending.map((section) => this.renderSectionState(section))}
+      ${this.renderImportedUsage()} ${this.renderSubscriptionUsage()}
     `;
   }
 }

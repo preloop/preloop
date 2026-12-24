@@ -2471,7 +2471,7 @@ export class ReviewCostCard extends LitElement {
               </p>`
           : nothing
       }
-      ${cost.unpriced_requests ? html`<p class="meta">${cost.unpriced_requests} requests had no price. <a href=${consoleHref('/console/spend?panel=pricing')}>Set price</a></p>` : nothing}
+      ${cost.unpriced_requests ? html`<p class="meta">${cost.unpriced_requests} requests had no price. <a href=${consoleHref('/console/cost/spend?panel=pricing')}>Set price</a></p>` : nothing}
       ${cost.backfilling ? html`<p class="meta">Older runs are still being counted.</p>` : nothing}
       <cost-days .cost=${cost}></cost-days>
       ${this.reviewer ? html`<h2>Cost per run</h2>` : nothing}${this.distribution(runs, false)}`;

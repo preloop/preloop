@@ -99,6 +99,8 @@ export class BudgetPolicyEditor extends LitElement {
   }
   @property({ type: String }) subjectType?: string;
   @property({ type: String }) subjectId?: string;
+  /** New console: show this budget alone, with its form open. */
+  @property({ type: String }) policyId?: string;
   /** Skip the features round-trip when the parent already knows billing is on. */
   @property({ type: Boolean }) billingEnabled = false;
 
@@ -1100,6 +1102,7 @@ export class BudgetPolicyEditor extends LitElement {
         .builtin=${this.builtin}
         .subjectType=${this.subjectType}
         .subjectId=${this.subjectId}
+        .policyId=${this.policyId}
       ></budgets-view>`;
     if (this.loadingFeatures) {
       return html`

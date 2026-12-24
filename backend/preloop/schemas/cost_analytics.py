@@ -10,12 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from preloop.models.models.budget import BudgetPeriod
 from preloop.schemas.gateway_usage import (
+    AccountUsageByModel,
     SubscriptionUsageSummary,
     GatewayBudgetSummary,
     GatewayTokenUsage,
     GatewayUsageByDay,
     GatewayUsageByFlow,
-    GatewayUsageByModel,
     GatewayUsageBySession,
     GatewayUsageByTool,
 )
@@ -312,7 +312,7 @@ class CostSections(BaseModel):
     unpriced_models: List[UnpricedModelUsage] = Field(default_factory=list)
     price_catalog: Optional[PriceCatalogInfo] = None
     requests_by_day: List[GatewayUsageByDay] = Field(default_factory=list)
-    usage_by_model: List[GatewayUsageByModel] = Field(default_factory=list)
+    usage_by_model: List[AccountUsageByModel] = Field(default_factory=list)
     usage_by_flow: List[GatewayUsageByFlow] = Field(default_factory=list)
     usage_by_session: List[GatewayUsageBySession] = Field(default_factory=list)
     total_sessions: Optional[int] = Field(

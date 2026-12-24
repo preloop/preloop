@@ -411,6 +411,14 @@ def zero_price_alert_condition() -> Any:
     )
 
 
+def failed_request_condition() -> Any:
+    """Identify failed requests. One its caller cancelled (499) did not fail."""
+    return and_(
+        ApiUsage.status_code >= literal_column("400"),
+        ApiUsage.status_code != literal_column("499"),
+    )
+
+
 def cache_covered_condition(usage_model: Any = ApiUsage) -> Any:
     """Return a filter for rows whose provider reported a cache split.
 
@@ -2559,6 +2567,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 base_query.with_entities(
                     *model_key,
                     func.count().label("zero_priced_request_count"),
+                    func.max(ApiUsage.timestamp).label("zero_priced_last_at"),
                 )
                 .filter(zero_priced_condition)
                 .group_by(*model_key)
@@ -2566,7 +2575,11 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
             totals = query.subquery()
             rows = (
-                db.query(totals, zero_priced.c.zero_priced_request_count)
+                db.query(
+                    totals,
+                    zero_priced.c.zero_priced_request_count,
+                    zero_priced.c.zero_priced_last_at,
+                )
                 .outerjoin(
                     zero_priced,
                     and_(
@@ -2586,7 +2599,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             )
         else:
             rows = query.add_columns(
-                literal_column("0").label("zero_priced_request_count")
+                literal_column("0").label("zero_priced_request_count"),
+                literal_column("NULL").label("zero_priced_last_at"),
             ).all()
         return [
             {
@@ -2609,6 +2623,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 ),
                 "unpriced_request_count": int(row.unpriced_request_count or 0),
                 "zero_priced_request_count": int(row.zero_priced_request_count or 0),
+                "zero_priced_last_at": row.zero_priced_last_at,
                 "failed_request_count": int(row.failed_request_count or 0),
                 "failed_request_count_since": int(row.failed_request_count_since or 0),
                 "last_request_at": row.last_request_at,

@@ -3,6 +3,7 @@ import type { PinDescriptor } from '../console-pins';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
 import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import {
   BRIEFING_SECTIONS,
@@ -26,6 +27,7 @@ import {
 import { readStatus } from '../console-read-cache';
 import { briefingVisit, type BriefingVisit } from '../utils/briefing-visit';
 import { currentConsoleSession } from '../console-session';
+import { hasPermission } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
@@ -37,19 +39,27 @@ import {
   RANGE_LABEL,
   trendLabel,
   usageText,
+  type RowAction,
+  type RowRights,
   type RowText,
 } from '../utils/briefing-format';
 import {
   getConsolePreferences,
+  getNavigation,
   subscribeConsolePreferences,
   updateConsolePreferences,
 } from '../utils/console-preferences';
 import { warmDestination } from '../router';
 import './budget-limits-dialog';
-import './briefing-compliance';
+import { checkTarget } from './briefing-compliance';
 import './briefing-inventory';
-import { usageSeries, usageChartLabel } from './briefing-traffic';
+import {
+  usageSeries,
+  usageChartLabel,
+  type BriefingGateway,
+} from './briefing-traffic';
 import { renderTrend, trendStyles } from './briefing-trend';
+import type { BriefingActivity } from './briefing-work';
 import './briefing-work';
 
 type AnyRead = BriefingSection<
@@ -235,11 +245,12 @@ export class BriefingSections extends LitElement {
       ul.rows > li + li {
         border-top: 1px solid var(--console-hairline);
       }
-      button.head {
+      button.head,
+      .manage .cells {
         display: grid;
         grid-template-columns:
           1.25rem minmax(6.5rem, 8rem) minmax(7rem, 10rem) 6.5rem
-          minmax(0, 1fr) 1rem;
+          minmax(0, 1fr);
         align-items: center;
         column-gap: var(--sl-spacing-medium);
         inline-size: 100%;
@@ -253,10 +264,39 @@ export class BriefingSections extends LitElement {
         background: none;
         border: 0;
         border-radius: var(--sl-border-radius-large);
+      }
+      button.head {
         cursor: pointer;
       }
-      button.head:hover {
+      .line {
+        display: flex;
+        align-items: center;
+      }
+      .line button.head,
+      .manage .cells {
+        flex: 1 1 0;
+        min-inline-size: 0;
+        padding-inline-end: var(--sl-spacing-medium);
+      }
+      .line sl-button {
+        flex: none;
+      }
+      .line:not(.manage):hover {
         background: var(--console-hover-tint);
+        border-radius: var(--sl-border-radius-large);
+      }
+      /* Something here needs a person. The row keeps its place. */
+      .mark {
+        display: inline-block;
+        inline-size: 6px;
+        block-size: 6px;
+        border-radius: 50%;
+        background: var(--sl-color-warning-500);
+        margin-inline-end: var(--sl-spacing-x-small);
+        vertical-align: middle;
+      }
+      .needs .sentence {
+        color: inherit;
       }
       button.head:focus-visible {
         outline: 2px solid var(--sl-color-primary-500);
@@ -289,11 +329,23 @@ export class BriefingSections extends LitElement {
         min-width: 0;
         overflow-wrap: anywhere;
       }
+      /* Last on every row, after the button, so the column never moves. The
+         row's own button is the control; this is only a larger target. */
       .chevron {
+        flex: none;
+        box-sizing: content-box;
+        inline-size: 1rem;
+        padding-block: var(--sl-spacing-small);
+        padding-inline: var(--sl-spacing-medium) var(--sl-spacing-large);
+        text-align: center;
         color: var(--console-meta-color);
+        cursor: pointer;
+      }
+      .chevron span {
+        display: inline-block;
         transition: transform 120ms ease;
       }
-      [aria-expanded='true'] .chevron {
+      .open .chevron span {
         transform: rotate(90deg);
       }
       .body {
@@ -304,17 +356,9 @@ export class BriefingSections extends LitElement {
       .body.roomy {
         padding-block: var(--sl-spacing-small) var(--sl-spacing-large);
       }
-      .manage {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0 var(--sl-spacing-medium);
-        align-items: center;
-        padding: var(--sl-spacing-x-small) var(--sl-spacing-large);
-        min-height: 3.25rem;
-        box-sizing: border-box;
-      }
       .manage a {
-        margin-inline-start: auto;
+        flex: none;
+        margin-inline-end: var(--sl-spacing-large);
         color: var(--console-link-color);
         font-size: var(--console-text-body);
         text-decoration: underline;
@@ -323,9 +367,6 @@ export class BriefingSections extends LitElement {
         color: var(--console-meta-color);
       }
       @media (max-width: 767px), (pointer: coarse) {
-        .manage {
-          padding-inline: var(--sl-spacing-medium);
-        }
         .manage a,
         .row-error button {
           display: inline-flex;
@@ -414,10 +455,11 @@ export class BriefingSections extends LitElement {
       }
       /* Medium: headline and trend stay together, the sentence wraps. */
       @container (max-width: 52rem) {
-        button.head {
+        button.head,
+        .manage .cells {
           grid-template-columns:
             1.25rem minmax(6rem, 8rem) minmax(0, 1fr)
-            6.5rem 1rem;
+            6.5rem;
           row-gap: 2px;
         }
         .sentence {
@@ -433,23 +475,14 @@ export class BriefingSections extends LitElement {
       }
       /* Narrow: name, number and trend above the sentence. */
       @container (max-width: 30rem) {
-        .manage {
-          display: grid;
-          grid-template-columns: minmax(0, 1fr) auto;
-          row-gap: var(--sl-spacing-2x-small);
-        }
-        .manage sl-icon {
-          display: none;
-        }
-        .manage .sentence {
-          grid-column: 1;
-        }
         .manage a {
-          grid-column: 2;
-          grid-row: 1 / 3;
+          grid-area: 1 / 2;
+          align-self: center;
+          margin-inline: var(--sl-spacing-small) var(--sl-spacing-medium);
         }
-        button.head {
-          grid-template-columns: max-content minmax(0, 1fr) 4.5rem 1rem;
+        button.head,
+        .manage .cells {
+          grid-template-columns: max-content minmax(0, 1fr) 4.5rem;
           column-gap: var(--sl-spacing-x-small);
           padding-inline: var(--sl-spacing-medium);
           min-height: 44px;
@@ -458,14 +491,29 @@ export class BriefingSections extends LitElement {
           display: none;
         }
         .sentence {
-          grid-column: 1/5;
+          grid-column: 1 / 4;
+        }
+        .line {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) auto;
+          align-items: start;
+        }
+        .line button.head,
+        .manage .cells {
+          padding-inline-end: 0;
+        }
+        .line .chevron {
+          grid-area: 1 / 2;
+          padding-inline: var(--sl-spacing-x-small) var(--sl-spacing-medium);
+        }
+        .line sl-button {
+          --sl-input-height-small: 44px;
+          grid-column: 1 / -1;
+          justify-self: start;
+          margin: 0 var(--sl-spacing-medium) var(--sl-spacing-x-small);
         }
         .figure {
           overflow-wrap: anywhere;
-        }
-        .trend.none {
-          white-space: normal;
-          line-height: 1.1;
         }
         .reserved {
           grid-template-columns: 7rem minmax(0, 1fr) 4rem;
@@ -569,7 +617,7 @@ export class BriefingSections extends LitElement {
   protected updated(changed: Map<PropertyKey, unknown>): void {
     if (this.focusSection) {
       const header = this.renderRoot.querySelector<HTMLElement>(
-        `[data-section="${this.focusSection}"] :is(.head, .manage a, .row-error button)`
+        `[data-section="${this.focusSection}"] :is(button.head, .manage a, .row-error button)`
       );
       if (header) {
         this.focusSection = undefined;
@@ -739,7 +787,11 @@ export class BriefingSections extends LitElement {
   private text(id: BriefingSectionId, read: AnyRead): RowText {
     switch (id) {
       case 'usage':
-        return usageText(read as BriefingSection<UsageDetails>, this.unit);
+        return usageText(
+          read as BriefingSection<UsageDetails>,
+          this.unit,
+          this.rights(read as BriefingSection<UsageDetails>)
+        );
       case 'activity':
         return activityText(
           read as unknown as BriefingSection<ActivityDetails, ActivityItem>
@@ -750,13 +802,85 @@ export class BriefingSections extends LitElement {
         );
       case 'compliance':
         return complianceText(
-          read as unknown as BriefingSection<ComplianceDetails, ComplianceItem>
+          read as unknown as BriefingSection<ComplianceDetails, ComplianceItem>,
+          (item) => this.checkFix(item, read)
         );
       case 'gateway':
         return gatewayText(read as BriefingSection<GatewayDetails>);
       default:
         return inventoryText(read as BriefingSection<InventoryDetails>);
     }
+  }
+
+  private rights(read: BriefingSection<UsageDetails>): RowRights {
+    const permissions = currentConsoleSession()?.permissions;
+    const navigation = getNavigation();
+    return {
+      budgets: read.details.can_manage === true,
+      prices:
+        permissions !== undefined &&
+        hasPermission(permissions, 'edit_ai_models') &&
+        hasPermission(permissions, 'view_cost') &&
+        (!navigation || !!navigation.children.spend?.includes('spend')),
+    };
+  }
+
+  /** Where a compliance finding is put right, when this person may do it. */
+  private checkFix(
+    item: ComplianceItem,
+    read: AnyRead
+  ): Omit<RowAction, 'label'> | null {
+    const permissions = currentConsoleSession()?.permissions;
+    const target = checkTarget(item, read);
+    if (target.action)
+      return (this.reads.usage?.details as UsageDetails | undefined)?.can_manage
+        ? { run: 'limits' }
+        : null;
+    if (
+      !target.href ||
+      permissions === undefined ||
+      !hasPermission(permissions, 'manage_agents')
+    )
+      return null;
+    return { href: target.href };
+  }
+
+  /** Do what the row's button says, here on Home. */
+  private async act(id: BriefingSectionId, action: RowAction): Promise<void> {
+    if (action.run === 'limits') {
+      this.limitsOpen = true;
+      return;
+    }
+    // Opened for this visit: looking at a cause is not a saved choice.
+    if (!this.isOpen(id)) {
+      this.openLocal = { ...this.openLocal, [id]: true };
+      if (this.visit) this.visit.open[id] = true;
+    }
+    await this.updateComplete;
+    if (action.run === 'failures')
+      await this.renderRoot
+        .querySelector<BriefingActivity>('briefing-activity')
+        ?.showFailures();
+    else
+      await this.renderRoot
+        .querySelector<BriefingGateway>('briefing-gateway')
+        ?.showCauses();
+  }
+
+  private actionButton(id: BriefingSectionId, action: RowAction) {
+    return action.href
+      ? html`<sl-button
+          size="small"
+          href=${action.href}
+          aria-describedby=${`say-${id}`}
+          >${action.label}</sl-button
+        >`
+      : html`<sl-button
+          size="small"
+          aria-describedby=${`say-${id}`}
+          @click=${() => void this.act(id, action)}
+          >${action.label}</sl-button
+        >`;
   }
 
   /** Only warm a local route module, without running its action or guard. */
@@ -853,7 +977,11 @@ export class BriefingSections extends LitElement {
       </li>`;
     const open = this.isOpen(id);
     const summary = open && read.visible ? (this.filtered[id] ?? read) : read;
-    const text = this.text(id, summary);
+    // A filter inside the row changes its figures, not what needs doing.
+    const text = {
+      ...this.text(id, summary),
+      action: this.text(id, read).action,
+    };
     const body = `briefing-body-${id}`;
     const series =
       id === 'usage'
@@ -874,10 +1002,16 @@ export class BriefingSections extends LitElement {
       status !== 'error'
     )
       return html`<li data-section="delivery">
-        <div class="manage">
-          <sl-icon name="send" aria-hidden="true"></sl-icon>
-          <span class="name">Delivery</span>
-          <span class="sentence">${text.sentence}</span>
+        <div class="line manage">
+          <div class="cells">
+            <span class="icon"
+              ><sl-icon name="send" aria-hidden="true"></sl-icon
+            ></span>
+            <span class="name">Delivery</span>
+            <span class="figure"></span>
+            <span></span>
+            <span class="sentence">${text.sentence}</span>
+          </div>
           <a href="/console/delivery">Manage delivery</a>
         </div>
       </li>`;
@@ -885,25 +1019,32 @@ export class BriefingSections extends LitElement {
       data-section=${id}
       aria-busy=${status === 'loading' ? 'true' : 'false'}
     >
-      <button
-        class="head"
-        aria-expanded=${open ? 'true' : 'false'}
-        aria-controls=${body}
-        @click=${() => this.toggle(id)}
-      >
-        <span class="icon"
-          ><sl-icon name=${ICONS[id]} aria-hidden="true"></sl-icon
-        ></span>
-        <span class="name">${NAMES[id]}</span>
-        <span class="figure"
-          ><span>${text.headline}</span>${
-            text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
-          }</span
+      <div class=${`line${text.action ? ' needs' : ''}${open ? ' open' : ''}`}>
+        <button
+          class="head"
+          aria-expanded=${open ? 'true' : 'false'}
+          aria-controls=${body}
+          @click=${() => this.toggle(id)}
         >
-        ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
-        <span class="sentence">${text.sentence}</span>
-        <span class="chevron" aria-hidden="true">›</span>
-      </button>
+          <span class="icon"
+            ><sl-icon name=${ICONS[id]} aria-hidden="true"></sl-icon
+          ></span>
+          <span class="name">${NAMES[id]}</span>
+          <span class="figure"
+            ><span>${text.headline}</span>${
+              text.sub ? html`<span class="sub">${text.sub}</span>` : nothing
+            }</span
+          >
+          ${renderTrend(series, id === 'usage' ? usageChartLabel(read as BriefingSection<UsageDetails>, this.unit) : trendLabel(measure, series, read.range))}
+          <span class="sentence" id=${`say-${id}`}
+            >${text.action ? html`<span class="mark" role="img" aria-label="Needs attention"></span>` : nothing}${text.sentence}</span
+          >
+        </button>
+        ${text.action ? this.actionButton(id, text.action) : nothing}
+        <span class="chevron" aria-hidden="true" @click=${() => this.toggle(id)}
+          ><span>›</span></span
+        >
+      </div>
       ${this.refused === id ? html`<p class="notice" role="status">Could not remember ${NAMES[id]} ${open ? 'open' : 'closed'}. This choice applies only to this visit.</p>` : nothing}
       ${
         status === 'error'

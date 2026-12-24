@@ -1,7 +1,7 @@
 /**
  * Spend and Gateway traffic in both frames: the new console mounts the
- * rebuilt bodies with one primary action and keeps today's sections under
- * More; the old frame renders exactly as before.
+ * rebuilt bodies with one primary action and gives each older section a
+ * page of its own; the old frame renders exactly as before.
  */
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -71,14 +71,69 @@ describe('Spend and Gateway traffic frames', () => {
     );
     expect(primary.length).to.equal(1);
     expect(primary[0].textContent!.trim()).to.equal('Set a budget');
-    const more = root.querySelector<HTMLDetailsElement>(
-      'details#panel-breakdowns'
-    )!;
-    expect(more.open).to.be.false;
-    expect(more.querySelector('.toolbar')).to.equal(null);
-    more.open = true;
-    await waitUntil(() => more.querySelector('.toolbar') !== null);
-    expect(more.querySelector('summary')!.textContent).to.contain('More');
+    // One page, not the older one repeated under it.
+    expect(root.querySelector('details') === null).to.equal(true);
+    expect(root.querySelector('.toolbar') === null).to.equal(true);
+    expect(
+      fetchStub
+        .getCalls()
+        .some((call) => String(call.args[0]).includes('/cost/summary'))
+    ).to.equal(false);
+  });
+
+  for (const [from, to, title] of [
+    ['/console/spend?panel=pricing', '/console/spend/pricing', 'Pricing'],
+    [
+      '/console/cost/spend?panel=pricing&range=last-7',
+      '/console/spend/pricing?range=last-7',
+      'Pricing',
+    ],
+    [
+      '/console/spend?tab=models#panel-pricing',
+      '/console/spend/pricing?tab=models#panel-pricing',
+      'Pricing',
+    ],
+    [
+      '/console/spend?tab=issues',
+      '/console/spend/breakdowns?tab=issues',
+      'Breakdowns',
+    ],
+    [
+      '/console/spend?provider=openai',
+      '/console/spend/breakdowns?provider=openai',
+      'Breakdowns',
+    ],
+    [
+      '/console/spend?panel=imports',
+      '/console/spend/imports',
+      'Imports and reconciliation',
+    ],
+    ['/console/spend?panel=budgets', '/console/spend/budgets', 'Budgets'],
+  ])
+    it(`opens ${from} on the page that part became`, async () => {
+      history.replaceState({}, '', from);
+      setNewConsoleForTest(true);
+      const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+      expect(location.pathname + location.search + location.hash).to.equal(to);
+      const root = element.shadowRoot!;
+      expect(
+        root.querySelector('view-header')!.getAttribute('headerText')
+      ).to.equal(title);
+      expect(
+        root.querySelector('spend-console:not([repriceOnly])') === null
+      ).to.equal(true);
+    });
+
+  it('shows Spend again when the same view returns from one of its parts', async () => {
+    history.replaceState({}, '', '/console/spend?panel=pricing');
+    setNewConsoleForTest(true);
+    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
+    history.replaceState({}, '', '/console/spend');
+    element.onAfterEnter();
+    await element.updateComplete;
+    const root = element.shadowRoot!;
+    expect(root.querySelector('spend-pricing-models') === null).to.equal(true);
+    expect(root.querySelector('spend-console') === null).to.equal(false);
   });
 
   it('settles a denied direct link on one message, not a loading page', async () => {
@@ -128,23 +183,12 @@ describe('Spend and Gateway traffic frames', () => {
       setNewConsoleForTest(true);
       settleConsoleSession();
       await waitUntil(() => element.shadowRoot!.querySelector('spend-console'));
-      expect(
-        element.shadowRoot!.querySelector('#panel-breakdowns .toolbar') === null
-      ).to.equal(true);
+      expect(element.shadowRoot!.querySelector('.toolbar') === null).to.equal(
+        true
+      );
     } finally {
       settleConsoleSession();
     }
-  });
-
-  it('opens the existing breakdowns for an old tab link', async () => {
-    history.replaceState({}, '', '/console/spend?tab=issues');
-    setNewConsoleForTest(true);
-    const element = await fixture<CostView>(html`<cost-view></cost-view>`);
-    const more = element.shadowRoot!.querySelector<HTMLDetailsElement>(
-      'details#panel-breakdowns'
-    )!;
-    expect(more.open).to.be.true;
-    expect(new URLSearchParams(location.search).get('tab')).to.equal('issues');
   });
 
   it('keeps the old Spend page on the old frame', async () => {
@@ -152,9 +196,9 @@ describe('Spend and Gateway traffic frames', () => {
     setNewConsoleForTest(false);
     const element = await fixture<CostView>(html`<cost-view></cost-view>`);
     expect(element.shadowRoot!.querySelector('spend-console')).to.equal(null);
-    expect(
-      element.shadowRoot!.querySelector('details#panel-breakdowns')
-    ).to.equal(null);
+    expect(element.shadowRoot!.querySelector('spend-pricing-models')).to.equal(
+      null
+    );
   });
 
   it('mounts Gateway traffic with Export usage on the new console', async () => {

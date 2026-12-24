@@ -39,6 +39,13 @@ class AttentionDismissalUpsertRequest(BaseModel):
     )
 
 
+class ZeroPriceModel(BaseModel):
+    """One model covered by an answer that accepted several at $0."""
+
+    model: str
+    item_id: str = Field(description="Item that stores an answer for this model only.")
+
+
 class AttentionDismissalResponse(BaseModel):
     """One dismissal that is still in force."""
 
@@ -52,6 +59,12 @@ class AttentionDismissalResponse(BaseModel):
     dismissed_by_user_id: Optional[UUID] = None
     dismissed_by_username: Optional[str] = None
     created_at: datetime
+    zero_price_models: List[ZeroPriceModel] = Field(
+        default_factory=list,
+        description=(
+            "Models this answer accepted at $0 together. Empty for every other item."
+        ),
+    )
 
 
 class AttentionDismissalListResponse(BaseModel):

@@ -105,20 +105,16 @@ describe('inbox-notice: unpriced models', () => {
       `no model you can open answers to ${ALIAS}`
     );
     expect(text(element)).to.contain('cannot be re-estimated');
-    expect(hrefs(element).map((a) => a.text)).not.to.include('Set price');
+    expect(!!button(element, 'Set price')).to.equal(false);
     expect(
       hrefs(element).some((a) => (a.href ?? '').includes('/console/models?q='))
     ).to.equal(false);
-    // Dates and context.
-    expect(text(element)).to.contain('example-provider');
-    expect(element.shadowRoot!.querySelector(`time[datetime="${FIRST}"]`)).to
-      .exist;
-    expect(element.shadowRoot!.querySelector(`time[datetime="${LAST}"]`)).to
-      .exist;
+    // The row's own title and count are not repeated as a list of facts.
+    expect(element.shadowRoot!.querySelector('dl')).to.equal(null);
     expect(button(element, 'Dismiss for me')).to.exist;
   });
 
-  it('opens the authorized price editor in one step with the Spend return', async () => {
+  it('opens the authorized price form in place', async () => {
     const element = await mount(
       gapRow({
         cause: 'unknown_price',
@@ -128,11 +124,12 @@ describe('inbox-notice: unpriced models', () => {
       }),
       ['view_cost', 'edit_ai_models']
     );
-    const set = hrefs(element).find((a) => a.text === 'Set price')!;
-    expect(set.href).to.equal(
-      '/console/models/model-1?pricing=edit&back=' +
-        encodeURIComponent('/console/spend?group=model')
+    // The price is set here: no trip to the model page and back.
+    button(element, 'Set price')!.click();
+    await waitUntil(
+      () => !!element.shadowRoot!.querySelector('inbox-price-form')
     );
+    expect(!!button(element, 'Set price')).to.equal(false);
   });
 
   it('withholds the editor without model access and says who can act', async () => {
@@ -140,7 +137,7 @@ describe('inbox-notice: unpriced models', () => {
       gapRow({ cause: 'unknown_price', ai_model_id: 'model-1' }),
       ['view_cost']
     );
-    expect(hrefs(element).map((a) => a.text)).not.to.include('Set price');
+    expect(!!button(element, 'Set price')).to.equal(false);
     expect(text(element)).to.contain('An admin with model and budget access');
     expect(button(element, 'Dismiss for me')).to.exist;
   });
@@ -422,8 +419,7 @@ describe('inbox-notice: unpriced models', () => {
       ['view_cost', 'edit_ai_models'],
       true
     );
-    expect(hrefs(element).map((a) => a.text)).to.include('Set price');
-    expect(element.shadowRoot!.querySelector('sl-button')).not.to.exist;
+    expect(!!button(element, 'Set price')).to.equal(true);
     fetchStub.resolves(json({ id: `price:${ALIAS}` }));
     const dismiss =
       element.shadowRoot!.querySelector<HTMLButtonElement>('button.link')!;

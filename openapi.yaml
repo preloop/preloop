@@ -57480,7 +57480,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -57864,6 +57864,82 @@ components:
       - period_end
       title: AccountRuntimeSessionListResponse
       description: Account-scoped runtime session explorer list response.
+    AccountUsageByModel:
+      properties:
+        ai_model_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ai Model Id
+        model_alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model Alias
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Provider Name
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        token_usage:
+          $ref: '#/components/schemas/GatewayTokenUsage'
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        unpriced_request_count:
+          type: integer
+          title: Unpriced Request Count
+          description: Requests that consumed tokens and carried no price at all,
+            so their cost is missing from every total.
+          default: 0
+        zero_priced_request_count:
+          type: integer
+          title: Zero Priced Request Count
+          description: Requests that consumed tokens and recorded zero cost, excluding
+            subscription-covered requests and client cancellations (HTTP 499).
+          default: 0
+        subscription_request_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Subscription Request Count
+          description: Requests covered by a subscription. Null when this reader did
+            not check price coverage, so the other counts are not a claim.
+        failed_request_count:
+          type: integer
+          title: Failed Request Count
+          description: Requests the gateway answered with a 4xx or 5xx status.
+          default: 0
+        last_request_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Last Request At
+        zero_price_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Zero Price Item Id
+          description: Attention item that stores whether this model is really free.
+            Null when no request was recorded at $0.
+        zero_priced_last_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Zero Priced Last At
+          description: Newest request recorded at $0.
+      type: object
+      required:
+      - token_usage
+      title: AccountUsageByModel
+      description: Account usage of one model, with the item that asks if it is free.
     Action:
       properties:
         apply:
@@ -64325,6 +64401,13 @@ components:
           type: string
           format: date-time
           title: Created At
+        zero_price_models:
+          items:
+            $ref: '#/components/schemas/ZeroPriceModel'
+          type: array
+          title: Zero Price Models
+          description: Models this answer accepted at $0 together. Empty for every
+            other item.
       type: object
       required:
       - id
@@ -73421,7 +73504,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -73629,7 +73712,7 @@ components:
           title: Requests By Day
         usage_by_model:
           items:
-            $ref: '#/components/schemas/GatewayUsageByModel'
+            $ref: '#/components/schemas/AccountUsageByModel'
           type: array
           title: Usage By Model
         usage_by_flow:
@@ -118064,6 +118147,21 @@ components:
       - content_base64
       title: WorkspaceSeedInput
       description: Inline workspace seed carried on the existing trigger contract.
+    ZeroPriceModel:
+      properties:
+        model:
+          type: string
+          title: Model
+        item_id:
+          type: string
+          title: Item Id
+          description: Item that stores an answer for this model only.
+      type: object
+      required:
+      - model
+      - item_id
+      title: ZeroPriceModel
+      description: One model covered by an answer that accepted several at $0.
     preloop__models__schemas__flow__ReviewIntegrity:
       properties:
         result_bindings:

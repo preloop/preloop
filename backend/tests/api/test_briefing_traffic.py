@@ -6,10 +6,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from preloop.api.endpoints import console_navigation
+from preloop.api.endpoints import console_briefing, console_navigation
 from preloop.models import models
 from preloop.models.crud.briefing_traffic import forecast
 from preloop.models.crud.budget import get_period_start
+from preloop.models.crud.console_inbox import InboxAccess
+from preloop.models.crud.console_inbox_usage import failure_groups
 from tests.api.test_console_navigation import _seed
 from tests.api.test_console_preferences import _save
 from tests.models.crud.test_overview_pulse import _audit
@@ -140,6 +142,105 @@ def test_gateway(
     assert "out-of-range" not in gateway.text and "private-value" not in gateway.text
 
 
+def test_gateway_failures_say_what_and_who(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The largest group leads, with a caller only for someone who may see it."""
+    _save(client, new_console=True)
+    agent = _seed(db_session, test_user, "agent")
+    now = datetime.now(UTC).replace(tzinfo=None)
+    detail = "This agent is not allowed to use this model. secret-text"
+    for index, status in enumerate((403, 403, 403, 502, 200)):
+        usage = _seed(db_session, test_user, "paid")
+        usage.status_code = status
+        usage.model_alias = "large-model"
+        usage.timestamp = now - timedelta(minutes=index + 1)
+        usage.runtime_principal_type = "managed_agent"
+        usage.runtime_principal_id = str(agent.id)
+        usage.meta_data = {"error_detail": detail}
+    db_session.flush()
+    response = client.get(ROOT + "gateway")
+    groups = response.json()["details"]["planes"]["model"]["failures"]
+    assert [(g["status_code"], g["count"]) for g in groups] == [(403, 3), (502, 1)]
+    assert groups[0]["model"] == "large-model" and groups[0]["sampled"] == 3
+    assert groups[0]["cause"] in ("refused", "model_not_allowed")
+    assert [(c["name"], c["count"]) for c in groups[0]["callers"]] == [
+        (agent.display_name, 3)
+    ]
+    assert "secret-text" not in response.text
+    # Someone who may read spend but no agents gets the numbers, not a name.
+    monkeypatch.setattr(console_navigation, "members_have_full_access", lambda: False)
+    monkeypatch.setattr(
+        console_navigation, "get_user_permissions", lambda *_: ["view_cost"]
+    )
+    monkeypatch.setattr(
+        console_briefing, "inbox_access", lambda *_: InboxAccess(view_cost=True)
+    )
+    response = client.get(ROOT + "gateway")
+    groups = response.json()["details"]["planes"]["model"]["failures"]
+    assert groups[0]["count"] == 3 and groups[0]["callers"] == []
+    assert agent.display_name not in response.text
+
+
+def test_requests_the_caller_cancelled_are_not_failures(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Home and the Inbox share one meaning of a failed request."""
+    _save(client, new_console=True)
+    now = datetime.now(UTC).replace(tzinfo=None)
+
+    def send(status: int) -> None:
+        usage = _seed(db_session, test_user, "paid")
+        usage.status_code = status
+        usage.model_alias = "large-model"
+        usage.timestamp = now - timedelta(minutes=1)
+        db_session.flush()
+
+    def read() -> tuple[int, list[int], list[int]]:
+        plane = client.get(ROOT + "gateway").json()["details"]["planes"]["model"]
+        groups = failure_groups(
+            db_session, test_user, InboxAccess(view_cost=True), datetime.now(UTC)
+        )
+        return (
+            plane["failed"],
+            [g["status_code"] for g in plane.get("failures", [])],
+            [g["status_code"] for g in groups.get("large-model", [])],
+        )
+
+    send(499)
+    assert read() == (0, [], [])
+    send(502)
+    assert read() == (1, [502], [502])
+
+
+@pytest.mark.parametrize(
+    ("status", "hours", "over"), [(503, 48, True), (503, 1, False), (403, 48, False)]
+)
+def test_an_outage_that_ended_is_over_on_home_and_in_the_inbox(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    status: int,
+    hours: int,
+    over: bool,
+) -> None:
+    """Home sends nobody to the Inbox for a failure the Inbox dropped."""
+    _save(client, new_console=True)
+    usage = _seed(db_session, test_user, "paid")
+    usage.status_code = status
+    usage.error_class = "upstream_overloaded" if status == 503 else None
+    usage.model_alias = "large-model"
+    usage.timestamp = (datetime.now(UTC) - timedelta(hours=hours)).replace(tzinfo=None)
+    db_session.flush()
+    plane = client.get(ROOT + "gateway?range=7d").json()["details"]["planes"]["model"]
+    assert [group["over"] for group in plane["failures"]] == [over]
+    items = client.get("/api/v1/console/inbox?kind=failures").json()["items"]
+    assert any(item["id"] == "model:large-model" for item in items) is not over
+
+
 def test_threshold() -> None:
     """Projection starts at one tenth of a finite period with positive spend."""
     start = datetime.now(UTC)
@@ -232,6 +333,34 @@ def test_rate_snapshot_failure(
     assert result["coverage"]["limits"] == "unavailable"
     assert result["details"]["planes"]["model"]["served"]
     assert result["headline"] == 1
+
+
+def test_requests_that_cost_nothing_do_not_ask_for_a_price(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Home asks for the same prices as the Pricing page."""
+    from preloop.models.crud.briefing_traffic import _models
+    from preloop.models.crud.console_briefing import Read
+    from preloop.models.crud.console_inbox import InboxAccess
+
+    now = datetime(2026, 12, 14, 11, 23, 45, tzinfo=UTC)
+    read = Read(
+        db_session, test_user, "scope", None, {"cost"}, InboxAccess(), "24h", now
+    )
+    for status, total, source in (
+        (200, 40, None),
+        (500, 40, None),
+        (403, 0, None),
+        (401, None, None),
+        (200, 40, "subscription"),
+    ):
+        row = _seed(db_session, test_user, "paid")
+        row.timestamp = now - timedelta(hours=1)
+        row.status_code, row.total_tokens = status, total
+        row.estimated_cost, row.cost_source = None, source
+    db_session.flush()
+    facts = _models(read, read.window)
+    assert (facts["requests"], facts["unpriced"]) == (5, 2)
 
 
 @pytest.mark.parametrize("period", ["24h", "30d", "1y"])
