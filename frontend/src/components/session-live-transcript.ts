@@ -190,6 +190,7 @@ export class SessionLiveTranscript extends LitElement {
   private readonly follow = new FollowLatest(this, {
     container: () => this.scroller,
     canResume: () => !this.nextAfter,
+    onResume: () => (this.unread = 0),
   });
   @state() private unread = 0;
   @state() private nextBefore: string | null = null;

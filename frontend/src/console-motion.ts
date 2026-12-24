@@ -28,6 +28,7 @@ import { isNewConsole } from './utils/console-preferences';
 
 /**
  * Above this many elements a toggle is instant, so it never drops frames.
+ * Counted over the list or table around a row, which moves along with it.
  * Measured on a runs table at 4x CPU throttle: no long frame at 1,200
  * elements, two of 33 ms at 2,100, one of 133 ms at 18,600.
  */
@@ -155,6 +156,13 @@ function tooMany(elements: readonly Element[]): boolean {
   return left < 0;
 }
 
+const LIST = 'table, ul, ol, [role=table], [role=grid], [role=list]';
+
+/** A row moves everything below it, so its list or table counts as a whole. */
+function tooManyAround(element: Element): boolean {
+  return tooMany([element.closest(LIST) ?? element]);
+}
+
 // ---------------------------------------------------------------------------
 // disclose()
 
@@ -253,7 +261,8 @@ class DiscloseDirective extends AsyncDirective {
 
   private start(phase: Phase): boolean {
     const siblings = this.siblings;
-    if (!siblings.length || tooMany(siblings)) return false;
+    if (!siblings.length || tooMany(siblings) || tooManyAround(siblings[0]))
+      return false;
     const targets = movable(siblings);
     if (!targets) return false;
     adopt(siblings[0]);
@@ -318,30 +327,54 @@ export function disclose<T>(
 
 const panels = new WeakMap<HTMLElement, number>();
 
+/** What an open panel looks like from outside, apart from its height. */
+const HELD = [
+  'display',
+  'width',
+  'flex',
+  'flex-wrap',
+  'order',
+  'gap',
+  'grid-template-columns',
+];
+
 /** `aria-controls` names the panel; `aria-expanded` says where it is going. */
 function movePanel(toggle: HTMLElement): void {
   const id = toggle.getAttribute('aria-controls');
   const root = toggle.getRootNode() as ShadowRoot | Document;
   const panel = id ? root.getElementById(id) : null;
-  if (!panel || panel instanceof HTMLTableRowElement || tooMany([panel]))
+  if (!panel || panel instanceof HTMLTableRowElement || tooManyAround(panel))
     return;
   const opening = toggle.getAttribute('aria-expanded') !== 'true';
   adopt(panel);
   if (opening) panel.dataset.disclose = 'opening';
-  // The panel is hidden by the click; hold it before that is painted.
-  else
+  // Its own styles may hide it at once, so it keeps its shape on the way out.
+  else {
+    const now = getComputedStyle(panel);
+    for (const name of HELD)
+      panel.style.setProperty(name, now.getPropertyValue(name), 'important');
+    // The height it leaves from, even if some of its content goes first.
+    panel.style.blockSize = now.blockSize;
     requestAnimationFrame(() => {
+      void panel.offsetHeight;
       if (panel.isConnected && toggle.getAttribute('aria-expanded') !== 'true')
         panel.dataset.disclose = 'closing';
+      else release(panel);
     });
+  }
   window.clearTimeout(panels.get(panel));
   panels.set(
     panel,
     window.setTimeout(() => {
       delete panel.dataset.disclose;
+      release(panel);
       panels.delete(panel);
     }, MOTION.duration + 50)
   );
+}
+
+function release(panel: HTMLElement): void {
+  for (const name of [...HELD, 'block-size']) panel.style.removeProperty(name);
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +383,7 @@ function movePanel(toggle: HTMLElement): void {
 const running = new WeakMap<HTMLDetailsElement, number>();
 
 function moveDetails(details: HTMLDetailsElement): void {
-  if (tooMany([details])) return;
+  if (tooManyAround(details)) return;
   adopt(details);
   if (details.dataset.motion !== 'run') {
     // The state to leave from has to be computed once before it changes.
@@ -465,8 +498,9 @@ function timeShoelace(event: Event): void {
   const names = SHOELACE[element.localName]?.(element);
   if (!names) return;
   const still =
-    element.localName === 'sl-details' &&
-    (!motionAllowed() || tooMany([element]));
+    reduced.matches ||
+    tooMany([element]) ||
+    (element.localName === 'sl-details' && !motionAllowed());
   for (const name of names) {
     const { keyframes } = getAnimation(element, name, {
       dir: document.documentElement.dir || 'ltr',

@@ -1,9 +1,14 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { emulateMedia, sendKeys, sendMouse } from '@web/test-runner-commands';
 import { css, LitElement, nothing } from 'lit';
+import sinon from 'sinon';
 import { state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
+import '@shoelace-style/shoelace/dist/components/alert/alert.js';
 import '@shoelace-style/shoelace/dist/components/details/details.js';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+import '@shoelace-style/shoelace/dist/components/drawer/drawer.js';
+import '@shoelace-style/shoelace/dist/components/dropdown/dropdown.js';
 import {
   disclose,
   installConsoleMotion,
@@ -39,6 +44,20 @@ class MotionHost extends LitElement {
       border: 1px solid;
       margin: 10px 0;
     }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+    }
+    .side {
+      display: none;
+      flex-wrap: wrap;
+      width: 100px;
+    }
+    .side.shown {
+      display: flex;
+      width: auto;
+      flex: 1 1 100%;
+    }
     [role='tab'] {
       border: 0;
       border-bottom: 2px solid transparent;
@@ -51,6 +70,8 @@ class MotionHost extends LitElement {
   @state() rows = 1;
   @state() tab = 0;
   @state() tick = 0;
+  @state() side = false;
+  @state() around = 0;
   render() {
     return html`<button id="toggle" @click=${() => (this.open = !this.open)}>
         Toggle
@@ -79,8 +100,30 @@ class MotionHost extends LitElement {
                 </td>
               </tr>`
           )}
+          ${repeat(
+            Array(this.around).keys(),
+            (i) =>
+              html`<tr>
+                <td>${i}</td>
+              </tr>`
+          )}
         </tbody>
       </table>
+      <button
+        id="side-toggle"
+        aria-controls="side"
+        aria-expanded=${this.side}
+        @click=${() => (this.side = !this.side)}
+      >
+        Filters
+      </button>
+      <div class="bar">
+        <div id="side" class=${this.side ? 'side shown' : 'side'}>
+          <div style="width:150px;height:50px">Choices</div>
+          ${this.side ? html`<div style="width:400px;height:50px">More</div>` : nothing}
+        </div>
+      </div>
+      <p id="under-side">Under</p>
       <details>
         <summary>Summary</summary>
         <div style="height:120px">Body</div>
@@ -292,6 +335,91 @@ describe('console motion', () => {
     expect(duration).to.equal(MOTION.duration);
     expect(easing).to.equal(MOTION.easing);
   });
+
+  it('closes a panel that its own styles hide', async () => {
+    const under = $(el, '#under-side');
+    const top = () => under.getBoundingClientRect().top;
+    const shut = top();
+    await press($(el, '#side-toggle'));
+    await sample(() => 0);
+    const wide = top();
+    expect(wide).to.be.greaterThan(shut + 90);
+    const seen = sample(top);
+    await press($(el, '#side-toggle'));
+    const tops = await seen;
+    expect(between(tops, shut, wide)).to.be.greaterThan(3);
+    expect(Math.max(...tops), 'keeps its open shape').to.equal(wide);
+    // Half of the choices left at once. The panel still starts from full.
+    expect(
+      tops.some((y) => y > shut + 55 && y < wide - 1),
+      'starts from its full height'
+    ).to.equal(true);
+    expect(top()).to.equal(shut);
+    const panel = $(el, '#side');
+    expect(getComputedStyle(panel).display).to.equal('none');
+    expect(panel.getAttribute('style') ?? '').to.equal('');
+  });
+
+  it('is instant for a row in a large table', async () => {
+    el.around = MOTION_NODE_LIMIT / 2;
+    await el.updateComplete;
+    await press($(el, '#toggle'));
+    await el.updateComplete;
+    expect($(el, '#detail div').dataset.disclose).to.equal(undefined);
+    // Only the table is large. What opens beside it still moves.
+    expect($(el, '.panel').dataset.disclose).to.equal('opening');
+    await press($(el, '#toggle'));
+    await el.updateComplete;
+    expect($(el, '#detail')).to.equal(null);
+  });
+
+  for (const [tag, part] of [
+    ['sl-dialog', 'panel'],
+    ['sl-drawer', 'panel'],
+    ['sl-dropdown', 'panel'],
+    ['sl-alert', 'base'],
+  ]) {
+    it(`times ${tag}, or not at all when still or large`, async () => {
+      const spy = sinon.spy(Element.prototype, 'animate');
+      const durations = async (rows: number): Promise<unknown[]> => {
+        const box = document.createElement(tag) as HTMLElement & {
+          show(): Promise<void>;
+          updateComplete: Promise<unknown>;
+        };
+        const body = document.createElement('div');
+        body.append(
+          ...Array.from({ length: rows }, () => document.createElement('i'))
+        );
+        const trigger = document.createElement('button');
+        trigger.slot = 'trigger';
+        if (tag === 'sl-dropdown') box.append(trigger);
+        box.append(body);
+        el.after(box);
+        await box.updateComplete;
+        await press($(el, '#below'));
+        spy.resetHistory();
+        await box.show();
+        const target =
+          tag === 'sl-dropdown'
+            ? box.shadowRoot!.querySelector('sl-popup')!.popup
+            : box.shadowRoot!.querySelector(`[part~="${part}"]`);
+        const found = spy
+          .getCalls()
+          .filter((call) => call.thisValue === target)
+          .map((call) => (call.args[1] as KeyframeAnimationOptions).duration);
+        box.remove();
+        return found;
+      };
+      try {
+        expect(await durations(1), 'moves').to.eql([MOTION.duration]);
+        expect(await durations(MOTION_NODE_LIMIT), 'large').to.eql([0]);
+        await emulateMedia({ reducedMotion: 'reduce' });
+        expect(await durations(1), 'reduced motion').to.eql([0]);
+      } finally {
+        spy.restore();
+      }
+    });
+  }
 
   it('slides the underline and fades the panel in on a tab change', async () => {
     const [one, two] =

@@ -431,6 +431,37 @@ describe('session-live-transcript', () => {
     expect(text(el)).to.contain('Paused');
   });
 
+  it('starts counting afresh after scrolling back to the end', async () => {
+    const el = await mount();
+    const box = el.shadowRoot!.querySelector<HTMLElement>('.scroller')!;
+    box.style.maxHeight = '240px';
+    const long = (n: number) => turn(n, { answer: 'long answer '.repeat(200) });
+    const frames = async () => {
+      for (let i = 0; i < 4; i++) await nextFrame();
+      await el.updateComplete;
+    };
+    const leave = async () => {
+      box.dispatchEvent(new WheelEvent('wheel', { deltaY: -200 }));
+      box.scrollTop -= 200;
+      await frames();
+      expect(text(el)).to.contain('Paused');
+    };
+    el.arrive([long(3), long(4)]);
+    await frames();
+    await leave();
+    el.arrive([long(5), long(6)]);
+    await frames();
+    expect(text(el)).to.contain('2 new turns');
+    box.scrollTop = box.scrollHeight;
+    await frames();
+    expect(text(el)).to.contain('Following live');
+    await leave();
+    expect(text(el)).not.to.contain('new turn');
+    el.arrive([long(7)]);
+    await frames();
+    expect(text(el)).to.contain('1 new turn,');
+  });
+
   it('withdraws earlier spend on an empty refused delta and tolerates missing values', async () => {
     expect(
       turnFacts(turn(1, { estimated_cost: undefined, total_tokens: undefined }))

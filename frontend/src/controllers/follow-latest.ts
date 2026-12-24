@@ -24,6 +24,8 @@ export interface FollowLatestOptions {
   canResume?: () => boolean;
   /** Runs just before following ends, to freeze what the box shows. */
   onPause?: () => void;
+  /** Runs when following starts again, by the reader's scroll or a button. */
+  onResume?: () => void;
   /** Identifies the newest item, so `newSince` can count later arrivals. */
   newest?: () => string | undefined;
 }
@@ -88,10 +90,12 @@ export class FollowLatest implements ReactiveController {
 
   /** Go to the newest item and follow. Never animated: it must not lag. */
   resume(): void {
+    const paused = !this.isFollowing;
     this.isFollowing = true;
     this.mark = undefined;
     this.pinNext = true;
     this.toggledAt = -Infinity;
+    if (paused) this.options.onResume?.();
     this.pin();
     this.host.requestUpdate();
   }
