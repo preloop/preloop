@@ -1747,7 +1747,7 @@ ${offlineAuditCommand(range)}</pre>
                 >
               </div>`
             : html`<p class="note">
-                Rotating a key needs the Manage Policies permission.
+                Rotating a key needs the Change rules permission.
               </p>`
         }
       </section>
@@ -1757,7 +1757,7 @@ ${offlineAuditCommand(range)}</pre>
   private renderRetention() {
     if (!this.canPolicies) {
       return html`<p class="note">
-        Retention needs the View Policies permission.
+        Retention needs the View rules permission.
       </p>`;
     }
     const settings = this.retention;
@@ -1852,7 +1852,7 @@ ${offlineAuditCommand(range)}</pre>
                           >
                         </div>`
                       : html`<p class="note">
-                          Saving retention needs the Manage Policies permission.
+                          Saving retention needs the Change rules permission.
                         </p>`
                   }
                   <h3>Purge status</h3>
@@ -1937,8 +1937,7 @@ ${offlineAuditCommand(range)}</pre>
                   >Place hold</sl-button
                 >`
               : html`<p class="note">
-                  Placing or releasing a hold needs the Manage Policies
-                  permission.
+                  Placing or releasing a hold needs the Change rules permission.
                 </p>`
           }
           <sl-checkbox

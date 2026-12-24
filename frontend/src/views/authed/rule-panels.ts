@@ -717,7 +717,7 @@ export class RulePanels extends LitElement {
         </div>
       </header>
       ${rulesTabs(active, this.session.permissions)}
-      ${!this.manage ? html`<div class="note">You cannot ${p === 'tools-seen' ? 'decide a route' : p === 'defaults' ? 'change policy defaults' : p === 'files' ? 'apply a policy file' : p === 'governance' ? 'save guidance' : access ? 'add an access rule' : 'add a data rule'} here. An account admin can review your access.</div>` : nothing}
+      ${!this.manage ? html`<div class="note">You cannot ${p === 'tools-seen' ? 'decide a route' : p === 'defaults' ? 'change rule defaults' : p === 'files' ? 'apply a policy file' : p === 'governance' ? 'save guidance' : access ? 'add an access rule' : 'add a data rule'} here. An account admin can review your access.</div>` : nothing}
       ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${

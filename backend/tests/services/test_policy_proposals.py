@@ -854,10 +854,15 @@ def test_console_model_precondition(
     assert len(client.get(ROOT).json()) == 1
 
 
+@pytest.mark.parametrize("key", ["route", "workflow"])
 def test_console_rule_destination(
-    caller: UserContext, client: TestClient, test_user: models.User, db_session: Session
+    key: str,
+    caller: UserContext,
+    client: TestClient,
+    test_user: models.User,
+    db_session: Session,
 ) -> None:
-    """Bind the workflow and server by ID without changing tool defaults."""
+    """Bind the route and server by ID without changing tool defaults."""
     from preloop.models.crud import (
         crud_approval_workflow,
         crud_mcp_server,
@@ -893,7 +898,7 @@ def test_console_rule_destination(
         "rule": {
             "expression": "true",
             "action": "require_approval",
-            "approval_workflow": "Review",
+            f"approval_{key}": "Review",
         },
     }
     body = {
@@ -904,7 +909,12 @@ def test_console_rule_destination(
     assert (
         client.post(ROOT, json={**body, "workflow_id": str(uuid4())}).status_code == 409
     )
-    body["workflow_id"] = str(workflow.id)
+    body[f"{key}_id"] = str(workflow.id)
+    other = "workflow" if key == "route" else "route"
+    assert client.post(ROOT, json={**body, f"{other}_id": None}).status_code == 422
+    operation["rule"][f"approval_{other}"] = "Other"
+    assert client.post(ROOT, json=body).status_code == 422
+    del operation["rule"][f"approval_{other}"]
     assert (
         client.post(
             ROOT, json={**body, "expected_targets": [{"server_id": str(uuid4())}]}

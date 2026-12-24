@@ -21,7 +21,7 @@ metadata:
     - shell
     - openclaw
 
-approval_workflows:
+approval_routes:
   - name: "shell-approval"
     timeout_seconds: 300  # 5 minutes
     approvals_required: 1
@@ -29,7 +29,7 @@ approval_workflows:
 tools:
   - name: "bash"
     source: mcp
-    approval_workflow: "shell-approval"
+    approval_route: "shell-approval"
     conditions:
       # Destructive file operations
       - expression: "args.command.contains('rm ') || args.command.contains('rmdir ') || args.command.contains('shred ')"

@@ -490,7 +490,7 @@ Sources: [Bot registration](https://learn.microsoft.com/en-us/azure/bot-service/
 
 For notices without a bot, a team member can create a Workflows webhook with
 **Send webhook alerts to a channel**, then select **Teams Workflows** as the
-approval workflow type and paste its URL. Policy YAML can use
+approval route type and paste its URL. Policy YAML can use
 `channel_configs.teams.url`. This path needs no Entra app, Azure Bot resource or
 Teams administrator to register a bot. Tenant Power Platform policies may still
 restrict Workflows; that has not been verified on a real tenant.

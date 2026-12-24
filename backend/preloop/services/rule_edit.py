@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import yaml
 
+from preloop.route_fields import normalize_fields
 from preloop.services.mcp_catalog import CatalogAmount, CatalogHint
 from preloop.services.policy.schema import (
     ConditionAction,
@@ -295,6 +296,7 @@ def parse_proposal(text: str, scope: EditScope) -> Proposal:
                 f"rules[{index}].action must be allow, require_approval or deny."
             )
         try:
+            item = normalize_fields(item, {"approval_workflow"})
             condition = ToolCondition(
                 expression=expression,
                 action=action,

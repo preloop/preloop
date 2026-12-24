@@ -423,7 +423,7 @@ describe('ToolListItem – justification settings', () => {
     el.tool = { ...el.tool, approval_workflow_id: 'workflow' };
     el.mcpDefault = 'allow';
     await el.updateComplete;
-    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
+    expect(ruleSummaryText(el)).to.contain('tool requires approval');
     el.tool = { ...el.tool, shadowed: true };
     await el.updateComplete;
     expect(ruleSummaryText(el)).to.contain('unavailable');
@@ -451,7 +451,7 @@ describe('ToolListItem – justification settings', () => {
     ).to.equal('/console/policies?defaults=1');
     el.tool = { ...el.tool, approval_workflow_id: 'workflow-1' };
     await el.updateComplete;
-    expect(ruleSummaryText(el)).to.contain('tool workflow requires approval');
+    expect(ruleSummaryText(el)).to.contain('tool requires approval');
   });
 
   it('says a ruleless native tool asks a human when the account default is on', async () => {

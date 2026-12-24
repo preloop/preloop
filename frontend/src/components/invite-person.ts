@@ -420,10 +420,9 @@ export class InvitePerson extends LitElement {
       !delegated &&
       access.workflows &&
       (!checking || this.roleChoice === 'approver')
-        ? await readInviteOption<Workflow[]>(
-            '/approval-workflows',
-            signal
-          ).catch(() => [])
+        ? await readInviteOption<Workflow[]>('/approval-routes', signal).catch(
+            () => []
+          )
         : [];
     if (!current()) return;
     if (!Array.isArray(workflows))
@@ -643,7 +642,7 @@ export class InvitePerson extends LitElement {
       this.roleChoice === 'approver' &&
       !this.workflows.some((w) => w.id === this.workflowId)
     ) {
-      this.fieldError = 'Choose the workflow this approver decides for.';
+      this.fieldError = 'Choose the route this approver decides for.';
       return false;
     }
     if (this.rolesEnforced && !inviteRole(this.roles, this.roleChoice)) {
@@ -961,7 +960,7 @@ export class InvitePerson extends LitElement {
                             : 'member';
                         }}
                       />
-                      Add to an approval workflow
+                      Add to an approval route
                     </label>`
                   : nothing
               }
@@ -970,11 +969,11 @@ export class InvitePerson extends LitElement {
       ${
         this.roleChoice === 'approver'
           ? html`<label
-              ><span class="label">Approval workflow</span>
+              ><span class="label">Approval route</span>
               <select
                 @change=${(e: Event) => (this.workflowId = (e.target as HTMLSelectElement).value)}
               >
-                <option value="">Choose a workflow</option>
+                <option value="">Choose a route</option>
                 ${this.workflows.map(
                   (w) =>
                     html`<option

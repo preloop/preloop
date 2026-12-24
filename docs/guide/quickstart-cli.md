@@ -160,7 +160,7 @@ To undo setup, run the offboard command printed in the receipt (`preloop agents 
 
     ---
 
-    Trigger your prelooped tools from event-driven workflows.
+    Trigger your prelooped tools from event-driven Flows.
 
     [**Continue to Part 2: Flows**](quickstart-flows.md)
 

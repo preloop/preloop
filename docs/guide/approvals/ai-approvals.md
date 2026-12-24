@@ -1,6 +1,6 @@
 # AI-Driven Approvals
 
-Editions: Preloop Cloud and Preloop Enterprise in the console. The open-source Preloop server also evaluates `ai_driven` workflows created through the API or policy-as-code.
+Editions: Preloop Cloud and Preloop Enterprise in the console. The open-source Preloop server also evaluates `ai_driven` routes created through the API or policy-as-code.
 
 Use AI models to automatically evaluate tool call requests and make approval decisions based on configurable guidelines.
 
@@ -27,7 +27,7 @@ version: "1.0"
 metadata:
   name: ai-safety-review
 
-approval_workflows:
+approval_routes:
   - name: ai-reviewer
     approval_type: ai_driven
     ai_model: claude-sonnet-4.7
@@ -37,7 +37,7 @@ approval_workflows:
       Escalate anything involving production infrastructure or billing.
     ai_confidence_threshold: 0.8
     ai_fallback_behavior: escalate
-    escalation_workflow: human-review
+    escalation_route: human-review
 
   - name: human-review
     timeout_seconds: 600
@@ -47,16 +47,16 @@ approval_workflows:
 tools:
   - name: bash
     source: builtin
-    approval_workflow: ai-reviewer
+    approval_route: ai-reviewer
 ```
 
 ### Via Web UI
 
-1. On **Tools**, open **Workflows** and choose **New workflow**
+1. Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**) and choose **Create route** (Classic: **New route**)
 2. Select **AI-Driven Approval** as the approval type
 3. Configure the AI model, guidelines, and threshold
 4. Set the fallback behavior
-5. Click **Create Policy** (or **Save Changes** when editing)
+5. Choose **Review routing**, then **Save route**. In Classic, choose **Create route** or **Save Changes**.
 
 ---
 
@@ -70,14 +70,14 @@ tools:
 | `ai_context` | dict | n/a | Extra context merged into the evaluation: worked examples, domain knowledge |
 | `ai_confidence_threshold` | float | `0.8` | Minimum confidence (0.0–1.0) for auto-decision |
 | `ai_fallback_behavior` | string | `"escalate"` | Action when uncertain: `escalate`, `approve`, or `deny` |
-| `escalation_workflow` | string | n/a | Name of the policy to escalate to (for `escalate` fallback) |
+| `escalation_route` | string | n/a | Name of the route to escalate to (for `escalate` fallback) |
 
 ### `ai_context`
 
 Beyond the guidelines prompt, you can attach structured context that gets merged into the AI's evaluation, useful for worked examples and domain knowledge that would clutter the guidelines text:
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: ai-reviewer
     approval_type: ai_driven
     ai_guidelines: |
@@ -97,7 +97,7 @@ approval_workflows:
 
 | Behavior | When AI confidence is below threshold |
 |----------|---------------------------------------|
-| `escalate` | Forward to human reviewers via the `escalation_workflow` |
+| `escalate` | Forward to human reviewers via the `escalation_route` |
 | `approve` | Auto-approve the request (use with caution) |
 | `deny` | Auto-deny the request (conservative approach) |
 
@@ -156,7 +156,7 @@ To browse decision history, use **Audit > All events**. See [Review audit events
 ### Example 1: Conservative Production Guard
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: prod-guard
     approval_type: ai_driven
     ai_model: claude-sonnet-4.7
@@ -171,7 +171,7 @@ approval_workflows:
 ### Example 2: Fast Development Flow
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: dev-fast
     approval_type: ai_driven
     ai_model: gpt-5.4
@@ -185,7 +185,7 @@ approval_workflows:
 ### Example 3: Tiered with Human Escalation
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: human-sre
     timeout_seconds: 300
     approvals_required: 1
@@ -199,7 +199,7 @@ approval_workflows:
       Escalate infrastructure changes to the SRE team.
     ai_confidence_threshold: 0.85
     ai_fallback_behavior: escalate
-    escalation_workflow: human-sre
+    escalation_route: human-sre
 ```
 
 ---
@@ -213,13 +213,13 @@ Approvals are not limited to MCP tools. Onboarded agents can route their **nativ
 - **OpenClaw** via the `@preloop-ai/openclaw-plugin` package (v0.1.1), which registers a `before_tool_call` hook, see [OpenClaw](../integrations/openclaw.md)
 - **Hermes** via its runtime plugin
 
-Each hook calls `POST /api/v1/agents/permission-check` with the agent's managed credential. The server evaluates your policies (including AI-driven workflows) and responds:
+Each hook calls `POST /api/v1/agents/permission-check` with the agent's managed credential. The server evaluates your rules (including AI-driven routes) and responds:
 
 ```json
 {"decision": "allow", "reason": "…", "request_id": "…"}
 ```
 
-A call that requires human approval waits for its workflow deadline. If
+A call that requires human approval waits for its route deadline. If
 Preloop is unreachable, the hook denies the call by default. The OpenClaw
 plugin exposes `tool_approval_fail_open` to change this behavior.
 

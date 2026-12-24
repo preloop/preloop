@@ -1226,7 +1226,7 @@ export class ApiKeyView extends LitElement {
             </sl-card>
 
             <sl-card>
-              <h2 class="section-header">Tool policies</h2>
+              <h2 class="section-header">Tool rules</h2>
               <tools-editor-component
                 mode="scoped"
                 ?collapseByDefault=${true}

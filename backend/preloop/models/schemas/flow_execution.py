@@ -189,7 +189,7 @@ class ExecutionPark(BaseModel):
     waiting_for: Optional[str] = Field(
         None,
         description=(
-            "Who the run is waiting on: the approval workflow's name, which "
+            "Who the run is waiting on: the approval route's name, which "
             "is the routing decision an operator actually made."
         ),
     )

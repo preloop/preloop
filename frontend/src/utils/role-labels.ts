@@ -33,7 +33,7 @@ export const ROLE_LABELS: readonly RoleLabel[] = [
     id: 'approver',
     name: 'Approver',
     meaning: 'A Member who also decides on held calls routed to them.',
-    assignment: 'Named workflow',
+    assignment: 'Named route',
   },
   {
     id: 'viewer',

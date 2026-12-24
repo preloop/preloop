@@ -39,7 +39,7 @@ const NATIVE_DECISION_LABELS: Record<
  */
 function capturedStateLabel(captured: SessionTool): string {
   if (captured.decision)
-    return `Policy decision: ${NATIVE_DECISION_LABELS[captured.decision]}`;
+    return `Rule decision: ${NATIVE_DECISION_LABELS[captured.decision]}`;
   return captured.phase === 'requested' ? 'Tool requested' : captured.phase;
 }
 

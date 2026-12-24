@@ -14,7 +14,7 @@ For every tool call, Preloop evaluates ordered access rules and chooses one outc
 
 - **allow** - execute immediately
 - **deny** - block the request with a clear message
-- **require approval** - route the request to an approval workflow
+- **require approval** - hold the request for the selected approval route
 
 That means approvals are important, but they are only one part of the overall policy model.
 
@@ -24,7 +24,7 @@ flowchart LR
     Preloop --> Decision{Access Rule Match}
     Decision -->|allow| Execute[Execute Tool]
     Decision -->|deny| Block[Return Denial]
-    Decision -->|require approval| Workflow[Approval Workflow]
+    Decision -->|require approval| Workflow[Approval Route]
     Workflow --> Execute
 ```
 
@@ -37,7 +37,7 @@ Preloop lets you define:
 - which tools are exposed to which users
 - multiple ordered rules per tool
 - CEL conditions on tool arguments and context
-- human and AI-driven approval workflows
+- human and AI-driven approval routes
 - justification requirements for sensitive actions
 - audit history for allowed, denied, and approved requests
 
@@ -45,9 +45,15 @@ This is the main shift from older approval-only framing: Preloop is not just ask
 
 ---
 
-## Access Rules vs Approval Workflows
+<a id="access-rules-vs-approval-workflows"></a>
 
-These two concepts work together but they are different:
+## Access Rules vs Approval Routes
+
+Rules determine what an agent may do. An approval route determines who decides a held request, in what order, how many votes it needs, and when to escalate. A Flow is an automation that Preloop runs. Calls made by a Flow still follow the applicable rules.
+
+Open **Inbox → Approval routes** or, in Classic, **Audit → Approvals → Approval routes**. A route can ask a person, require a quorum, or ask an AI reviewer first and escalate to a person. With async approval, the agent receives a request ID and can check the decision later.
+
+In the rule editor, choose an approval decision and select a route under **Who decides?**. Policy files use `approval_routes` for the list of routes and `approval_route` for a rule’s reference.
 
 ### Access Rules
 
@@ -57,9 +63,11 @@ Access rules live on a tool and answer:
 - when should it be denied?
 - when should it require approval?
 
-### Approval Workflows
+<a id="approval-workflows"></a>
 
-Approval workflows answer:
+### Approval Routes
+
+Approval routes answer:
 
 - who is allowed to approve?
 - how many approvals are required?
@@ -69,7 +77,7 @@ Approval workflows answer:
 In practice:
 
 - **access rule** decides whether approval is needed
-- **approval workflow** decides how approval is handled
+- **approval route** decides how approval is handled
 
 ---
 
@@ -102,11 +110,11 @@ Preloop gives you a middle path:
 
 - safe actions can stay fast
 - dangerous actions can be blocked
-- risky actions can wait for the right human workflow
+- risky actions can wait for the right human reviewer
 
 That is the foundation for both:
 
 - safe interactive agent use
-- safe event-driven agentic workflows
+- safe event-driven Flows
 
 It is also one pillar of a larger AI control plane that can attribute activity, enforce model budgets, and keep runtime behavior auditable.

@@ -199,7 +199,7 @@ class TestRequireApprovalWorkflowErrors:
             )
 
         assert approved is False
-        assert "Approval workflow not found" in error
+        assert "Approval route not found" in error
 
 
 class TestRequireApprovalSuccess:

@@ -160,7 +160,7 @@ describe('Old Tools setup and multi-select bookmarks in the new frame', () => {
         });
       if (path === '/tool-sets' && !mine.can_manage)
         return Response.json({}, { status: 403 });
-      if (path === '/approval-workflows' || path === '/tool-sets')
+      if (path === '/approval-routes' || path === '/tool-sets')
         return Response.json([]);
       if (path === '/account/governance-defaults')
         return Response.json({

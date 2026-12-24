@@ -350,8 +350,11 @@ export function pageResults(
       entry.links.some((link) => link.href === '/console/flows/trackers')
     )
       destinations.push('/console/flows/trackers');
-    if (entry.id === 'tools' && !tree.some((item) => item.id === 'rules'))
-      destinations.push('/console/rules/approval-workflows');
+    if (
+      entry.id === 'inbox' &&
+      entry.links.some((item) => item.href === '/console/inbox/approvals')
+    )
+      add('Approval routes', '/console/inbox/approval-routes', 'Page · Inbox');
     if (entry.id === 'tools' && !tree.some((item) => item.id === 'agents'))
       add('Connections', '/console/agents/connections', 'Page · Agents');
     if (entry.id === 'tools' && canPreview && access.can(['view_tools']))

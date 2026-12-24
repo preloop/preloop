@@ -4,7 +4,7 @@ This directory contains example code for working with Preloop.
 
 ## Example MCP Server
 
-`example_mcp_server.py` is a simple MCP server built with FastMCP that provides several example tools for testing external MCP server integration and approval workflows.
+`example_mcp_server.py` is a simple MCP server built with FastMCP that provides several example tools for testing external MCP server integration and approval routes.
 
 ### Available Tools
 
@@ -107,13 +107,17 @@ curl -X POST https://preloop.ai/api/v1/mcp-servers \
 4. Click "Save"
 5. Server will be scanned automatically for available tools
 
-### Testing Approval Workflows
+<a id="testing-approval-workflows"></a>
 
-The example server is designed to test approval workflows in flows:
+### Testing Approval Routes
 
-#### Create Approval Workflow
+The example server is designed to test approval routes in flows:
 
-1. In Preloop, create an approval workflow for the `add` tool:
+<a id="create-approval-workflow"></a>
+
+#### Create Approval Route
+
+1. In Preloop, create an approval route for the `add` tool:
 ```json
 {
   "tool_name": "add",

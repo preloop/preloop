@@ -227,7 +227,7 @@ preloop:
 
 ### Wait budgets
 
-The default budget covers approval workflows up to 24 hours, including a
+The default budget covers approval routes up to 24 hours, including a
 workflow selected by a central rule. It does not change the workflow expiry: a
 five-minute workflow still expires after five minutes. A shorter configured
 budget must cover every workflow this agent can select, because reaching the

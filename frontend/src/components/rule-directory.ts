@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { toolLabel } from '../utils/tool-label';
 import { canConfigureTool, canReviewToolRule } from '../utils/rule-authority';
 import { openRuleEditor } from '../utils/rule-motion';
@@ -106,7 +107,7 @@ interface Plan {
 }
 const titles = {
   rules: 'Rules',
-  workflows: 'Approval workflows',
+  workflows: 'Approval routes',
   native: 'Native tools',
 };
 const columns: Record<Kind, ConsoleColumn[]> = {
@@ -121,7 +122,7 @@ const nativeFilters: Record<string, string> = {
   allowed: 'Allowed',
   blocked: 'Blocked',
 };
-const workflowPage = '/console/rules/approval-workflows';
+const workflowPage = '/console/inbox/approval-routes';
 const writeDialog = (params: URLSearchParams): boolean =>
   ['write', 'write-rule'].includes(params.get('dialog') || '');
 const flowLink = (id: string): string =>
@@ -267,7 +268,7 @@ export class RuleDirectory extends LitElement {
     );
   }
   private get manage(): boolean {
-    if (this.workflows) return this.can('manage_approval_workflows');
+    if (this.workflows) return this.can('manage_approval_routes');
     if (this.native) return this.can('manage_policies');
     return this.canWriteRule;
   }
@@ -439,15 +440,14 @@ export class RuleDirectory extends LitElement {
         const id = p.get('edit_workflow') || 'new';
         const requested = url.href;
         url.searchParams.delete('edit_workflow');
-        if (url.pathname === '/console/tools')
-          url.searchParams.set('tab', 'workflows');
+        if (url.pathname === '/console/tools') url.pathname = workflowPage;
         if (this.manage)
           void this.editWorkflow(id).then(() => {
             if (signal.aborted || location.href !== requested) return;
             this.consumedAddress = url.href;
             history.replaceState(history.state, '', url);
           });
-        else this.error = 'You cannot edit approval workflows here.';
+        else this.error = 'You cannot edit approval routes here.';
       }
       if (this.kind === 'rules' && writeDialog(p) && this.manage)
         this.dialog = 'write';
@@ -591,7 +591,7 @@ export class RuleDirectory extends LitElement {
         id !== 'new' &&
         (!this.manage || !this.allowed || facts?.items[0]?.id !== id)
       ) {
-        this.error = 'The approval workflow is no longer available.';
+        this.error = 'The approval route is no longer available.';
         return;
       }
       this.policy = policy;
@@ -600,7 +600,7 @@ export class RuleDirectory extends LitElement {
     } catch {
       if (!signal.aborted)
         this.error =
-          'The approval workflow is no longer available. Choose a workflow in this list.';
+          'The approval route is no longer available. Choose a route in this list.';
     } finally {
       if (!signal.aborted) this.busy = false;
     }
@@ -645,7 +645,7 @@ export class RuleDirectory extends LitElement {
       this.message =
         row.name === policy.name
           ? 'Routing saved. Waiting for a real request.'
-          : 'Routing changed. Check the current workflow.';
+          : 'Routing changed. Check the current route.';
       if (policy.webhook_secret) {
         this.secret = policy.webhook_secret;
         this.dialog = 'secret';
@@ -662,10 +662,10 @@ export class RuleDirectory extends LitElement {
       this.busy ||
       !this.canRemove(row) ||
       !(await confirmDialog({
-        title: 'Delete this approval workflow?',
+        title: 'Delete this approval route?',
         message:
           'Future calls will use the reviewed replacement or remaining defaults.',
-        confirmLabel: 'Delete workflow',
+        confirmLabel: 'Delete route',
         variant: 'danger',
       })) ||
       signal.aborted ||
@@ -682,7 +682,7 @@ export class RuleDirectory extends LitElement {
       if (!signal.aborted) {
         this.close();
         this.changed();
-        this.message = 'Workflow deleted.';
+        this.message = 'Route deleted.';
       }
     } catch (e) {
       if (!signal.aborted) this.error = (e as Error).message;
@@ -697,7 +697,7 @@ export class RuleDirectory extends LitElement {
         title: 'Rotate webhook secret?',
         message:
           'The next delivery for ' +
-          row.name +
+          approvalRouteLabel(row.name) +
           ' will use a new signing secret. Update the receiver immediately.',
         confirmLabel: 'Rotate secret',
         variant: 'danger',
@@ -707,7 +707,7 @@ export class RuleDirectory extends LitElement {
       return;
     try {
       const response = await request<{ webhook_secret: string }>(
-        '/approval-workflows/' + row.id + '/webhook-secret/rotate',
+        '/approval-routes/' + row.id + '/webhook-secret/rotate',
         { method: 'POST', signal }
       );
       if (signal.aborted) return;
@@ -789,7 +789,7 @@ export class RuleDirectory extends LitElement {
     const href = flowLink(row.id);
     return {
       id: row.id,
-      name: row.name,
+      name: approvalRouteLabel(row.name),
       href: this.manage
         ? href
         : workflowPage + '?tool=' + encodeURIComponent(row.id),
@@ -807,7 +807,7 @@ export class RuleDirectory extends LitElement {
           <p>
             ${row.default ? 'Account default · ' : ''}${row.required} required ·
             ${row.channel === 'Inbox and Slack' ? 'Reply in Slack or Inbox.' : 'Open the case to decide.'}
-            ${row.fallback ? 'Fallback · ' + row.fallback : ''}
+            ${row.fallback ? 'Fallback · ' + approvalRouteLabel(row.fallback) : ''}
           </p>
           <p>
             Notice preview · An agent requested a tool call. Review the matching
@@ -818,7 +818,7 @@ export class RuleDirectory extends LitElement {
         ${
           this.manage
             ? html`<button @click=${() => this.editWorkflow(row.id)}>
-                  Edit workflow
+                  Edit route
                 </button>
                 ${row.webhook ? html`<button @click=${() => this.rotate(row)}>Rotate secret</button>` : nothing}
                 ${
@@ -917,7 +917,9 @@ export class RuleDirectory extends LitElement {
         row.adapters.map(nativeAdapterGroupName).join(', ') ||
           'Seen from agents',
         row.rule || 'Account default',
-        this.can('view_approvals') ? row.workflow || 'Inherited' : '—',
+        this.can('view_approvals')
+          ? approvalRouteLabel(row.workflow || 'Inherited')
+          : '—',
       ],
       actions: html`<section>
         ${
@@ -945,14 +947,15 @@ export class RuleDirectory extends LitElement {
   private workflowFact(row: Entry): unknown {
     if (row.action !== 'require_approval' || !this.can('view_approvals'))
       return '—';
-    if (row.workflow_source === 'missing') return 'No workflow';
+    if (row.workflow_source === 'missing') return 'No route';
     if (row.workflow_source === 'unavailable' || !row.workflow?.trim())
       return 'Unavailable';
     const inherited =
       row.workflow_source === 'tool' || row.workflow_source === 'account';
-    const name = inherited ? 'Default: ' + row.workflow : row.workflow;
+    const name =
+      (inherited ? 'Default: ' : '') + approvalRouteLabel(row.workflow);
     if (!row.workflow_id) return name;
-    const href = this.can('manage_approval_workflows')
+    const href = this.can('manage_approval_routes')
       ? flowLink(row.workflow_id)
       : workflowPage + '?tool=' + encodeURIComponent(row.workflow_id);
     return html`<a class="workflow" href=${href} title=${name}>${name}</a>`;
@@ -986,7 +989,7 @@ export class RuleDirectory extends LitElement {
     return {
       id: row.id,
       name: row.tool_default
-        ? label + ' · Tool default (workflow only)'
+        ? label + ' · Tool default (route only)'
         : row.name === row.tool_name
           ? label
           : row.name,
@@ -1033,7 +1036,7 @@ export class RuleDirectory extends LitElement {
           ? html`<sl-button
               size="small"
               ?disabled=${!this.proposing && !this.manage}
-              title=${!this.proposing && !this.manage ? 'Requires Change policies, Manage tools and View requests.' : ''}
+              title=${!this.proposing && !this.manage ? 'Requires Change rules, Manage tools and View requests.' : ''}
               href=${href}
               >${row.tool_default ? (this.proposing ? 'Propose rule' : 'Add member rule') : 'Propose change'}</sl-button
             >`
@@ -1045,11 +1048,7 @@ export class RuleDirectory extends LitElement {
   };
   private navigation(): unknown {
     if (this.native) return tabs('Native tools');
-    return rulesTabs(
-      this.heading,
-      this.session.permissions,
-      !this.workflows || this.features.policies_console !== false
-    );
+    return rulesTabs(this.heading, this.session.permissions, this.workflows);
   }
   private proposeRule(event: Event): void {
     if (!this.proposing || this.session.cache.disposed) return;
@@ -1111,13 +1110,16 @@ export class RuleDirectory extends LitElement {
         ),
         this.can('view_approvals') &&
         hasPermission(profile.permissions, 'view_approvals')
-          ? request<ApprovalWorkflow[]>('/approval-workflows', options).catch(
+          ? request<ApprovalWorkflow[]>('/approval-routes', options).catch(
               () => []
             )
           : [],
       ]);
       if (!response.ok)
-        throw new DirectoryError('Could not read the policy.', response.status);
+        throw new DirectoryError(
+          'Could not read the policy file.',
+          response.status
+        );
       const yaml = await response.text();
       if (!current()) return;
       if (yaml.trim()) this.draft = { yaml, workflows };
@@ -1134,10 +1136,10 @@ export class RuleDirectory extends LitElement {
   }
   private policyDialog(): unknown {
     if (this.draftError === 'denied')
-      return html`<p role="alert">You cannot change policies here.</p>`;
+      return html`<p role="alert">You cannot change rules here.</p>`;
     if (!this.canDescribe) return nothing;
     return html`
-      ${this.draftError ? html`<p role="alert">Could not load the current policy. Try Describe a change again.</p>` : nothing}
+      ${this.draftError ? html`<p role="alert">Could not load the current policy file. Try Describe a change again.</p>` : nothing}
       <policy-generate-dialog
         .open=${!!this.draft}
         .proposalOnly=${!this.can('manage_policies')}
@@ -1168,7 +1170,7 @@ export class RuleDirectory extends LitElement {
       ${this.more()}
       ${this.canDescribe ? html`<sl-button id="generate-policy" size="small" aria-haspopup="dialog" ?loading=${this.busy} @click=${this.describeChange}>Describe a change</sl-button>` : nothing}
       ${this.proposing ? html`<sl-button size="small" variant="primary" @click=${this.proposeRule}>Propose rule</sl-button>` : nothing}
-      ${this.manage && this.allowed ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create workflow' : 'Write a rule'}</sl-button>` : nothing}
+      ${this.manage && this.allowed ? html`<sl-button size="small" variant="primary" ?disabled=${this.busy || (this.native && !this.defaults)} @click=${() => (this.native ? this.openNative(false) : this.workflows ? this.editWorkflow('new') : (this.dialog = 'write'))}>${this.native ? 'Change default' : this.workflows ? 'Create route' : 'Write a rule'}</sl-button>` : nothing}
     </div>`;
   }
   private more(): unknown {
@@ -1212,7 +1214,7 @@ export class RuleDirectory extends LitElement {
         <sl-menu-item value=${this.advancedNativeUrl()}
           >Usage and tool settings</sl-menu-item
         >
-        ${this.can('view_approvals') ? html`<sl-menu-item value="/console/rules/approval-workflows">Approval workflows</sl-menu-item>` : nothing}
+        ${this.can('view_approvals') ? html`<sl-menu-item value="/console/inbox/approval-routes">Approval routes</sl-menu-item>` : nothing}
       </sl-menu></sl-dropdown
     >`;
   }
@@ -1282,7 +1284,7 @@ export class RuleDirectory extends LitElement {
       return nothing;
     return html`<sl-dialog
       open
-      label=${this.secret ? 'Webhook signing secret' : removing ? 'Delete workflow' : this.dialog}
+      label=${this.secret ? 'Webhook signing secret' : removing ? 'Delete route' : this.dialog}
       @sl-request-close=${(e: Event) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
@@ -1297,16 +1299,16 @@ export class RuleDirectory extends LitElement {
                 <code>${this.secret}</code>`
             : removing && row
               ? html`<p>
-                    ${row.name} · ${workflowUsage(row.used)}
+                    ${approvalRouteLabel(row.name)} · ${workflowUsage(row.used)}
                     ${row.rules?.join(', ')}
                   </p>
                   ${
                     (row.requires_replacement ?? (row.used || row.default))
                       ? html`<p>
                             Choose a replacement for existing rules and tool
-                            defaults before deleting this workflow.
+                            defaults before deleting this route.
                           </p>
-                          ${this.picker('Replacement workflow')}`
+                          ${this.picker('Replacement route')}`
                       : nothing
                   }`
               : this.plan
@@ -1345,7 +1347,7 @@ export class RuleDirectory extends LitElement {
                           </select></label
                         >`
                   }
-                  ${this.mode !== 'off' ? this.picker('Approval workflow') : nothing}`
+                  ${this.mode !== 'off' ? this.picker('Approval route') : nothing}`
         }
         ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}
       </div>
@@ -1384,7 +1386,7 @@ export class RuleDirectory extends LitElement {
       kind="workflows"
       .session=${this.session}
       .label=${label}
-      placeholder="Choose a workflow"
+      placeholder="Choose a route"
       .selected=${this.workflow}
       @choose=${(e: CustomEvent) => (this.workflow = e.detail?.id || '')}
     ></rule-picker>`;
@@ -1475,7 +1477,7 @@ export class RuleDirectory extends LitElement {
                             ['mcp', 'Servers'],
                             ['builtin', 'Preloop'],
                             ['agent', 'Native tools'],
-                          ])}${this.can('view_approvals') ? text('workflow', 'Workflow') : nothing}${text('scope', 'Tool or agent')}`
+                          ])}${this.can('view_approvals') ? text('workflow', 'Route') : nothing}${text('scope', 'Tool or agent')}`
                         : nothing
                     }`
           }
@@ -1672,7 +1674,7 @@ export class RuleDirectory extends LitElement {
                     ? html`<a href="/console/agents">Onboard an agent</a> to see
                         its native tools.`
                     : this.workflows
-                      ? 'Create a workflow to send held calls to the right people.'
+                      ? 'Create a route to send held calls to the right people.'
                       : this.manage
                         ? 'Write a rule to decide when a call needs approval.'
                         : 'No rules yet.'

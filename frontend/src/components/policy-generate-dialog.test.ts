@@ -292,9 +292,9 @@ describe('PolicyGenerateDialog', () => {
     expect(save.disabled).to.be.false;
   });
 
-  it('requires confirmation for a new workflow without explicit conditions', async () => {
+  it('requires confirmation for a new route without explicit conditions', async () => {
     const draft = {
-      tools: [{ name: 'pay', source: 'Billing', approval_workflow: 'Finance' }],
+      tools: [{ name: 'pay', source: 'Billing', approval_route: 'Finance' }],
     };
     stubGenerate(JSON.stringify(draft));
     const el = await fixture<PolicyGenerateDialog>(
@@ -480,6 +480,7 @@ describe('PolicyGenerateDialog', () => {
     ).to.include(
       'Require approval for matching calls to stripe_api_write on Stripe'
     );
+    expect(plain.textContent).to.contain('using Default Approval Route.');
     expect(plain.textContent).to.contain(
       'When any agent calls Stripe stripe_api_write for a refund'
     );
@@ -836,12 +837,12 @@ describe('PolicyGenerateDialog', () => {
       '[data-testid="generate-destination"]'
     )!;
     expect(line.textContent!.replace(/\s+/g, ' ')).to.contain(
-      'Approvals go to Default Approval Workflow: the console and email.'
+      'Approvals go to Default Approval Route: the console and email.'
     );
     const link = line.querySelector('a')!;
     expect(link.textContent!.trim()).to.equal('Add Slack');
     expect(link.getAttribute('href')).to.equal(
-      '/console/tools?edit_workflow=wf-1'
+      '/console/inbox/approval-routes?edit_workflow=wf-1'
     );
     expect(
       el.shadowRoot!.querySelector('sl-switch')!.textContent!.trim()
@@ -1194,7 +1195,7 @@ describe('PolicyGenerateDialog', () => {
   });
 });
 
-describe('Generated policy review lifetime', () => {
+describe('Generated rule review lifetime', () => {
   const yaml =
     'tools:\n  - name: archive_record\n    approval_workflow: Review';
   const proposal = {

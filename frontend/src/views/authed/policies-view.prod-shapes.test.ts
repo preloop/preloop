@@ -86,7 +86,7 @@ function stubFetch(calls: Call[]) {
       if (url.endsWith('/api/v1/tools/rules')) {
         return json([]);
       }
-      if (url.endsWith('/api/v1/approval-workflows')) {
+      if (url.endsWith('/api/v1/approval-routes')) {
         return json([]);
       }
       if (url.includes('/api/v1/features')) {
@@ -147,7 +147,7 @@ async function mount() {
   return { element, calls, stub };
 }
 
-describe('Policies page against real API shapes', () => {
+describe('Rules page against real API shapes', () => {
   let stub: sinon.SinonStub | undefined;
 
   beforeEach(() => {
@@ -194,7 +194,7 @@ describe('Policies page against real API shapes', () => {
     const text = details?.textContent?.replace(/\s+/g, ' ') ?? '';
     expect(text).to.contain('2 MCP servers');
     expect(text).to.contain('7 tools');
-    expect(text).to.contain('4 policies');
+    expect(text).to.contain('4 approval routes');
   });
 
   it('names each version action for screen readers', async () => {
@@ -244,7 +244,7 @@ describe('Policies page against real API shapes', () => {
     );
     await m.element.updateComplete;
 
-    const dialog = dialogByLabel(m.element, 'Preview policy changes');
+    const dialog = dialogByLabel(m.element, 'Preview policy file changes');
     expect(dialog.open, 'diff dialog did not open').to.be.true;
     const text = dialog.textContent.replace(/\s+/g, ' ');
     expect(text).to.contain('Added (1)');

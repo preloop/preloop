@@ -85,7 +85,7 @@ before/after numbers, but only when the fix clears a value bar.
    `ci_qa.findings` state key, so a finding never gets a second issue.
    An issue carries only data from the repository it is filed in. The
    repository scope of these writes is a prompt rule: to enforce it, add
-   an approval policy for `create_issue`, `add_comment` and `update_issue`
+   an approval rule for `create_issue`, `add_comment` and `update_issue`
    on this flow, or connect only the reviewed repositories' trackers.
 7. **Updates the ledgers**: the findings ledger, and the collector's
    failure ledger (links to covering issues, "ignored" with a reason). A

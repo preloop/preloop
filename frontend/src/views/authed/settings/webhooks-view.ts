@@ -572,7 +572,7 @@ export class WebhooksView extends LitElement {
           ${
             managed
               ? html`<div class="muted">
-                  Managed by an approval workflow. Edit it there.
+                  Managed by an approval route. Edit it there.
                 </div>`
               : nothing
           }
@@ -859,7 +859,7 @@ export class WebhooksView extends LitElement {
               <p>${row.event_types.join(' · ') || 'All events'}</p>
               ${
                 row.source === SHIM_SOURCE
-                  ? html`<p>Managed by an approval workflow. Edit it there.</p>`
+                  ? html`<p>Managed by an approval route. Edit it there.</p>`
                   : !this.canManage
                     ? nothing
                     : html` ${row.restricted_ci ? html`<p>CI completion callback. The event filter is fixed and tests are unavailable.</p>` : nothing}
@@ -1063,7 +1063,7 @@ export class WebhooksView extends LitElement {
                   ${
                     this.endpoints.length === 0
                       ? html`<p class="empty-state">
-                          No endpoints yet. Add one to receive approval, policy,
+                          No endpoints yet. Add one to receive approval, rule,
                           session, budget and flow events.
                         </p>`
                       : html`

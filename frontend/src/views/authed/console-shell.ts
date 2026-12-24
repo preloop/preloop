@@ -1909,8 +1909,12 @@ export class ConsoleShell extends LitElement {
   }
 
   private _deniedPermissionForPath(path: string): string | null {
-    // A new-navigation path is gated as the page it mounts.
-    const normalized = legacyConsolePath(this._normalizePath(path));
+    // Approval routes share the Tools component, but read the approval directory.
+    const page = this._normalizePath(path);
+    const normalized =
+      page === '/console/inbox/approval-routes'
+        ? '/console/approvals'
+        : legacyConsolePath(page);
     if (
       normalized === '/console/settings/access-grants' &&
       !this.canReadAccessDirectory &&
@@ -2720,6 +2724,11 @@ export class ConsoleShell extends LitElement {
 
   private _isNavActive(href: string, exact = false): boolean {
     // The old frame keeps its active link on the new path of the same page.
+    if (
+      this._normalizePath(this._currentPath) ===
+      '/console/inbox/approval-routes'
+    )
+      return href === '/console/approvals';
     const current = legacyConsolePath(this._normalizePath(this._currentPath));
     const target = this._normalizePath(href);
     // A Talk page continues a conversation: it belongs to Sessions, the
@@ -3165,7 +3174,7 @@ export class ConsoleShell extends LitElement {
                                     name="shield-lock"
                                     slot="prefix"
                                   ></sl-icon>
-                                  <span class="sidebar-label">Policies</span>
+                                  <span class="sidebar-label">Rules</span>
                                 </span>
                               `
                             )
@@ -3283,7 +3292,7 @@ export class ConsoleShell extends LitElement {
                                             '/console/governance',
                                             html`<span
                                               class="nav-row"
-                                              title="What last week's agent sessions did against your AI usage policy"
+                                              title="What last week's agent sessions did against your AI usage rules"
                                               >Weekly review</span
                                             >`
                                           )

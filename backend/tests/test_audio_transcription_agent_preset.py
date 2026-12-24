@@ -228,7 +228,7 @@ def _default_question_workflow(db, user) -> None:
     crud_approval_workflow.create(
         db,
         obj_in={
-            "name": "Default Approval Workflow",
+            "name": "Default Approval Route",
             "approval_type": DEFAULT_APPROVAL_TYPE,
             "approval_mode": "standard",
             "is_default": True,

@@ -193,7 +193,7 @@ stop this run, and a mixed human-plus-agent delivery names both authorities
 instead of wrapping the sibling's text in the human-stop sentence. The
 per-note `from` and `auth` attributes still name the author either way. The
 note still grants nothing: every action taken because of it goes through the
-firewall, the gateway and the approval policy as before.
+firewall, the gateway and the approval rule as before.
 
 An agent cannot note whatever it likes inside the account. What it can reach is
 [the runs it started](#which-agent-may-note-which-target).
@@ -303,7 +303,7 @@ call would have needed, and each one has its own code:
 | `note_scope_out_of_scope` | The target exists in the account but does not descend from the calling run |
 | `note_scope_no_lineage` | The call carries no execution lineage, so it reaches nothing |
 | `note_scope_denied_by_rule` | A tool access rule denied it |
-| `note_scope_grant_unavailable` | The approval workflow is unavailable, or policy could not be evaluated. Scope widening fails closed |
+| `note_scope_grant_unavailable` | The approval route is unavailable, or policy could not be evaluated. Scope widening fails closed |
 | `note_approval_rate_limited` | Three live note approvals from this sender are already pending for the target |
 
 Every refusal writes one `agent.note_scope_denied` audit row carrying that code,
@@ -374,7 +374,7 @@ the grant to do more is a rule somebody wrote and can revoke, and that both the
 send and the refusal are in the audit trail. What stops the note from being
 consequential is unchanged: it grants no permission, and every action the
 reader then takes still goes through the MCP firewall, the gateway and the
-approval policy.
+approval rule.
 
 ## How it is delivered
 
@@ -597,7 +597,7 @@ be an operator note and will still arrive escaped, inside a tool result, on a
 channel that no operator note ever uses. The real boundary stays where it
 always was: the note grants no permission, and every consequential action the
 agent then takes still goes through the MCP firewall, the gateway and the
-approval policy.
+approval rule.
 
 Several pending notes ride one block, oldest first, up to five. That is what a
 human who typed twice meant, and it removes the window where a second delivery

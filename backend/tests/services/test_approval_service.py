@@ -3591,6 +3591,8 @@ class TestSendEscalationNotifications:
         mock_is_fcm.return_value = True
         mock_is_proxy.return_value = False
         mock_send_fcm.return_value = {"success": False, "error": "boom"}
+        caller = "Example client, signed in as Member A"
+        sample_approval_request.managed_agent_name = caller
 
         sample_approval_workflow.escalation_user_ids = ["user-1"]
         sample_approval_workflow.escalation_team_ids = None
@@ -3611,6 +3613,8 @@ class TestSendEscalationNotifications:
         assert "token" in mock_send_fcm.await_args.kwargs
         assert "device_token" not in mock_send_fcm.await_args.kwargs
         assert mock_send_fcm.await_args.kwargs["token"] == "fcm-token-abc"
+        assert "Example client" in mock_send_fcm.await_args.kwargs["title"]
+        assert "Member A" not in str(mock_send_fcm.await_args.kwargs)
 
         # A failed send must count as failed, not delivered.
         assert result["push_sent"] == 0

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_approval_workflow
 from preloop.models.db.session import get_session_factory
+from preloop.route_fields import DEFAULT_ROUTE
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +123,9 @@ def create_default_approval_workflow_for_account(
 
         # Create the default workflow with the user as the approver
         workflow_data = {
-            "name": "Default Approval Workflow",
+            "name": DEFAULT_ROUTE,
             "description": (
-                "Default workflow for tool approval requests. "
+                "Default route for tool approval requests. "
                 "Approval requests will be shown in the Preloop UI."
             ),
             "approval_type": DEFAULT_APPROVAL_TYPE,

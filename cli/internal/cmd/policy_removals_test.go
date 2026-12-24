@@ -127,7 +127,7 @@ func setPolicyTestTerminal(t *testing.T, terminal bool) {
 func assertRemovalLines(t *testing.T, output string) {
 	t.Helper()
 	for _, want := range []string{
-		`! REMOVES approval workflow "high-risk" from tool Bash`,
+		`! REMOVES approval route "high-risk" from tool Bash`,
 		`! REMOVES condition from tool Bash: args.command == 'deploy' (require_approval)`,
 	} {
 		if !strings.Contains(output, want) {
@@ -187,6 +187,9 @@ func TestPolicyApplyRemovalConfirmation(t *testing.T) {
 			if tc.applied {
 				if runErr != nil || state.uploads != 1 {
 					t.Fatalf("expected one upload, got %d (err %v)", state.uploads, runErr)
+				}
+				if !strings.Contains(output, "Approval routes: 0 created, 0 updated") {
+					t.Fatalf("missing approval counts: %s", output)
 				}
 				if !strings.Contains(output, "Policy version: v3 recorded") {
 					t.Fatalf("recorded version not reported:\n%s", output)

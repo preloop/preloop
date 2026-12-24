@@ -746,7 +746,7 @@ describe('Inbox, the routed queue', () => {
     expect(body.textContent).to.contain('Snooze 7 days');
   });
 
-  it('keeps policy reviews separate from approval counts and selection', async () => {
+  it('keeps rule reviews separate from approval counts and selection', async () => {
     const cache = new ConsoleReadCache({
       scope: 'current',
       account: 'team',
@@ -762,6 +762,11 @@ describe('Inbox, the routed queue', () => {
     try {
       const view = await mount('/console/inbox/approvals');
       await ready(view);
+      expect(
+        root(view).querySelector(
+          'nav.tabs a[href="/console/inbox/approval-routes"]'
+        )
+      ).to.exist;
       const proposals = () => root(view).querySelector('policy-proposals');
       expect(proposals()).to.exist;
       expect(
@@ -819,7 +824,11 @@ describe('Inbox, the routed queue', () => {
       'Waiting',
       'Routed to me',
       'Decided',
+      'Approval routes',
     ]);
+    expect(tabs[3].getAttribute('href')).to.equal(
+      '/console/inbox/approval-routes'
+    );
     expect(tabs[1].getAttribute('href')).to.equal(
       '/console/inbox?q=refund&range=7d&routed=me'
     );

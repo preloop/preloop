@@ -10,7 +10,7 @@ How to onboard Claude Code (Anthropic's agentic coding CLI) into Preloop's Safet
 
 Preloop governs Claude Code on two planes:
 
-- **Tool calls**: a managed `preloop` MCP server entry routes governed tools through the **Preloop MCP Firewall**, where access rules (allow / deny / require_approval) and approval workflows apply.
+- **Tool calls**: a managed `preloop` MCP server entry routes governed tools through the **Preloop MCP Firewall**, where access rules (allow / deny / require_approval) and approval routes apply.
 - **Model traffic**: onboarding can rewrite Claude Code's environment so model calls go through the **Preloop Gateway** using a managed model alias, giving you cost analytics and budget controls.
 
 Onboarding offers a **native tool-approval hook**, with Yes selected by default,
@@ -87,7 +87,7 @@ Allow and deny rules still apply. Approve pending calls on the Preloop Console's
 **Approvals** page. Frequent skill or subagent calls can repeatedly stop an
 otherwise unattended session.
 
-The selected approval workflow controls expiry. A newly installed Claude hook
+The selected approval route controls expiry. A newly installed Claude hook
 has a **570-second approval expiry budget** and a **585-second hook deadline**,
 including 15 seconds of HTTP headroom, within the **600-second host timeout**.
 An earlier workflow timeout wins. A previously configured shorter hook cap is
@@ -322,7 +322,7 @@ If that hook cannot reach Preloop, see [If approvals cannot reach Preloop](../cl
 
 ## Using governed tools
 
-Once onboarded, tools exposed through the managed `preloop` MCP server are subject to your account's access rules and approval workflows. When Claude Code invokes a tool that requires approval, the call blocks until you approve or deny it (dashboard, email, or mobile), then the result is returned to the agent as usual.
+Once onboarded, tools exposed through the managed `preloop` MCP server are subject to your account's access rules and approval routes. When Claude Code invokes a tool that requires approval, the call blocks until you approve or deny it (dashboard, email, or mobile), then the result is returned to the agent as usual.
 
 Multi-step workflows behave the same way: each governed tool call in the sequence creates its own approval request as your rules dictate.
 

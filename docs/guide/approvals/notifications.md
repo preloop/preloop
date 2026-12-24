@@ -2,7 +2,7 @@
 
 Editions: Preloop, Preloop Cloud, Preloop Enterprise. Unless stated otherwise, everything on this page ships in open-source Preloop.
 
-Approval workflows can post to a Slack channel, send a webhook, or notify individual approvers. See [Which to use](slack.md#which-to-use) for shared Slack posts and private bot messages.
+Approval routes can post to a Slack channel, send a webhook, or notify individual approvers. See [Which to use](slack.md#which-to-use) for shared Slack posts and private bot messages.
 
 !!! info "Edition notes"
     All notification channels (**email, mobile push, Slack, Mattermost, Discord, Microsoft Teams, and webhooks**) are available in the **open-source** edition. The mobile and watch apps are proprietary clients, but they work against self-hosted open-source servers.
@@ -14,7 +14,11 @@ Approval workflows can post to a Slack channel, send a webhook, or notify indivi
 When an approval is required, Preloop notifies through two kinds of channels:
 
 - **Per-user channels** include email, mobile push, and private messages from linked Slack, Mattermost, Discord, and Microsoft Teams bots. Each approver controls these in their notification preferences.
-- **Per-workflow channels**: Slack, Mattermost, and webhooks, configured on the approval workflow via `channel_configs`
+- **Per-route channels**: Slack, Mattermost, and webhooks, configured on the approval route via `channel_configs`
+
+Shared chat channels show the client without the signed-in member's name.
+Private notifications can include the member when the recipient is allowed
+to see the requester. Open the request in Preloop to check who asked.
 
 The web dashboard always shows pending requests in real time regardless of channel configuration.
 
@@ -136,7 +140,7 @@ forwards the environment with each iOS push.
 ## Slack and Mattermost
 
 Link-only Slack and Mattermost notifications post to an **incoming webhook**
-configured per approval workflow. The **Review** button opens the approval
+configured per approval route. The **Review** button opens the approval
 page. Policy holds direct reviewers to the signed-in console.
 
 Tool-call messages show the requesting agent or API key, the tool, a short
@@ -147,10 +151,10 @@ publication permissions, and the time limit.
 
 Connect a Slack bot to receive interactive decisions in channels and approvers’ DMs. [Slack: approvals and chat](slack.md)
 
-Configure via `channel_configs` on the workflow, in policy YAML:
+Configure via `channel_configs` on the route, in policy YAML:
 
 ```yaml
-approval_workflows:
+approval_routes:
   - name: deploy-review
     approvals_required: 1
     approver_teams: [sre-team]
@@ -180,13 +184,13 @@ Mattermost is identical: use the `mattermost` key with your Mattermost incoming 
         webhook_url: "https://mattermost.example.com/hooks/XXXX"
 ```
 
-Because each workflow carries its own `channel_configs`, you can point different workflows at different channels (deployments to `#deploys`, payments to `#finance`) by creating a webhook per channel and one workflow per audience.
+Because each route carries its own `channel_configs`, you can point different routes at different channels (deployments to `#deploys`, payments to `#finance`) by creating a webhook per channel and one route per audience.
 
 ---
 
 ## Webhooks
 
-Send approval events to your own service. Configure the `webhook` key on the workflow:
+Send approval events to your own service. Configure the `webhook` key on the route:
 
 ```yaml
     channel_configs:
@@ -194,9 +198,9 @@ Send approval events to your own service. Configure the `webhook` key on the wor
         url: "https://my-service.example.com/approvals"
 ```
 
-A workflow has one webhook destination: when several of `webhook`, `slack`, `mattermost` and `teams` are set, `webhook` wins, then `slack`, then `mattermost`. The URL key is `url`; `webhook_url` is accepted as a synonym. Custom request headers are not sent; authenticate deliveries by their signature instead.
+A route has one webhook destination: when several of `webhook`, `slack`, `mattermost` and `teams` are set, `webhook` wins, then `slack`, then `mattermost`. The URL key is `url`; `webhook_url` is accepted as a synonym. Custom request headers are not sent; authenticate deliveries by their signature instead.
 
-Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The workflow's signing secret is returned once, in `webhook_secret`, when you create the workflow through the API; later reads show only `webhook_secret_hint`. For a workflow created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-workflows/{id}/webhook-secret/rotate`, which returns the new secret once.
+Every delivery is signed with HMAC-SHA256. Check the `X-Preloop-Signature` header (`t=<timestamp>,v1=<hex>`, computed over `"<timestamp>.<raw body>"`) as described in [Verifying the signature](../webhooks.md#verifying-the-signature). The route's signing secret is returned once, in `webhook_secret`, when you create the route through the API; later reads show only `webhook_secret_hint`. For a route created from policy YAML, or if you lost the secret, rotate it with `POST /api/v1/approval-routes/{id}/webhook-secret/rotate`, which returns the new secret once.
 
 Preloop POSTs a JSON payload:
 
@@ -314,13 +318,13 @@ every notification.
 ## Related Pages
 
 - [Async Approvals](async-approvals.md): non-blocking approvals with polling
-- [Teams in Approval Workflows](teams.md): routing to groups of approvers
+- [Teams in Approval Routes](teams.md): routing to groups of approvers
 - [Per-Tool Justification](justification.md): agent reasoning in notifications
 - [Native Tool Approvals](ai-approvals.md#native-tool-approvals): approvals for agents' shell and file operations, delivered over the same channels
 
 ## Decisions on an external service
 
-A workflow with `approval_config.external_approval_link: true` waits for its
+A route with `approval_config.external_approval_link: true` waits for its
 signed webhook's response before notifying people. When that response supplies
 a valid `external_url`, email, private chat, push payloads and the console carry
 that URL unchanged and identify the external service as the place to decide.

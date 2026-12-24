@@ -12,7 +12,7 @@ import {
 } from '../utils/overview-compliance';
 
 export const ALL_CLEAR = 'No exceptions in evaluated checks';
-export const NO_POLICIES = 'No policies configured';
+export const NO_POLICIES = 'No rules configured';
 export const OSS_COVERAGE_NOTE =
   'Preloop Cloud Team and Enterprise add device, people and required-runner checks across the fleet.';
 

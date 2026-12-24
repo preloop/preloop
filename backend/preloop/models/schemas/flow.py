@@ -2159,7 +2159,7 @@ class FlowBase(BaseModel):
         description=(
             "How long a human has to answer an approval or question raised by "
             "an execution of this flow, in seconds (60s to 30 days). Leave "
-            "unset to use the approval workflow's timeout, then the "
+            "unset to use the approval route's timeout, then the "
             "deployment default (300s). While the request is outstanding the "
             "execution is parked (WAITING_FOR_HUMAN): it holds no container "
             "and no runner, and the decision resumes it, so a window measured "
@@ -2530,7 +2530,7 @@ class FlowResponse(FlowBase):
     @computed_field
     @property
     def webhook_secret_hint(self) -> Optional[str]:
-        """The last four characters, matching approval workflow secret hints."""
+        """The last four characters, matching approval route secret hints."""
         secret = self.webhook_config.webhook_secret if self.webhook_config else None
         return secret[-4:] if secret and len(secret) > 4 else None
 

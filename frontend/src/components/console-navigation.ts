@@ -540,7 +540,7 @@ export function navOwner(pathname: string, search = ''): NavEntryId | null {
   if (path === '/console/tools') {
     const panel = consolePanel(pathname, new URLSearchParams(search));
     if (panel === 'clients') return 'agents';
-    if (panel === 'workflows') return 'rules';
+    if (panel === 'workflows') return 'inbox';
   }
   // New-only Settings children map to their old hosts already; the bare
   // Settings landing paths are Settings.

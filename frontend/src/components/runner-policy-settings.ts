@@ -323,7 +323,7 @@ export class RunnerPolicySettings extends LitElement {
       ${
         this.policy
           ? html`<form @submit=${this.save}>
-              ${!this.canEdit ? html`<p>Read only. Managing policies permission is required to edit.</p>` : nothing}
+              ${!this.canEdit ? html`<p>Read only. Managing rules permission is required to edit.</p>` : nothing}
               ${this.entry(this.policy.account, 'Account default')}
               ${(['roles', 'teams'] as const).map((scope) => Object.entries(this.policy![scope]).map(([id, entry]) => this.entry(entry, `${scope === 'roles' ? 'Role' : 'Team'}: ${this.choices.find((c) => c.scope === scope && c.id === id)?.name ?? id}`, scope, id)))}
               ${

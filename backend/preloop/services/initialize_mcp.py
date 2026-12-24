@@ -313,7 +313,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         include: list[str] | None = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Apply the configured approval policy before reading an issue."""
+        """Check the approval rules before reading an issue."""
         # Models often send a bare issue number as a JSON integer.
         issue = str(issue)
         # Get user context for approval checking
@@ -421,7 +421,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         readiness_label: str | None = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Apply the configured approval policy before updating an issue."""
+        """Check the approval rules before updating an issue."""
         issue = str(issue)
         # Get user context for approval checking
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
@@ -634,19 +634,20 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
 
     # Register Tool 7: request_approval (standalone approval request)
     # Shared metadata: tools.builtin_defs.REQUEST_APPROVAL_TOOL
-    @mcp.tool(description=REQUEST_APPROVAL_TOOL["description"])
+    @mcp.tool(description=REQUEST_APPROVAL_TOOL["description"], output_schema=None)
     async def request_approval(
         operation: str,
         context: str,
         reasoning: str,
         caller: str | None = None,
-        approval_workflow: str | None = None,
+        approval_workflow: Annotated[str | None, Field(deprecated=True)] = None,
+        approval_route: str | None = None,
         publication_candidates: list[dict[str, str]] | None = None,
         items: list[dict[str, Any]] | None = None,
         input_schema: dict[str, Any] | None = None,
         timeout_seconds: int | None = None,
         ctx: Optional[Context] = None,
-    ) -> str:
+    ) -> str | ToolResult:
         """Request approval for an operation before executing it.
 
         Optional ``publication_candidates`` freeze isolated-publication
@@ -663,6 +664,14 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         from preloop.models.db.session import get_db_session
         from preloop.models.crud import crud_approval_workflow
 
+        if approval_route is not None:
+            if approval_workflow is not None and approval_route != approval_workflow:
+                return ToolResult(
+                    content="Error: Conflicting approval route names",
+                    structured_content={"error_code": "approval_route_conflict"},
+                    is_error=True,
+                )
+            approval_workflow = approval_route
         user_context = get_current_user_context()
 
         if not user_context:
@@ -732,16 +741,26 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     db, account_id=account_id, name=approval_workflow
                 )
                 if not workflow:
-                    return f"Error: Approval workflow '{approval_workflow}' not found for your account"
+                    return ToolResult(
+                        content=f"Error: Approval route '{approval_workflow}' not found for your account",
+                        structured_content={"error_code": "approval_route_not_found"},
+                        is_error=True,
+                    )
                 workflow_id = str(workflow.id)
+                approval_workflow = getattr(workflow, "name", approval_workflow)
             else:
                 # No workflow specified, use the default workflow
                 default_workflow = crud_approval_workflow.get_default(
                     db, account_id=account_id
                 )
                 if not default_workflow:
-                    return "Error: No default approval workflow found for your account. Please create an approval workflow first."
+                    return ToolResult(
+                        content="Error: No default approval route found for your account. Please create an approval route first.",
+                        structured_content={"error_code": "approval_route_missing"},
+                        is_error=True,
+                    )
                 workflow_id = str(default_workflow.id)
+                approval_workflow = getattr(default_workflow, "name", None)
         finally:
             db.close()
 
@@ -807,16 +826,27 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # the payload tells the agent to stop rather than poll.
                     "parked_for_human",
                 ):
-                    return error
+                    payload["route"] = approval_workflow or "default"
+                    return ToolResult(
+                        content=_json.dumps(payload), structured_content=payload
+                    )
             return f"Approval denied: {error}"
 
         granted = (
             f"Approval granted for operation: {operation}\n"
             f"Caller: {caller}\n"
-            f"Workflow used: {approval_workflow or 'default'}"
+            f"Route used: {approval_workflow or 'default'}"
         )
         if not normalized_schema:
-            return granted
+            return ToolResult(
+                content=granted,
+                structured_content={
+                    "status": "approved",
+                    "route": approval_workflow or "default",
+                    "route_id": workflow_id,
+                    "message": granted,
+                },
+            )
 
         # A form was attached, so the decision carries data: hand the agent
         # the validated JSON (and the identity that filled it) rather than
@@ -826,22 +856,21 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         meta = consume_last_approval_meta() or {}
         import json as _json
 
-        return (
-            granted
-            + "\n"
-            + _json.dumps(
-                {
-                    "status": "approved",
-                    "answer": meta.get("answer"),
-                    "approval_id": meta.get("request_id"),
-                    "answered_by": meta.get("responded_by"),
-                    "answered_at": meta.get("resolved_at"),
-                }
-            )
+        decision = {
+            "status": "approved",
+            "route": approval_workflow or "default",
+            "route_id": workflow_id,
+            "answer": meta.get("answer"),
+            "approval_id": meta.get("request_id"),
+            "answered_by": meta.get("responded_by"),
+            "answered_at": meta.get("resolved_at"),
+        }
+        return ToolResult(
+            content=granted + "\n" + _json.dumps(decision), structured_content=decision
         )
 
     # Register Tool 7b: ask_user (shared metadata: tools.builtin_defs.ASK_USER_TOOL)
-    @mcp.tool(description=ASK_USER_TOOL["description"])
+    @mcp.tool(description=ASK_USER_TOOL["description"], output_schema=None)
     async def ask_user(
         question: str,
         options: list[str] | None = None,
@@ -849,10 +878,11 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         context: str | None = None,
         items: list[dict[str, Any]] | None = None,
         input_schema: dict[str, Any] | None = None,
-        approval_workflow: str | None = None,
+        approval_workflow: Annotated[str | None, Field(deprecated=True)] = None,
+        approval_route: str | None = None,
         timeout_seconds: int | None = None,
         ctx: Optional[Context] = None,
-    ) -> str:
+    ) -> str | ToolResult:
         """Ask the human a question and wait for their answer.
 
         Offer multiple-choice ``options`` and/or allow a free-text reply
@@ -871,6 +901,14 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         from preloop.services.dynamic_fastmcp_http import get_current_user_context
         from preloop.services import human_items
 
+        if approval_route is not None:
+            if approval_workflow is not None and approval_route != approval_workflow:
+                return ToolResult(
+                    content="Error: Conflicting approval route names",
+                    structured_content={"error_code": "approval_route_conflict"},
+                    is_error=True,
+                )
+            approval_workflow = approval_route
         user_context = get_current_user_context()
         if not user_context:
             return "Error: No user context available"
@@ -895,8 +933,8 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         # Resolve the workflow to route the question to a human (same rules as
         # request_approval: named workflow, else the account default). The
         # same session reads the account's human-items flag.
-        workflow_id, workflow_error, meta = human_items.resolve_question_workflow(
-            account_id, approval_workflow
+        workflow_id, route_name, workflow_error, meta = (
+            human_items.resolve_question_workflow(account_id, approval_workflow)
         )
         flagged = human_items.human_items_enabled(meta)
         if item_given and not flagged:
@@ -904,7 +942,15 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                 item_given
             )
         if workflow_error:
-            return workflow_error
+            return ToolResult(
+                content=workflow_error,
+                structured_content={
+                    "error_code": "approval_route_not_found"
+                    if approval_workflow
+                    else "approval_route_missing"
+                },
+                is_error=True,
+            )
 
         normalized_options = [str(o) for o in (options or []) if str(o).strip()]
 
@@ -1012,7 +1058,10 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     # the answer, so this must not read as "no answer".
                     "parked_for_human",
                 ):
-                    return answer
+                    payload["route"] = route_name
+                    return ToolResult(
+                        content=_json.dumps(payload), structured_content=payload
+                    )
             # A person who skips an act or provide item has not declined an
             # approval: say so, instead of "Tool execution declined".
             if (
@@ -1034,22 +1083,32 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
             # Nothing here needs parsing out of prose.
             import json as _json
 
-            return _json.dumps(
-                {
-                    "status": "answered",
-                    "answer": (approval_meta or {}).get("answer"),
-                    "answer_text": answer or "",
-                    "approval_id": (approval_meta or {}).get("request_id"),
-                    "answered_by": (approval_meta or {}).get("responded_by"),
-                    "answered_at": (approval_meta or {}).get("resolved_at"),
-                }
-            )
+            response = {
+                "status": "answered",
+                "route": route_name,
+                "route_id": workflow_id,
+                "answer": (approval_meta or {}).get("answer"),
+                "answer_text": answer or "",
+                "approval_id": (approval_meta or {}).get("request_id"),
+                "answered_by": (approval_meta or {}).get("responded_by"),
+                "answered_at": (approval_meta or {}).get("resolved_at"),
+            }
+            text = _json.dumps(response)
+            return ToolResult(content=text, structured_content=response)
 
-        if answer:
-            return _with_audit_trailer(f"User answered: {answer}")
-        # Answered with no text (e.g. a bare approve on an options-only question).
-        return _with_audit_trailer(
-            "User acknowledged the question but provided no answer text."
+        text = _with_audit_trailer(
+            f"User answered: {answer}"
+            if answer
+            else "User acknowledged the question but provided no answer text."
+        )
+        return ToolResult(
+            content=f"{text}\nRoute used: {route_name}",
+            structured_content={
+                "status": "answered",
+                "answer_text": answer or "",
+                "route": route_name,
+                "route_id": workflow_id,
+            },
         )
 
     # Register Tool 7c: permission_prompt (Claude Code --permission-prompt-tool
@@ -1279,7 +1338,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
                     "ok": False,
                     "error": {
                         "code": "note_scope_grant_unavailable",
-                        "message": "The note rule requires approval but has no workflow.",
+                        "message": "The note rule requires approval but has no route.",
                     },
                 }
             from preloop.services.dynamic_fastmcp import (
@@ -2276,7 +2335,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         ] = None,
         ctx: Optional[Context] = None,
     ) -> str:
-        """Read a pull or merge request after the approval policy allows it."""
+        """Read a pull or merge request when the rules allow it."""
         # Models often send a bare number as a JSON integer.
         pull_request = str(pull_request)
         # Get user context for approval checking
@@ -2505,7 +2564,7 @@ def initialize_mcp_with_tools() -> DynamicFastMCP:
         Other clients can also receive the event log, votes and comments.
 
         Call this after a tool returns a response with status 'pending_approval'
-        to track the progress of the approval workflow. Poll periodically
+        to follow the request through its approval route. Poll periodically
         using poll_interval_seconds while pending or executing. Stop on a
         terminal decision or error.
         """

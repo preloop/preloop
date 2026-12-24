@@ -197,7 +197,7 @@ export class ApprovalIntentSetting extends LitElement {
     } catch {
       if (revision === this.revision)
         this.message =
-          'Ask agents why is unavailable. Check your policy permissions.';
+          'Ask agents why is unavailable. Check your rule permissions.';
     }
   }
 
@@ -236,7 +236,7 @@ export class ApprovalIntentSetting extends LitElement {
       if (revision !== this.revision) return;
       field.value = this.mode;
       this.message =
-        'Could not save the account default. Check your policy permissions.';
+        'Could not save the account default. Check your rule permissions.';
     } finally {
       if (revision === this.revision) {
         this.saving = false;
@@ -252,12 +252,12 @@ export class ApprovalIntentSetting extends LitElement {
     if (this.viewer === null)
       return html`<sl-skeleton
         effect="none"
-        aria-label="Checking policy permissions"
+        aria-label="Checking rule permissions"
       ></sl-skeleton>`;
     if (!this.can('view_policies')) return nothing;
     const editable = this.can('manage_policies');
     const guidance = !editable
-      ? 'Account default. You need permission to manage policies to change it.'
+      ? 'Account default. You need permission to manage rules to change it.'
       : this.session?.enabled
         ? 'Saves immediately for the whole account, even if you cancel this draft.'
         : 'Saves immediately for all tools in this account that can need approval.';

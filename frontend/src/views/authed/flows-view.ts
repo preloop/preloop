@@ -3458,7 +3458,7 @@ export class FlowsView extends LitElement {
                     `
                 : html`<div class="presets-collapsed">
                     Presets are hidden. Use "Show presets" to explore starter
-                    workflows.
+                    Flows.
                   </div>`
             }
           </div>

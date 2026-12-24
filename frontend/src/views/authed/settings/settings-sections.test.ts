@@ -1037,7 +1037,7 @@ describe('Settings in the new console', () => {
         return response({
           id: 'sample',
           kind: 'flow',
-          name: 'Review workflow',
+          name: 'Review route',
           shared_from: { account_id: 'parent', account_name: 'Parent' },
         });
       return response({}, 404);
@@ -1046,12 +1046,10 @@ describe('Settings in the new console', () => {
       html`<shared-resource-view></shared-resource-view>`
     );
     el.onBeforeEnter({ params: { kind: 'flow', resourceId: 'sample' } });
-    await waitUntil(() =>
-      el.shadowRoot?.textContent?.includes('Review workflow')
-    );
+    await waitUntil(() => el.shadowRoot?.textContent?.includes('Review route'));
     cache.dispose();
     await el.updateComplete;
-    expect(el.shadowRoot?.textContent).not.to.contain('Review workflow');
+    expect(el.shadowRoot?.textContent).not.to.contain('Review route');
     expect(el.shadowRoot?.textContent).to.contain('no longer shared');
   });
 

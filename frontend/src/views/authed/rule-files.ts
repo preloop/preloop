@@ -431,7 +431,7 @@ export class PolicyFiles {
         const line =
           typeof detail === 'string'
             ? detail.match(
-                /^Check (line [0-9]+|sensitive_data|defaults|model_io|tools|tool_sets|approval_workflows|mcp_servers|access_rules)\./
+                /^Check (line [0-9]+|sensitive_data|defaults|model_io|tools|tool_sets|approval_workflows|approval_routes|mcp_servers|access_rules)\./
               )?.[1]
             : null;
         this.error =
@@ -682,7 +682,7 @@ export class PolicyFiles {
       actions: html`<section>
         <div class="full">
           ${v.description} · ${v.mcp_servers_count} servers ·
-          ${v.policies_count} workflows · ${v.tools_count} tools
+          ${v.policies_count} routes · ${v.tools_count} tools
         </div>
         ${actions('Compare', view)}
         ${actions('Download', () =>
@@ -755,7 +755,10 @@ export class PolicyFiles {
     const action = doc.getIn(['defaults', 'unknown_tools']) ?? 'allow';
     const first =
       doc.getIn(['defaults', 'require_approval_for_new_tools']) ?? false;
-    const name = doc.getIn(['defaults', 'default_approval_workflow']) ?? '';
+    const name =
+      doc.getIn(['defaults', 'default_approval_route']) ??
+      doc.getIn(['defaults', 'default_approval_workflow']) ??
+      '';
     if (
       typeof action !== 'string' ||
       !['allow', 'require_approval', 'deny'].includes(action) ||
@@ -794,6 +797,8 @@ export class PolicyFiles {
       return;
     const doc = this.defaultsDocument;
     if (!doc) return;
+    if (key === 'default_approval_route')
+      doc.deleteIn(['defaults', 'default_approval_workflow']);
     if (value === '') doc.deleteIn(['defaults', key]);
     else doc.setIn(['defaults', key], value);
     this.setDraft(doc.toString());
@@ -859,30 +864,29 @@ export class PolicyFiles {
         ${
           !this.workflowAccess
             ? html`<small
-                >Approval workflow access is required to edit defaults.</small
+                >Approval route access is required to edit defaults.</small
               >`
             : needsWorkflow
               ? disabled
                 ? html`<p>
-                    Default approval workflow ·
-                    ${name || 'No workflow selected'}
+                    Default approval route · ${name || 'No route selected'}
                   </p>`
                 : html`<rule-picker
                       kind="workflows"
                       byName
                       data-testid="defaults-workflow"
                       .session=${this.host.session}
-                      label="Default approval workflow"
-                      placeholder="Choose a workflow"
+                      label="Default approval route"
+                      placeholder="Choose a route"
                       .selected=${String(name || '')}
-                      @choose=${(e: CustomEvent) => this.changeDefault('default_approval_workflow', e.detail?.name || '')}
+                      @choose=${(e: CustomEvent) => this.changeDefault('default_approval_route', e.detail?.name || '')}
                     >
                     </rule-picker>
                     ${
                       !name
                         ? html`<small
-                            >Choose a workflow before reviewing these changes.
-                            ${this.host.can('manage_approval_workflows') ? html`<a href="/console/rules/approval-workflows?edit_workflow=new">Create workflow</a>` : nothing}</small
+                            >Choose a route before reviewing these changes.
+                            ${this.host.can('manage_approval_routes') ? html`<a href="/console/inbox/approval-routes?edit_workflow=new">Create route</a>` : nothing}</small
                           >`
                         : nothing
                     }`
@@ -896,7 +900,7 @@ export class PolicyFiles {
         >
         <a href="/console/rules/tools-seen">Tools seen</a>
       </div>
-      ${this.dirty ? html`<p role="status">Unsaved policy changes. Review includes all changes in the file draft.</p>` : nothing}
+      ${this.dirty ? html`<p role="status">Unsaved policy file changes. Review includes all changes in the file draft.</p>` : nothing}
     `;
   }
 
@@ -977,8 +981,8 @@ ${this.export.text}</pre>
         <summary>Policy file format and example</summary>
         <p>
           Use YAML or JSON with version 1.0 and a name under metadata. A file
-          can include MCP servers, approval workflows, tool rules, model input
-          and output rules, defaults and sensitive data controls.
+          can include MCP servers, approval routes, tool rules, model input and
+          output rules, defaults and sensitive data controls.
         </p>
         <p>
           This example redacts email addresses in tool arguments. Use synthetic
@@ -1032,8 +1036,8 @@ sensitive_data:
         }
       </details>
       <div class="links">
-        <a href="/console/rules?defaults=1">Policy defaults</a>
-        ${this.host.can('view_approvals') ? html`<a href="/console/rules/approval-workflows">Approval workflows</a>` : nothing}
+        <a href="/console/rules?defaults=1">Rule defaults</a>
+        ${this.host.can('view_approvals') ? html`<a href="/console/inbox/approval-routes">Approval routes</a>` : nothing}
       </div>`;
   }
   more(): unknown {
@@ -1194,7 +1198,7 @@ sensitive_data:
           ${targets(row.targets)} · ${describe(row.scope)} ·
           ${row.upstream ? 'Also hides values upstream.' : 'Upstream content is unchanged by redaction.'}
           ${row.classifiers.length ? 'Cannot tell yet until the classifier runs.' : ''}
-          ${row.workflow ? html`<a href="/console/rules/approval-workflows">${row.workflow}</a>` : nothing}
+          ${row.workflow ? html`<a href="/console/inbox/approval-routes">${row.workflow}</a>` : nothing}
         </div>
         ${actions('Test detector', () => this.dataEditor('Test detector'))}
         ${

@@ -45,7 +45,7 @@ The **Event type** list has these options:
 - Approval decisions (approved, denied and expired requests)
 - Gateway requests
 - Sessions started, Sessions updated and Sessions ended
-- Tool enabled or disabled, Rule changes, Approval workflow changes, MCP
+- Tool enabled or disabled, Rule changes, Approval route changes, MCP
   server changes, Tracker changes and Flow changes
 
 Filters are saved in the page address. You can bookmark a filtered view or

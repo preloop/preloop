@@ -641,7 +641,7 @@ export class ToolSetsPanel extends LitElement {
             .filter(Boolean)
             .join(' · ')
         ) ?? [];
-    if (row.tool?.approval_workflow_id) inherited.push('Approval workflow');
+    if (row.tool?.approval_workflow_id) inherited.push('Approval route');
     return html`<div class="choice">
       <label
         ><input

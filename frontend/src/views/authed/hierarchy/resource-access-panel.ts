@@ -794,7 +794,7 @@ export class ResourceAccessPanel extends LitElement {
                     </ul>`
                   : nothing
               }
-              ${this.shares.some((s) => s.is_automatic) ? html`<p class="muted">Applied sharing rules also manage this resource. Change these rules in <a href=${consoleHref('/console/policies')}>Policies</a>.</p>` : nothing}
+              ${this.shares.some((s) => s.is_automatic) ? html`<p class="muted">Applied sharing rules also manage this resource. Change these rules in <a href=${consoleHref('/console/policies')}>Rules</a>.</p>` : nothing}
               ${
                 this.canShare
                   ? html`
@@ -878,7 +878,7 @@ export class ResourceAccessPanel extends LitElement {
                                         rule. Manage rules in
                                         <a
                                           href=${consoleHref('/console/policies')}
-                                          >Policies</a
+                                          >Rules</a
                                         >.
                                       </p>
                                       ${this.ruleError ? html`<p class="error" role="alert">${this.ruleError}</p>` : nothing}

@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Renamed approval workflows to approval routes. The intentional observable
+  change is human-readable text in errors, hook reasons, diagnostics, CLI
+  output and MCP results (`Route used:`). Match `error_code`, `reason_code`,
+  `issue_codes` or the structured MCP `route` instead of matching prose.
+  The old API routes, field names, policy keys, permission and CLI spellings
+  remain deprecated aliases. REST and CLI machine output include both names.
+  Policy exports use the new names. Untouched seeded defaults become
+  `Default Approval Route`. The old name resolves only to the account default.
+
 - New console: an approval page shows the whole held call next to the decision,
   and an agent's question opens as its form. **Deny** asks for confirmation.
 - New console: after an emergency stop, areas can be resumed while the example

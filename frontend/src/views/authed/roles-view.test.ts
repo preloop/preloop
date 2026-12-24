@@ -248,7 +248,7 @@ describe('roles-view', () => {
     expect(all).to.contain(
       'A Member who also decides on held calls routed to them.'
     );
-    expect(all).to.contain('named workflow');
+    expect(all).to.contain('named route');
     expect(document.title).to.equal(pageTitle('Roles'));
     const primary =
       skeleton.shadowRoot!.querySelector<HTMLAnchorElement>('.primary')!;

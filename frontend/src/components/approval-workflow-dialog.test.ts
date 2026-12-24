@@ -45,7 +45,7 @@ describe('ApprovalWorkflowDialog', () => {
     );
   }
 
-  it('saves only the account intent field from the workflow', async () => {
+  it('saves only the account intent field from the route', async () => {
     fetchStub.callsFake(
       async (url: string, init?: RequestInit) =>
         new Response(
@@ -151,6 +151,7 @@ describe('ApprovalWorkflowDialog', () => {
     )) as ApprovalWorkflowDialog;
     await el.updateComplete;
 
+    expect((el as any)._name).to.equal('Default Approval Workflow');
     // The dialog dropdown only knows "standard" / "slack" / "mattermost" /
     // "webhook" / "ai_driven", so the legacy "manual" value (the older
     // synonym for in-UI human approval) must be coerced to "standard" or
@@ -212,7 +213,7 @@ describe('ApprovalWorkflowDialog', () => {
     expect((el as any)._approverTeamIds).to.deep.equal(['team-1']);
   });
 
-  it('loads connected Slack destinations only when the workflow dialog opens', async () => {
+  it('loads connected Slack destinations only when the route dialog opens', async () => {
     fetchStub.callsFake(
       async () => new Response(JSON.stringify({ connections: [] }))
     );
@@ -248,7 +249,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -333,7 +334,7 @@ describe('ApprovalWorkflowDialog', () => {
       .getCalls()
       .find(
         ({ args }) =>
-          String(args[0]).endsWith('/api/v1/approval-workflows') &&
+          String(args[0]).endsWith('/api/v1/approval-routes') &&
           args[1]?.method === 'POST'
       );
     expect(call).to.exist;
@@ -346,13 +347,13 @@ describe('ApprovalWorkflowDialog', () => {
       dms: true,
     });
   });
-  it('submits webhook_url for Slack workflows', async () => {
+  it('submits webhook_url for Slack approval routes', async () => {
     fetchStub.callsFake(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input.toString();
         const method = (init?.method || 'GET').toUpperCase();
 
-        if (url.endsWith('/api/v1/approval-workflows') && method === 'POST') {
+        if (url.endsWith('/api/v1/approval-routes') && method === 'POST') {
           return new Response(
             JSON.stringify({
               id: 'workflow-1',
@@ -397,7 +398,7 @@ describe('ApprovalWorkflowDialog', () => {
       const method = String(
         (call.args[1] as RequestInit | undefined)?.method || 'GET'
       ).toUpperCase();
-      return url.endsWith('/api/v1/approval-workflows') && method === 'POST';
+      return url.endsWith('/api/v1/approval-routes') && method === 'POST';
     });
 
     expect(createCall).to.exist;
@@ -430,7 +431,7 @@ describe('ApprovalWorkflowDialog', () => {
     await waitUntil(() => fetchStub.called);
     await el.updateComplete;
     expect(el.shadowRoot!.textContent).to.include(
-      'One person approves this workflow'
+      'One person decides each request.'
     );
     expect(el.shadowRoot!.querySelector('notify-recipients-field')).to.not
       .exist;

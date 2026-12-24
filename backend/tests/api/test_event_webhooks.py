@@ -216,7 +216,7 @@ def test_shim_endpoints_are_read_only(client, db_session, test_user):
     assert patched.status_code == 400
     assert deleted.status_code == 400
     assert tested.status_code == 400
-    assert "approval workflow" in patched.json()["detail"]
+    assert "approval route" in patched.json()["detail"]
     # Still listed, so the operator can see it failing.
     assert len(client.get(f"{BASE}/endpoints").json()) == 1
 

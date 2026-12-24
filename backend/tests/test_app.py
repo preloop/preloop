@@ -261,6 +261,13 @@ def test_custom_openapi_schema(client):
     assert "bearerAuth" in schema["components"]["securitySchemes"]
     # Check that a protected route has the security requirement
     assert "security" in schema["paths"]["/api/v1/trackers"]["get"]
+    listing = schema["paths"]["/api/v1/approval-workflows"]["get"]
+    assert listing["summary"] == "List Approval Routes"
+    assert listing["operationId"].startswith("list_approval_workflows_")
+    properties = schema["components"]["schemas"]["ApprovalRequestResponse"][
+        "properties"
+    ]
+    assert properties["approval_policy_id"]["title"] == "Approval route ID"
 
 
 def test_runtime_session_resolve_is_matched_before_session_detail():

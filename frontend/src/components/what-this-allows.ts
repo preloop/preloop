@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import {
   LitElement,
   css,
@@ -121,7 +122,7 @@ export { decidingPhrase } from './effective-access-preview';
 export function reviewerPhrase(preview: AccessPreview): string {
   if (preview.outcome !== 'approval_required') return 'No reviewer';
   const name = preview.approval_route?.workflow_name;
-  return name ? `Asks ${name}` : 'Reviewer not known yet';
+  return name ? `Asks ${approvalRouteLabel(name)}` : 'Reviewer not known yet';
 }
 
 /** One sentence: action, identity, deciding check and reviewer. */
@@ -148,7 +149,7 @@ export function sampleSentence(
     if (preview.approval_route)
       details.push(
         preview.approval_route.workflow_name
-          ? 'Asks ' + preview.approval_route.workflow_name
+          ? 'Asks ' + approvalRouteLabel(preview.approval_route.workflow_name)
           : 'Reviewer not known yet'
       );
     return {

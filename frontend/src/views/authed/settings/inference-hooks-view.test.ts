@@ -150,7 +150,7 @@ describe('Inference hook console', () => {
     );
   });
 
-  it('denies the workflow without manage_policies', async () => {
+  it('denies the route without manage_policies', async () => {
     permissions = [];
     const element = await mount();
     expect(element.shadowRoot!.querySelector('permission-denied')).not.to.equal(

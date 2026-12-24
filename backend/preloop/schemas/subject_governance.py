@@ -6,11 +6,13 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from preloop.route_fields import RouteFields
+
 NATIVE_TOOL_APPROVALS_ENFORCE = "enforce"
 NATIVE_TOOL_APPROVALS_OFF = "off"
 
 
-class SubjectGovernanceConfig(BaseModel):
+class SubjectGovernanceConfig(RouteFields):
     allowed_models: List[str] = Field(default_factory=list)
     model_budgets: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     tool_rules: Dict[str, List[Dict[str, Any]]] = Field(default_factory=dict)
@@ -18,9 +20,9 @@ class SubjectGovernanceConfig(BaseModel):
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Approval workflow that governs this subject's native tool-call "
+            "Approval route that governs this subject's native tool-call "
             "approvals (agents permission-check). Falls back to the account "
-            "default workflow when unset."
+            "default route when unset."
         ),
     )
     native_tool_approvals: Optional[Literal["enforce", "off"]] = Field(
@@ -63,7 +65,7 @@ class SubjectGovernanceResponse(BaseModel):
     tool_limit_unknown: bool = False
 
 
-class AccountGovernanceDefaults(BaseModel):
+class AccountGovernanceDefaults(RouteFields):
     """Account-wide governance defaults inherited by managed agents and flows.
 
     A per-agent or per-flow subject-governance config with an explicit value
@@ -85,9 +87,9 @@ class AccountGovernanceDefaults(BaseModel):
     approval_workflow_id: Optional[str] = Field(
         None,
         description=(
-            "Account default approval workflow for native tool-call "
+            "Account default approval route for native tool-call "
             "approvals. Agents and flows without their own pin inherit this; "
-            "absent falls back to the account's default workflow."
+            "absent falls back to the account's default route."
         ),
     )
 

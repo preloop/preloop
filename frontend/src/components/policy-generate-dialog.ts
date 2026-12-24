@@ -1,3 +1,7 @@
+import {
+  approvalRouteLabel,
+  approvalRouteSentence,
+} from '../utils/approval-route-label';
 import { callerIntent } from '../utils/caller-intent';
 import { openRuleEditor } from '../utils/rule-motion';
 import { currentConsoleSession } from '../console-session';
@@ -75,8 +79,14 @@ interface DraftTool {
 function readDraft(text: string) {
   const document = parseDocument(text);
   if (document.errors.length)
-    throw new Error('Cannot review invalid policy YAML.');
+    throw new Error('Cannot review invalid policy file.');
   const policy = document.toJS();
+  for (const entries of [policy?.tools, policy?.model_io]) {
+    if (!Array.isArray(entries)) continue;
+    for (const rule of entries) {
+      if (rule?.approval_route) rule.approval_workflow = rule.approval_route;
+    }
+  }
   const models: ModelIORule[] = Array.isArray(policy?.model_io)
     ? policy.model_io
     : [];
@@ -182,7 +192,7 @@ export class PolicyGenerateDialog extends LitElement {
   /** Tool the request starts from, the name agents see. Needs scopeServer. */
   @property({ type: String }) scopeTool = '';
   @property({ type: Boolean }) freeFormCode = false;
-  /** The account's approval workflows, to say where an approval goes. */
+  /** The account's approval routes, to say where an approval goes. */
   @property({ attribute: false }) workflows: WorkflowLike[] = [];
 
   @state() private _prompt = '';
@@ -624,7 +634,7 @@ export class PolicyGenerateDialog extends LitElement {
         @sl-input=${(e: Event) => this._editText('_prompt', e)}
         ?disabled=${this._loading || this._saving}
       ></sl-textarea>
-      ${this._callerIntent && !this.proposalOnly ? html`<p role="status">Open a scoped rule to confirm the caller, tools and conditions. A general policy would apply to everyone.</p>` : ''}
+      ${this._callerIntent && !this.proposalOnly ? html`<p role="status">Open a scoped rule to confirm the caller, tools and conditions. A general rule would apply to everyone.</p>` : ''}
     </div>`;
   }
 
@@ -697,7 +707,7 @@ export class PolicyGenerateDialog extends LitElement {
                 <sl-tab-panel name="audit">
                   <p class="description">
                     Analyse your historical tool-call patterns and generate a
-                    policy that allows normal usage and flags outliers.
+                    policy file that allows normal usage and flags outliers.
                   </p>
                   <div class="form-row">
                     <sl-input
@@ -790,8 +800,8 @@ export class PolicyGenerateDialog extends LitElement {
           this._unchanged
             ? html`
                 <sl-alert variant="primary" open tabindex="-1">
-                  The generated policy matches the current export. Nothing to
-                  save.
+                  The generated policy file matches the current export. Nothing
+                  to save.
                 </sl-alert>
                 ${toolMatchPreview(this._matches)}
               `
@@ -810,7 +820,7 @@ export class PolicyGenerateDialog extends LitElement {
                   </h4>
                   ${toolMatchPreview(this._matches)}
                   <ul class="plain">
-                    ${this._already.map((s) => html`<li>${s}</li>`)}
+                    ${this._already.map((s) => html`<li>${approvalRouteSentence(s)}</li>`)}
                   </ul>
                   <p class="unchanged">Nothing to save.</p>
                 </section>
@@ -890,7 +900,7 @@ export class PolicyGenerateDialog extends LitElement {
               `
             : ''
         }
-        ${this._saving ? html`<p role="status">Saving the policy. The save may finish after you close this dialog.</p>` : ''}
+        ${this._saving ? html`<p role="status">Saving the policy file. The save may finish after you close this dialog.</p>` : ''}
         <div slot="footer" class="footer-actions">
           ${
             this._generatedYaml
@@ -1007,13 +1017,13 @@ export class PolicyGenerateDialog extends LitElement {
     const sentences = this._changes.flatMap((change) => change.sentences);
     if (sentences.length === 0) {
       return html`<p class="unchanged" data-testid="generate-plain">
-        ${this._diffSummary || 'Changes to your policy settings.'} Open Exact
-        rule and YAML for the details.
+        ${this._diffSummary || 'Changes to your rules.'} Open Exact rule and
+        YAML for the details.
       </p>`;
     }
     return html`
       <ul class="plain" data-testid="generate-plain">
-        ${sentences.map((sentence) => html`<li>${sentence}</li>`)}
+        ${sentences.map((sentence) => html`<li>${approvalRouteSentence(sentence)}</li>`)}
       </ul>
       ${
         this._unchangedElsewhere
@@ -1052,7 +1062,7 @@ export class PolicyGenerateDialog extends LitElement {
               href=${workflowEditHref(workflow)}
               target="_blank"
               rel="noopener"
-              title="Opens the workflow in a new tab, so this draft stays open"
+              title="Opens the route in a new tab, so this draft stays open"
               >Add Slack</a
             >`
       }
@@ -1184,7 +1194,9 @@ export class PolicyGenerateDialog extends LitElement {
               <div>
                 <span class="label">Then</span
                 >${actionLabel[rule.action] || rule.action}${
-                  rule.approval_workflow ? ` (${rule.approval_workflow})` : ''
+                  rule.approval_workflow
+                    ? ` (${approvalRouteLabel(rule.approval_workflow)})`
+                    : ''
                 }
               </div>
             </li>`
@@ -1212,7 +1224,7 @@ export class PolicyGenerateDialog extends LitElement {
     );
     const yaml = response.ok ? await response.text() : '';
     if (!yaml.trim()) {
-      throw new Error('Could not load the current policy. Try again.');
+      throw new Error('Could not load the current policy file. Try again.');
     }
     return yaml;
   }
@@ -1229,7 +1241,7 @@ export class PolicyGenerateDialog extends LitElement {
     }).catch(() => null);
     if (response?.status === 401 || response?.status === 403) {
       throw new Error(
-        'Could not verify access to this policy. Check your access and try again.'
+        'Could not verify access to this policy file. Check your access and try again.'
       );
     }
     if (!response?.ok) return '';
@@ -1266,8 +1278,8 @@ export class PolicyGenerateDialog extends LitElement {
     const message = extractErrorMessage(
       data,
       audit
-        ? 'Failed to generate policy from audit logs'
-        : 'Failed to generate policy'
+        ? 'Failed to generate a policy file from audit logs'
+        : 'Failed to generate a policy file'
     );
     if (data?.detail?.code === 'unknown_references') {
       const problems = data.detail.problems;
@@ -1330,7 +1342,7 @@ export class PolicyGenerateDialog extends LitElement {
         return;
       }
       if (!result.yaml?.trim())
-        throw new Error('No policy was generated. Try again.');
+        throw new Error('No policy file was generated. Try again.');
       const current = await this._loadCurrentYaml(review.signal);
       if (!this._isCurrent(review)) return;
       const prior = readDraft(current);
@@ -1445,7 +1457,7 @@ export class PolicyGenerateDialog extends LitElement {
         : '';
       showToast(
         warnings
-          ? `Policy saved with warnings. ${warnings}`
+          ? `Policy file saved with warnings. ${warnings}`
           : `Rule saved. ${destination}`.trim(),
         warnings ? 'warning' : 'success',
         editHref
@@ -1476,7 +1488,7 @@ export class PolicyGenerateDialog extends LitElement {
   private _unconfirmedSave(): void {
     this._discard();
     this._error =
-      'We could not confirm the save. Check the current policy before trying again.';
+      'We could not confirm the save. Check the current policy file before trying again.';
   }
 
   private _discard(): void {

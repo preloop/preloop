@@ -1989,7 +1989,7 @@ export async function getPolicyNoticeSummary(
     `${REST_API_PREFIX}/policies/notices/summary?days=${encodeURIComponent(String(days))}${blocks}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch policy notices');
+    throw new Error('Failed to fetch rule notices');
   }
   return (await response.json()) as PolicyNoticeSummary;
 }
@@ -5355,7 +5355,7 @@ export interface UserProfile {
   prefix_builtin_tools?: boolean;
   enroll_only?: boolean;
   is_account_owner?: boolean;
-  /** The caller's user id. Matches an approval workflow's approver_user_ids. */
+  /** The caller's user id. Matches an approval route's approver_user_ids. */
   id: string;
   /** Canonical person; id remains the account membership identifier. */
   person_id?: string | null;
@@ -9308,7 +9308,7 @@ export interface PolicyDiffResult {
 /** Section labels for the JSON paths the diff endpoint reports. */
 const POLICY_DIFF_CATEGORIES: Record<string, string> = {
   mcp_servers: 'MCP server',
-  approval_workflows: 'Approval workflow',
+  approval_workflows: 'Approval route',
   tools: 'Tool',
   model_io: 'Model I/O rule',
   metadata: 'Metadata',
@@ -9521,36 +9521,33 @@ export function normalizePolicyRollback(
   };
 }
 
-// Approval Workflows API
+// Approval Routes API
 export async function getApprovalWorkflows(
   cache?: RequestCache,
   signal?: AbortSignal
 ): Promise<any[]> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows',
-    { cache, signal }
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+    cache,
+    signal,
+  });
   if (!response.ok) {
-    throw new Error('Failed to fetch approval workflows');
+    throw new Error('Failed to fetch approval routes');
   }
   return response.json();
 }
 
 export async function createApprovalWorkflow(workflow: any): Promise<any> {
-  const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(workflow),
-    }
-  );
+  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(workflow),
+  });
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
-      extractErrorMessage(errorData, 'Failed to create approval workflow')
+      extractErrorMessage(errorData, 'Failed to create approval route')
     );
   }
   return response.json();
@@ -9558,10 +9555,10 @@ export async function createApprovalWorkflow(workflow: any): Promise<any> {
 
 export async function getApprovalWorkflow(workflowId: string): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`
   );
   if (!response.ok) {
-    throw new Error('Failed to fetch approval workflow');
+    throw new Error('Failed to fetch approval route');
   }
   return response.json();
 }
@@ -9571,7 +9568,7 @@ export async function updateApprovalWorkflow(
   workflow: any
 ): Promise<any> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`,
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -9583,7 +9580,7 @@ export async function updateApprovalWorkflow(
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
     throw new Error(
-      extractErrorMessage(errorData, 'Failed to update approval workflow')
+      extractErrorMessage(errorData, 'Failed to update approval route')
     );
   }
   return response.json();
@@ -9593,7 +9590,7 @@ export async function deleteApprovalWorkflow(
   workflowId: string
 ): Promise<void> {
   const response = await fetchWithAuth(
-    `${REST_API_PREFIX}/approval-workflows/${workflowId}`,
+    `${REST_API_PREFIX}/approval-routes/${workflowId}`,
     {
       method: 'DELETE',
     }
@@ -9601,7 +9598,7 @@ export async function deleteApprovalWorkflow(
   if (response.status === 403)
     throw await permissionErrorFromResponse(response);
   if (!response.ok) {
-    throw new Error('Failed to delete approval workflow');
+    throw new Error('Failed to delete approval route');
   }
 }
 
@@ -11239,7 +11236,7 @@ export async function generatePolicy(options: {
         : {}),
     }),
   });
-  return generatedPolicyOrThrow(response, 'Failed to generate policy');
+  return generatedPolicyOrThrow(response, 'Failed to generate a policy file');
 }
 
 export async function generatePolicyFromAudit(options?: {
@@ -11261,7 +11258,7 @@ export async function generatePolicyFromAudit(options?: {
   );
   return generatedPolicyOrThrow(
     response,
-    'Failed to generate policy from audit logs'
+    'Failed to generate a policy file from audit logs'
   );
 }
 
@@ -11313,7 +11310,7 @@ export async function getBudgetPolicies(
     `${REST_API_PREFIX}/budget/policies${q ? '?' + q : ''}`
   );
   if (!response.ok)
-    throw new ApiError('Failed to fetch budget policies', response.status);
+    throw new ApiError('Failed to fetch budget rules', response.status);
   return response.json();
 }
 
@@ -11325,7 +11322,7 @@ export async function createBudgetPolicy(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data),
   });
-  if (!response.ok) throw new Error('Failed to create budget policy');
+  if (!response.ok) throw new Error('Failed to create budget');
   return response.json();
 }
 
@@ -11341,7 +11338,7 @@ export async function updateBudgetPolicy(
       body: JSON.stringify(data),
     }
   );
-  if (!response.ok) throw new Error('Failed to update budget policy');
+  if (!response.ok) throw new Error('Failed to update budget');
   return response.json();
 }
 
@@ -11352,7 +11349,7 @@ export async function deleteBudgetPolicy(id: string): Promise<void> {
       method: 'DELETE',
     }
   );
-  if (!response.ok) throw new Error('Failed to delete budget policy');
+  if (!response.ok) throw new Error('Failed to delete budget');
 }
 
 // --- Approval bypasses (approval / notification fatigue escape hatch) -------
@@ -11888,9 +11885,7 @@ export async function evaluatePolicy(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(
-      extractErrorMessage(errorData, 'Failed to simulate policy')
-    );
+    throw new Error(extractErrorMessage(errorData, 'Failed to simulate rules'));
   }
   return response.json();
 }
@@ -12032,7 +12027,7 @@ export function saveGovernancePolicy(
 ): Promise<GovernancePolicyDocument> {
   return governanceJson(
     '/policy',
-    'Failed to save the governance policy',
+    'Failed to save the governance rules',
     jsonBody('PUT', { body_markdown: bodyMarkdown })
   );
 }
@@ -12048,7 +12043,7 @@ export function listGovernancePolicyVersions(
   });
   return governanceJson(
     `/policy/versions?${query}`,
-    'Failed to load policy versions'
+    'Failed to load policy file versions'
   );
 }
 
@@ -12058,7 +12053,7 @@ export function restoreGovernancePolicyVersion(
 ): Promise<GovernancePolicyDocument> {
   return governanceJson(
     `/policy/versions/${encodeURIComponent(String(version))}/restore`,
-    'Failed to restore the policy version',
+    'Failed to restore the policy file version',
     { method: 'POST' }
   );
 }
@@ -12087,7 +12082,7 @@ export function saveGovernanceThresholds(
 export function convertGovernanceLegacyRules(): Promise<GovernancePolicyDocument> {
   return governanceJson(
     '/policy/convert-legacy-rules',
-    'Failed to convert the policy',
+    'Failed to convert the policy file',
     { method: 'POST' }
   );
 }
@@ -12684,7 +12679,7 @@ export async function sendSlackTestMessage(
   target: { webhook_url: string } | { workflow_id: string }
 ): Promise<{ ok: boolean; message: string }> {
   const response = await fetchWithAuth(
-    REST_API_PREFIX + '/approval-workflows/slack-test',
+    REST_API_PREFIX + '/approval-routes/slack-test',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

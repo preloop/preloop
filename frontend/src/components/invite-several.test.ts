@@ -114,7 +114,7 @@ function stubApi(
     if (url.includes('/teams'))
       return json({ teams: [{ id: 't-1', name: 'Support' }], total: 1 });
     if (url.includes('/tool-sets')) return json([]);
-    if (url.includes('/approval-workflows')) return json([]);
+    if (url.includes('/approval-routes')) return json([]);
     return json({});
   });
   return posts;
