@@ -255,7 +255,7 @@ p.lead {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: rgba(161, 161, 170, 0.95);
+  color: rgba(230, 237, 243, 0.85);
 }
 
 /* Tabbed variant of the install widget label row ("Install the CLI" /
@@ -280,7 +280,7 @@ p.lead {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: rgba(161, 161, 170, 0.75);
+  color: rgba(230, 237, 243, 0.8);
   border-bottom: 2px solid transparent;
   transition:
     color 0.15s ease,
@@ -377,7 +377,7 @@ p.lead {
 .hero-install-caption {
   margin: 0;
   font-size: 0.85rem;
-  color: rgba(161, 161, 170, 0.9);
+  color: rgba(230, 237, 243, 0.85);
   line-height: 1.4;
 }
 
@@ -397,7 +397,7 @@ p.lead {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: rgba(161, 161, 170, 0.95);
+  color: rgba(230, 237, 243, 0.85);
 }
 
 .hero-secondary-cta sl-button::part(base) {
@@ -409,14 +409,16 @@ p.lead {
    aside to the demo button and not as a third CTA. */
 .hero-demo-link {
   font-size: 0.95rem;
-  color: rgba(161, 161, 170, 0.95);
+  color: rgba(230, 237, 243, 0.85);
 }
 
 .hero-demo-link a,
 .hero-install-caption-link,
 .feature-link,
 .proof-strip-link {
-  color: var(--sl-color-primary-400, #38bdf8);
+  /* A literal: the dark theme inverts the primary scale, so its 400 step fell
+     to 2:1 on the hero gradient. */
+  color: #7dd3fc;
   text-decoration: underline;
   text-underline-offset: 0.2em;
   text-decoration-thickness: 1px;
@@ -426,7 +428,7 @@ p.lead {
 .hero-install-caption-link:hover,
 .feature-link:hover,
 .proof-strip-link:hover {
-  color: var(--sl-color-primary-300, #7dd3fc);
+  color: #e6edf3;
 }
 
 /* Optional hero eyebrow: the install-label typography (D23), above the H1. */
@@ -440,7 +442,7 @@ p.lead {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.14em;
-  color: rgba(161, 161, 170, 0.95);
+  color: rgba(230, 237, 243, 0.85);
 }
 
 /* Optional feature bullets and link under a feature block's body. */
@@ -1112,6 +1114,83 @@ sl-tooltip::part(body) {
 
 .faq-item:first-child {
   border-top: 1px solid rgba(230, 237, 243, 0.08);
+}
+
+/* Grouped FAQ: topics on the left, the open topic's questions on the right. */
+.faq-groups {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  gap: 4rem;
+  align-items: start;
+  margin-top: 2.5rem;
+}
+
+.faq-groups .faq-list {
+  max-width: none;
+  margin: 0;
+}
+
+.faq-groups .faq-list[hidden] {
+  display: none;
+}
+
+.faq-tabs {
+  display: flex;
+  flex-direction: column;
+}
+
+.faq-tab {
+  appearance: none;
+  background: none;
+  border: 0;
+  border-left: 2px solid rgba(230, 237, 243, 0.12);
+  padding: 0.75rem 1rem;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  color: rgb(161, 161, 170);
+  cursor: pointer;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.faq-tab:hover {
+  color: #e6edf3;
+}
+
+.faq-tab[aria-selected='true'] {
+  color: #e6edf3;
+  border-left-color: #58a6ff;
+}
+
+.faq-tab:focus-visible {
+  outline: 2px solid #58a6ff;
+  outline-offset: 2px;
+}
+
+@media (max-width: 768px) {
+  .faq-groups {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+  }
+
+  .faq-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .faq-tab {
+    min-height: 44px;
+    padding: 0.5rem 0.875rem;
+    border: 1px solid rgba(230, 237, 243, 0.2);
+    border-radius: 4px;
+  }
+
+  .faq-tab[aria-selected='true'] {
+    border-color: #58a6ff;
+  }
 }
 
 summary.faq-question {

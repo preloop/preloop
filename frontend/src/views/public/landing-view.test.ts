@@ -6,6 +6,7 @@ import {
   LandingView,
   parseHeroVideoUrl,
   buildHeroVideoEmbedUrl,
+  groupFaqs,
 } from './landing-view';
 
 const BRAND_CONFIG: any = {
@@ -139,6 +140,102 @@ describe('LandingView', () => {
     await el.updateComplete;
     expect((el as any)._featureSlides.length).to.equal(0);
     expect((el as any)._faqs.length).to.equal(0);
+  });
+});
+
+describe('LandingView FAQ topics', () => {
+  let fetchStub: sinon.SinonStub | undefined;
+  const FAQS = [
+    { q: 'What is it?', a: 'A <b>control plane</b>.', group: 'Basics' },
+    { q: 'What does it cost?', a: 'Nothing.', group: 'Spend' },
+    { q: 'Is it open source?', a: 'Yes.', group: 'Basics' },
+  ];
+
+  beforeEach(() => {
+    (window as any).BRAND_CONFIG = BRAND_CONFIG;
+  });
+
+  afterEach(() => {
+    fetchStub?.restore();
+    fetchStub = undefined;
+    delete (window as any).BRAND_CONFIG;
+  });
+
+  async function mount(content: unknown): Promise<ShadowRoot> {
+    fetchStub = stubFetch(content);
+    const el = await fixture<LandingView>(html`<landing-view></landing-view>`);
+    await tick();
+    await el.updateComplete;
+    return el.shadowRoot!;
+  }
+
+  const visibleQuestions = (root: ShadowRoot) =>
+    [...root.querySelectorAll<HTMLElement>('.faq-question')]
+      .filter((question) => question.offsetHeight > 0)
+      .map((question) => question.textContent!.trim());
+
+  it('groups by topic in order of first use, and needs two topics', () => {
+    expect(
+      groupFaqs(FAQS).map((group) => [group.title, group.faqs.length])
+    ).to.deep.equal([
+      ['Basics', 2],
+      ['Spend', 1],
+    ]);
+    expect(groupFaqs([{ q: 'Q', a: 'A' }])).to.deep.equal([]);
+    expect(
+      groupFaqs([...FAQS, { q: 'Q', a: 'A' }]).map((group) => group.title)
+    ).to.deep.equal(['Basics', 'Spend', 'More']);
+  });
+
+  it('keeps one flat list when no question names a topic', async () => {
+    const root = await mount(JSON_CONTENT);
+    expect(root.querySelector('.faq-tabs')).to.not.exist;
+    expect(visibleQuestions(root)).to.deep.equal(['Question?']);
+  });
+
+  it('shows one topic at a time and switches by click and by keyboard', async () => {
+    const root = await mount({ ...JSON_CONTENT, faqs: FAQS });
+    const tabs = [...root.querySelectorAll<HTMLElement>('.faq-tab')];
+    expect(visibleQuestions(root)).to.deep.equal([
+      'What is it?',
+      'Is it open source?',
+    ]);
+
+    tabs[1].click();
+    await tick(20);
+    expect(visibleQuestions(root)).to.deep.equal(['What does it cost?']);
+    expect(tabs[1].getAttribute('aria-selected')).to.equal('true');
+    expect(tabs[0].tabIndex).to.equal(-1);
+
+    tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    await tick(20);
+    expect(root.activeElement).to.equal(tabs[0]);
+    expect(visibleQuestions(root)).to.have.length(2);
+  });
+
+  it('reads topics from the prerendered slots', async () => {
+    fetchStub = stubFetch();
+    const el = await fixture<LandingView>(html`
+      <landing-view>
+        <h1 slot="hero-title">Hero</h1>
+        <div slot="faq-0" data-q="One?" data-a="1" data-group="First"></div>
+        <div slot="faq-1" data-q="Two?" data-a="2" data-group="Second"></div>
+      </landing-view>
+    `);
+    await tick();
+    await el.updateComplete;
+    expect(
+      [...el.shadowRoot!.querySelectorAll('.faq-tab')].map((tab) =>
+        tab.textContent!.trim()
+      )
+    ).to.deep.equal(['First', 'Second']);
+  });
+
+  it('keeps the marquee label outside the scrolling tracks', async () => {
+    const root = await mount(JSON_CONTENT);
+    const labels = root.querySelectorAll('.agent-marquee-label');
+    expect(labels).to.have.length(1);
+    expect(labels[0].closest('.agent-marquee-content')).to.equal(null);
   });
 });
 
@@ -1002,7 +1099,7 @@ describe('LandingView copy knobs', () => {
     const labels = Array.from(
       root.querySelectorAll('.agent-marquee-label')
     ).map((n) => n.textContent?.trim());
-    expect(labels).to.deep.equal(['secure any agent', 'secure any agent']);
+    expect(labels).to.deep.equal(['secure any agent']);
     expect(root.querySelector('.proof-strip')).to.not.exist;
     expect(root.querySelector('.feature-bullets')).to.not.exist;
     expect(root.querySelector('.feature-link')).to.not.exist;
@@ -1080,7 +1177,7 @@ describe('LandingView copy knobs', () => {
     const labels = Array.from(
       root.querySelectorAll('.agent-marquee-label')
     ).map((n) => n.textContent?.trim());
-    expect(labels).to.deep.equal(['works with', 'works with']);
+    expect(labels).to.deep.equal(['works with']);
 
     const proof = root.querySelector('.proof-strip') as HTMLElement;
     expect(proof.textContent).to.contain('We run Preloop on Preloop.');

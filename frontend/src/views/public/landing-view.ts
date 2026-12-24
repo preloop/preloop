@@ -4,7 +4,7 @@ import { LitElement, html, css, unsafeCSS, type TemplateResult } from 'lit';
 import { ifDefined } from 'lit/directives/if-defined.js';
 import { landingImageSources } from '../../brand-landing-assets';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
-import { getBrandConfig } from '../../brand-config';
+import { getBrandConfig, type BrandFAQ } from '../../brand-config';
 import { customElement, state, query } from 'lit/decorators.js';
 import landingStyles from '../../styles/landing.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -93,6 +93,28 @@ function toInstallTabs(value: unknown): HeroInstallTab[] {
           : undefined,
       caption_link: toLandingLink(tab.caption_link),
     }));
+}
+
+/** Questions that share a topic, in the order the brand file lists them. */
+export interface FaqGroup {
+  title: string;
+  faqs: BrandFAQ[];
+}
+
+/**
+ * Group questions by their `group` knob, in order of first use.
+ *
+ * Questions without a topic go under "More". Returns an empty list when there
+ * are fewer than two topics, and the FAQ then renders as one flat list.
+ */
+export function groupFaqs(faqs: BrandFAQ[]): FaqGroup[] {
+  const groups = new Map<string, BrandFAQ[]>();
+  for (const faq of faqs) {
+    const title = faq.group?.trim() || 'More';
+    groups.set(title, [...(groups.get(title) ?? []), faq]);
+  }
+  if (groups.size < 2) return [];
+  return [...groups].map(([title, items]) => ({ title, faqs: items }));
 }
 
 /** Whether a link points off-site (opens in a new tab). */
@@ -197,7 +219,8 @@ export class LandingView extends LitElement {
    */
   @state() private _svgPlays: number[] = [0, 0, 0];
   @state() private _featureSlides: FeatureSlide[] = [];
-  @state() private _faqs: Array<{ q: string; a: string }> = [];
+  @state() private _faqs: BrandFAQ[] = [];
+  @state() private _activeFaqGroup = 0;
   @state() private _legalDisclaimer = '';
   @state() private _heroTitle = '';
   @state() private _heroLead = '';
@@ -274,7 +297,35 @@ export class LandingView extends LitElement {
         }
       }
 
+      .agent-marquee-row {
+        display: flex;
+        align-items: center;
+        gap: 2.5rem;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 0 1rem;
+      }
+
+      .agent-marquee-label {
+        flex: 0 0 auto;
+        font-size: 0.75rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.14em;
+        color: rgb(161, 161, 170);
+      }
+
+      @media (max-width: 768px) {
+        .agent-marquee-row {
+          flex-direction: column;
+          gap: 1rem;
+          padding: 0;
+        }
+      }
+
       .agent-marquee-container {
+        flex: 1;
+        min-width: 0;
         overflow: hidden;
         white-space: nowrap;
         position: relative;
@@ -315,7 +366,7 @@ export class LandingView extends LitElement {
         align-items: center;
         justify-content: center;
         gap: 3rem;
-        padding: 4rem 0;
+        padding: 3rem 0;
         width: 100%;
         margin: 0 auto;
       }
@@ -788,7 +839,7 @@ export class LandingView extends LitElement {
     }
 
     // Read FAQs from light DOM slots
-    const faqs: Array<{ q: string; a: string }> = [];
+    const faqs: BrandFAQ[] = [];
     for (let i = 0; i < 40; i++) {
       const faqWrapper = children.find(
         (el) => el.getAttribute('slot') === `faq-${i}`
@@ -799,7 +850,8 @@ export class LandingView extends LitElement {
         const a = faqWrapper.getAttribute('data-a') || '';
 
         if (q && a) {
-          faqs.push({ q, a });
+          const group = faqWrapper.getAttribute('data-group')?.trim();
+          faqs.push(group ? { q, a, group } : { q, a });
         }
       } else {
         break;
@@ -1143,6 +1195,91 @@ export class LandingView extends LitElement {
     this._heroInstall = tab.command.trim();
     this._heroInstallCaption = (tab.caption || '').trim();
     this.installCopy.reset();
+  }
+
+  /** Arrow keys, Home and End move between FAQ topics (WAI-ARIA tabs). */
+  private async _handleFaqTabKeydown(
+    event: KeyboardEvent,
+    count: number
+  ): Promise<void> {
+    const current = this._activeFaqGroup;
+    const next: Record<string, number> = {
+      ArrowDown: (current + 1) % count,
+      ArrowRight: (current + 1) % count,
+      ArrowUp: (current - 1 + count) % count,
+      ArrowLeft: (current - 1 + count) % count,
+      Home: 0,
+      End: count - 1,
+    };
+    if (!(event.key in next)) return;
+    event.preventDefault();
+    this._activeFaqGroup = next[event.key];
+    await this.updateComplete;
+    this.shadowRoot
+      ?.querySelector<HTMLElement>(`#faq-tab-${this._activeFaqGroup}`)
+      ?.focus();
+  }
+
+  private _renderFaqItems(faqs: BrandFAQ[]): TemplateResult[] {
+    return faqs.map(
+      (faq) => html`
+        <details class="faq-item">
+          <summary class="faq-question" @click=${this._handleFaqClick}>
+            <span>${faq.q}</span>
+            <sl-icon name="chevron-down"></sl-icon>
+          </summary>
+          <div class="faq-answer">
+            <div class="faq-answer-content">${unsafeHTML(faq.a)}</div>
+          </div>
+        </details>
+      `
+    );
+  }
+
+  /** One list, or topic tabs beside the open topic's questions. */
+  private _renderFaqs(): TemplateResult {
+    const groups = groupFaqs(this._faqs);
+    if (!groups.length) {
+      return html`<div class="faq-list">
+        ${this._renderFaqItems(this._faqs)}
+      </div>`;
+    }
+    const active = Math.min(this._activeFaqGroup, groups.length - 1);
+    return html`<div class="faq-groups">
+      <div class="faq-tabs" role="tablist" aria-label="Question topics">
+        ${groups.map(
+          (group, index) =>
+            html`<button
+              type="button"
+              role="tab"
+              class="faq-tab"
+              id="faq-tab-${index}"
+              aria-controls="faq-panel-${index}"
+              aria-selected=${index === active ? 'true' : 'false'}
+              tabindex=${index === active ? 0 : -1}
+              @click=${() => {
+                this._activeFaqGroup = index;
+              }}
+              @keydown=${(event: KeyboardEvent) =>
+                this._handleFaqTabKeydown(event, groups.length)}
+            >
+              ${group.title}
+            </button>`
+        )}
+      </div>
+      ${groups.map(
+        (group, index) =>
+          html`<div
+            class="faq-list"
+            role="tabpanel"
+            id="faq-panel-${index}"
+            aria-labelledby="faq-tab-${index}"
+            ?hidden=${index !== active}
+          >
+            ${this._renderFaqItems(group.faqs)}
+          </div>`
+      )}
+    </div>`;
   }
 
   private _handleFaqClick(e: Event) {
@@ -1547,161 +1684,152 @@ export class LandingView extends LitElement {
           class="supported-agents-section"
           style="padding-top: 2rem; padding-bottom: 2rem;"
         >
-          <div class="test-marquee agent-marquee-container">
-            <div class="agent-marquee-content">
-              <!-- Track 1 -->
-              <div class="agent-marquee-track">
-                <div
-                  class="agent-marquee-item agent-marquee-label"
-                  style="color: rgb(161, 161, 170); font-weight: 600; font-size: 1.1rem; margin-right: 2rem; letter-spacing: 0.5px; text-transform: uppercase;"
-                >
-                  ${this._marqueeLabel}
+          <div class="agent-marquee-row">
+            <div class="agent-marquee-label">${this._marqueeLabel}</div>
+            <div class="test-marquee agent-marquee-container">
+              <div class="agent-marquee-content">
+                <!-- Track 1 -->
+                <div class="agent-marquee-track">
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/openclaw.svg"
+                      alt="OpenClaw"
+                      style="height: 24px;"
+                    />
+                    OpenClaw
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/opencode.svg"
+                      alt="OpenCode"
+                      style="height: 24px;"
+                    />
+                    OpenCode
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/claude.svg"
+                      alt="Claude Code"
+                      style="height: 24px;"
+                    />
+                    Claude Code
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/codex.svg"
+                      alt="Codex CLI"
+                      style="height: 24px; filter: invert(1);"
+                    />
+                    Codex CLI
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/gemini-cli.svg"
+                      alt="Gemini CLI"
+                      style="height: 24px;"
+                    />
+                    Gemini CLI
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/hermes.svg"
+                      alt="Hermes"
+                      style="height: 24px; filter: invert(1);"
+                    />
+                    Hermes
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/cursor.svg"
+                      alt="Cursor"
+                      style="height: 24px;"
+                    />
+                    Cursor
+                  </div>
+                  <div class="agent-marquee-item">
+                    <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                    Devin
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/vscode.svg"
+                      alt="VSCode"
+                      style="height: 24px;"
+                    />
+                    VSCode
+                  </div>
                 </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/openclaw.svg"
-                    alt="OpenClaw"
-                    style="height: 24px;"
-                  />
-                  OpenClaw
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/opencode.svg"
-                    alt="OpenCode"
-                    style="height: 24px;"
-                  />
-                  OpenCode
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/claude.svg"
-                    alt="Claude Code"
-                    style="height: 24px;"
-                  />
-                  Claude Code
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/codex.svg"
-                    alt="Codex CLI"
-                    style="height: 24px;"
-                  />
-                  Codex CLI
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/gemini-cli.svg"
-                    alt="Gemini CLI"
-                    style="height: 24px;"
-                  />
-                  Gemini CLI
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/hermes.svg"
-                    alt="Hermes"
-                    style="height: 24px; filter: invert(1);"
-                  />
-                  Hermes
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/cursor.svg"
-                    alt="Cursor"
-                    style="height: 24px;"
-                  />
-                  Cursor
-                </div>
-                <div class="agent-marquee-item">
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
-                  Devin
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/vscode.svg"
-                    alt="VSCode"
-                    style="height: 24px;"
-                  />
-                  VSCode
-                </div>
-              </div>
 
-              <!-- Track 2 -->
-              <div class="agent-marquee-track" aria-hidden="true">
-                <div
-                  class="agent-marquee-item agent-marquee-label"
-                  style="color: rgb(161, 161, 170); font-weight: 600; font-size: 1.1rem; margin-right: 2rem; letter-spacing: 0.5px; text-transform: uppercase;"
-                >
-                  ${this._marqueeLabel}
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/openclaw.svg"
-                    alt="OpenClaw"
-                    style="height: 24px;"
-                  />
-                  OpenClaw
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/opencode.svg"
-                    alt="OpenCode"
-                    style="height: 24px;"
-                  />
-                  OpenCode
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/claude.svg"
-                    alt="Claude Code"
-                    style="height: 24px;"
-                  />
-                  Claude Code
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/codex.svg"
-                    alt="Codex CLI"
-                    style="height: 24px;"
-                  />
-                  Codex CLI
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/gemini-cli.svg"
-                    alt="Gemini CLI"
-                    style="height: 24px;"
-                  />
-                  Gemini CLI
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/hermes.svg"
-                    alt="Hermes"
-                    style="height: 24px; filter: invert(1);"
-                  />
-                  Hermes
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/cursor.svg"
-                    alt="Cursor"
-                    style="height: 24px;"
-                  />
-                  Cursor
-                </div>
-                <div class="agent-marquee-item">
-                  <sl-icon name="robot" aria-hidden="true"></sl-icon>
-                  Devin
-                </div>
-                <div class="agent-marquee-item">
-                  <img
-                    src="/images/logos/vscode.svg"
-                    alt="VSCode"
-                    style="height: 24px;"
-                  />
-                  VSCode
+                <!-- Track 2 -->
+                <div class="agent-marquee-track" aria-hidden="true">
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/openclaw.svg"
+                      alt="OpenClaw"
+                      style="height: 24px;"
+                    />
+                    OpenClaw
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/opencode.svg"
+                      alt="OpenCode"
+                      style="height: 24px;"
+                    />
+                    OpenCode
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/claude.svg"
+                      alt="Claude Code"
+                      style="height: 24px;"
+                    />
+                    Claude Code
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/codex.svg"
+                      alt="Codex CLI"
+                      style="height: 24px; filter: invert(1);"
+                    />
+                    Codex CLI
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/gemini-cli.svg"
+                      alt="Gemini CLI"
+                      style="height: 24px;"
+                    />
+                    Gemini CLI
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/hermes.svg"
+                      alt="Hermes"
+                      style="height: 24px; filter: invert(1);"
+                    />
+                    Hermes
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/cursor.svg"
+                      alt="Cursor"
+                      style="height: 24px;"
+                    />
+                    Cursor
+                  </div>
+                  <div class="agent-marquee-item">
+                    <sl-icon name="robot" aria-hidden="true"></sl-icon>
+                    Devin
+                  </div>
+                  <div class="agent-marquee-item">
+                    <img
+                      src="/images/logos/vscode.svg"
+                      alt="VSCode"
+                      style="height: 24px;"
+                    />
+                    VSCode
+                  </div>
                 </div>
               </div>
             </div>
@@ -1868,7 +1996,7 @@ export class LandingView extends LitElement {
               ? html`
                   <section
                     class="feature-section main-section"
-                    style="padding-top: 5rem;"
+                    style="padding-top: 2rem;"
                   >
                     <div class="section-container">
                       ${this._featureSlides.map(
@@ -2089,26 +2217,7 @@ export class LandingView extends LitElement {
                 <section class="faq-section main-section">
                   <div class="section-container">
                     <h2 class="text-center">Frequently Asked Questions</h2>
-                    <div class="faq-list">
-                      ${this._faqs.map(
-                        (faq) => html`
-                          <details class="faq-item">
-                            <summary
-                              class="faq-question"
-                              @click=${this._handleFaqClick}
-                            >
-                              <span>${faq.q}</span>
-                              <sl-icon name="chevron-down"></sl-icon>
-                            </summary>
-                            <div class="faq-answer">
-                              <div class="faq-answer-content">
-                                ${unsafeHTML(faq.a)}
-                              </div>
-                            </div>
-                          </details>
-                        `
-                      )}
-                    </div>
+                    ${this._renderFaqs()}
                   </div>
                 </section>
               `
