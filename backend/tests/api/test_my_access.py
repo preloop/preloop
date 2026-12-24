@@ -22,9 +22,43 @@ from preloop.models.crud import (
 )
 from preloop.models.crud.base import CRUDBase
 from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+from preloop.models.models.hierarchy import place_under
 from tests.api.test_effective_access import _agent
 
 URL = "/api/v1/auth/users/me/access"
+
+
+def test_selected_grants_show_only_direct_children(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    parent = db_session.get(models.Account, test_user.account_id)
+    assert parent is not None
+    child = place_under(models.Account(organization_name="Selected child"), parent)
+    unrelated = models.Account(organization_name="Unrelated account")
+    db_session.add_all([child, unrelated])
+    db_session.flush()
+    grant = models.AccountAccessGrant(
+        parent_account_id=parent.id,
+        subject_type="user",
+        subject_id=test_user.id,
+        access_level="read",
+        target_mode="selected",
+    )
+    db_session.add(grant)
+    db_session.flush()
+    db_session.execute(
+        models.account_access_grant_target.insert(),
+        [
+            {"grant_id": grant.id, "subaccount_id": child.id},
+            {"grant_id": grant.id, "subaccount_id": unrelated.id},
+        ],
+    )
+
+    response = client.get(URL)
+    assert response.status_code == 200
+    assert response.json()["grants"] == [
+        {"level": "read", "source": "Direct", "targets": ["Selected child"]}
+    ]
 
 
 def test_personal_access(

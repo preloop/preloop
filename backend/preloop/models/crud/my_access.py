@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud.oauth_mcp_connection import connection_query
 from preloop.models.crud.permission import _scoped_held_roles
+from preloop.models.models.hierarchy import descendants
 
 
 def access_summary(
@@ -107,6 +108,15 @@ def _subaccount_grants(
     """Return only active grants to the member or a team they belong to."""
     grant, target = models.AccountAccessGrant, models.account_access_grant_target
     account = models.Account
+    parent = db.get(account, user.account_id)
+    if parent is None:
+        return []
+    child_depth = parent.hierarchy_depth + 1
+    child_ids = [
+        child.id
+        for child in descendants(db, parent)
+        if child.hierarchy_depth == child_depth
+    ]
     rows = db.execute(
         select(
             grant.id,
@@ -119,8 +129,7 @@ def _subaccount_grants(
         .outerjoin(target, target.c.grant_id == grant.id)
         .outerjoin(
             account,
-            (account.id == target.c.subaccount_id)
-            & (account.parent_account_id == user.account_id),
+            (account.id == target.c.subaccount_id) & account.id.in_(child_ids),
         )
         .where(
             grant.parent_account_id == user.account_id,
