@@ -1,7 +1,7 @@
 import { expect, fixture, html } from '@open-wc/testing';
 import type { PlanStep, TeamPlan } from '../console-plan-api';
 import { loadShoelaceTokens } from '../utils/test-shoelace-theme';
-import type { PlanCard } from './plan-card';
+import { planSummary, type PlanCard } from './plan-card';
 import './plan-card';
 
 const KEYS = ['team', 'agents', 'review', 'presets', 'controls', 'reports'];
@@ -76,6 +76,41 @@ describe('Your plan on Home', () => {
     card.plan = team({});
     await card.updateComplete;
     expect(card.shadowRoot!.querySelector('section')).to.equal(null);
+  });
+
+  it('says nothing when there is no step to take', async () => {
+    const card = await mount(team({ team: 'unknown', review: 'skipped' }));
+    expect(card.shadowRoot!.querySelector('section')).to.equal(null);
+  });
+
+  it('leaves out counts of nothing and the empty bar', async () => {
+    const none = Object.fromEntries(KEYS.map((key) => [key, 'todo'] as const));
+    const card = await mount(team(none));
+    const root = card.shadowRoot!;
+    expect(root.querySelector('.summary')!.textContent).to.equal(
+      'Bring the team next · Jane Doe'
+    );
+    expect(root.querySelector('.bar')).to.equal(null);
+    card.plan = team({ review: 'todo', presets: 'skipped' });
+    await card.updateComplete;
+    expect(root.querySelector('.summary')!.textContent).to.equal(
+      '4 of 6 verified · 1 skipped · First flow, code review next · Jane Doe'
+    );
+    expect(root.querySelector('.bar')).to.not.equal(null);
+  });
+
+  it('names the owner only when it is somebody else', () => {
+    const plan = team({ review: 'todo' });
+    expect(planSummary(plan, 'u1')).not.to.contain('Jane Doe');
+    expect(planSummary(plan, 'u2')).to.contain('Jane Doe');
+  });
+
+  it('keeps the space under the bar inside the card', async () => {
+    const card = await mount(team({ review: 'todo' }));
+    const root = card.shadowRoot!;
+    const bar = root.querySelector('.bar')!.getBoundingClientRect();
+    const section = root.querySelector('section')!.getBoundingClientRect();
+    expect(section.bottom - bar.bottom).to.be.at.least(12);
   });
 
   it('ignores optional rows for the receipt', async () => {

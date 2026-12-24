@@ -106,7 +106,6 @@ export const NO_ACCESS_HELP =
   'To see it, ask an admin of this account for access to sessions.';
 export const UPDATES_STOPPED =
   'Updates stopped. Showing the last received turn.';
-export const EMPTY_SESSION = 'This session has no recorded turns yet.';
 
 type Composer = HTMLElement & {
   release(): Promise<boolean>;
@@ -406,6 +405,8 @@ export class SessionCaseView extends LitElement {
   }
 
   @state() private playing = false;
+  /** False once the replay said it holds nothing to play. */
+  @state() private replayable = true;
   /** This window claimed control by sending; cleared on release. */
   @state() private claimed = false;
   @state() private sentHere = false;
@@ -645,6 +646,7 @@ export class SessionCaseView extends LitElement {
     this.noAccess = false;
     this.agentFor = '';
     this.playing = false;
+    this.replayable = true;
     this.releasing = false;
     this.claimed = false;
     this.sentHere = false;
@@ -1175,7 +1177,10 @@ export class SessionCaseView extends LitElement {
     if (requests) url.searchParams.set('replay', 'timeline');
     else url.searchParams.delete('replay');
     history.replaceState(history.state, '', url);
-    if (mode !== 'replay') this.playing = false;
+    if (mode !== 'replay') {
+      this.playing = false;
+      this.replayable = true;
+    }
   }
 
   private copyLink(): void {
@@ -1354,7 +1359,7 @@ export class SessionCaseView extends LitElement {
       <!-- The primary action sits last, after the secondary buttons. -->
       ${!this.hideCost && this.optimize && row && this.query.mode === 'optimize' ? this.analysis.primary() : nothing}
       ${
-        this.query.mode === 'replay'
+        this.query.mode === 'replay' && this.replayable
           ? html`<sl-button
               variant="primary"
               size="small"
@@ -1559,6 +1564,11 @@ export class SessionCaseView extends LitElement {
                 similarSessions: true,
                 liveDesktop: true,
               }}
+              @replay-available=${(
+                event: CustomEvent<{ replayable: boolean }>
+              ) => {
+                this.replayable = event.detail.replayable;
+              }}
               @replay-playback=${(event: CustomEvent<{ playing: boolean }>) => {
                 this.playing = event.detail.playing;
               }}
@@ -1649,16 +1659,6 @@ export class SessionCaseView extends LitElement {
         .tab=${this.query.mode}
         .loading=${this.loading}
         .error=${this.error}
-        .empty=${
-          // Live's transcript owns its empty state: control history can be
-          // there even when no prompt was counted.
-          row &&
-          row.turn_count === 0 &&
-          !this.hosted &&
-          this.query.mode !== 'live'
-            ? EMPTY_SESSION
-            : ''
-        }
         .noAccess=${this.noAccess ? NO_ACCESS : ''}
         .noAccessHelp=${NO_ACCESS_HELP}
         .noAccessLink=${SESSIONS_LINK}

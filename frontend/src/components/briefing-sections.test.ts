@@ -66,6 +66,7 @@ function section(name: string, extra: Record<string, unknown> = {}) {
       },
       budgets: [],
       can_manage: true,
+      can_set_prices: true,
     },
     activity: { counts: { calls: 3, errors: 0, work: 0, total: 3 } },
     delivery: { counts: { review: 3 }, per_output_usd: null },
@@ -203,6 +204,7 @@ describe('Home Briefing sections', () => {
         section('usage', {
           coverage: { unpriced: 4400 },
           details: {
+            can_set_prices: true,
             current: {
               requests: 9000,
               failed: 0,
@@ -300,13 +302,27 @@ describe('Home Briefing sections', () => {
 
   it('hides Set prices from a person who may not set one', async () => {
     session(['view_cost']);
-    answers.usage = () => json(section('usage', { coverage: { unpriced: 3 } }));
+    answers.usage = () =>
+      json(
+        section('usage', {
+          coverage: { unpriced: 3 },
+          details: {
+            current: { requests: 10, dollars: 2, tokens: 9 },
+            can_set_prices: false,
+          },
+        })
+      );
     const el = await mount();
     const usage = el.shadowRoot!.querySelector('li[data-section="usage"]')!;
     expect(usage.querySelector('.sentence')!.textContent).to.contain(
       '3 requests have no price'
     );
-    expect(Boolean(usage.querySelector('sl-button'))).to.equal(false);
+    // The page still names the models, so the way there stays.
+    const offer = usage.querySelector('sl-button')!;
+    expect(offer.textContent!.trim()).to.equal('See models');
+    expect(offer.getAttribute('href')).to.equal(
+      '/console/spend/pricing?show=missing'
+    );
   });
 
   it('opens both unit costs and the covered count on Delivery', async () => {

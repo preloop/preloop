@@ -34,6 +34,7 @@ from preloop.models.crud.spend_visibility import ordinary_usage
 MAX_EVENTS = 500
 ERROR_STATES = (*ERRORS, "FAILED", "TIMEOUT", "TIMED_OUT", "budget_denied", "refused")
 DENIED_ACTIONS = ("approval_denied", "policy_deny")
+NOT_PERMITTED = "not_permitted"
 AGENT = models.ManagedAgent
 
 
@@ -306,6 +307,12 @@ def _events(
         if count_audit
         else case(
             (log.action.in_(DENIED_ACTIONS), "denied"),
+            # A page the person may not open is not a call that failed. The
+            # record stays in the list and in the audit log.
+            (
+                and_(log.action == "permission_check", log.status == "denied"),
+                NOT_PERMITTED,
+            ),
             else_=log.status if personal else tool_status(read, w),
         )
     )

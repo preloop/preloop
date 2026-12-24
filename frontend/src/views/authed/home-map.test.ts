@@ -6,6 +6,11 @@ import { ConsoleReadCache } from '../../console-read-cache';
 import { setConsoleSession } from '../../console-session';
 import { invalidateApiCaches } from '../../api';
 import { mapName, type ConsoleMap, type MapNode } from '../../console-map-api';
+import {
+  loadNavigation,
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../utils/console-preferences';
 import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
   connectionWords,
@@ -158,6 +163,7 @@ function sample(flows = 3): ConsoleMap {
 describe('Home > Map', () => {
   let map: ConsoleMap;
   let requests: string[];
+  let mask: Record<string, string[]>;
 
   const mount = async (search = ''): Promise<HomeMap> => {
     history.replaceState(null, '', `/console/map${search}`);
@@ -185,6 +191,7 @@ describe('Home > Map', () => {
     localStorage.setItem('accessToken', 'test-only');
     map = sample();
     requests = [];
+    mask = { home: ['briefing', 'map'] };
     sinon.stub(window, 'fetch').callsFake(async (input, init) => {
       const url = new URL(String(input), location.origin);
       requests.push(`${init?.method ?? 'GET'} ${url.pathname}${url.search}`);
@@ -209,11 +216,39 @@ describe('Home > Map', () => {
           held: [],
           cases: [],
         });
+      if (url.pathname.endsWith('/console/navigation'))
+        return json({
+          scope: 'test',
+          permission_revision: 'p1',
+          children: mask,
+          exists: {},
+          sections: [],
+        });
+      if (url.pathname.endsWith('/auth/users/me'))
+        return json({ id: 'reader-1', is_superuser: false, permissions: [] });
       return json({ organization_name: 'Example Co' });
     });
   });
 
+  it('opens the work activity map for a person who may see a source', async () => {
+    setNewConsoleForTest(true);
+    mask = { home: ['briefing', 'map'], agents: ['agents'] };
+    await loadNavigation();
+    const view = await mount('?window=7d');
+    const launcher = () => view.shadowRoot!.querySelector('fleet-map-launcher');
+    await waitUntil(launcher);
+    expect(launcher()!.hasAttribute('activity')).to.equal(true);
+    expect(launcher()!.getAttribute('user-id')).to.equal('reader-1');
+    expect(launcher()!.getAttribute('time-range')).to.equal('last-7');
+    expect(launcher()!.hasAttribute('instance-admin')).to.equal(false);
+    // Access to every source ends: the button goes, the page stays.
+    mask = { home: ['briefing', 'map'] };
+    await loadNavigation();
+    await waitUntil(() => !launcher());
+  });
+
   afterEach(() => {
+    resetConsolePreferencesForTest();
     setConsoleSession(null);
     sinon.restore();
     localStorage.clear();

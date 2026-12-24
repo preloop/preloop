@@ -1316,6 +1316,49 @@ describe('Scoped model directory and budgets', () => {
     expect(writes).to.be.empty;
   });
 
+  it('calls a model unpriced only while it has no price', async () => {
+    entries = [
+      {
+        ...row,
+        id: 'old-gap',
+        name: 'Priced since',
+        price: 'override',
+        unpriced: 4,
+        cost_withheld: false,
+        needs_price: false,
+        cost: null,
+        known_cost: 2,
+        health: 'Healthy',
+      },
+      {
+        ...row,
+        id: 'free',
+        name: 'Recorded at zero',
+        unpriced: 0,
+        cost_withheld: false,
+        needs_price: true,
+        cost: 0,
+      },
+    ] as Partial<ModelRow>[];
+    totals = { cost: null, known_cost: 2, cost_withheld: false };
+    pageFacts = { cost_withheld: false };
+    const directory = await fixture<LitElement>(
+      html`<model-directory></model-directory>`
+    );
+    const list = () =>
+      directory.shadowRoot!.querySelector('console-windowed-list')?.shadowRoot;
+    await waitUntil(() => list()?.textContent?.includes('$2.00+'));
+    const chips = [...list()!.querySelectorAll('sl-badge')].map((chip) =>
+      chip.textContent!.trim()
+    );
+    expect(chips).to.deep.equal(['Healthy', 'Unpriced']);
+    expect(
+      directory.shadowRoot!.querySelector('.cost-note')!.textContent
+    ).to.contain(
+      '$0.00 without a price means its requests were recorded at $0.'
+    );
+  });
+
   it('shows the account figures and says once why a cost is missing', async () => {
     entries = [
       { ...row, cost: null, known_cost: 16.78, cost_withheld: false },

@@ -531,6 +531,19 @@ describe('session-live-transcript', () => {
   });
   const range = (from: number, to: number) =>
     Array.from({ length: to - from + 1 }, (_, i) => turn(from + i));
+  it('says once that an ended session has no turns, and leaves no gap', async () => {
+    respond = () => json(page([]));
+    const el = await mount();
+    expect(el.shadowRoot!.textContent).to.contain('no recorded turns yet.');
+    el.ended = true;
+    await el.updateComplete;
+    const text = el.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+    expect(text).to.contain('This session has no recorded turns.');
+    expect(text).not.to.contain('0 turns');
+    const box = el.shadowRoot!.querySelector<HTMLElement>('.scroller')!;
+    expect(box.offsetHeight).to.be.below(120);
+  });
+
   const mounted = (el: Element) =>
     [...el.shadowRoot!.querySelectorAll<HTMLElement>('li[data-turn]')].map(
       (row) => row.dataset.turn

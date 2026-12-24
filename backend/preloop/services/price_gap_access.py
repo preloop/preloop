@@ -50,6 +50,19 @@ def _can(db: Session, user: models.User, action: str) -> bool:
     return authorize(context, action).allowed
 
 
+def may_set_prices(db: Session, user: models.User) -> bool:
+    """Whether this person can enter a price that changes what Spend adds up.
+
+    The same three answers the price editor needs: the installation allows
+    account prices, the plan includes them, and the person may edit models.
+
+    Args:
+        db: Database session.
+        user: The signed-in person.
+    """
+    return price_overrides_available(db, user) and _can(db, user, "edit_ai_models")
+
+
 def model_access(db: Session, user: models.User) -> ModelAccess:
     """Resolve what this person may see and edit among model records.
 

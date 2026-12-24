@@ -173,12 +173,14 @@ describe('Start: What should Preloop do first?', () => {
       const view = await mount();
       if (owner && landing === 'start')
         await waitUntil(() =>
-          root(view).textContent!.includes('owner@example.com')
+          root(view)
+            .querySelector('.joining')
+            ?.textContent!.includes('owner@example.com')
         );
-      else
-        expect(root(view).textContent).not.to.include(
-          'Waiting for an invitation'
-        );
+      else expect(root(view).querySelector('.joining')).to.equal(null);
+      expect(root(view).textContent).not.to.include(
+        'Waiting for an invitation'
+      );
     });
   }
 
@@ -227,16 +229,23 @@ describe('Start: What should Preloop do first?', () => {
     );
   });
 
-  it('keeps Continue in reach below the cards on a phone', async () => {
+  it('keeps Continue in reach on a phone once something is chosen', async () => {
     await setViewport({ width: 390, height: 844 });
     const view = await mount();
     const [beside, below] = ['.beside', '.below'].map((name) =>
       root(view).querySelector<HTMLElement>(name)!
     );
     expect(getComputedStyle(beside).display).to.equal('none');
-    expect(below.getBoundingClientRect().bottom).to.be.at.most(innerHeight);
+    // Nothing is chosen, so nothing lies over the cards.
+    const last = cards(view)[4].getBoundingClientRect().bottom;
+    expect(below.getBoundingClientRect().top).to.be.at.least(last);
+    expect(getComputedStyle(below.parentElement!).position).to.equal('static');
+    // The shell scrolls the page in an area with this padding below.
+    view.parentElement!.style.cssText =
+      'position: fixed; inset: 0; overflow: auto; padding-bottom: 16px';
     cards(view)[0].click();
     await view.updateComplete;
+    expect(below.getBoundingClientRect().bottom).to.be.at.most(innerHeight);
     below.click();
     await waitUntil(() => go.called);
     await setViewport({ width: 1280, height: 800 });
@@ -259,7 +268,7 @@ describe('Start: What should Preloop do first?', () => {
     const view = await mount();
     await waitUntil(() => root(view).textContent!.includes('Already chosen'));
     await aTimeout(50);
-    expect(root(view).textContent).not.to.include('Waiting for an invitation');
+    expect(root(view).querySelector('.joining')).to.equal(null);
   });
 
   it('keeps the selection and offers Retry when saving fails', async () => {
@@ -317,6 +326,21 @@ describe('Start: What should Preloop do first?', () => {
       }
     });
   }
+
+  it('asks for no preview when the person cannot edit the setup', async () => {
+    newSession();
+    try {
+      await mount();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(
+        (window.fetch as sinon.SinonStub)
+          .getCalls()
+          .some((call) => String(call.args[0]).includes('/plan/preview'))
+      ).to.equal(false);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
 
   it('drops pending choices on scope loss without saving', async () => {
     const cache = newSession();
@@ -713,7 +737,7 @@ describe('Start: What should Preloop do first?', () => {
     expect(open.calledOnceWith('https://docs.preloop.ai/')).to.equal(true);
   });
 
-  describe('the rollout steps before anything is chosen', () => {
+  describe('the rollout steps', () => {
     const KEYS = ['team', 'agents', 'review', 'presets', 'controls', 'reports'];
     const derived = (
       states: Record<string, [string, string]> = {}
@@ -747,9 +771,27 @@ describe('Start: What should Preloop do first?', () => {
       ...root(view).querySelectorAll<HTMLElement>('.steps li'),
     ];
 
+    /** Open the steps: they belong to a team card that is picked. */
+    const pick = async (view: StartView): Promise<void> => {
+      cards(view)[4].click();
+      await view.updateComplete;
+    };
+
+    it('shows the steps only while the team card is picked', async () => {
+      preview = () => json(derived({ team: ['done', '2 members.'] }));
+      const view = await mount();
+      await waitUntil(() => root(view).querySelector('.chip.count'));
+      expect(root(view).querySelector('.steps')).to.be.null;
+      await pick(view);
+      expect(lines(view)).to.have.length(6);
+      await pick(view);
+      expect(root(view).querySelector('.steps')).to.be.null;
+    });
+
     it('lists six numbered steps with title and need before any request returns', async () => {
       preview = () => new Promise<Response>(() => {});
       const view = await mount();
+      await pick(view);
       const items = lines(view);
       expect(
         items.map((li) => li.querySelector('.number')!.textContent)
@@ -774,6 +816,7 @@ describe('Start: What should Preloop do first?', () => {
           })
         );
       const view = await mount();
+      await pick(view);
       await waitUntil(() => root(view).querySelector('.steps .label'));
       const text = lines(view).map((li) =>
         li.querySelector('.state')!.textContent!.replace(/\s+/g, ' ').trim()
@@ -915,6 +958,7 @@ describe('Start: What should Preloop do first?', () => {
       expect(
         root(view).querySelector('.preview-error')!.textContent
       ).to.contain('Could not check what is already set up.');
+      await pick(view);
       expect(root(view).querySelector('.steps .label')).to.be.null;
       preview = () => json(derived({ team: ['done', '2 members.'] }));
       root(view)
@@ -922,8 +966,6 @@ describe('Start: What should Preloop do first?', () => {
         .click();
       await waitUntil(() => root(view).querySelector('.steps .label'));
       expect(root(view).querySelector('.preview-error')).to.be.null;
-      cards(view)[4].click();
-      await view.updateComplete;
       continueButton(view)!.click();
       await waitUntil(() => sent.some((r) => r.method === 'PUT'));
     });
@@ -945,6 +987,7 @@ describe('Start: What should Preloop do first?', () => {
       try {
         preview = () => json(derived({ team: ['done', '2 members.'] }));
         const view = await mount();
+        await pick(view);
         await waitUntil(() => root(view).querySelector('.steps .label'));
         const li = lines(view)[0];
         const [number, title, need, state] = [...li.children] as HTMLElement[];

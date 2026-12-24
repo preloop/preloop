@@ -122,6 +122,7 @@ describe('Runners grouped behind the personal switch', () => {
     handler: (url: URL, init?: RequestInit) => Response | Promise<Response>
   ) => routes.unshift([pattern, handler]);
 
+  let mayRun = true;
   beforeEach(() => {
     localStorage.setItem('accessToken', 'test-only');
     cache = new ConsoleReadCache({
@@ -168,7 +169,9 @@ describe('Runners grouped behind the personal switch', () => {
     route(/\/(users\/me|auth\/me|profile)/, () =>
       json({
         id: ME,
-        permissions: ['view_flows', 'execute_flows', 'manage_account'],
+        permissions: mayRun
+          ? ['view_flows', 'execute_flows', 'manage_account']
+          : ['view_flows'],
       })
     );
     sinon.stub(unifiedWebSocketManager, 'subscribe').returns(() => {});
@@ -182,6 +185,7 @@ describe('Runners grouped behind the personal switch', () => {
   });
 
   afterEach(() => {
+    mayRun = true;
     sinon.restore();
     cache.dispose();
     localStorage.clear();
@@ -565,6 +569,7 @@ describe('Runners grouped behind the personal switch', () => {
   });
 
   it('shows no management for a reader without execute_flows', async () => {
+    mayRun = false;
     const view = await mount(true, ['view_flows']);
     const root = await ready(view);
     expect(view.shadowRoot!.querySelector('view-header .add-runner')).to.equal(
@@ -574,6 +579,10 @@ describe('Runners grouped behind the personal switch', () => {
     expect(root.querySelector('.member.runner input[type=checkbox]')).to.equal(
       null
     );
+    // Asking for grants would only record a refusal against them.
+    expect(
+      calls.some(({ url }) => url.pathname.includes('/runner-flow-grants'))
+    ).to.equal(false);
   });
 
   it('explains no access', async () => {

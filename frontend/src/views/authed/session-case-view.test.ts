@@ -14,7 +14,6 @@ import { loadShoelaceTokens } from '../../utils/test-shoelace-theme';
 import {
   caseDuration,
   controllerLabel,
-  EMPTY_SESSION,
   hostedReadOnlyReason,
   hostedTalkPath,
   isHostedThread,
@@ -983,9 +982,21 @@ describe('session-case-view', () => {
     summary = () =>
       json(row({ turn_count: 0, model: null, estimated_cost: null }));
     const el = await mount('?mode=replay');
-    expect(frame(el)!.empty).to.equal(EMPTY_SESSION);
-    // In Live the transcript owns the empty state, so control-only history
-    // with no counted prompt is never contradicted by a case notice.
+    // Each mode says it once, in its own content: control-only history with
+    // no counted prompt is never contradicted by a case notice.
+    expect(frame(el)!.empty).to.equal('');
+    const replay = shadow(el, 'preloop-session-observer')!;
+    await waitUntil(() => shadow(el, '[data-testid="case-play"]'));
+    const available = (replayable: boolean): boolean =>
+      replay.dispatchEvent(
+        new CustomEvent('replay-available', { detail: { replayable } })
+      );
+    available(false);
+    await (el as any).updateComplete;
+    expect(shadow(el, '[data-testid="case-play"]')).to.equal(null);
+    available(true);
+    await (el as any).updateComplete;
+    expect(shadow(el, '[data-testid="case-play"]')).to.exist;
     const live = await mount();
     expect(frame(live)!.empty).to.equal('');
     expect(

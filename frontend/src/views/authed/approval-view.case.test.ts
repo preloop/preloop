@@ -695,9 +695,58 @@ describe('ApprovalView in the new console', () => {
       '/console/audit?approval_id=req-1'
     );
     expect(text(frame.shadowRoot)).to.include(
-      'Cannot tell yet. No tool receipt'
+      'Cannot tell yet. No result was recorded'
     );
   });
+
+  it('names the asker as the Inbox does, and the route when no rule was kept', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({
+        agent_name: 'Example flow',
+        rule: {
+          source: 'missing',
+          rule_name: null,
+          expression: null,
+          explanation: null,
+          rule_id: null,
+        },
+        routing: {
+          ...(caseOf().routing as object),
+          workflow: 'Default Approval Workflow',
+        },
+      })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal('Example flow asked to run create_refund');
+    const words = text(frame.shadowRoot);
+    expect(words).to.include('Held for approval by Default Approval Route.');
+    expect(words).to.include('The rule was not recorded.');
+    expect(words).not.to.include('AI agent');
+  });
+
+  for (const [status, words] of [
+    ['executed', 'The call ran.'],
+    ['upstream_error', 'The server returned an error.'],
+  ])
+    it(`says how an approved call ended when the audit log has it: ${status}`, async () => {
+      stubFetch(
+        request({ status: 'approved', resolved_at: new Date().toISOString() }),
+        caseOf({
+          status: 'approved',
+          can_decide: false,
+          receipt: {
+            state: 'received',
+            status,
+            summary: null,
+            ran_at: new Date().toISOString(),
+          },
+        })
+      );
+      const { frame } = await mount();
+      expect(text(frame.shadowRoot)).to.include(words);
+      expect(text(frame.shadowRoot)).not.to.include('Cannot tell');
+    });
 
   it('keeps the request when the case read fails and offers a retry', async () => {
     stubFetch(request(), 500);

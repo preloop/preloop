@@ -1,3 +1,4 @@
+import { approvalRouteLabel } from '../utils/approval-route-label';
 import { inboxToolLabel } from '../utils/tool-label';
 import { hasPermission } from '../permissions';
 import { canReviewToolRule } from '../utils/rule-authority';
@@ -71,6 +72,8 @@ export interface ApprovalEvidence {
   execution_id?: string | null;
   own?: boolean;
   can_approve?: boolean;
+  /** The server marks this call as hard to undo. Unknown counts as marked. */
+  high_risk?: boolean;
 }
 
 export interface InboxDecidedDetail {
@@ -190,16 +193,6 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
   return line.length <= 240 ? line : null;
 }
 
-/** One line of arguments for the closed summary. The full set shows below. */
-export function argumentLine(args: Record<string, unknown>): string {
-  return Object.values(args ?? {})
-    .filter((value) => value !== null && value !== undefined && value !== '')
-    .map((value) =>
-      typeof value === 'object' ? JSON.stringify(value) : String(value)
-    )
-    .join(' · ');
-}
-
 /** Who asked: the person and the agent they used, or the agent alone. */
 export function askedBy(evidence: ApprovalEvidence): string {
   const person = evidence.requester?.trim();
@@ -214,7 +207,10 @@ export function whyHeld(evidence: ApprovalEvidence): string {
       : evidence.compared
         ? JSON.stringify(evidence.compared)
         : '';
-  const name = evidence.rule_name || evidence.rule || evidence.workflow || '';
+  const name =
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '');
   const why = evidence.why || compared;
   if (name && why) return `${name}: ${why}`;
   return name || why;
@@ -224,6 +220,10 @@ export function whyHeld(evidence: ApprovalEvidence): string {
 export const HOME_ARGUMENTS = 3;
 /** The longest single value Home shows before it shortens it. */
 const HOME_VALUE_LENGTH = 60;
+// eslint-disable-next-line no-control-regex
+const UNREADABLE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/;
+/** The longest rule name the closed row shows; the open row has the rest. */
+const RULE_LENGTH = 80;
 
 /**
  * The first few arguments, each shortened, and how many were left out. Home
@@ -234,14 +234,21 @@ export function argumentSummary(
   limit = HOME_ARGUMENTS
 ): { line: string; hidden: number; shortened: boolean } {
   const entries = Object.entries(args ?? {}).filter(
-    ([, value]) => value !== null && value !== undefined && value !== ''
+    ([, value]) => value !== null && value !== undefined
   );
   let shortened = false;
   const line = entries
     .slice(0, limit)
     .map(([key, value]) => {
       let text =
-        typeof value === 'object' ? JSON.stringify(value) : String(value);
+        typeof value === 'object'
+          ? JSON.stringify(value)
+          : String(value) || 'empty';
+      // A line break or a text-direction mark would not read as it is.
+      if (UNREADABLE.test(text)) {
+        text = text.replace(new RegExp(UNREADABLE, 'g'), ' ');
+        shortened = true;
+      }
       if (text.length > HOME_VALUE_LENGTH) {
         text = text.slice(0, HOME_VALUE_LENGTH - 1) + '…';
         shortened = true;
@@ -250,6 +257,102 @@ export function argumentSummary(
     })
     .join(' · ');
   return { line, hidden: Math.max(0, entries.length - limit), shortened };
+}
+
+/** Who has voted, and how. */
+const voteLine = (votes: Vote[]): string =>
+  votes
+    .map(
+      (v) =>
+        `${v.username || 'An approver'} ${v.approved ? 'approved' : 'denied'}`
+    )
+    .join(', ');
+
+/** The rule that held the call, by the name people gave it. */
+function heldBy(evidence: ApprovalEvidence): string {
+  return (
+    evidence.rule_name ||
+    evidence.rule ||
+    approvalRouteLabel(evidence.workflow || '')
+  );
+}
+
+const shortRule = (rule: string): string =>
+  rule.length > RULE_LENGTH ? rule.slice(0, RULE_LENGTH - 1) + '…' : rule;
+
+/** Whether a text already names something, so the next line need not. */
+const names = (text: string, name: string): boolean =>
+  text.toLowerCase().includes(name.trim().toLowerCase());
+
+/**
+ * Who wants to do what. Only a generated title is reworded: a summary the
+ * agent supplied is its own text.
+ */
+export function requestTitle(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (
+    row.kind !== 'approvals' ||
+    !evidence?.agent ||
+    row.title !== `${evidence.agent} asks to run ${evidence.tool}`
+  )
+    return row.title;
+  return `${askedBy(evidence)} asks to run ${inboxToolLabel(evidence)}`;
+}
+
+/**
+ * The second line of a request, the same on Home and in the Inbox: what the
+ * title leaves out, the arguments, the rule that held it and the time left.
+ */
+export function requestLine(row: InboxRow): string {
+  const evidence = row.evidence as unknown as ApprovalEvidence;
+  if (!evidence?.agent) return row.detail;
+  const title = requestTitle(row);
+  const who = askedBy(evidence);
+  const parts: string[] = names(title, who) ? [] : [who];
+  if (row.kind === 'approvals') {
+    const tool = inboxToolLabel(evidence);
+    if (!names(title, tool)) parts.push(tool);
+    const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+    parts.push(
+      (args.line || 'No arguments') +
+        (args.hidden ? ` · ${args.hidden} more` : '')
+    );
+    const rule = heldBy(evidence);
+    if (rule) parts.push(`Held by ${shortRule(rule)}`);
+    const votes = evidence.votes ?? [];
+    if (row.state === 'waiting' && votes.length) parts.push(voteLine(votes));
+    const needed = evidence.approvals_required ?? 1;
+    if (needed > 1)
+      parts.push(
+        `${votes.filter((v) => v.approved).length} of ${needed} approvals`
+      );
+  } else {
+    // A question is asked under a rule or a route, as a call is held by one.
+    const rule = heldBy(evidence) || row.detail;
+    if (rule) parts.push(shortRule(rule));
+  }
+  if (row.state === 'waiting') {
+    const left = timeLeft(row.deadline);
+    if (left) parts.push(left);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Whether the closed row leaves out something a person must see or give
+ * before approving: a call the server marks as hard to undo, arguments that
+ * do not fit, a query to read, or a required reason.
+ */
+export function mustReview(evidence: ApprovalEvidence): boolean {
+  const args = argumentSummary(visibleApprovalArguments(evidence.arguments));
+  return (
+    evidence.high_risk !== false ||
+    !!evidence.inspection ||
+    !!evidence.require_reason ||
+    evidence.can_approve === false ||
+    args.hidden > 0 ||
+    args.shortened
+  );
 }
 
 /** The rule editor link for a call, when this person may draft or propose one. */
@@ -294,6 +397,9 @@ function refusal(error: unknown): string {
     : 'Could not update this request.';
 }
 
+/** A press this soon after rows moved was aimed at what stood there before. */
+const SETTLE_MS = 600;
+
 /** Whether Home shows this row with its actions, and so with a More menu. */
 export function hasMoreMenu(row: InboxRow): boolean {
   return (
@@ -318,8 +424,14 @@ export class InboxDecision extends LitElement {
   /** Bulk confirmation shows the evidence without independent actions. */
   @property({ type: Boolean }) reviewOnly = false;
 
-  /** Home shows the same facts with a little less air. */
+  /** The closed row on Home: its second line, its links and the decision. */
   @property({ type: Boolean, reflect: true }) compact = false;
+
+  /** The closed row of the Inbox: only its decision, beside the row's text. */
+  @property({ type: Boolean, reflect: true }) bar = false;
+
+  /** When rows last moved, so a press aimed at another row is not a vote. */
+  @property({ attribute: false }) movedAt = -Infinity;
 
   @state() private reason = '';
   @state() private reasonOpen = false;
@@ -328,15 +440,15 @@ export class InboxDecision extends LitElement {
   @state() private done: boolean | null = null;
   /** The confirmation of the decision made here. */
   private said = '';
-  /** Home: the full argument list was opened (or Approve asked for it). */
-  @state() private allArguments = false;
+  /** Home: the row was opened in place, with everything it left out. */
+  @state() private reviewed = false;
 
   private releaseScope?: () => void;
 
   protected willUpdate(changed: Map<string, unknown>): void {
     const before = changed.get('row') as InboxRow | undefined;
     if (changed.has('row') && before?.id !== this.row?.id)
-      this.allArguments = false;
+      this.reviewed = false;
   }
 
   connectedCallback(): void {
@@ -484,10 +596,8 @@ export class InboxDecision extends LitElement {
           gap: var(--sl-spacing-small);
         }
       }
-      /* Home (compact): every fact stays, as one flowing line of labelled
-         facts and the consequence under it; the actions line up on the
-         right when there is room and drop below the facts when not. Inbox
-         itself never sets compact. */
+      /* Home (compact): one line says what the title does not; the actions
+         line up on the right when there is room and drop below when not. */
       :host([compact]) {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
@@ -497,30 +607,20 @@ export class InboxDecision extends LitElement {
       :host([compact]) > * {
         grid-column: 1;
       }
-      :host([compact]) dl {
-        display: block;
+      .said {
+        margin: 0;
         font-size: var(--console-text-meta);
         line-height: 1.45;
         color: var(--console-meta-color);
       }
-      :host([compact]) .fact {
-        display: inline;
-        border: 0;
-        padding: 0;
+      .review {
+        margin-top: var(--sl-spacing-x-small);
       }
-      :host([compact]) .fact + .fact::before {
-        content: '·';
-        margin: 0 0.4em;
+      :host([bar]) .actions {
+        flex-wrap: nowrap;
       }
-      :host([compact]) dt {
-        display: inline;
-        font-size: inherit;
-        font-weight: 600;
-        color: var(--sl-color-neutral-800);
-      }
-      :host([compact]) dd {
-        display: inline;
-        margin: 0;
+      :host([bar]) [role='alert'] {
+        margin-bottom: 0;
       }
       :host([compact]) .consequence {
         margin: 2px 0 0;
@@ -565,7 +665,7 @@ export class InboxDecision extends LitElement {
       @container (min-width: 52rem) {
         :host([compact]) .actions {
           grid-column: 2;
-          grid-row: 1 / span 2;
+          grid-row: 1;
           align-self: center;
           justify-content: flex-end;
           margin-top: 0;
@@ -609,12 +709,15 @@ export class InboxDecision extends LitElement {
     const id = this.row.id;
     if (approved && evidence.can_approve === false) return;
     const question = this.row.kind === 'questions';
-    // Never approve from a summary: the first press shows every argument.
+    // Never approve from a summary: the first press shows what it leaves out.
     // A question shows its text and options in full, and pressing one of
     // them is the answer.
-    if (approved && !question && this.summarised(evidence)) {
-      this.allArguments = true;
-      this.message = 'Review every argument, then approve.';
+    if (approved && !question && this.closed && mustReview(evidence)) {
+      this.review();
+      return;
+    }
+    if (approved && !question && performance.now() - this.movedAt < SETTLE_MS) {
+      this.message = 'Check the call, then approve.';
       return;
     }
     const reason = (answer?.comment ?? this.reason).trim();
@@ -689,32 +792,44 @@ export class InboxDecision extends LitElement {
     }
   }
 
-  /** Home with more arguments than fit, and the list not opened yet. */
-  private summarised(evidence: ApprovalEvidence): boolean {
-    if (!this.compact || this.allArguments || evidence.inspection) return false;
-    const summary = argumentSummary(
-      visibleApprovalArguments(evidence.arguments)
-    );
-    return summary.hidden > 0 || summary.shortened;
+  /** The closed row, on Home until it is opened and always in the Inbox. */
+  private get closed(): boolean {
+    return this.bar || (this.compact && !this.reviewed);
   }
 
+  /** Show what the closed row leaves out: here, or in the row around it. */
+  private review(): void {
+    const open = this.dispatchEvent(
+      new CustomEvent('inbox-review', {
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      })
+    );
+    if (!open || this.bar) return;
+    this.reviewed = true;
+    // Approve takes the place of Review: the same double press is no vote.
+    this.movedAt = performance.now();
+    void this.updateComplete.then(() =>
+      this.renderRoot.querySelector<HTMLElement>('.review')?.focus()
+    );
+  }
+
+  /** What each answer does, and what happens without one. */
   private consequence(evidence: ApprovalEvidence): string {
     if (evidence.can_approve === false)
       return 'Another admin must approve desktop control. You can deny it now.';
-    const args = visibleApprovalArguments(evidence.arguments);
-    const what = this.summarised(evidence)
-      ? 'the arguments above'
-      : argumentLine(args);
-    const who = /^an agent$/i.test(evidence.agent)
-      ? 'an agent'
-      : evidence.agent;
-    const approving = `Approving lets ${who} run ${inboxToolLabel(evidence)}${what ? ` with ${what}` : ''} once.`;
-    const denying = 'Denying prevents this call.';
+    const needed = evidence.approvals_required ?? 1;
+    const approving =
+      needed > 1
+        ? `Approve counts as one of the ${needed} approvals it needs.`
+        : 'Approve lets this call run once.';
+    const denying = 'Deny stops it and tells the agent.';
     const left = inWords(this.row?.deadline ?? null);
     const fallback = left
       ? evidence.timeout_decision === 'approve'
-        ? ` Without a decision it is approved in ${left}.`
-        : ` Without a decision it expires in ${left}.`
+        ? ` With no answer in ${left}, it is approved.`
+        : ` With no answer in ${left}, it expires and does not run.`
       : '';
     return `${approving} ${denying}${fallback}`;
   }
@@ -724,12 +839,7 @@ export class InboxDecision extends LitElement {
     const required = evidence.approvals_required ?? 1;
     if (!votes.length && required <= 1) return nothing;
     const yes = votes.filter((v) => v.approved).length;
-    const named = votes
-      .map(
-        (v) =>
-          `${v.username || 'An approver'} ${v.approved ? 'approved' : 'denied'}`
-      )
-      .join(' · ');
+    const named = voteLine(votes);
     const remaining = Math.max(0, required - yes);
     return html`<div class="fact">
       <dt>Votes</dt>
@@ -743,72 +853,69 @@ export class InboxDecision extends LitElement {
     </div>`;
   }
 
-  private renderFacts(evidence: ApprovalEvidence): unknown {
-    const facts = visibleApprovalArguments(evidence.arguments);
-    const summary = this.summarised(evidence) ? argumentSummary(facts) : null;
-    const args = evidence.inspection ? null : inlineArguments(facts);
+  /**
+   * The facts of a request. The bulk confirmation has no row around it, so
+   * it shows all of them; an open row only what the row itself leaves out.
+   */
+  private renderFacts(evidence: ApprovalEvidence, all = false): unknown {
+    const args = visibleApprovalArguments(evidence.arguments);
+    const summary = argumentSummary(args);
+    const inline = evidence.inspection ? null : inlineArguments(args);
+    const name = heldBy(evidence);
     const why = whyHeld(evidence);
-    return html`<dl>
-      <div class="fact">
-        <dt>Asked by</dt>
-        <dd>${askedBy(evidence)}</dd>
-      </div>
-      <div class="fact">
-        <dt>Tool</dt>
-        <dd>
-          ${inboxToolLabel(evidence)}${evidence.server ? ` · ${evidence.server}` : ''}
-        </dd>
-      </div>
-      ${
-        evidence.reasoning
-          ? html`<div class="fact wide">
-              <dt>Reason given</dt>
-              <dd>${evidence.reasoning}</dd>
-            </div>`
-          : nothing
-      }
-      <div
-        class=${summary || (args && args.length <= 60) ? 'fact' : 'fact wide'}
-      >
-        <dt>Arguments</dt>
-        <dd>
-          ${
-            summary
-              ? html`${summary.line}${
-                  summary.hidden || summary.shortened
-                    ? html` <button
-                        type="button"
-                        class="link-button"
-                        data-all-arguments
-                        @click=${() => (this.allArguments = true)}
-                      >
-                        ${
-                          summary.hidden
-                            ? `+${summary.hidden} more`
-                            : 'Show in full'
-                        }
-                      </button>`
-                    : nothing
-                }`
-              : (args ??
+    const facts = [
+      all
+        ? html`<div class="fact">
+            <dt>Asked by</dt>
+            <dd>${askedBy(evidence)}</dd>
+          </div>`
+        : nothing,
+      all || evidence.server
+        ? html`<div class="fact">
+            <dt>${all ? 'Tool' : 'Server'}</dt>
+            <dd>
+              ${
+                all
+                  ? [inboxToolLabel(evidence), evidence.server]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : evidence.server
+              }
+            </dd>
+          </div>`
+        : nothing,
+      evidence.reasoning
+        ? html`<div class="fact wide">
+            <dt>Reason given</dt>
+            <dd>${evidence.reasoning}</dd>
+          </div>`
+        : nothing,
+      all || evidence.inspection || summary.hidden || summary.shortened
+        ? html`<div
+            class=${inline && inline.length <= 60 ? 'fact' : 'fact wide'}
+          >
+            <dt>Arguments</dt>
+            <dd>
+              ${
+                inline ??
                 html`<approval-request-content
                   outline
                   .inspection=${evidence.inspection}
-                  .args=${facts}
-                ></approval-request-content>`)
-          }
-        </dd>
-      </div>
-      ${
-        why
-          ? html`<div class="fact">
-              <dt>Rule</dt>
-              <dd>${why}</dd>
-            </div>`
-          : nothing
-      }
-      ${this.renderVotes(evidence)}
-    </dl>`;
+                  .args=${args}
+                ></approval-request-content>`
+              }
+            </dd>
+          </div>`
+        : nothing,
+      why && (all || why !== name || name.length > RULE_LENGTH)
+        ? html`<div class="fact">
+            <dt>Why it was held</dt>
+            <dd>${why}</dd>
+          </div>`
+        : nothing,
+      this.renderVotes(evidence),
+    ].filter((fact) => fact !== nothing);
+    return facts.length ? html`<dl>${facts}</dl>` : nothing;
   }
 
   /** The quiet link that opens an optional reason, beside the actions. */
@@ -920,6 +1027,8 @@ export class InboxDecision extends LitElement {
   }
 
   private async openReason(): Promise<void> {
+    // The reason belongs to a decision, so it opens with what it is about.
+    this.reviewed = true;
     this.reasonOpen = true;
     await this.updateComplete;
     this.renderRoot.querySelector('textarea')?.focus();
@@ -940,6 +1049,9 @@ export class InboxDecision extends LitElement {
       <sl-menu
         @sl-select=${(event: CustomEvent<{ item: { value: string } }>) => {
           switch (event.detail.item.value) {
+            case 'details':
+              this.review();
+              break;
             case 'rule':
               if (rule) Router.go(rule.href);
               break;
@@ -953,6 +1065,7 @@ export class InboxDecision extends LitElement {
           }
         }}
       >
+        ${this.reviewed ? nothing : html`<sl-menu-item value="details">Show details</sl-menu-item>`}
         ${rule ? html`<sl-menu-item value="rule">${rule.label}</sl-menu-item>` : nothing}
         ${
           this.reasonOpen || evidence.require_reason
@@ -965,28 +1078,40 @@ export class InboxDecision extends LitElement {
   }
 
   /**
-   * Approve, Deny, Open case and Add a reason. Home (compact) reads them as
-   * the mock does, link first and the decision last at the right edge; the
-   * DOM follows, so focus order matches what is on screen.
+   * Approve, Deny, Open case and Add a reason. The closed rows of Home and
+   * the Inbox put the decision last at the right edge; the DOM follows, so
+   * focus order matches what is on screen.
    */
   private renderActions(evidence: ApprovalEvidence): unknown {
-    const approve = html`<sl-button
-      data-decide
-      size="small"
-      variant="success"
-      ?loading=${this.busy === 'approve'}
-      ?disabled=${this.busy !== null || evidence.can_approve === false}
-      @click=${() => this.decide(true)}
-      >Approve</sl-button
-    >`;
-    const deny = html`<sl-button
-      ?data-decide=${this.compact}
-      size="small"
-      ?loading=${this.busy === 'deny'}
-      ?disabled=${this.busy !== null}
-      @click=${() => this.decide(false)}
-      >Deny</sl-button
-    >`;
+    // The closed row names the step it takes: a call that must be read
+    // first offers Review here and Approve only once it is open.
+    const review = this.closed && mustReview(evidence);
+    const approve = review
+      ? html`<sl-button data-decide size="small" @click=${() => this.review()}
+          >Review</sl-button
+        >`
+      : html`<sl-button
+          data-decide
+          size="small"
+          variant="success"
+          ?loading=${this.busy === 'approve'}
+          ?disabled=${this.busy !== null || evidence.can_approve === false}
+          @click=${() => this.decide(true)}
+          >Approve</sl-button
+        >`;
+    // A required reason is asked for in the open row, for either answer.
+    const deny =
+      this.closed && evidence.require_reason
+        ? nothing
+        : html`<sl-button
+            ?data-decide=${this.compact || this.bar}
+            size="small"
+            ?loading=${this.busy === 'deny'}
+            ?disabled=${this.busy !== null}
+            @click=${() => this.decide(false)}
+            >Deny</sl-button
+          >`;
+    if (this.bar) return html`${deny}${approve}`;
     const open = html`<a
       data-case
       @pointerdown=${pressConsoleLink}
@@ -1010,22 +1135,52 @@ export class InboxDecision extends LitElement {
     const decided = row.state === 'decided' || this.done !== null;
     const question = row.kind === 'questions';
     if (this.reviewOnly)
-      return html`${this.renderFacts(evidence)}
+      return html`${this.renderFacts(evidence, true)}
         <p class="consequence">${this.consequence(evidence)}</p>`;
+    if (this.bar)
+      return this.done !== null
+        ? html`<span role="status"
+            >${decisionChip(this.done ? 'approved' : 'declined')}</span
+          >`
+        : html`<div
+              class="actions"
+              role="group"
+              aria-label=${`Decide: ${requestTitle(row)}`}
+            >
+              ${this.renderActions(evidence)}
+            </div>
+            ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}`;
     if (!decided && row.eligible && !evidence.own && !hasDecisionFacts(row))
       return html`<p class="consequence">
           The request details are incomplete. Review the case before deciding.
         </p>
         ${evidence.request_id ? html`<div class="actions"><a data-case href=${'/console/approvals/' + encodeURIComponent(evidence.request_id)}>Open case</a></div>` : nothing}`;
     return html`
-      ${question ? nothing : this.renderFacts(evidence)}
+      ${
+        question
+          ? nothing
+          : !this.compact
+            ? this.renderFacts(evidence)
+            : html`<div>
+                <slot name="title"></slot>
+                <p class="said">${requestLine(row)}</p>
+                ${
+                  this.closed || decided
+                    ? nothing
+                    : html`<div class="review" tabindex="-1">
+                        ${this.renderFacts(evidence)}
+                        ${row.eligible && !evidence.own ? html`<p class="consequence">${this.consequence(evidence)}</p>` : nothing}
+                      </div>`
+                }
+              </div>`
+      }
       ${
         decided
           ? this.renderReadback(evidence)
           : evidence.own
             ? html`<p class="consequence">
                   You asked for this call.
-                  ${evidence.workflow ? `${evidence.workflow} decides it.` : 'Another person decides it.'}
+                  ${evidence.workflow ? `${approvalRouteLabel(evidence.workflow)} decides it.` : 'Another person decides it.'}
                 </p>
                 <div class="actions">${this.renderCaseLinks(evidence)}</div>`
             : !row.eligible
@@ -1042,8 +1197,8 @@ export class InboxDecision extends LitElement {
                         >Open case</a
                       >
                     </div>`
-                : html`<p class="consequence">${this.consequence(evidence)}</p>
-                    ${this.renderReason(evidence)}
+                : html`${this.compact ? nothing : html`<p class="consequence">${this.consequence(evidence)}</p>`}
+                    ${this.closed ? nothing : this.renderReason(evidence)}
                     <div class="actions">${this.renderActions(evidence)}</div>`
       }
       ${this.message ? html`<div role="alert">${this.message}</div>` : nothing}

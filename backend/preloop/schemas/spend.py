@@ -55,7 +55,7 @@ class SpendSeriesResponse(BaseModel):
     remaining_usd: Optional[float] = None
     limit_note: Optional[str] = Field(
         default=None,
-        description="Why no limit line is drawn, when none matches the window.",
+        description="Why no limit line is drawn, or how the limit's count differs.",
     )
 
 
@@ -135,7 +135,7 @@ class SpendWorkResponse(BaseModel):
 
 
 class SpendPriceGap(BaseModel):
-    """A model whose usage in the window has no rate."""
+    """A model whose usage in the window had no price."""
 
     model_alias: str
     ai_model_id: Optional[str] = None
@@ -163,6 +163,9 @@ class SpendAttentionResponse(BaseModel):
     message: Optional[str] = None
     budgets: list[SpendBudgetNotice] = Field(default_factory=list)
     price_gaps: list[SpendPriceGap] = Field(default_factory=list)
+    can_set_prices: bool = Field(
+        default=False, description="Whether the reader can price these models."
+    )
 
 
 class TrafficCoverageResponse(BaseModel):

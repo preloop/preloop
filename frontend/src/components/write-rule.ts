@@ -229,6 +229,13 @@ export class WriteRule extends LitElement {
   private get edit(): boolean {
     return !!this.data.rule_id;
   }
+  /** Several tools share this rule and the change is for all of them. */
+  private get copies(): boolean {
+    return !!this.data.copies;
+  }
+  private get matched(): number {
+    return this.counts?.totals.Matched ?? 0;
+  }
   private get back(): string {
     if (this.caseId)
       return '/console/approvals/' + encodeURIComponent(this.caseId);
@@ -428,20 +435,33 @@ export class WriteRule extends LitElement {
       agent_only: this.params.has('agent_id'),
     };
     if (rule) {
+      const copies = this.params.has('copies') && !rule.caller;
       this.mode = 'expression';
       this.data = {
         ...this.data,
         description: rule.description || '',
         rule_id: rule.id,
         rule_revision: rule.rule_revision,
-        position: rule.caller ? undefined : detail.rules.indexOf(rule),
+        // Each rule keeps its own place, and the server reads the set again.
+        ...(copies
+          ? {
+              copies,
+              original_revision: undefined,
+              keep_enabled: op !== 'enable' && op !== 'disable',
+            }
+          : {}),
+        position:
+          rule.caller || copies ? undefined : detail.rules.indexOf(rule),
         agent_only: rule.caller?.kind === 'agent',
         agent_id: rule.caller?.kind === 'agent' ? rule.caller.id : undefined,
         member_only: rule.caller?.kind === 'member',
         member_decides: rule.member_decides,
         member_id: rule.caller?.kind === 'member' ? rule.caller.id : undefined,
         client_id: rule.caller?.kind === 'client' ? rule.caller.id : undefined,
-        is_enabled: op === 'toggle' ? !rule.is_enabled : rule.is_enabled,
+        is_enabled:
+          op === 'enable' ||
+          (op !== 'disable' &&
+            (op === 'toggle' ? !rule.is_enabled : rule.is_enabled)),
         remove: op === 'delete',
         action: rule.action,
         approval_behavior: rule.approval_behavior,
@@ -631,9 +651,11 @@ export class WriteRule extends LitElement {
     if (
       draft.remove &&
       !(await confirmDialog({
-        title: 'Delete this rule?',
+        title: this.copies
+          ? 'Delete this rule on ' + this.toolCount + '?'
+          : 'Delete this rule?',
         message: 'Future calls will use the remaining checks and defaults.',
-        confirmLabel: 'Delete rule',
+        confirmLabel: 'Delete ' + this.ruleCount,
         variant: 'danger',
       }))
     )
@@ -665,7 +687,9 @@ export class WriteRule extends LitElement {
       this.savedId = result.ids[0];
       this.step = 3;
       this.receipt = draft.remove
-        ? 'Rule deleted.'
+        ? result.ids.length > 1
+          ? result.ids.length + ' rules deleted.'
+          : 'Rule deleted.'
         : 'Rule saved. Verification pending.';
       this.dispatchEvent(new CustomEvent('rule-saved'));
       if (
@@ -685,7 +709,7 @@ export class WriteRule extends LitElement {
           row &&
           row.action === draft.action &&
           (row.approval_workflow_id || undefined) === draft.workflow_id &&
-          row.is_enabled === draft.is_enabled &&
+          (draft.keep_enabled || row.is_enabled === draft.is_enabled) &&
           row.condition_expression === draft.condition_expression
         ) {
           this.receipt =
@@ -914,11 +938,19 @@ export class WriteRule extends LitElement {
                 >
               </details>`
           : html`<div>
-              <small>Tool</small
-              ><strong
-                >${this.selected?.source_name} ·
-                ${this.selected && toolLabel(this.selected)}</strong
-              >
+              <small>${this.copies ? 'Tools' : 'Tool'}</small>${
+                this.copies
+                  ? html`<strong
+                        >${this.counts ? this.toolCount + ' with this rule' : 'Every tool with this rule'}</strong
+                      ><small
+                        >The change is saved on all of them. To change one tool,
+                        open the rule in the list.</small
+                      >`
+                  : html`<strong
+                      >${this.selected?.source_name} ·
+                      ${this.selected && toolLabel(this.selected)}</strong
+                    >`
+              }
             </div>`
       }
       ${this.inspection()}
@@ -1039,6 +1071,12 @@ export class WriteRule extends LitElement {
       }
     </div>`;
   }
+  private get toolCount(): string {
+    return this.matched + (this.matched === 1 ? ' tool' : ' tools');
+  }
+  private get ruleCount(): string {
+    return this.copies && this.matched > 1 ? this.matched + ' rules' : 'rule';
+  }
   private units(): string {
     try {
       return minorUnits(this.amount) + ' minor units.';
@@ -1154,15 +1192,43 @@ export class WriteRule extends LitElement {
               ></rule-picker>`
             : nothing
         }
-        <label class="check"
-          ><input
-            type="checkbox"
-            .checked=${d.is_enabled}
-            @change=${(e: Event) => this.patch({ is_enabled: checked(e) })}
-          />Enable when saved</label
-        >
         ${
-          !this.caller
+          this.copies
+            ? html`<label
+                >After saving<select
+                  @change=${(e: Event) =>
+                    this.patch({
+                      keep_enabled: value(e) === 'keep',
+                      is_enabled: value(e) !== 'off',
+                    })}
+                >
+                  <option value="keep" ?selected=${d.keep_enabled}>
+                    Each rule stays on or off as it is
+                  </option>
+                  <option
+                    value="on"
+                    ?selected=${!d.keep_enabled && d.is_enabled}
+                  >
+                    All on
+                  </option>
+                  <option
+                    value="off"
+                    ?selected=${!d.keep_enabled && !d.is_enabled}
+                  >
+                    All off
+                  </option>
+                </select></label
+              >`
+            : html`<label class="check"
+                ><input
+                  type="checkbox"
+                  .checked=${d.is_enabled}
+                  @change=${(e: Event) => this.patch({ is_enabled: checked(e) })}
+                />Enable when saved</label
+              >`
+        }
+        ${
+          !this.caller && !this.copies
             ? html`<label
                 >Order<select
                   @change=${(e: Event) => this.patch({ position: value(e) === '' ? undefined : Number(value(e)) })}
@@ -1206,7 +1272,7 @@ export class WriteRule extends LitElement {
                 Check matches to compare the saved decision with your draft.
               </p>`
             : html` <p>
-                  ${this.data.remove ? 'Delete' : this.data.is_enabled ? 'Save' : 'Disable'}
+                  ${this.data.remove ? 'Delete' : this.data.is_enabled || this.data.keep_enabled ? 'Save' : 'Disable'}
                   ${this.data.description} ·
                   ${toolLabel({ name: review.sample, source: review.sample_id?.split('/')[0] })}
                 </p>
@@ -1344,7 +1410,7 @@ export class WriteRule extends LitElement {
                 ?outline=${!!this.review && this.data.remove}
                 ?disabled=${this.loading || busy}
                 @click=${this.manager ? this.next : () => this.proposal()}
-                >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete rule' : 'Save rule') : this.full || this.step === 1 ? 'Review rule' : 'Continue'}</sl-button
+                >${this.saving ? 'Checking…' : !this.manager ? 'Propose rule' : this.review ? (this.data.remove ? 'Delete ' : 'Save ') + this.ruleCount : this.full || this.step === 1 ? 'Review rule' : 'Continue'}</sl-button
               >`
       }
     </footer>`;

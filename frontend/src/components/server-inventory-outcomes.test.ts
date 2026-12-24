@@ -57,6 +57,7 @@ describe('Tool outcomes on a server page', () => {
   let reads: URLSearchParams[];
   let access: string | null;
   let manage: boolean;
+  let empty: boolean;
   const host = (): ShadowRoot =>
     view.shadowRoot!.querySelector('server-inventory')!.shadowRoot!;
   /** Text of an element with every shadow root inside it. */
@@ -83,9 +84,49 @@ describe('Tool outcomes on a server page', () => {
     await waitUntil(() => deep(host()).includes('shop_refund'));
   };
 
+  for (const [name, permissions, buttons] of [
+    [
+      'offers to connect a server or try the sample one',
+      ['view_tools', 'view_mcp_servers', 'create_mcp_servers'],
+      ['Connect a server', 'Try the sample server'],
+    ],
+    [
+      'offers to ask when connecting is not allowed',
+      ['view_tools', 'view_mcp_servers'],
+      ['Ask for a server'],
+    ],
+  ] as const)
+    it(`${name} where there is no server yet`, async () => {
+      empty = true;
+      setConsoleSession({
+        enabled: true,
+        permissions: [...permissions],
+        cache: new ConsoleReadCache({
+          person: 'p',
+          effectivePerson: 'p',
+          account: 'a',
+          scope: 'account',
+          accessRevision: '1',
+        }),
+      });
+      history.replaceState(null, '', '/console/tools');
+      view = await fixture(html`<tools-view></tools-view>`);
+      await waitUntil(() => find('.empty sl-button').length);
+      const found = find('.empty sl-button');
+      expect(found.map((b) => b.textContent!.trim())).to.deep.equal(buttons);
+      found[found.length - 1].click();
+      await waitUntil(
+        () => find('connect-server').length || find('ask-for-server').length
+      );
+      const connect = find('connect-server')[0] as
+        (HTMLElement & { sample: boolean }) | undefined;
+      expect(connect?.sample).to.equal(buttons.length > 1 ? true : undefined);
+    });
+
   beforeEach(() => {
     access = 'write';
     manage = true;
+    empty = false;
     reads = [];
     setConsoleSession({
       enabled: true,
@@ -109,7 +150,7 @@ describe('Tool outcomes on a server page', () => {
       const p = url.searchParams;
       if (path === '/mcp-servers/inventory') {
         if (p.has('tools')) reads.push(p);
-        const items = p.has('tools') ? [tool, refund] : [server];
+        const items = empty ? [] : p.has('tools') ? [tool, refund] : [server];
         return Response.json(
           p.has('count')
             ? {

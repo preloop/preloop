@@ -13,6 +13,7 @@ import type {
   RailFacts,
   TeamPlan,
 } from '../console-plan-api';
+import { currentConsoleSession } from '../console-session';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../styles/reduced-motion';
 import {
@@ -55,18 +56,24 @@ export function requiredSteps(steps: PlanStep[]): PlanStep[] {
   return steps.filter((step) => !step.optional);
 }
 
-/** One sentence of the plan's state, as on the page and the Home card. */
-export function planSummary(plan: TeamPlan): string {
+/**
+ * One sentence of the plan's state, as on the page and the Home card. A count
+ * of nothing says nothing on Home, and neither does the reader's own name.
+ */
+export function planSummary(
+  plan: TeamPlan,
+  reader?: string,
+  home = false
+): string {
   const { verified, skipped, total } = plan.progress;
-  const someOptional = plan.steps.some((step) => step.optional);
-  const parts = [
-    someOptional ? `${verified} of ${total} verified` : `${verified} verified`,
-    `${skipped} skipped`,
-  ];
+  const parts: string[] = [];
+  if (verified || !home) parts.push(`${verified} of ${total} verified`);
+  if (skipped) parts.push(`${skipped} skipped`);
   const next = plan.steps.find((step) => step.key === plan.next?.key);
   if (next) {
     parts.push(`${stepWords(next).title} next`);
-    if (next.owner?.name) parts.push(next.owner.name);
+    if (next.owner?.name && next.owner.id !== reader)
+      parts.push(next.owner.name);
   } else if (verified + skipped === total && total) {
     parts.push('Complete');
   }
@@ -499,6 +506,8 @@ export class PlanCard extends LitElement {
         display: block;
       }
       section {
+        /* Keeps the bar's margin inside: outside it doubled the gap below. */
+        display: flow-root;
         background: var(--console-surface);
         border-radius: var(--sl-border-radius-large);
       }
@@ -611,7 +620,8 @@ export class PlanCard extends LitElement {
     }
     const { verified, skipped, total } = plan.progress;
     const complete = verified + skipped === total;
-    if (this.dismissed && !complete && !needsWork(plan.steps)) return nothing;
+    // No step to take: the plan has nothing to say on Home.
+    if (!total || (!complete && !needsWork(plan.steps))) return nothing;
     if (complete) {
       if (this.dismissed) return nothing;
       return html`<section aria-label="Your plan">
@@ -631,7 +641,9 @@ export class PlanCard extends LitElement {
     return html`<section aria-label="Your plan">
       <div class="head">
         <h2>Your plan</h2>
-        <span class="summary">${planSummary(plan)}</span>
+        <span class="summary"
+          >${planSummary(plan, currentConsoleSession()?.cache.scope.person, true)}</span
+        >
         <span class="links">
           <button
             class="link"
@@ -644,7 +656,7 @@ export class PlanCard extends LitElement {
         </span>
       </div>
       ${
-        this.open
+        this.open || !verified
           ? nothing
           : html`<div
               class="bar"

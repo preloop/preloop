@@ -45,6 +45,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- New console, **Inbox** and **Home**: a held call says who wants to do what,
+  then the main arguments, the rule and the deadline, each once. Approve and
+  Deny are on the row. Calls that look destructive open first, and Deny always
+  asks.
+- New console, **Inbox**: `J`, `K`, `A`, `D` and `X` work as soon as the list is
+  open, and the selection moves on after a decision. They stay quiet while you
+  type or while a dialog or menu is open. **Letter keys** next to the list turns
+  them off in this browser.
+- New console, approval page: an approved call says that it ran, and when, as
+  soon as the audit log has it. Agent and rule have the same names as in the
+  Inbox.
+- New console, **Rules**: the same rule on many tools is one row that opens to
+  its tools. Edit, turn on or off, or delete it for one tool or for all.
+- New console, **Tools**: a server whose tools were never scanned says **Rules
+  unknown** instead of "No rule · 0". With no server yet, the page offers to
+  connect one, try the sample server or ask for one.
+- New console: Models, Spend, Flows and Home count the same things the same way,
+  and each figure names its period. A limit says how much of it was counted.
+  A price is offered only where setting it works.
+- New console, first run: the start page shows the rollout steps after you
+  choose them. Home shows no empty plan. The Audit log shows a sign-in once and
+  keeps both records in reach.
+- New console, session page: a session without turns says so once, and offers
+  **Play** only when there is something to play.
+- `GET /console/rules/index` takes `grouped` and `copies_of`, and a rule change
+  takes `copies` and `keep_enabled`. Without them nothing changes.
+
 - New console, first run: each step of the plan opens the matching form with what
   is known filled in, leads on to the next step, and is ticked when you return.
   A one-person account sees the six-step team plan only if it asks for a team.

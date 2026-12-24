@@ -48,6 +48,8 @@ export interface RowRights {
   budgets?: boolean;
   /** Set model prices. */
   prices?: boolean;
+  /** Open the Pricing page, which names the models. */
+  pricing?: boolean;
 }
 
 /** Models without a price, with the form of the first one open. */
@@ -200,7 +202,9 @@ export function usageText(
       sentence: `${plural(unpriced, 'request')} ${unpriced === 1 ? 'has' : 'have'} no price, so spend reads low.`,
       action: rights.prices
         ? { label: 'Set prices', href: MISSING_PRICES_HREF }
-        : undefined,
+        : rights.pricing
+          ? { label: 'See models', href: MISSING_PRICES_HREF }
+          : undefined,
     };
   return text;
 }
@@ -411,6 +415,9 @@ function auditSentence(item: ActivityItem, actor: string): string {
       return (
         by + (object ? `Approval for ${object} expired` : 'An approval expired')
       );
+    case 'permission_check':
+      if (item.status !== 'not_permitted') break;
+      return by + 'Access was not allowed';
     case 'approval_notification_sent':
       return by + 'Approval notification ' + (status || 'recorded');
     case 'approval_tool_executed':
@@ -510,6 +517,16 @@ export function activityText(
     const failure = data.items.find((item) => failed(item.status));
     if (failure) return { headline, sentence: activitySentence(failure) + '.' };
   }
+  // The list below the row reads the same events: say what it lists first.
+  const refused = data.details.digest?.exceptions.find((item) =>
+    failed(item.status)
+  );
+  if (refused)
+    return {
+      headline,
+      sentence: activitySentence(refused) + '.',
+      action: { label: 'See failures', run: 'failures' },
+    };
   return {
     headline,
     sentence: data.items.length

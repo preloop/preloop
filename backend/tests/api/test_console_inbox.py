@@ -799,6 +799,53 @@ def notice(minutes_ago: int) -> crud.InboxEntry:
     )
 
 
+def test_a_request_says_when_its_tool_is_hard_to_undo(
+    db_session: Session, test_user: models.User
+) -> None:
+    """The tool's own server or the call itself marks it; silence does not."""
+    server = models.MCPServer(
+        account_id=test_user.account_id,
+        name="Billing",
+        url="https://billing.example.com/mcp",
+        transport="http-streaming",
+        auth_type="none",
+        tool_prefix="bill",
+    )
+    db_session.add(server)
+    db_session.flush()
+    for name, hint in (("void", True), ("read", False), ("list", None)):
+        db_session.add(
+            models.MCPTool(
+                mcp_server_id=server.id,
+                name=name,
+                input_schema={},
+                discovered_at=utcnow(),
+                annotations=None if hint is None else {"destructiveHint": hint},
+            )
+        )
+    flow = workflow(db_session, test_user, users=[test_user.id])
+    marked = {
+        tool: str(
+            request(
+                db_session, test_user, flow, tool_name=tool, server_name="Billing"
+            ).id
+        )
+        for tool in ("bill_void", "void", "bill_read", "bill_list", "delete_card")
+    }
+    rows = {
+        row["evidence"]["request_id"]: row["evidence"]["high_risk"]
+        for row in page(db_session, test_user)
+        if row["kind"] == "approvals"
+    }
+    assert {tool: rows[key] for tool, key in marked.items()} == {
+        "bill_void": True,
+        "void": True,
+        "bill_read": False,
+        "bill_list": False,
+        "delete_card": True,
+    }
+
+
 def test_decisions_come_first_and_are_counted_apart_from_notices(
     db_session: Session, test_user: models.User, monkeypatch: pytest.MonkeyPatch
 ) -> None:

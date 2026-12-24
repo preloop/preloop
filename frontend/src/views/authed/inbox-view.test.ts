@@ -1,5 +1,6 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
+import type SlSwitch from '@shoelace-style/shoelace/dist/components/switch/switch.js';
 import sinon from 'sinon';
 import { invalidateApiCaches } from '../../api';
 import {
@@ -45,6 +46,7 @@ function approval(i: number, extra: Partial<InboxRow> = {}): InboxRow {
     evidence: {
       request_id: `req-${i}`,
       can_approve: true,
+      high_risk: false,
       arguments_complete: true,
       agent: 'Example agent',
       tool: 'stripe_create_refund',
@@ -446,11 +448,7 @@ describe('Inbox, the routed queue', () => {
       const view = await mount();
       await ready(view);
       const headings = [...root(view).querySelectorAll('.list .group')].map(
-        (heading) =>
-          [...heading.childNodes]
-            .filter((node) => node.nodeType === Node.TEXT_NODE)
-            .map((node) => node.textContent!.trim())
-            .join('')
+        (group) => group.querySelector('h2')!.textContent!.trim()
       );
       expect(headings).to.deep.equal([
         'Needs your decision',
@@ -458,6 +456,62 @@ describe('Inbox, the routed queue', () => {
         'Failures',
         'Limits and prices',
       ]);
+    });
+
+    it('decides a closed row in place and keeps the next one where it was', async () => {
+      const view = await mount();
+      await ready(view);
+      const second = () =>
+        root(view).querySelector('[data-id="approval:req-2"]')!;
+      const bar = second().querySelector('inbox-decision')!;
+      expect(bar.bar).to.equal(true);
+      expect(second().querySelector('.when')).to.equal(null);
+      bar.shadowRoot!.querySelectorAll<HTMLElement>('sl-button')[1].click();
+      await waitUntil(() => votes().length === 1);
+      expect(votes()[0].pathname).to.contain('/req-2/approve');
+      expect(
+        second().querySelector('.row')!.getAttribute('aria-expanded')
+      ).to.equal('false');
+      const height = second()
+        .querySelector('.line')!
+        .getBoundingClientRect().height;
+      const line = () =>
+        root(view).querySelector<HTMLElement>('.decided-line')!;
+      pages = () => json({ items: [approval(1), failure], next_cursor: null });
+      await waitUntil(line, 'no confirmation', { timeout: 4000 });
+      expect(line().textContent).to.contain('Approved');
+      expect(line().offsetHeight).to.be.at.least(Math.floor(height));
+    });
+
+    it('opens a request that must be read, and takes no vote', async () => {
+      pages = () =>
+        json({
+          items: [
+            approval(1),
+            approval(2, {
+              evidence: { ...approval(2).evidence, high_risk: true },
+            }),
+            approval(3, { kind: 'questions', title: 'Which region?' }),
+          ],
+          next_cursor: null,
+        });
+      const view = await mount();
+      await ready(view);
+      const row = (n: number) =>
+        root(view).querySelector(`[data-id="approval:req-${n}"]`)!;
+      expect(row(3).querySelector('.open-row')!.textContent!.trim()).to.equal(
+        'Answer'
+      );
+      const review = [
+        ...row(2)
+          .querySelector('inbox-decision')!
+          .shadowRoot!.querySelectorAll<HTMLElement>('sl-button'),
+      ].find((b) => b.textContent!.trim() === 'Review')!;
+      review.click();
+      await waitUntil(() => row(2).querySelector('.body inbox-decision'));
+      expect(row(2).querySelector('inbox-decision[bar]')).to.equal(null);
+      expect(root(view).activeElement).to.equal(row(2).querySelector('.row'));
+      expect(votes().length).to.equal(0);
     });
 
     it('A opens a closed request before it can approve it', async () => {
@@ -488,6 +542,135 @@ describe('Inbox, the routed queue', () => {
       await dialogButton('confirm');
       await waitUntil(() => votes().length === 1);
       expect(votes()[0].pathname).to.include('req-1/decline');
+    });
+
+    describe('with no row focused', () => {
+      const key = async (
+        view: InboxView,
+        name: string,
+        target: EventTarget = document.body
+      ) => {
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: name,
+            bubbles: true,
+            composed: true,
+          })
+        );
+        await view.updateComplete;
+        await nextFrame();
+      };
+      const at = (view: InboxView) =>
+        root(view).activeElement?.classList.contains('row')
+          ? root(view).activeElement!.closest('article')!.dataset.id
+          : undefined;
+      const open = async () => {
+        const view = await mount();
+        await ready(view);
+        (document.activeElement as HTMLElement | null)?.blur();
+        return view;
+      };
+
+      it('J and K start at the first row', async () => {
+        const view = await open();
+        await key(view, 'j');
+        expect(at(view)).to.equal('approval:req-1');
+        await key(view, 'j', root(view).activeElement!);
+        expect(at(view)).to.equal('approval:req-2');
+        // Focus is lost, not the place in the list.
+        (root(view).activeElement as HTMLElement).blur();
+        await key(view, 'k');
+        expect(at(view)).to.equal('approval:req-1');
+      });
+
+      it('has a switch that turns the letters off and is remembered', async () => {
+        const view = await open();
+        const toggle = () =>
+          root(view).querySelector<SlSwitch>('.group sl-switch')!;
+        expect(toggle().checked).to.equal(true);
+        expect(root(view).querySelector('.group')!.textContent).to.include(
+          'A approve'
+        );
+        toggle().click();
+        await view.updateComplete;
+        expect(root(view).querySelector('.group')!.textContent).not.to.include(
+          'A approve'
+        );
+        for (const name of ['j', 'a', 'd', 'x']) await key(view, name);
+        expect(at(view)).to.equal(undefined);
+        expect(said(view)).not.to.include('press A again');
+        expect(
+          document.querySelector('confirm-dialog sl-dialog[open]')
+        ).to.equal(null);
+        // The arrows are no letters: they still move from a focused row.
+        const row = root(view).querySelector<HTMLElement>(
+          '[data-id="approval:req-1"] .row'
+        )!;
+        row.focus();
+        await key(view, 'ArrowDown', row);
+        expect(at(view)).to.equal('approval:req-2');
+
+        view.remove();
+        const again = await open();
+        const saved = root(again).querySelector<SlSwitch>('.group sl-switch')!;
+        expect(saved.checked).to.equal(false);
+        await key(again, 'j');
+        expect(at(again)).to.equal(undefined);
+        saved.click();
+        await again.updateComplete;
+        await key(again, 'j');
+        expect(at(again)).to.equal('approval:req-1');
+      });
+
+      it('never approves with one key, also when the call is already open', async () => {
+        const view = await open();
+        root(view)
+          .querySelector<HTMLElement>('[data-id="approval:req-1"] .row')!
+          .click();
+        await view.updateComplete;
+        (root(view).activeElement as HTMLElement | null)?.blur();
+        await key(view, 'a');
+        await waitUntil(() => at(view) === 'approval:req-1');
+        await waitUntil(() => said(view).includes('press A again'));
+        expect(votes().length).to.equal(0);
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(() => votes().length === 1);
+      });
+
+      it('goes on to the next row after each decision', async () => {
+        const view = await open();
+        await key(view, 'd');
+        await dialogButton('confirm');
+        await waitUntil(() => votes().length === 1);
+        expect(votes()[0].pathname).to.include('req-1/decline');
+        await waitUntil(() => at(view) === 'approval:req-2');
+        await key(view, 'a', root(view).activeElement!);
+        await waitUntil(() => said(view).includes('press A again'));
+        expect(votes().length).to.equal(1);
+      });
+
+      it('stays quiet while typing, in a menu and with a dialog open', async () => {
+        const view = await open();
+        const box = document.createElement('div');
+        box.innerHTML = '<input /><sl-menu><i></i></sl-menu>';
+        document.body.append(box);
+        try {
+          for (const target of box.querySelectorAll('input, i'))
+            for (const name of ['j', 'a', 'd', 'x'])
+              await key(view, name, target);
+          document.documentElement.classList.add('sl-scroll-lock');
+          for (const name of ['j', 'a', 'd', 'x']) await key(view, name);
+        } finally {
+          document.documentElement.classList.remove('sl-scroll-lock');
+          box.remove();
+        }
+        expect(at(view)).to.equal(undefined);
+        expect(votes().length).to.equal(0);
+        expect(said(view)).not.to.include('press A again');
+        expect(
+          document.querySelector('confirm-dialog sl-dialog[open]')
+        ).to.equal(null);
+      });
     });
 
     it('ignores A and D where the person may not decide, and with modifiers', async () => {
@@ -585,8 +768,11 @@ describe('Inbox, the routed queue', () => {
     const first = root(view).querySelector('article')!;
     expect(first.dataset.id).to.equal('approval:req-1');
     expect(first.querySelector('.detail')!.textContent).to.equal(
-      'Jane Doe via Example agent · stripe_create_refund · Large refunds: amount exceeds 100'
+      'Jane Doe via Example agent · stripe_create_refund · amount: 24000 · customer: cus_example · Held by Large refunds · 5 min left'
     );
+    const body = first.querySelector('.body inbox-decision')!;
+    expect(body.shadowRoot!.textContent).to.contain('amount exceeds 100');
+    expect(body.shadowRoot!.textContent).not.to.contain('cus_example');
     expect(first.querySelector('.row')!.getAttribute('aria-expanded')).to.equal(
       'true'
     );
@@ -1078,7 +1264,7 @@ describe('Inbox, the routed queue', () => {
       await ready(first);
       root(first).querySelectorAll<HTMLButtonElement>('.row')[1].click();
       await first.updateComplete;
-      const decision = root(first).querySelector('inbox-decision')!;
+      const decision = root(first).querySelector('.body inbox-decision')!;
       await decision.updateComplete;
       const link =
         decision.shadowRoot!.querySelector<HTMLAnchorElement>('[data-case]')!;
@@ -1965,7 +2151,7 @@ describe('Inbox, the routed queue', () => {
       const view = await mount();
       await ready(view);
       const row = root(view).querySelector<HTMLElement>(
-        'article.current .row'
+        'article.current .line'
       )!;
       const style = getComputedStyle(row);
       expect(style.boxShadow).to.contain('inset');
@@ -2109,13 +2295,16 @@ describe('Inbox, the routed queue', () => {
       const view = await mount();
       await ready(view);
       const list = root(view).querySelector<HTMLElement>('.list')!;
-      const row = root(view).querySelectorAll<HTMLElement>('.row')[1];
+      const row = root(view).querySelectorAll<HTMLElement>('.line')[1];
       const style = getComputedStyle(list);
       const outer = list.getBoundingClientRect();
       const left = outer.left + parseFloat(style.paddingLeft);
       const right = outer.right - parseFloat(style.paddingRight);
       const box = row.getBoundingClientRect();
-      const first = Array.from(row.children)
+      const first = [
+        ...row.querySelector('.row')!.children,
+        row.querySelector('.chevron')!,
+      ]
         .map((c) => c.getBoundingClientRect())
         .filter((r) => r.width > 0);
       const textLeft = Math.min(...first.map((r) => r.left));
@@ -2509,6 +2698,14 @@ describe('Inbox, the routed queue', () => {
         )!
         .click();
     };
+    /** Checkboxes wait until somebody asks for them. */
+    const several = async (view: InboxView) => {
+      expect(root(view).querySelector('.pick')).to.equal(null);
+      root(view)
+        .querySelector<HTMLButtonElement>('[data-select-several]')!
+        .click();
+      await view.updateComplete;
+    };
     const checkboxes = (view: InboxView) =>
       Array.from(root(view).querySelectorAll<HTMLInputElement>('.pick input'));
 
@@ -2538,6 +2735,7 @@ describe('Inbox, the routed queue', () => {
         });
       const view = await mount();
       await ready(view);
+      await several(view);
       const rows = root(view).querySelectorAll('article');
       expect(rows[0].querySelector('.pick input')).to.exist;
       expect(rows[1].querySelector('.pick input')).not.to.exist;
@@ -2558,6 +2756,7 @@ describe('Inbox, the routed queue', () => {
       try {
         const view = await mount();
         await ready(view);
+        await several(view);
         checkboxes(view)[0].click();
         await view.updateComplete;
         root(view)
@@ -2602,6 +2801,7 @@ describe('Inbox, the routed queue', () => {
       });
       const view = await mount();
       await ready(view);
+      await several(view);
       const all =
         root(view).querySelector<HTMLInputElement>('.pick-all input')!;
       all.click();
@@ -2694,6 +2894,7 @@ describe('Inbox, the routed queue', () => {
               });
             const view = await mount();
             await ready(view);
+            await several(view);
             root(view)
               .querySelector<HTMLInputElement>('.pick-all input')!
               .click();
@@ -2750,6 +2951,7 @@ describe('Inbox, the routed queue', () => {
       // A search lists every kind; the plain queue folds the discoveries.
       const view = await mount('/console/inbox', '?q=example');
       await ready(view);
+      await several(view);
       root(view).querySelector<HTMLInputElement>('.pick-all input')!.click();
       await view.updateComplete;
       expect(root(view).querySelector('.bulk')!.textContent).to.contain(
@@ -2763,6 +2965,7 @@ describe('Inbox, the routed queue', () => {
       try {
         const view = await mount();
         await ready(view);
+        await several(view);
         const pick = root(view).querySelector<HTMLElement>('.pick')!;
         expect(pick.getBoundingClientRect().height).to.be.at.least(43.5);
         const all = root(view).querySelector<HTMLElement>('.pick-all')!;

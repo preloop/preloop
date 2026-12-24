@@ -283,9 +283,7 @@ describe('Rollout plan', () => {
     }
     expect(
       view.shadowRoot!.querySelector('.state')!.textContent!.trim()
-    ).to.equal(
-      '1 verified · 0 skipped · First flow, code review next · Jane Doe'
-    );
+    ).to.equal('1 of 6 verified · First flow, code review next · Jane Doe');
     // Done steps show a check; the rest keep their number.
     expect(items[0].querySelector('.mark.done')).to.exist;
     expect(items[1].querySelector('.mark')!.textContent!.trim()).to.equal('2');
@@ -660,9 +658,7 @@ describe('Rollout plan', () => {
     expect(button.getAttribute('href')).to.equal('/console?outcome=review');
     expect(
       view.shadowRoot!.querySelector('.state')!.textContent!.trim()
-    ).to.equal(
-      '0 of 2 verified · 0 skipped · First flow, code review next · Jane Doe'
-    );
+    ).to.equal('0 of 2 verified · First flow, code review next · Jane Doe');
     const menu = items[0].querySelector('sl-menu')!;
     expect(menu.querySelector('[value="plan-skip"]')).to.equal(null);
     expect(menu.querySelector('[value="plan-handoff"]')).to.exist;

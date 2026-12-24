@@ -73,6 +73,7 @@ describe('Reviewed console rules', () => {
   let writes: { path: string; body: Draft }[];
   let fail = false;
   let empty = false;
+  let sharedRows = 0;
   let rows: unknown[];
   let native: unknown;
   let denied: boolean;
@@ -111,6 +112,7 @@ describe('Reviewed console rules', () => {
     denied = false;
     writes = [];
     fail = empty = hold = false;
+    sharedRows = 0;
     canSave = canPropose = true;
     gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -153,7 +155,22 @@ describe('Reviewed console rules', () => {
         if (denied) return Response.json({}, { status: 403 });
         if (fail) return Response.json({}, { status: 503 });
         if (p.has('count'))
-          return Response.json({ matched: empty ? 0 : 96, total: 96 });
+          return Response.json({
+            matched: empty ? 0 : 96,
+            total: 96,
+            ...(sharedRows ? { rows: sharedRows } : {}),
+          });
+        if (p.has('copies_of'))
+          return Response.json({
+            items: [1, 2].map((i) => ({
+              ...items[0],
+              id: 'copy-' + i,
+              name: 'Same rule',
+              tool_name: 'lookup_' + i,
+              is_enabled: i === 1,
+            })),
+            nextCursor: null,
+          });
         return Response.json({ items: empty ? [] : rows, nextCursor: 'next' });
       }
       if (path.endsWith('/auth/users/me'))
@@ -1168,5 +1185,134 @@ describe('Reviewed console rules', () => {
     expect(boundary(10000).map((s) => s.amount)).to.deep.equal([
       9999, 10000, 10001, 10001, 10001,
     ]);
+  });
+
+  const shared = {
+    id: 'shared',
+    name: 'Same rule',
+    tool_name: 'lookup_1',
+    source: 'Server',
+    action: 'deny',
+    is_enabled: true,
+    priority: 0,
+    copies: 40,
+    copies_on: 39,
+  };
+  async function openShared(row: object): Promise<ShadowRoot> {
+    rows = [row];
+    sharedRows = 1;
+    const node = await fixture<RuleDirectory>(
+      html`<rule-directory
+        .session=${session}
+        .address=${location.href}
+      ></rule-directory>`
+    );
+    const root = node.shadowRoot!;
+    await waitUntil(
+      () =>
+        root
+          .querySelector('tool-directory-list')
+          ?.shadowRoot?.querySelector('tr.data .name a') &&
+        root.querySelector('.count')?.textContent?.includes('row')
+    );
+    return root;
+  }
+
+  it('shows one rule on many tools as one row that opens to its tools', async () => {
+    const root = await openShared(shared);
+    const list = root.querySelector('tool-directory-list')!.shadowRoot!;
+    expect(
+      requests.some(
+        (r) => r.pathname.endsWith('/index') && r.searchParams.get('grouped')
+      )
+    ).to.equal(true);
+    expect(root.querySelector('.count')?.textContent?.trim()).to.equal(
+      '96 of 96 rules in 1 row'
+    );
+    const row = list.querySelector('tr.data')!;
+    expect(row.textContent).to.contain('On for 39 of 40');
+    expect(row.textContent).to.contain('40 tools');
+
+    // The name opens the row in place instead of one tool's editor.
+    row.querySelector<HTMLElement>('.name a')!.click();
+    await waitUntil(() =>
+      list
+        .querySelector('rule-copies')
+        ?.shadowRoot?.querySelector('tool-directory-list')
+        ?.shadowRoot?.querySelector('tr.data .name a')
+    );
+    const all = Array.from(
+      list.querySelectorAll<HTMLElement>('.details > section > [href]')
+    ).map((a) => [
+      a.textContent?.trim(),
+      new URL(a.getAttribute('href')!, location.origin).searchParams.get(
+        'operation'
+      ),
+    ]);
+    expect(all).to.deep.equal([
+      ['Edit all 40', null],
+      ['Enable all', 'enable'],
+      ['Disable all', 'disable'],
+      ['Delete all', 'delete'],
+    ]);
+    const copies = list
+      .querySelector('rule-copies')!
+      .shadowRoot!.querySelector('tool-directory-list')!.shadowRoot!;
+    const names = Array.from(copies.querySelectorAll('tr.data .name a'));
+    expect(names.map((a) => a.textContent?.trim())).to.deep.equal([
+      'lookup_1',
+      'lookup_2',
+    ]);
+    copies.querySelectorAll<HTMLElement>('td.action button')[1].click();
+    await waitUntil(() => copies.querySelector('.details [href]'));
+    const one = Array.from(
+      copies.querySelectorAll('.details > section > [href]')
+    );
+    expect(one.map((a) => a.textContent?.trim())).to.deep.equal([
+      'Compare and edit',
+      'Enable',
+      'Delete',
+    ]);
+    for (const a of one) {
+      expect(a.getAttribute('href')).to.contain('rule=copy-2');
+      expect(a.getAttribute('href')).not.to.contain('copies');
+    }
+  });
+
+  it('reads an open shared rule again when a rule review is applied', async () => {
+    const root = await openShared(shared);
+    const list = root.querySelector('tool-directory-list')!.shadowRoot!;
+    list.querySelector<HTMLElement>('td.action button')!.click();
+    const reads = (param: string) =>
+      requests.filter(
+        (r) => r.pathname.endsWith('/index') && r.searchParams.has(param)
+      ).length;
+    await waitUntil(() =>
+      list
+        .querySelector('rule-copies')
+        ?.shadowRoot?.querySelector('tool-directory-list')
+        ?.shadowRoot?.querySelector('tr.data .name a')
+    );
+    const [rows, copies] = [reads('grouped'), reads('copies_of')];
+    root
+      .querySelector('policy-proposals')!
+      .dispatchEvent(new CustomEvent('policy-applied'));
+    await waitUntil(
+      () => reads('grouped') > rows && reads('copies_of') > copies
+    );
+    expect(list.querySelector('rule-copies')).to.exist;
+  });
+
+  it('lists the tools of a shared rule without edit actions for a reader', async () => {
+    session = {
+      ...session,
+      permissions: ['view_tools', 'view_policies'],
+    };
+    setConsoleSession(session);
+    const root = await openShared(shared);
+    const list = root.querySelector('tool-directory-list')!.shadowRoot!;
+    list.querySelector<HTMLElement>('td.action button')!.click();
+    await waitUntil(() => list.querySelector('rule-copies'));
+    expect(list.querySelector('.details [href*=copies]')).to.equal(null);
   });
 });

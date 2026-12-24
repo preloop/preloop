@@ -95,6 +95,10 @@ export interface Draft {
   widen: boolean;
   description: string;
   remove: boolean;
+  /** Change the identical rules of the other tools as well. */
+  copies?: boolean;
+  /** With `copies`: leave every rule on or off as it is. */
+  keep_enabled?: boolean;
   is_enabled: boolean;
   action: Action;
   condition_expression: string;

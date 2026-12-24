@@ -1183,6 +1183,24 @@ export class PreloopSessionObserver extends LitElement {
         border-bottom: 1px solid var(--console-hairline);
         padding: 0 0 var(--sl-spacing-small);
       }
+      /* In a case the id and the menu share one line, not two bands. */
+      .case-row {
+        align-items: flex-start;
+        border-bottom: 1px solid var(--console-hairline);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0 var(--sl-spacing-medium);
+        padding-bottom: var(--sl-spacing-small);
+      }
+      .case-row .session-heading {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
+      .case-row .toolbar {
+        border: 0;
+        margin-inline-start: auto;
+        padding: 0;
+      }
       .toolbar sl-button[hidden] {
         display: none;
       }
@@ -4278,7 +4296,14 @@ export class PreloopSessionObserver extends LitElement {
         @artifact-scrub=${(event: CustomEvent<{ artifactId: string }>) =>
           void this.scrollToArtifact(event.detail.artifactId)}
       >
-        ${backLink} ${this.renderSessionHeader()} ${this.renderToolbar()}
+        ${backLink}
+        ${
+          this.caseMode === 'replay'
+            ? html`<div class="case-row">
+                ${this.renderSessionHeader()} ${this.renderToolbar()}
+              </div>`
+            : html`${this.renderSessionHeader()} ${this.renderToolbar()}`
+        }
         ${this.pinnedSessionError ? html`<p role="alert">${this.pinnedSessionError}</p>` : nothing}
         ${this.pinnedSessionPending ? html`<p role="status">Loading selected session…</p>` : nothing}
         ${

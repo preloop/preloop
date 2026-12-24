@@ -215,6 +215,7 @@ def test_series_matches_only_a_limit_over_the_same_period(
     assert period["limit"]["limit_usd"] == 100.0
     assert period["limit"]["label"] == "Monthly limit"
     assert period["remaining_usd"] == pytest.approx(90.0)
+    assert period["limit_note"] is None
     # Future days of the period carry no value.
     future = [p for p in period["points"] if p["date"] > NOW.date().isoformat()]
     assert all(p["cumulative"] is None for p in future)
@@ -222,6 +223,45 @@ def test_series_matches_only_a_limit_over_the_same_period(
     thirty = client.get("/api/v1/cost/spend/series", params={"range": "30d"}).json()
     assert thirty["limit"] is None
     assert thirty["limit_note"] == "No account limit covers this period."
+
+
+def test_left_and_warning_follow_the_figure_that_enforces(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """What is left and warned about is what the gateway counted."""
+    _budget(db_session, test_user, hard=100.0, soft=5.0)
+    row = _log(db_session, test_user, when=NOW - timedelta(minutes=5), cost=10.0)
+    # A price corrected later changes the estimate, never the gateway's count.
+    row.estimated_cost = 4.0
+    db_session.commit()
+    series = client.get("/api/v1/cost/spend/series").json()
+    assert series["total"] == pytest.approx(4.0)
+    assert series["remaining_usd"] == pytest.approx(90.0)
+    assert series["limit_note"] == (
+        "The limit has counted $10.00: it uses the price known when each request ran."
+    )
+    notice = client.get("/api/v1/cost/spend/attention").json()["budgets"][0]
+    assert (notice["level"], notice["spent_usd"]) == ("warning", 10.0)
+
+
+def test_no_warning_before_the_limit_counts_anything(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """Estimates alone never announce a threshold the gateway has not reached."""
+    from sqlalchemy import delete
+
+    _budget(db_session, test_user, hard=100.0, soft=5.0)
+    _log(db_session, test_user, when=NOW - timedelta(minutes=5), cost=10.0)
+    db_session.execute(
+        delete(models.BudgetSpendActivity).where(
+            models.BudgetSpendActivity.account_id == test_user.account_id
+        )
+    )
+    db_session.commit()
+    series = client.get("/api/v1/cost/spend/series").json()
+    assert series["remaining_usd"] == pytest.approx(100.0)
+    assert "$0.00" in series["limit_note"]
+    assert client.get("/api/v1/cost/spend/attention").json()["message"] is None
 
 
 def test_closed_month_window(client: Any, db_session: Any, test_user: Any) -> None:

@@ -408,7 +408,10 @@ export class RolloutPlan extends LitElement {
             ${
               team && team.steps.length
                 ? this.plan?.can_edit
-                  ? planSummary(team)
+                  ? planSummary(
+                      team,
+                      currentConsoleSession()?.cache.scope.person
+                    )
                   : memberSummary(team)
                 : nothing
             }

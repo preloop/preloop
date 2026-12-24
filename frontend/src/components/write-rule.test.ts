@@ -4,6 +4,7 @@ import sinon from 'sinon';
 import { ConsoleReadCache } from '../console-read-cache';
 import { setConsoleSession, type ConsoleSession } from '../console-session';
 import type { CodePreset } from '../api';
+import { answerConfirmDialog } from '../utils/test-confirm-dialog';
 import { resetConfirmDialogForTests } from './confirm-dialog';
 import './write-rule';
 import type { WriteRule } from './write-rule';
@@ -131,13 +132,16 @@ describe('Write a rule · inspection and account settings', () => {
         return Response.json([{ id: 'self', name: 'Me' }]);
       if (path.endsWith('/agents'))
         return Response.json([{ id: 'first', name: 'Runner' }]);
-      if (path.endsWith('/apply')) return Response.json({ ids: ['scoped'] });
+      if (path.endsWith('/apply'))
+        return Response.json({
+          ids: body.copies ? ['general', 'other'] : ['scoped'],
+        });
       if (path.endsWith('/verify')) return Response.json({ results: [] });
       if (path.endsWith('/review'))
         return Response.json({
           revision: 'reviewed',
           items: [],
-          totals: { Matched: 1 },
+          totals: { Matched: body.copies ? 40 : 1 },
           comparison: [],
           nextCursor: null,
         });
@@ -737,4 +741,47 @@ describe('Write a rule · inspection and account settings', () => {
     );
     expect(node.shadowRoot!.textContent).not.to.include('saved');
   });
+
+  for (const [operation, sent] of [
+    ['', { keep_enabled: true, remove: false }],
+    ['enable', { keep_enabled: false, is_enabled: true, remove: false }],
+    ['disable', { keep_enabled: false, is_enabled: false, remove: false }],
+    ['delete', { remove: true }],
+  ] as const)
+    it(`changes a shared rule on all of its tools (${operation || 'edit'})`, async () => {
+      ordered = [
+        {
+          id: 'general',
+          description: 'Same rule',
+          rule_revision: 'one',
+          action: 'deny',
+          expression: 'true',
+        } as unknown as (typeof ordered)[number],
+      ];
+      const node = await mount(
+        '?rule=general&copies=1' + (operation && '&operation=' + operation)
+      );
+      const label =
+        operation === 'delete' ? 'Delete 40 rules' : 'Save 40 rules';
+      await waitUntil(() =>
+        Array.from(node.shadowRoot!.querySelectorAll('sl-button')).some(
+          (b) => b.textContent?.trim() === label
+        )
+      );
+      expect(node.shadowRoot!.textContent).to.contain(
+        '40 tools with this rule'
+      );
+      click(node, label);
+      if (operation === 'delete') await answerConfirmDialog(true);
+      await waitUntil(() => calls.some((c) => c.path.endsWith('/apply')));
+      const { body } = calls.find((c) => c.path.endsWith('/apply'))!;
+      expect(body).to.include({ rule_id: 'general', copies: true, ...sent });
+      // One tool's place and form revision say nothing about the others.
+      expect(body).not.to.have.property('position');
+      expect(body).not.to.have.property('original_revision');
+      if (operation === 'delete')
+        await waitUntil(() =>
+          node.shadowRoot!.textContent?.includes('2 rules deleted.')
+        );
+    });
 });

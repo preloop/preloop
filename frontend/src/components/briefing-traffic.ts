@@ -89,6 +89,11 @@ function renderSeries(
           : formatUsdExact(value);
     return `${time} · ${amount}${partial?.[i] != null ? ' · Known prices only' : ''}`;
   });
+  // One line names only what this chart draws.
+  const outlined = !!partial?.some((value) => value != null);
+  const key: string[] = [];
+  if (outlined) key.push('Outlined: some requests had no price.');
+  if (series.includes(null)) key.push('Blank: no data.');
   return html`<figure class="series">
     <svg
       viewBox="0 0 ${series.length * 10} 60"
@@ -110,8 +115,13 @@ function renderSeries(
       <span>${date.format(new Date(data.since))} UTC</span>
       <span>Now</span>
     </figcaption>
-    ${partial ? html`<div class="meta key">Known prices only for outlined bars</div>` : nothing}
-    ${series.includes(null) ? html`<div class="meta">Gaps indicate unavailable data</div>` : nothing}
+    ${
+      key.length
+        ? html`<div class="meta ${outlined ? 'key' : ''}">
+            ${key.join(' ')}
+          </div>`
+        : nothing
+    }
   </figure>`;
 }
 
