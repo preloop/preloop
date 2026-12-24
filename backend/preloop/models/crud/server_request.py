@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import ColumnElement, case, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -161,7 +161,9 @@ def decide(
     return len(rows)
 
 
-def _named(db: Session, *where: object) -> list[tuple[models.ServerRequest, str]]:
+def _named(
+    db: Session, *where: ColumnElement[bool]
+) -> list[tuple[models.ServerRequest, str]]:
     """Requests with the person's display name, oldest first."""
     row, user, person = models.ServerRequest, models.User, models.Person
     display = case(

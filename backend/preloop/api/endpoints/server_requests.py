@@ -159,7 +159,7 @@ def ask_for_server(
         entry = get_catalog_server(payload.catalog_id)
         if entry is None:
             raise HTTPException(404, "This server is no longer listed.")
-        target = dict(
+        target: dict[str, Any] = dict(
             server_key=f"catalog:{entry.id}",
             catalog_id=entry.id,
             name=entry.name,
