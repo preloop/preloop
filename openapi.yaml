@@ -63382,10 +63382,14 @@ components:
           type: string
           enum:
           - waiting
+          - awaiting_poll
+          - running
           - received
           - missing
           - not_run
           title: State
+          description: 'awaiting_poll: approved, and the call runs when its agent
+            asks again.'
         status:
           anyOf:
           - type: string
@@ -63468,6 +63472,10 @@ components:
           - type: string
           - type: 'null'
           title: Execution Notice
+        awaiting_poll:
+          type: boolean
+          title: Awaiting Poll
+          default: false
         timeout_approval_notice:
           anyOf:
           - type: string

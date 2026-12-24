@@ -674,7 +674,18 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
     )
     monkeypatch.setattr(ApprovalService, "send_notifications", AsyncMock())
     monkeypatch.setattr(ApprovalService, "_broadcast_pending", opened_request)
-    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", AsyncMock())
+    told: list[tuple[UUID, str, bool, bool]] = []
+
+    async def announced(
+        service: ApprovalService,
+        request: models.ApprovalRequest,
+        kind: str,
+        *,
+        webhook: bool = True,
+    ) -> None:
+        told.append((request.id, kind, request.awaiting_poll, webhook))
+
+    monkeypatch.setattr(ApprovalService, "_broadcast_approval_update", announced)
     monkeypatch.setattr(
         "litellm.completion",
         MagicMock(side_effect=AssertionError("unexpected model call")),
@@ -738,6 +749,7 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             db.get(models.ApprovalWorkflow, workflow_id).blocking_wait_seconds = 1
             db.commit()
         call, handed_off = await open_call()
+        told.clear()
         result = await asyncio.wait_for(call, timeout=5)
         assert not result.is_error
         pending = json.loads(result.content[0].text)
@@ -748,6 +760,9 @@ async def test_proxy_caller_stops_and_repeats_expired_request(
             request = db.get(models.ApprovalRequest, handed_off)
             assert request.status == "pending"
             assert request.rule_context["mcp_execution"] == "poll"
+            assert request.awaiting_poll is True
+        # An open page learns that approving no longer runs the call at once.
+        assert told == [(handed_off, "updated", True, False)]
         upstream.call_tool.assert_not_awaited()
         global_engine.assert_not_called()
     finally:

@@ -88,7 +88,7 @@ def request_at_deadline(
 def test_stopped_caller_keeps_execution_warning_and_suppresses_timeout_notice() -> None:
     request = request_at_deadline()
     request.rule_context = {"mcp_execution": "poll"}
-    assert "must poll" in request.timeout_approval_notice
+    assert "runs when the agent asks again" in request.timeout_approval_notice
     request.rule_context["caller_stopped_at"] = "2026-12-02T03:12:00Z"
     assert request.timeout_approval_notice is None
     assert request.execution_notice == (
@@ -96,6 +96,37 @@ def test_stopped_caller_keeps_execution_warning_and_suppresses_timeout_notice() 
         "denying only records your decision; if the agent tries the call "
         "again, it asks for a new approval."
     )
+
+
+@pytest.mark.parametrize("tool_name", ["create_refund", "ask_user"])
+def test_a_polled_call_says_that_it_waits_for_its_agent(tool_name: str) -> None:
+    """Its agent already has the answer "pending", so a decision runs nothing yet."""
+    request = request_at_deadline()
+    request.tool_name = tool_name
+    call = tool_name != "ask_user"
+    request.rule_context = {"mcp_execution": "inline"}
+    assert request.awaiting_poll is False
+    assert request.execution_notice is None
+    request.rule_context = {"mcp_execution": "poll"}
+    assert request.awaiting_poll is call
+    assert "when the agent asks again" in request.execution_notice
+    request.status = "approved"
+    assert request.awaiting_poll is call
+    if call:
+        assert request.execution_notice == (
+            "Approved. The call has not run yet: it runs when the agent asks again."
+        )
+    else:
+        assert "The agent has not collected the answer yet" in request.execution_notice
+    for result in ({"_executing": True}, {"text": "done"}, {"_error": "refused"}):
+        request.tool_result = result
+        assert request.awaiting_poll is False
+        assert request.execution_notice is None
+    request.tool_result = None
+    for status in ("declined", "expired", "cancelled"):
+        request.status = status
+        assert request.awaiting_poll is False
+        assert request.execution_notice is None
 
 
 @pytest.mark.asyncio
