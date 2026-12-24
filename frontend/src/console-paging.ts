@@ -263,9 +263,10 @@ export class ConsolePager<Row extends { id: string }> {
 
   /**
    * Re-read the loaded pages because something changed elsewhere. This never
-   * aborts or repeats a read in flight and leaves the count alone. The rows
-   * stay on screen until all of it has arrived, and a read the person asks
-   * for meanwhile (a filter, Load more, Retry) wins.
+   * aborts or overlaps a read in flight and leaves the count alone. The rows
+   * stay on screen until all of it has arrived. A read the person asks for
+   * goes first: a new query or a refresh replaces this one, and after Load
+   * more or Retry it runs again, because those keep the older rows.
    *
    * @param totals Also renew the count, without hiding the one on screen.
    */
@@ -273,16 +274,27 @@ export class ConsolePager<Row extends { id: string }> {
     if (this.cache.disposed || this.lifetime.signal.aborted)
       return Promise.resolve();
     if (this.revalidating) return this.revalidating;
-    if (this.loading) return this.settled();
-    if (!this.blocks.length) return this.refresh();
-    const run = this.reread(totals).finally(() => {
+    if (!this.loading && !this.blocks.length) return this.refresh();
+    const run = this.rereadAfterLoad(totals).finally(() => {
       if (this.revalidating === run) this.revalidating = undefined;
     });
     this.revalidating = run;
     return run;
   }
 
-  private async reread(totals: boolean): Promise<void> {
+  private async rereadAfterLoad(totals: boolean): Promise<void> {
+    const { generation } = this;
+    do {
+      while (this.loading && generation === this.generation)
+        await this.settled();
+      if (generation !== this.generation || this.cache.disposed) return;
+      // The first page failed. Only the person's Retry asks for it again.
+      if (!this.blocks.length) return;
+    } while (!(await this.reread(totals)));
+  }
+
+  /** @returns Whether nothing took its place meanwhile. */
+  private async reread(totals: boolean): Promise<boolean> {
     const token = ++this.passive;
     const { generation } = this;
     const current = (): boolean =>
@@ -297,7 +309,7 @@ export class ConsolePager<Row extends { id: string }> {
           (signal) => this.source.page(cursor, CONSOLE_PAGE_SIZE, signal),
           this.lifetime.signal
         ).refresh;
-        if (!current()) return;
+        if (!current()) return false;
         if (
           blocks.some(
             (block) =>
@@ -316,12 +328,13 @@ export class ConsolePager<Row extends { id: string }> {
         void this.loadCount(generation, known, true);
       this.publish();
     } catch (error) {
-      if (!current()) return;
+      if (!current()) return false;
       this.pageTimedOut = (error as { status?: number } | null)?.status === 504;
       this.pageFailed = true;
       this.failedStart = 0;
       this.changed();
     }
+    return true;
   }
 
   /** Show a change a live message already describes. */

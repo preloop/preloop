@@ -276,6 +276,7 @@ export class ConsoleFlowGroups extends LitElement {
   private readonly selection = new WorkSelection();
   private readonly menu = new MenuState(this);
   private countAbort?: AbortController;
+  private counting?: Promise<void>;
   private key = '';
   private groupWindow = new RunWindow();
   private memberWindow = new RunWindow();
@@ -504,7 +505,7 @@ export class ConsoleFlowGroups extends LitElement {
       this.total = read.hit.total;
     } else this.matched = this.total = undefined;
     this.countFailed = false;
-    read.refresh.then(
+    this.counting = read.refresh.then(
       (count) => {
         if (abort.signal.aborted) return;
         this.matched = count.matched;
@@ -514,6 +515,20 @@ export class ConsoleFlowGroups extends LitElement {
         if (!abort.signal.aborted) this.countFailed = true;
       }
     );
+  }
+
+  /** Changes made elsewhere: read again what is shown, and move nothing. */
+  async revalidate(): Promise<void> {
+    if (!this.session || this.cache.disposed) return;
+    const { key } = this;
+    await Promise.all([
+      this.groups?.revalidate(),
+      this.members?.revalidate(),
+      this.counting?.then(() => {
+        if (this.isConnected && key === this.key && !this.cache.disposed)
+          this.readCount();
+      }),
+    ]);
   }
 
   private openMembers(key: string): CursorChain<FlowItem> {

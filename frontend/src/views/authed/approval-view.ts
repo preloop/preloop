@@ -994,19 +994,25 @@ export class ApprovalView extends AuthedElement {
     };
   }
 
+  /** A catch-up that waits for the read or decision under way. */
+  private missed = false;
+
   /**
    * Somebody may have decided while live updates were away. Only the request
    * is replaced: a typed reason and an open confirmation stay.
    */
   private async catchUp(): Promise<void> {
+    // The read or decision under way may be older than the gap: look after it.
+    this.missed = this.submitting || this.loading;
     const known = this.approvalRequest;
-    if (!known || this.publicOnly || this.submitting || this.loading) return;
+    if (this.missed || !known || this.publicOnly) return;
     try {
       const response = await fetchWithAuth(
         `${REST_API_PREFIX}/approval-requests/${known.id}`
       );
       if (!response.ok) return;
       const now = normalizeApprovalRequest(await response.json());
+      if (this.submitting) this.missed = true;
       if (this.approvalRequest !== known || this.submitting) return;
       this.approvalRequest = now;
       if (now.status !== known.status) {
@@ -2559,6 +2565,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
 
   protected updated(changed: PropertyValues): void {
     super.updated?.(changed);
+    if (this.missed && !this.submitting && !this.loading) void this.catchUp();
     if (changed.has('approvalRequest')) {
       if (!this.approvalRequest) this.caseData = null;
       else this.loadCase();
