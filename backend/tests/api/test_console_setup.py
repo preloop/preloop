@@ -704,6 +704,39 @@ def test_approval_target_requires_the_same_server_rule_and_member_session(
     assert state(mine) == "waiting"
 
 
+def test_a_call_held_by_a_tool_set_reaches_the_decision_step(
+    db_session: Session, test_user: models.User
+) -> None:
+    """An agent's own selection can hold a call before any rule matches it."""
+    mine = server(db_session, test_user, scanned=True)
+    other = server(db_session, test_user, scanned=True)
+    _, _, key = agent_key(db_session, test_user)
+    request = held_call(db_session, test_user, target=mine, api_key_id=key.id)
+
+    def state(target: models.MCPServer) -> str:
+        db_session.flush()
+        return setup.rail(
+            db_session,
+            test_user.account_id,
+            "approve",
+            everything,
+            target,
+            test_user.id,
+        )[-1].state
+
+    request.rule_context = {"source": "tool_set", "tool_set": "Agent selection"}
+    assert state(mine) == "needs_you"
+    assert state(other) == "waiting"  # held on another server
+    request.status = "approved"
+    request.decided_by_ai = False
+    assert state(mine) == "done"
+    request.rule_context = {"source": "something_else"}
+    assert state(mine) == "waiting"
+    request.rule_context = {"source": "tool_set"}
+    key.is_active = False
+    assert state(mine) == "waiting"  # the person's own agent no longer counts
+
+
 def oauth_token(
     db: Session, user: models.User, **values: Any
 ) -> models.OAuthMCPAccessToken:

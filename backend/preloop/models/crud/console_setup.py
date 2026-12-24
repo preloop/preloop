@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote
 from uuid import UUID
 
-from sqlalchemy import String, cast, false, func, or_, select, true, union_all
+from sqlalchemy import String, and_, cast, false, func, or_, select, true, union_all
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, lazyload, load_only
 
@@ -297,9 +297,20 @@ def _decision(
             rule.approval_workflow_id == request.approval_workflow_id,
             cast(rule.id, String) == request.rule_context["rule_id"].astext,
         )
+        # An agent's own tool set can hold a call that no rule matches. The
+        # server stays the target; the tool set stands in for the rule.
+        tool = models.ToolConfiguration
+        by_set = and_(
+            request.rule_context["source"].astext == "tool_set",
+            request.tool_configuration_id.in_(
+                select(tool.id).where(
+                    tool.account_id == account_id, tool.mcp_server_id == target.id
+                )
+            ),
+        )
         scope.extend(
             [
-                matching.exists(),
+                or_(matching.exists(), by_set),
                 or_(
                     request.requester_session_digest.in_(
                         _sign_ins(account_id, user_id, token.token_hash)

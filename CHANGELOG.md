@@ -116,6 +116,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seconds for a sign-in check.
 - An agent that connects with its own key is no longer listed as "Not started on
   its machine yet".
+- New console, connecting a server on a private network: the form says that the
+  address was not checked and offers **Connect without checking**, then shows
+  what the first scan found or why it failed. The check itself still refuses
+  private addresses.
+- New console, inviting a person: tool selections that belong to one agent are no
+  longer offered, and an invitation whose access would be refused cannot be sent.
+- The first-hour plan counts a call held by an agent's own tool selection.
+- New console: **Invite people** opens the form, and a member who follows an
+  invite link without permission is told why there is no form.
 
 - New console, Audit log: a call made with an agent's own credential names that
   agent instead of "System". Searching for an agent finds its allowed, held,
