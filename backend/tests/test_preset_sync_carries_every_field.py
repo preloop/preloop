@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 from preloop.models import models
 from preloop.models.crud import crud_ai_model, crud_flow
 from preloop.models.models.flow import Flow
-from preloop.models.schemas.flow import FlowCreate
+from preloop.models.schemas.flow import FLOW_LIMIT_FIELDS, FlowCreate
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SYNC_SCRIPT = REPO_ROOT / "scripts" / "sync_flow_presets.py"
@@ -129,6 +129,13 @@ class TestOneSourceOfTruth:
         written = sync.preset_row_fields(FULLY_LOADED_PRESET)
         for field in sync.PRESET_UNMANAGED_FIELDS:
             assert field not in written
+
+    @pytest.mark.parametrize("field,limit", sorted(FLOW_LIMIT_FIELDS.items()))
+    def test_a_limit_field_lands_in_the_agent_config(self, sync, field, limit):
+        """Per-run limits are no columns: the stored limits must carry them."""
+        written = sync.preset_row_fields({**FULLY_LOADED_PRESET, field: 25})
+        assert field in sync.PRESET_UNMANAGED_FIELDS
+        assert written["agent_config"]["limits"] == {limit: 25}
 
     def test_every_column_written_exists_on_the_flow_model(self, sync):
         """A field the schema has and the table does not would silently vanish."""
