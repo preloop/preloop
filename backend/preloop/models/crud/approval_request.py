@@ -1322,6 +1322,32 @@ async def get_approval_request_async(
     return result.scalar_one_or_none()
 
 
+async def awaiting_decision_async(db: Session, request_id: UUID) -> bool:
+    """Async: Read from the database whether a person can still decide.
+
+    Selects columns, not the entity, so an instance the session loaded before
+    another session's vote cannot answer with its old status.
+
+    Args:
+        db: The async database session.
+        request_id: The ID of the approval request.
+
+    Returns:
+        True while the request is pending and its deadline has not passed.
+    """
+    row = (
+        await db.execute(
+            select(
+                ApprovalRequest.status,
+                ApprovalRequest.expires_at,
+            ).where(ApprovalRequest.id == request_id)
+        )
+    ).one_or_none()
+    if row is None or row.status != "pending":
+        return False
+    return row.expires_at is None or row.expires_at > datetime.utcnow()
+
+
 async def get_approval_request_for_update_async(
     db: Session, request_id: UUID
 ) -> Optional[ApprovalRequest]:

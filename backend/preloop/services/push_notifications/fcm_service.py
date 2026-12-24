@@ -9,6 +9,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Dict, Optional
 
@@ -338,6 +339,26 @@ def get_fcm_project_id() -> Optional[str]:
     return _fcm_project_id
 
 
+def _time_to_live(expires_at: Optional[str]) -> Optional[timedelta]:
+    """Stop delivering a request once nobody can answer it.
+
+    Args:
+        expires_at: Naive UTC or offset-aware ISO deadline, when known.
+
+    Returns:
+        The remaining time within FCM's four-week limit, or None to keep the
+        provider default.
+    """
+    try:
+        deadline = datetime.fromisoformat(expires_at or "")
+    except ValueError:
+        return None
+    if deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=UTC)
+    remaining = deadline - datetime.now(UTC)
+    return max(timedelta(0), min(remaining, timedelta(days=28)))
+
+
 def _send_fcm_sync(
     token: str,
     title: str,
@@ -381,16 +402,16 @@ def _send_fcm_sync(
                 else:
                     string_data[key] = str(value)
 
-        # Questions need the app to render option actions in the tray.
-        # A combined notification/data message is displayed by Android
-        # itself in the background, before the app can customize it.
-        is_question = string_data.get("request_kind") == "question"
-        if is_question:
+        # Requests need the app to render their actions in the tray. A combined
+        # notification/data message is displayed by Android itself while the
+        # app is in the background, without Approve, Decline or answers.
+        app_renders = string_data.get("request_kind") in {"question", "approval"}
+        if app_renders:
             string_data.setdefault("title", title)
             string_data.setdefault("body", body)
         message = messaging.Message(
             notification=None
-            if is_question
+            if app_renders
             else messaging.Notification(
                 title=title,
                 body=body,
@@ -398,9 +419,12 @@ def _send_fcm_sync(
             data=string_data,
             token=token,
             android=messaging.AndroidConfig(
-                priority="high" if is_question else priority,
+                priority="high" if app_renders else priority,
+                ttl=_time_to_live(string_data.get("expires_at"))
+                if app_renders
+                else None,
                 notification=None
-                if is_question
+                if app_renders
                 else messaging.AndroidNotification(
                     channel_id="preloop_approvals",
                     priority="max" if priority == "high" else "default",
@@ -410,7 +434,11 @@ def _send_fcm_sync(
 
         # Send message (blocking HTTP call)
         response = messaging.send(message)
-        logger.info("FCM notification sent")
+        logger.info(
+            "FCM notification sent (priority=%s message_id=%s)",
+            message.android.priority,
+            str(response).rpartition("/")[2],
+        )
 
         return {
             "success": True,

@@ -5,7 +5,8 @@ This page is for authors of mobile clients and push proxies. It describes the fi
 APNs custom fields are at the root and mirrored in `data` for FCM. FCM
 encodes arrays and objects as JSON strings and scalar values as strings.
 Boolean readers accept native booleans and case-insensitive strings. New
-question messages are data-only on FCM so the app can add the actual choices.
+question and approval messages are data-only on FCM, sent with high priority, so
+the app can add the choices or Approve and Decline.
 
 - `type` identifies the event. New requests use `question` or
   `new_approval_request` for compatibility with existing clients.
@@ -44,7 +45,15 @@ question messages are data-only on FCM so the app can add the actual choices.
   `QUESTION_<n>_OPTIONS` category so installed clients can still resolve
   positional quick actions. Expanded notifications can display the actual
   option labels. Forms and lists dropped for size use the base category.
-- The push proxy receives `data_only: true` for questions destined for Android
+- For an approval, `requires_open: false` means the notification shows the whole
+  ask, and the client may offer Approve and Decline whatever the `risk_level`.
+  Require an unlocked device, and check the current request before submitting.
+  `requires_open: true` means a value is shortened or withheld, or an external
+  service decides. Offer only to open the request.
+- APNs approval categories are `APPROVAL_REQUEST` and, for read-only tools,
+  `LOW_RISK_APPROVAL`: register Approve, Decline and Details for both.
+  `REVIEW_APPROVAL` and `EXTERNAL_APPROVAL` only open the request.
+- The push proxy receives `data_only: true` for requests destined for Android
   and the APNs `category` for iOS. The proxy must preserve the data fields
   and use the requested delivery mode and category.
 - For Preloop decisions, taps fetch `GET /api/v1/approval-requests/<id>` even

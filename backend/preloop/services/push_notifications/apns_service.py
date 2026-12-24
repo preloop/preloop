@@ -116,6 +116,7 @@ class APNsService:
         payload: Dict[str, Any],
         priority: int = 10,
         collapse_id: Optional[str] = None,
+        expiration: Optional[int] = None,
     ) -> Tuple[bool, int, Optional[str]]:
         """Send push notification to a single device.
 
@@ -124,6 +125,7 @@ class APNsService:
             payload: Notification payload dict.
             priority: 5 (conserve power) or 10 (immediate).
             collapse_id: Optional collapse identifier.
+            expiration: Unix time after which APNs stops trying to deliver.
 
         Returns:
             Tuple of (success, status_code, error_reason):
@@ -152,6 +154,8 @@ class APNsService:
 
         if collapse_id:
             headers["apns-collapse-id"] = collapse_id
+        if expiration is not None:
+            headers["apns-expiration"] = str(expiration)
 
         async with httpx.AsyncClient(http2=True) as client:
             try:
@@ -162,7 +166,11 @@ class APNsService:
                 status_code = response.status_code
 
                 if status_code == 200:
-                    logger.info("APNs notification sent")
+                    logger.info(
+                        "APNs notification sent (priority=%s apns_id=%s)",
+                        priority,
+                        response.headers.get("apns-id"),
+                    )
                     return True, status_code, None
 
                 # Parse error response
