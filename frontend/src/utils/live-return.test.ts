@@ -143,6 +143,15 @@ describe('reading again after live updates were away', () => {
     expect(read.callCount).to.equal(1);
   });
 
+  it('reads when a page that loaded in a background tab is opened later', () => {
+    hidden = true;
+    resetLiveReturnForTest();
+    clock.tick(away);
+    show(true);
+    clock.tick(1);
+    expect(read.callCount).to.equal(1);
+  });
+
   it('says so after a few seconds and stops when the connection is back', () => {
     const changed = sinon.spy();
     const release = onLivePaused(changed);

@@ -585,6 +585,8 @@ export class PagedFlows {
   private connected = true;
   private refreshActive?: () => Promise<void>;
   private activeUnknown = false;
+  /** Messages may have been missed, so the groups can be out of date. */
+  private missed = false;
   private readonly activity = new ActivityRefresh(() => void this.revalidate());
 
   constructor(
@@ -680,10 +682,18 @@ export class PagedFlows {
     if (!this.connected || !this.allowed) return;
     const active = this.activeUnknown ? this.refreshActive?.() : undefined;
     this.activeUnknown = false;
+    const { missed } = this;
+    this.missed = false;
     await this.activity.run(async () => {
       await Promise.all([
         active,
-        this.grouped ? undefined : this.pager.revalidate(),
+        !this.grouped
+          ? this.pager.revalidate()
+          : missed
+            ? this.host.renderRoot
+                .querySelector('console-flow-groups')
+                ?.revalidate()
+            : undefined,
       ]);
     });
   }
@@ -691,7 +701,7 @@ export class PagedFlows {
   /** This tab may have missed events. Check behind the rows on screen. */
   returned(): void {
     if (!this.allowed) return;
-    this.activeUnknown = true;
+    this.activeUnknown = this.missed = true;
     this.activity.prompt();
   }
 
@@ -761,7 +771,7 @@ export class PagedFlows {
     this.cleanup.push(
       unsubscribe,
       onLiveReturn(() => {
-        this.activeUnknown = true;
+        this.activeUnknown = this.missed = true;
         this.cache.expire('flow.summary', 'home');
         this.activity.request();
       }),

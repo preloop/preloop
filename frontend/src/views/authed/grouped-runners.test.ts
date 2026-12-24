@@ -1,3 +1,9 @@
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import type { WorkSelectionDialog } from '../../components/work-selection';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -583,6 +589,89 @@ describe('Runners grouped behind the personal switch', () => {
     expect(
       calls.some(({ url }) => url.pathname.includes('/runner-flow-grants'))
     ).to.equal(false);
+  });
+
+  describe('after live updates were away', () => {
+    beforeEach(startLive);
+    afterEach(endLive);
+
+    it('reads the groups, the open group and the count again', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      await openBuilds(root);
+      dropLive();
+      route(/\/runners\/count$/, () =>
+        json({ matched: 247, total: 247, pools: 7 })
+      );
+      route(/\/runners\/groups$/, () =>
+        json({ items: [group('builds', 59, 1)], next_cursor: null })
+      );
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        json({
+          items: [{ ...member(0), record: { ...record(0), name: 'Renamed' } }],
+          next_cursor: null,
+        })
+      );
+      returnLive();
+      await waitUntil(
+        () => root.querySelectorAll('.member.runner').length === 1
+      );
+      expect(root.querySelector('.member.runner')!.textContent).to.contain(
+        'Renamed'
+      );
+      await waitUntil(() => root.querySelectorAll('.group').length === 1);
+      await waitUntil(() =>
+        root.querySelector('.count')!.textContent!.includes('247')
+      );
+      expect(
+        calls.some(({ url }) => /\/v1\/runners$/.test(url.pathname)),
+        'the flat list is not shown here'
+      ).to.equal(false);
+    });
+
+    it('runs after a group read that is still under way', async () => {
+      const view = await mount(true);
+      const root = await ready(view);
+      const slow = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/runners\/groups\/pool\/builds\/runners$/, () =>
+        reads++
+          ? json({ items: [member(0), member(2)], next_cursor: null })
+          : slow.promise
+      );
+      root.querySelector<HTMLButtonElement>('.group .toggle')!.click();
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await waitUntil(
+        () =>
+          calls.filter(({ url }) => url.pathname.endsWith('/runners/groups'))
+            .length === 2
+      );
+      expect(reads, 'no second read beside the first').to.equal(1);
+      slow.resolve(json({ items: [member(0)], next_cursor: null }));
+      await waitUntil(
+        () => root.querySelectorAll('.member.runner').length === 2
+      );
+      expect(reads).to.equal(2);
+    });
+
+    it('waits for the first load of the Classic table', async () => {
+      const first = Promise.withResolvers<Response>();
+      let reads = 0;
+      route(/\/v1\/runners$/, () =>
+        reads++ ? json([record(0), record(2)]) : first.promise
+      );
+      const view = await mount(false);
+      await waitUntil(() => reads === 1);
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reads).to.equal(1);
+      first.resolve(json([record(0)]));
+      await waitUntil(() => view['runners'].length === 2);
+      expect(reads).to.equal(2);
+    });
   });
 
   it('explains no access', async () => {

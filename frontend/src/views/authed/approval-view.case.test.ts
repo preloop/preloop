@@ -198,6 +198,27 @@ describe('ApprovalView in the new console', () => {
     }
   });
 
+  for (const busy of ['loading', 'submitting'] as const)
+    it(`looks again once it is no longer ${busy}`, async () => {
+      startLive();
+      try {
+        const current = request();
+        stubFetch(current, caseOf());
+        const { view } = await mount();
+        await waitUntil(() => !view['loading']);
+        view[busy] = true;
+        dropLive();
+        Object.assign(current, { status: 'approved' });
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(view['approvalRequest']?.status).to.equal('pending');
+        view[busy] = false;
+        await waitUntil(() => view['approvalRequest']?.status === 'approved');
+      } finally {
+        endLive();
+      }
+    });
+
   it('shows the request heading while case evidence is pending', async () => {
     stubFetch(request(), caseOf());
     fetchStub

@@ -188,6 +188,7 @@ export class ConsoleRunnersPage extends RunnersView {
   private readonly menu = new MenuState(this);
   private groups?: CursorChain<RunnerGroup>;
   private members?: CursorChain<RunnerItem>;
+  private counting?: Promise<void>;
   private lifetime = new AbortController();
   private cleanup: Array<() => void> = [];
   private searchTimer?: number;
@@ -306,6 +307,20 @@ export class ConsoleRunnersPage extends RunnersView {
     if (message.type === 'runner_updated') this.fresh = true;
   }
 
+  /** This page shows groups, the open group and a count, not `runners`. */
+  protected override async catchUp(): Promise<void> {
+    if (!this.allowed || this.cache.disposed) return;
+    const { groups, members } = this;
+    const offered = this.fresh;
+    this.fresh = false;
+    await Promise.all([
+      groups?.revalidate(),
+      members?.revalidate(),
+      this.counting?.then(() => this.readCount()),
+    ]);
+    if (offered && groups?.failed) this.fresh = true;
+  }
+
   // -- Reads --------------------------------------------------------------
 
   private anchor(name: string): HTMLElement | null {
@@ -347,6 +362,7 @@ export class ConsoleRunnersPage extends RunnersView {
   }
 
   private readCount(): void {
+    if (this.cache.disposed) return;
     const filters = runnerFilters(this.view);
     const key = JSON.stringify(filters);
     this.countFailed = false;
@@ -363,7 +379,7 @@ export class ConsoleRunnersPage extends RunnersView {
       return;
     }
     if (read.hit) this.count = read.hit;
-    read.refresh.then(
+    this.counting = read.refresh.then(
       (count) => {
         if (JSON.stringify(runnerFilters(this.view)) === key)
           this.count = count;

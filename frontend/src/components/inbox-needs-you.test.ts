@@ -2182,6 +2182,29 @@ describe('Needs you: a saved read that the refresh changes', () => {
       expect(writes).to.deep.equal([]);
     });
 
+    it('looks again once a decision that was being sent is refused', async () => {
+      items = [approval, row(2)];
+      waiting = 2;
+      const el = await fixture<InboxNeedsYou>(
+        html`<inbox-needs-you></inbox-needs-you>`
+      );
+      await waitUntil(() => el.shadowRoot!.querySelector('inbox-decision'));
+      const card = el.shadowRoot!.querySelector('inbox-decision')!;
+      const say = (name: string) =>
+        card.dispatchEvent(
+          new CustomEvent(name, { bubbles: true, composed: true })
+        );
+      say('inbox-deciding');
+      dropLive();
+      items = [row(2)];
+      waiting = 1;
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(el.shadowRoot!.querySelector('inbox-decision')).to.exist;
+      say('inbox-refused');
+      await waitUntil(() => !el.shadowRoot!.querySelector('inbox-decision'));
+    });
+
     it('takes a decision made elsewhere off the page', async () => {
       items = [approval, row(2)];
       waiting = 2;
