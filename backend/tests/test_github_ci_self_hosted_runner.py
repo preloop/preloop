@@ -485,7 +485,7 @@ def test_backend_jobs_have_isolated_postgres_services() -> None:
     jobs = load_ci_jobs()
     for name in ("backend-fast", "test-backend"):
         job = jobs[name]
-        assert job["services"]["postgres"]["ports"] == ["5432"]
+        assert job["services"]["postgres"]["ports"] == ["20000-29999:5432"]
         assert job["services"]["postgres"]["image"] == "pgvector/pgvector:pg16"
         assert "container" not in job
         prepare = next(

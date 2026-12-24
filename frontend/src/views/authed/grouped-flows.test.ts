@@ -1435,6 +1435,16 @@ describe('Grouped Flows and retirement on the new console', () => {
       );
       expect(root.textContent).to.contain('Renamed flow');
       await waitUntil(() => groups(view)!['total'] === 429);
+      // Every later gap counts as well.
+      for (const name of ['Second name', 'Third name']) {
+        members = [member(1, { name })];
+        dropLive();
+        returnLive();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        // The page itself waits a few seconds between two such reads.
+        await paged.revalidate();
+        await waitUntil(() => root.textContent!.includes(name), name);
+      }
     } finally {
       endLive();
     }

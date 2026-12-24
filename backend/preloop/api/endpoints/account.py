@@ -159,6 +159,7 @@ from preloop.schemas.gateway_usage import (
     DashboardTelemetryResponse,
 )
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_ASK,
     AccountGovernanceDefaults,
     AccountGovernanceDefaultsResponse,
     FlowGovernanceResponse,
@@ -236,6 +237,7 @@ from preloop.services.policy.defaults import POLICY_DEFAULTS_META_KEY, parse_def
 from preloop.services.subject_governance import (
     SUBJECT_TYPE_FLOWS,
     SUBJECT_TYPE_MANAGED_AGENTS,
+    claude_code_prompts_value,
     get_account_governance_defaults,
     get_subject_governance,
     governance_revision,
@@ -2904,6 +2906,27 @@ def get_account_flow_governance(
     return _flow_governance_response(account, flow_id)
 
 
+def _governance_payload(
+    stored: dict[str, Any], payload: SubjectGovernanceConfig
+) -> dict[str, Any]:
+    """Return the config to store for a governance update.
+
+    These updates replace the whole config. A client that predates
+    ``claude_code_prompts`` cannot send it and must not reset it.
+
+    Args:
+        stored: Config as stored now, read under the account lock.
+        payload: Update as received.
+
+    Returns:
+        The full config, with a stored choice the client did not mention.
+    """
+    config = payload.model_dump()
+    if "claude_code_prompts" not in payload.model_fields_set:
+        config["claude_code_prompts"] = stored.get("claude_code_prompts")
+    return config
+
+
 def _store_subject_governance(
     db: Session,
     account: Account,
@@ -2938,7 +2961,7 @@ def _store_subject_governance(
         locked.meta_data or {},
         subject_type=subject_type,
         subject_id=subject_id,
-        config=payload.model_dump(),
+        config=_governance_payload(stored, payload),
     )
     crud_account.save_metadata(db, account=locked, meta_data=meta_data)
     db.commit()
@@ -6731,6 +6754,13 @@ def get_native_approval_readiness(
         or defaults.get("native_tool_approvals")
         or "enforce"
     ) != "off"
+    result.claude_code_prompts = CLAUDE_CODE_PROMPTS_ASK
+    result.claude_code_prompts_source = "default"
+    for source, values in (("agent", config), ("account", defaults)):
+        if choice := claude_code_prompts_value(values.get("claude_code_prompts")):
+            result.claude_code_prompts = choice
+            result.claude_code_prompts_source = source
+            break
     from preloop.services.human_items import human_items_settings
 
     result.human_items = human_items_settings(account.meta_data)

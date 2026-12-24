@@ -126,6 +126,12 @@ export function mergeGovernance(
       theirs.native_tool_approvals ?? null,
       'the approval setting'
     ),
+    claude_code_prompts: pick(
+      base.claude_code_prompts ?? null,
+      mine.claude_code_prompts ?? null,
+      theirs.claude_code_prompts ?? null,
+      'who answers Claude Code’s own prompts'
+    ),
   };
   return { config, conflicts };
 }

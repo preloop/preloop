@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -58,6 +59,39 @@ class WritePlan:
 
 
 @dataclass(frozen=True)
+class HoldRecord:
+    """A stored request as plain values, safe to use after its session closes.
+
+    ``run_db_async`` rolls back and closes the session when the operation
+    returns. A row read there is expired, and its next attribute read fails.
+    """
+
+    user_id: UUID
+    digest: str
+    status: str
+    expires_at: datetime
+    payload: dict[str, Any]
+    receipts: list[dict[str, str]]
+
+
+def read(
+    db: Session, account_id: UUID, user_id: UUID, request_id: UUID
+) -> HoldRecord | None:
+    """Copy one request out of the session, within its account and owner."""
+    row = agent_hold.get(db, account_id, user_id, request_id)
+    if row is None:
+        return None
+    return HoldRecord(
+        user_id=row.user_id,
+        digest=row.digest,
+        status=row.status,
+        expires_at=row.expires_at,
+        payload=deepcopy(row.payload),
+        receipts=deepcopy(row.receipts),
+    )
+
+
+@dataclass(frozen=True)
 class Decisions:
     """Verified interactive consent and completed workflow quorums from the host."""
 
@@ -71,7 +105,7 @@ class Decisions:
 
     approval_ids: tuple[str, ...] = ()
 
-    def covers(self, row: models.AgentHold) -> bool:
+    def covers(self, row: models.AgentHold | HoldRecord) -> bool:
         """A requester decision never satisfies an independent workflow."""
         return (
             self.expires_at > datetime.now(UTC)
@@ -130,7 +164,7 @@ def freeze(
     return row.digest
 
 
-def check_frozen(row: models.AgentHold, payload: dict[str, Any]) -> None:
+def check_frozen(row: models.AgentHold | HoldRecord, payload: dict[str, Any]) -> None:
     """Bind the entire re-projected consequence, scope, revision and expiry."""
     if row.expires_at <= datetime.now(UTC):
         raise ToolError("This request has expired.")

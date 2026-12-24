@@ -215,7 +215,7 @@ export class AgentPlan extends LitElement {
       }
       footer {
         position: sticky;
-        bottom: 0;
+        bottom: var(--session-dock, 0px);
         padding-block: var(--sl-spacing-small);
         border-top: 1px solid var(--console-hairline);
         background: var(--console-surface);
