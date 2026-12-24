@@ -19105,7 +19105,12 @@ paths:
       tags:
       - Tools
       summary: Rule Index
-      description: Read one filtered page or its independent count.
+      description: 'Read one filtered page or its independent count.
+
+
+        ``grouped`` shows the identical rules of several tools as one row, and
+
+        ``copies_of`` lists them for one such row.'
       operationId: rule_index_api_v1_console_rules_index_get
       security:
       - bearerAuth: []
@@ -19193,6 +19198,22 @@ paths:
           minimum: 1
           default: 50
           title: Limit
+      - name: grouped
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Grouped
+      - name: copies_of
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Copies Of
       responses:
         '200':
           description: Successful Response
@@ -72278,6 +72299,16 @@ components:
           type: boolean
           title: Remove
           default: false
+        copies:
+          type: boolean
+          title: Copies
+          description: Change the identical rules of the other tools as well
+          default: false
+        keep_enabled:
+          type: boolean
+          title: Keep Enabled
+          description: Leave every changed rule on or off as it is
+          default: false
         samples:
           items:
             additionalProperties: true
@@ -103098,6 +103129,16 @@ components:
         remove:
           type: boolean
           title: Remove
+          default: false
+        copies:
+          type: boolean
+          title: Copies
+          description: Change the identical rules of the other tools as well
+          default: false
+        keep_enabled:
+          type: boolean
+          title: Keep Enabled
+          description: Leave every changed rule on or off as it is
           default: false
         samples:
           items:

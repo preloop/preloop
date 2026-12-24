@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import String, and_, case, func, or_, select, true, update
+from sqlalchemy import String, and_, case, cast, func, or_, select, true, update
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -35,6 +35,35 @@ def _visible_rules(
         c.id.label("config_id"),
         server.label("source"),
         c.managed_agent_id,
+        # One saved pattern becomes one rule per tool, with nothing that links
+        # them. Rules that read the same and act the same are shown together.
+        # A rule without its own name is named after its tool, so it is alone.
+        case(
+            (
+                func.coalesce(r.description, "") == "",
+                cast(func.coalesce(r.id, c.id), String),
+            ),
+            else_=func.md5(
+                cast(
+                    func.jsonb_build_array(
+                        r.description,
+                        func.coalesce(r.condition_expression, "true"),
+                        r.action,
+                        r.approval_behavior,
+                        case(
+                            (
+                                r.action == "require_approval",
+                                func.coalesce(
+                                    r.approval_workflow_id, c.approval_workflow_id
+                                ),
+                            )
+                        ),
+                        c.managed_agent_id,
+                    ),
+                    String,
+                )
+            ),
+        ).label("copy_key"),
     ]
     query = (
         select(*fields)
@@ -125,8 +154,14 @@ def rule_index(
     limit: int = 50,
     cases: bool = False,
     routing: bool = False,
+    grouped: bool = False,
+    copies_of: UUID | None = None,
 ) -> dict[str, Any]:
-    """Seek in the authorized rules, counting against the same filters."""
+    """Seek in the authorized rules, counting against the same filters.
+
+    ``grouped`` answers one row for the identical rules of several tools, with
+    ``copies`` and ``copies_on``. ``copies_of`` lists those rules one by one.
+    """
     c, r, s = models.ToolConfiguration, models.ToolAccessRule, models.MCPServer
     w = models.ApprovalWorkflow
     server = func.coalesce(s.name, c.tool_source)
@@ -170,16 +205,61 @@ def rule_index(
                 w.id.cast(String) == workflow,
             )
         )
+    if copies_of:
+        every = query.subquery()
+        filters.append(
+            func.coalesce(r.id, c.id).in_(
+                select(every.c.id).where(
+                    every.c.copy_key
+                    == select(every.c.copy_key)
+                    .where(every.c.id == copies_of)
+                    .scalar_subquery()
+                )
+            )
+        )
     filtered = query.where(*filters)
     if count:
         total = db.scalar(select(func.count()).select_from(query.subquery()))
-        return {
+        matches = filtered.subquery()
+        result = {
             "total": total,
-            "matched": db.scalar(select(func.count()).select_from(filtered.subquery()))
+            "matched": db.scalar(select(func.count()).select_from(matches))
             if filters
             else total,
         }
+        if grouped:
+            result["rows"] = db.scalar(
+                select(func.count(matches.c.copy_key.distinct()))
+            )
+        return result
     rows = filtered.subquery()
+    if grouped:
+        every = query.subquery()
+        sizes = (
+            select(
+                every.c.copy_key,
+                func.count().label("copies"),
+                func.count().filter(every.c.is_enabled).label("copies_on"),
+            )
+            .group_by(every.c.copy_key)
+            .subquery()
+        )
+        ranked = select(
+            rows,
+            func.row_number()
+            .over(partition_by=rows.c.copy_key, order_by=(rows.c.tool_name, rows.c.id))
+            .label("_copy"),
+        ).subquery()
+        rows = (
+            select(
+                *(column for column in ranked.c if column.name != "_copy"),
+                sizes.c.copies,
+                sizes.c.copies_on,
+            )
+            .join(sizes, sizes.c.copy_key == ranked.c.copy_key)
+            .where(ranked.c["_copy"] == 1)
+            .subquery()
+        )
     result = tool_inventory.page(
         db,
         rows,
@@ -191,13 +271,32 @@ def rule_index(
             "source": rows.c.source,
             "order": rows.c.priority,
             "action": rows.c.action,
+            "tool": func.lower(rows.c.tool_name, type_=String),
         },
     )
     if cases and result["items"]:
-        ids = [str(row["id"]) for row in result["items"]]
-        latest = case_links(db, user, ids)
+        owner = {str(row["id"]): row["copy_key"] for row in result["items"]}
+        if grouped:
+            every = query.subquery()
+            keys = [row["copy_key"] for row in result["items"] if row["copies"] > 1]
+            if keys:
+                owner |= {
+                    str(rule): key
+                    for rule, key in db.execute(
+                        select(every.c.id, every.c.copy_key).where(
+                            every.c.copy_key.in_(keys)
+                        )
+                    )
+                }
+        latest: dict[str, Any] = {}
+        for rule, case_ in case_links(db, user, list(owner)).items():
+            key = owner[rule] if grouped else rule
+            if key not in latest or case_["time"] > latest[key]["time"]:
+                latest[key] = case_
         for row in result["items"]:
-            row["case"] = latest.get(str(row["id"]))
+            row["case"] = latest.get(row["copy_key"] if grouped else str(row["id"]))
+    for row in result["items"]:
+        del row["copy_key"]
     return result
 
 

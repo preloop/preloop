@@ -50,6 +50,7 @@ import {
   request,
   focusTitle,
   primeDirectory,
+  type ToolDirectoryList,
 } from './tool-directory';
 import {
   NATIVE_ADAPTERS,
@@ -93,6 +94,10 @@ interface Entry extends Tool, Destination {
   can_remove?: boolean;
   config_id?: string;
   case?: { id: string; time: string };
+  managed_agent_id?: string;
+  /** Tools with this same rule, and on how many of them it is on. */
+  copies?: number;
+  copies_on?: number;
   mode: string;
   rule?: string;
   rule_id?: string;
@@ -183,7 +188,55 @@ export async function warmRules(session: ConsoleSession): Promise<void> {
       action: '',
       workflow: '',
       sort: 'name',
+      grouped: 'true',
     });
+}
+
+const copyColumns: ConsoleColumn[] = [
+  { label: 'Tool' },
+  { label: 'State' },
+  { label: 'Server' },
+  { label: 'Order', numeric: true },
+  { label: 'Last matched' },
+];
+
+/** The tools behind one row, read when the row opens. */
+@customElement('rule-copies')
+export class RuleCopies extends LitElement {
+  static styles = ruleStyles;
+  @property({ attribute: false }) session!: ConsoleSession;
+  @property() rule = '';
+  /** Changes when the list above is read again. */
+  @property({ attribute: false }) version: unknown;
+  @property({ attribute: false }) present!: (row: Entry) => ConsoleRow;
+  private list?: Directory<Entry>;
+  protected willUpdate(changes: PropertyValues<this>): void {
+    if (
+      this.list &&
+      !['session', 'rule', 'version'].some((key) => changes.has(key as 'rule'))
+    )
+      return;
+    this.list?.pager.disconnect();
+    this.list = new Directory(this, this.session, index, {
+      copies_of: this.rule,
+      sort: 'tool',
+    });
+  }
+  disconnectedCallback(): void {
+    this.list?.pager.disconnect();
+    this.list = undefined;
+    super.disconnectedCallback();
+  }
+  render(): unknown {
+    return this.list?.render(
+      'Tools with this rule',
+      copyColumns,
+      this.present,
+      () => {},
+      'No tool has this rule now.',
+      true
+    );
+  }
 }
 
 @customElement('rule-directory')
@@ -531,7 +584,10 @@ export class RuleDirectory extends LitElement {
       this,
       this.session,
       this.kind === 'rules' ? index : directory,
-      { ...this.filters, ...(this.kind === 'rules' ? {} : { kind: this.kind }) }
+      {
+        ...this.filters,
+        ...(this.kind === 'rules' ? { grouped: 'true' } : { kind: this.kind }),
+      }
     );
   }
   private updateFilter(key: string, value: string): void {
@@ -979,9 +1035,82 @@ export class RuleDirectory extends LitElement {
       : workflowPage + '?tool=' + encodeURIComponent(row.workflow_id);
     return html`<a class="workflow" href=${href} title=${name}>${name}</a>`;
   }
+  /** One tool of a rule that several tools share. */
+  private copyRow = (row: Entry): ConsoleRow => {
+    const one = this.row(row);
+    return {
+      ...one,
+      name: toolLabel({
+        name: row.tool_name,
+        source: row.tool_source ?? row.source,
+      }),
+      facts: [one.facts[0], row.source, one.facts[4], one.facts[5]],
+      compactSummary: undefined,
+    };
+  };
+  /** The same rule on several tools, shown once. */
+  private copiesRow(row: Entry): ConsoleRow {
+    const n = row.copies!;
+    const on = row.copies_on ?? 0;
+    const one = this.row({ ...row, copies: undefined });
+    const href =
+      '/console/rules/edit?' +
+      new URLSearchParams({
+        back: location.pathname + location.search,
+        rule: row.id,
+        copies: '1',
+      });
+    // An agent's own rule has its own editor, one tool at a time.
+    const all = this.manage && !this.proposing && !row.managed_agent_id;
+    return {
+      ...one,
+      href: all ? href : one.href,
+      activate: () =>
+        this.renderRoot
+          .querySelector<ToolDirectoryList>('tool-directory-list')
+          ?.toggleDetails(row.id),
+      facts: [
+        statusBadge(
+          on === n ? 'On' : on ? 'On for ' + on + ' of ' + n : 'Off',
+          on === n ? 'success' : on ? 'warning' : 'neutral'
+        ),
+        n + ' tools',
+        one.facts[2],
+        one.facts[3],
+        'See tools',
+        one.facts[5],
+      ],
+      compactSummary: ' · ' + result(row.action),
+      actions: html`<section>
+        ${
+          all
+            ? html`<a href=${href}>Edit all ${n}</a>
+                ${on < n ? html`<a href=${href + '&operation=enable'}>Enable all</a>` : nothing}
+                ${on ? html`<a href=${href + '&operation=disable'}>Disable all</a>` : nothing}
+                <sl-button
+                  variant="danger"
+                  outline
+                  class="danger"
+                  size="small"
+                  href=${href + '&operation=delete'}
+                  >Delete all</sl-button
+                >`
+            : nothing
+        }
+        <rule-copies
+          class="full"
+          .session=${this.session}
+          .rule=${row.id}
+          .version=${this.list}
+          .present=${this.copyRow}
+        ></rule-copies>
+      </section>`,
+    };
+  }
   private row = (row: Entry): ConsoleRow => {
     if (this.workflows) return this.workflowRow(row);
     if (this.native) return this.nativeRow(row);
+    if ((row.copies ?? 1) > 1) return this.copiesRow(row);
     const advanced = row.tool_default || this.proposing;
     const params = new URLSearchParams({
       back: location.pathname + location.search,
@@ -1547,7 +1676,7 @@ export class RuleDirectory extends LitElement {
           }
         </div>
         <span class="count" data-skeleton-count aria-live="polite"
-          >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
+          >${count ? (count.total ? count.matched.toLocaleString() + ' of ' + count.total.toLocaleString() + (count.rows !== undefined && count.rows < count.matched ? ' rules in ' + count.rows.toLocaleString() + (count.rows === 1 ? ' row' : ' rows') : '') : nothing) : html`<sl-skeleton effect="none"></sl-skeleton>`}</span
         >
       </div>
       ${this.native ? this.anyOf() : nothing}`;

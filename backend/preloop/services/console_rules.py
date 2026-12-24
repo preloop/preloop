@@ -4,7 +4,7 @@ from collections import defaultdict
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, PrivateAttr
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -72,6 +72,14 @@ class RuleChange(DraftToolRule, RouteFields):
     before: UUID | None = None
     widen: bool = False
     remove: bool = False
+    copies: bool = Field(
+        False,
+        description="Change the identical rules of the other tools as well",
+    )
+    keep_enabled: bool = Field(
+        False, description="Leave every changed rule on or off as it is"
+    )
+    _signature: tuple[Any, ...] | None = PrivateAttr(None)
     samples: list[dict[str, Any]] = Field(default_factory=list, max_length=8)
     sample_id: str | None = None
 
@@ -521,6 +529,46 @@ def serialize(rule: models.ToolAccessRule) -> dict[str, Any]:
     }
 
 
+def signature(target: dict[str, Any], rule: models.ToolAccessRule) -> tuple[Any, ...]:
+    """What makes two rules the same to a reader, as in the rule index."""
+    config = target["config"]
+    return (
+        rule.description,
+        rule.condition_expression or "true",
+        rule.action,
+        rule.approval_behavior,
+        (rule.approval_workflow_id or (config and config.approval_workflow_id))
+        if rule.action == "require_approval"
+        else None,
+    )
+
+
+def bind_copies(targets: list[dict[str, Any]], change: RuleChange) -> None:
+    """Select every available tool with the same rule as ``change.rule_id``."""
+    change.ids = []
+    change._signature = None
+    found = [
+        (target, rule)
+        for target in targets
+        for rule in target["rules"]
+        if rule.id == change.rule_id
+    ]
+    if not found:
+        return
+    same = signature(*found[0])
+    if not same[0]:
+        # Without a name of its own a rule is never one of several.
+        change.ids = [found[0][0]["id"]]
+        return
+    change._signature = same
+    change.ids = [
+        target["id"]
+        for target in targets
+        if not target["unavailable"]
+        and any(signature(target, rule) == same for rule in target["rules"])
+    ]
+
+
 def ordered(
     target: dict[str, Any], change: RuleChange, user: models.User
 ) -> tuple[
@@ -530,6 +578,10 @@ def ordered(
     # Caller restrictions have their own order, independent of general rules.
     rules = [] if change.scoped else list(target["rules"])
     existing = next((r for r in rules if r.id == change.rule_id), None)
+    if existing is None and change._signature and not change.scoped:
+        existing = next(
+            (r for r in rules if signature(target, r) == change._signature), None
+        )
     if change.rule_id and not change.scoped and not existing:
         raise ValueError("The original rule is no longer available on this tool.")
     position = rules.index(existing) if existing else len(rules)
@@ -546,7 +598,7 @@ def ordered(
         raise ValueError("Choose the rule to delete.")
     expression = change.condition_expression or "true"
     draft = models.ToolAccessRule(
-        id=change.rule_id or uuid4(),
+        id=existing.id if existing else change.rule_id or uuid4(),
         account_id=user.account_id,
         description=change.description,
         condition_expression=expression,
@@ -562,7 +614,9 @@ def ordered(
         else change.workflow_id
         if change.action == "require_approval"
         else None,
-        is_enabled=change.is_enabled,
+        is_enabled=existing.is_enabled
+        if existing and change.keep_enabled
+        else change.is_enabled,
     )
     if not change.remove:
         rules.insert(
