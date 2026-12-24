@@ -68,6 +68,18 @@ function amount(value: string): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : NaN;
 }
 
+/** Totals read before a price changed must not come back as the last answer. */
+function pricesChanged(): void {
+  currentConsoleSession()?.cache?.invalidate(
+    'spend.series',
+    'spend.groups',
+    'spend.groups.count',
+    'spend.work',
+    'spend.attention',
+    'console.briefing.usage'
+  );
+}
+
 /**
  * Set the price of one model where the question was asked. Saving stores the
  * account price from the first request it should cover; changing past
@@ -278,6 +290,7 @@ export class InboxPriceForm extends LitElement {
         this.undo = () => deleteModelPriceOverride(created.id);
       }
       if (!this.live(generation)) return;
+      pricesChanged();
       this.step = 'saved';
       void this.said();
     } catch (error) {
@@ -363,9 +376,20 @@ export class InboxPriceForm extends LitElement {
   }
 
   private finish(text: string): void {
+    pricesChanged();
+    const undo = this.undo;
     this.dispatchEvent(
       new CustomEvent<PriceSetDetail>('price-set', {
-        detail: { alias: this.subject.alias, text, undo: this.undo },
+        detail: {
+          alias: this.subject.alias,
+          text,
+          undo:
+            undo &&
+            (async () => {
+              await undo();
+              pricesChanged();
+            }),
+        },
         bubbles: true,
       })
     );

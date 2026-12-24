@@ -1628,6 +1628,7 @@ export class InboxNeedsYou extends LitElement {
         cache?.invalidate(
           'console.inbox',
           'console.inbox.count',
+          'console.inbox.dismissed',
           'console.home.inbox'
         );
         void refreshInboxCount();
@@ -1646,6 +1647,7 @@ export class InboxNeedsYou extends LitElement {
       cache?.invalidate(
         'console.inbox',
         'console.inbox.count',
+        'console.inbox.dismissed',
         'console.home.inbox'
       );
       void refreshInboxCount();
@@ -1684,6 +1686,7 @@ export class InboxNeedsYou extends LitElement {
       this.cache?.invalidate(
         'console.inbox',
         'console.inbox.count',
+        'console.inbox.dismissed',
         'console.home.inbox'
       );
       void refreshInboxCount();
@@ -1722,6 +1725,7 @@ export class InboxNeedsYou extends LitElement {
       cache?.invalidate(
         'console.inbox',
         'console.inbox.count',
+        'console.inbox.dismissed',
         'console.home.inbox'
       );
       void refreshInboxCount();
@@ -1741,6 +1745,7 @@ export class InboxNeedsYou extends LitElement {
           cache?.invalidate(
             'console.inbox',
             'console.inbox.count',
+            'console.inbox.dismissed',
             'console.home.inbox'
           );
           void refreshInboxCount();

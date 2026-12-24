@@ -1,3 +1,5 @@
+import { ConsoleReadCache } from '../console-read-cache';
+import { currentConsoleSession, setConsoleSession } from '../console-session';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 import type { InboxRow } from '../console-inbox-item';
@@ -187,6 +189,21 @@ describe('inbox-notice: fixes in place', () => {
       if (init?.method === 'DELETE') return json(null, 204);
       return json([]);
     });
+    const cache = new ConsoleReadCache({
+      scope: 'one',
+      account: 'a',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: '1',
+    });
+    setConsoleSession({
+      enabled: true,
+      cache,
+      permissions: currentConsoleSession()?.permissions,
+    });
+    const totals = { resource: 'spend.series' };
+    await cache.read(totals, async () => 1).refresh;
+    expect(cache.peek(totals)?.value).to.equal(1);
     const element = await mount(free());
     const details = heard(element);
     const form = await price(element);
@@ -204,6 +221,8 @@ describe('inbox-notice: fixes in place', () => {
     type(form, 'output', '8');
     button(form, 'Save price')!.click();
     await waitUntil(() => text(form).includes('The price is saved'));
+    // Spend and Home may not paint totals from before the price.
+    expect(cache.peek(totals)).to.equal(undefined);
     const [saved] = calls('POST', 'pricing-overrides');
     const body = JSON.parse(saved.args[1].body);
     expect(body).to.include({
@@ -222,6 +241,7 @@ describe('inbox-notice: fixes in place', () => {
     );
     await details[0].undo!();
     expect(calls('DELETE', 'pricing-overrides/override-1')).to.have.length(1);
+    setConsoleSession(null);
   });
 
   it('corrects a saved $0 instead of adding a price that would lose to it', async () => {
