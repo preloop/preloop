@@ -712,6 +712,31 @@ describe('FlowExecutionView in the new console', () => {
     expect(text(frame.shadowRoot)).to.contain('4 tool calls');
   });
 
+  it('keeps the run for a return and forgets it once the server refuses it', async () => {
+    let refused = false;
+    stubFetch(execution(), runCase(), undefined, null, (url, method) =>
+      refused && method === 'GET' && url.endsWith('/executions/exec-1')
+        ? Promise.resolve(json({ detail: 'Not found' }, 404))
+        : null
+    );
+    const cache = await activate('viewer', ['view_flows', 'view_cost']);
+    const kept = (resource: string) =>
+      cache.peek({ resource, filters: { id: 'exec-1' } });
+    const { view } = await mount();
+    await waitUntil(() => kept('run') && kept('run-logs') && kept('run-calls'));
+    view.remove();
+    expect(kept('run'), 'leaving the page dropped its copy').to.exist;
+    refused = true;
+    const back = await fixture<FlowExecutionView>(
+      html`<flow-execution-view executionId="exec-1"></flow-execution-view>`
+    );
+    await waitUntil(
+      () => !kept('run') && !kept('run-logs') && !kept('run-calls')
+    );
+    await back.updateComplete;
+    expect(text(back.shadowRoot)).not.to.contain('PR reviewer');
+  });
+
   it('drops the old cost and reloads a still-visible run after revocation', async () => {
     stubFetch(continuation(), runCase());
     await activate('viewer', ['view_flows', 'view_cost']);

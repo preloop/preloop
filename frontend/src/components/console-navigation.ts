@@ -681,6 +681,8 @@ export class ConsoleNavigation extends LitElement {
   private _pending = new Set<Revealable>();
   private _saving = false;
   private _ready = false;
+  /** The live mask is here. Until then the sidebar may be a kept copy. */
+  private _live = false;
   private _all = false;
 
   @query('.vnav .close') private _closeButton?: HTMLButtonElement;
@@ -1016,7 +1018,8 @@ export class ConsoleNavigation extends LitElement {
 
   protected willUpdate(changed: Map<string, unknown>): void {
     const saved = preferences.getConsolePreferences();
-    const mask = preferences.getNavigation();
+    const live = preferences.getNavigation();
+    const mask = live ?? preferences.getRememberedNavigation();
     if (this._scope !== saved.scope) {
       this._pending.clear();
       this._saveFailed = false;
@@ -1033,6 +1036,7 @@ export class ConsoleNavigation extends LitElement {
     }
     this._scope = saved.scope;
     this._ready = !!saved.scope && mask?.scope === saved.scope && !this.loading;
+    this._live = this._ready && !!live;
     this._all = saved.show_everything;
     const current = {
       owner: this.owner,
@@ -1130,6 +1134,8 @@ export class ConsoleNavigation extends LitElement {
         )
         ?.scrollIntoView({ block: 'nearest' });
     }
+    // A kept copy only draws. What to remember comes from the live answer.
+    if (!this._live) return;
     for (const id of this._sidebar.additions) this._pending.add(id);
     if (!this._saving && !this._saveFailed && this._sidebar.additions.length)
       void this._remember();

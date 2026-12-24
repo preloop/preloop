@@ -724,6 +724,43 @@ describe('Grouped extension decisions', () => {
     expect(await count(1, 1, 1)).to.equal('1 of 1 definition 1 installation');
     expect(await count(3, 4, 3)).to.equal('3 of 3 definitions 4 installations');
   });
+  it('places the list once no notice can still arrive above it', async () => {
+    setConsoleSession(session);
+    const settings = Promise.withResolvers<Response>();
+    const rows = Promise.withResolvers<void>();
+    api = mockApi({ routes: [page()] });
+    const serve = window.fetch;
+    const asked: string[] = [];
+    window.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), location.origin);
+      asked.push(pathname);
+      if (/extension-(content|inventory)\/settings$/.test(pathname))
+        return settings.promise.then((r) => r.clone());
+      if (pathname === directory) await rows.promise;
+      return serve(input, init);
+    }) as typeof fetch;
+    try {
+      const el = await fixture(
+        html`<extension-directory
+          .session=${session}
+          address=${inventory}
+        ></extension-directory>`
+      );
+      const root = el.shadowRoot!;
+      const list = () => root.querySelector('tool-directory-list');
+      await waitUntil(() => asked.some((path) => path.endsWith('/settings')));
+      await nextFrame();
+      expect(!!list()).to.equal(false);
+      // A failed setting has no notice to show, so it holds nothing back.
+      settings.resolve(new Response('{}', { status: 500 }));
+      await waitUntil(() => !!list());
+      expect(root.textContent).not.to.contain('50 of 212');
+      rows.resolve();
+      await waitUntil(() => !!root.textContent?.includes('50 of 212'));
+    } finally {
+      window.fetch = serve;
+    }
+  });
   it('renders only the visible page window, counts independently and drops hidden selections on a filter change', async () => {
     api = mockApi({ routes: [page()] });
     const el = await fixture(

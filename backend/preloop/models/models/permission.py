@@ -187,8 +187,13 @@ class RolePermission(Base):
 
     # Relationships
     role: Mapped["Role"] = relationship("Role", back_populates="role_permissions")
+    # Joined, so reading what a role allows is one statement. Permission checks
+    # walk the whole list, which otherwise costs one statement per permission.
     permission: Mapped["Permission"] = relationship(
-        "Permission", back_populates="role_permissions"
+        "Permission",
+        back_populates="role_permissions",
+        lazy="joined",
+        innerjoin=True,
     )
 
     # Unique constraint: one permission per role

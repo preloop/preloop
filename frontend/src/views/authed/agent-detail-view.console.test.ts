@@ -382,6 +382,48 @@ describe('AgentDetailView in the new console', () => {
     ).to.deep.equal(['Activity', 'Access', 'Rules', 'Cost', 'Extensions']);
   });
 
+  it('replaces the kept copy with the live answer', async () => {
+    const query = { resource: 'agent-identity', filters: { agent: 'agent-1' } };
+    (await mount()).remove();
+    world.agent = agent({ display_name: 'Renamed agent' });
+    await waitUntil(() => currentConsoleSession()!.cache.peek(query));
+    const el = await mount();
+    await waitUntil(() =>
+      $(el, 'h1[data-agent-heading]')!.textContent!.includes('Renamed agent')
+    );
+  });
+
+  it('drops the kept copy when the server no longer answers for it', async () => {
+    (await mount()).remove();
+    const query = { resource: 'agent-identity', filters: { agent: 'agent-1' } };
+    await waitUntil(() => currentConsoleSession()!.cache.peek(query));
+    fetchStub.callsFake(async (input: RequestInfo | URL, init?: RequestInit) =>
+      /\/agents\/agent-1\?.*include=&/.test(String(input))
+        ? json({}, 404)
+        : route(input, init)
+    );
+    const el = document.createElement('agent-detail-view') as AgentDetailView;
+    el.onBeforeEnter({ params: { agentId: 'agent-1' }, search: '' });
+    await fixture(el);
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Failed'));
+    expect($(el, 'h1[data-agent-heading]')).to.equal(null);
+    expect(currentConsoleSession()!.cache.peek(query)).to.equal(undefined);
+  });
+
+  it('never keeps a withheld price', async () => {
+    world.agent = agent({ cost_withheld: true });
+    await mount();
+    const cache = currentConsoleSession()!.cache;
+    await waitUntil(() =>
+      cache.peek({ resource: 'agent-identity', filters: { agent: 'agent-1' } })
+    );
+    const totals = cache.peek<{ aggregate: unknown }>({
+      resource: 'agent-totals',
+      filters: { agent: 'agent-1', range: 'last-30' },
+    });
+    expect(totals?.value.aggregate ?? null).to.equal(null);
+  });
+
   it('offers sharing in the header, read only for an agent shared with you', async () => {
     type Mount = HTMLElement & { context: Json };
     const sharing = (el: AgentDetailView) =>
@@ -404,8 +446,9 @@ describe('AgentDetailView in the new console', () => {
       read_only: true,
       owner_name: 'Example parent',
     });
+    // The page returns with its kept copy; the live answer corrects it.
     const shared = await mount();
-    expect(sharing(shared).context.readOnly).to.equal(true);
+    await waitUntil(() => sharing(shared).context.readOnly === true);
     expect(sharing(shared).context.sharedFrom).to.equal('Example parent');
   });
 
@@ -690,6 +733,7 @@ describe('AgentDetailView in the new console', () => {
       el.remove();
     }
     world.agent = agent({ tags: { compute: 'ssh', vnc: 'true' } });
+    currentConsoleSession()!.cache.invalidate();
     for (const panel of PANELS) {
       const el = await mount('?tab=' + panel);
       await waitUntil(() => $(el, '.ap-panel-head h2'), panel);

@@ -951,7 +951,7 @@ export class GatewayConsole extends LitElement {
     }
     return html`<div
       class="card table"
-      aria-busy=${this.loadingPage ? 'true' : 'false'}
+      aria-busy=${this.loadingPage && !items ? 'true' : 'false'}
     >
       <table aria-label="Gateway requests">
         <thead>

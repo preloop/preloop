@@ -31,6 +31,7 @@ import {
   setConsoleFramesAvailable,
   setNewConsole,
   CONSOLE_FRAME_HINT_KEY,
+  CONSOLE_NAVIGATION_HINT_KEY,
 } from '../../utils/console-preferences';
 import './console-shell';
 import { newFrameOffset, type ConsoleShell } from './console-shell';
@@ -288,6 +289,7 @@ describe('console frame in the shell', () => {
     quiet.ms = 0;
     // Each test is the first visit of this browser.
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
     resetPricingContentForTests();
     await setConsoleFramesAvailable(false);
     resetConsoleServer();
@@ -345,6 +347,7 @@ describe('console frame in the shell', () => {
     await setConsoleFramesAvailable(false);
     quiet.ms = 2_500;
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
     fetchStub.restore();
     localStorage.removeItem('accessToken');
     window.history.replaceState({}, '', '/');

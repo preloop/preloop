@@ -118,7 +118,13 @@ const CONFIRM_TIMEOUT_MS = 30_000;
  * It only picks the frame to draw first. The server authorizes every read.
  */
 export const CONSOLE_FRAME_HINT_KEY = 'preloop.console.frame';
-let frameOwner: { id: string; account: string } | undefined;
+/**
+ * The last sidebar the server allowed one person in one account. It only
+ * draws the sidebar until the live answer arrives; `getNavigation` never
+ * returns it, so no page, search or write treats it as access.
+ */
+export const CONSOLE_NAVIGATION_HINT_KEY = 'preloop.console.navigation';
+let frameOwner: { id: string; account: string; access: string } | undefined;
 /** New is on screen before its choice was confirmed, so nothing is saved. */
 let provisional: 'remembered' | 'visit' | undefined;
 let confirming: number | undefined;
@@ -193,6 +199,87 @@ export function returningToOverview(): boolean {
 
 export function getNavigation(): ConsoleNavigation | null {
   return navigation;
+}
+
+type NavigationHint = Pick<
+  ConsoleNavigation,
+  'scope' | 'children' | 'exists' | 'basis' | 'outcomes'
+>;
+let navigationHint: { raw: string; mask: NavigationHint } | undefined;
+
+/** The sidebar to draw while the live one loads. Never an authority. */
+export function getRememberedNavigation(): NavigationHint | null {
+  if (
+    !frameOwner ||
+    !preferences.scope ||
+    preferences.impersonating ||
+    !isNewConsole() ||
+    isDelegatedLogin()
+  )
+    return null;
+  try {
+    const raw = localStorage.getItem(CONSOLE_NAVIGATION_HINT_KEY);
+    if (!raw) return null;
+    if (navigationHint?.raw === raw)
+      return navigationHint.mask.scope === preferences.scope
+        ? navigationHint.mask
+        : null;
+    const hint = JSON.parse(raw);
+    if (
+      hint?.owner !== frameOwner.id ||
+      hint.account !== frameOwner.account ||
+      hint.access !== frameOwner.access ||
+      typeof hint.scope !== 'string' ||
+      !hint.children ||
+      typeof hint.children !== 'object' ||
+      !Object.values(hint.children).every(Array.isArray)
+    ) {
+      forgetNavigation();
+      return null;
+    }
+    const mask: NavigationHint = {
+      scope: hint.scope,
+      children: hint.children,
+      exists: hint.exists ?? {},
+      basis: hint.basis,
+      outcomes: Array.isArray(hint.outcomes) ? hint.outcomes : undefined,
+    };
+    navigationHint = { raw, mask };
+    return mask.scope === preferences.scope ? mask : null;
+  } catch {
+    forgetNavigation();
+    return null;
+  }
+}
+
+function forgetNavigation(): void {
+  navigationHint = undefined;
+  try {
+    localStorage.removeItem(CONSOLE_NAVIGATION_HINT_KEY);
+  } catch {
+    /* The hint is optional. */
+  }
+}
+
+/** Entry names only, for this person, account and set of permissions. */
+function rememberNavigation(mask: ConsoleNavigation): void {
+  if (!frameOwner || preferences.impersonating || isDelegatedLogin()) return;
+  try {
+    const hint = JSON.stringify({
+      owner: frameOwner.id,
+      account: frameOwner.account,
+      access: frameOwner.access,
+      scope: mask.scope,
+      children: mask.children,
+      exists: mask.exists,
+      basis: mask.basis,
+      outcomes: mask.outcomes,
+    });
+    if (localStorage.getItem(CONSOLE_NAVIGATION_HINT_KEY) !== hint)
+      localStorage.setItem(CONSOLE_NAVIGATION_HINT_KEY, hint);
+  } catch {
+    /* The hint is optional. */
+  }
 }
 
 export function consoleSwitchState():
@@ -270,7 +357,12 @@ async function readFrame(): Promise<ConsoleFrame> {
   // The Overview manifest includes private rows. Classic still needs it,
   // but only after verifying membership, alongside the passive choice read.
   beginOverviewShell();
-  frameOwner = { id: profile.id, account: profile.account_id };
+  frameOwner = {
+    id: profile.id,
+    account: profile.account_id,
+    // A changed permission set never meets the sidebar of the old one.
+    access: JSON.stringify(profile.permissions?.slice().sort() ?? null),
+  };
   await setConsoleFramesAvailable(true);
   if (choiceUnavailable)
     return {
@@ -410,6 +502,7 @@ function rememberedFrame(): FrameHint | undefined {
 }
 
 function forgetFrame(): void {
+  forgetNavigation();
   try {
     localStorage.removeItem(CONSOLE_FRAME_HINT_KEY);
   } catch {
@@ -614,6 +707,7 @@ export function loadConsolePreferences(
       if (signal.aborted || start !== version) return;
       const status = error instanceof ApiError ? error.status : undefined;
       if (status === 401) {
+        forgetNavigation();
         comparison = undefined;
         reset();
       } else if (needsChoice || status === 403) {
@@ -666,13 +760,16 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       }
       resyncedScope = undefined;
       navigation = data;
+      rememberNavigation(data);
       notify();
       return data;
     })
     .catch((error: unknown) => {
       if (signal.aborted || projecting !== attempt) return null;
-      if (error instanceof ApiError && [401, 403].includes(error.status))
+      if (error instanceof ApiError && [401, 403].includes(error.status)) {
+        forgetNavigation();
         reset();
+      }
       throw error;
     })
     .finally(() => {
@@ -1103,6 +1200,8 @@ window.addEventListener('auth-change', (event) => {
   frameOwner = undefined;
   // Signing out leaves nothing on this browser for the next person.
   if (!localStorage.getItem('accessToken')) forgetFrame();
+  // Another login or account starts from its own live sidebar.
+  forgetNavigation();
   reset();
   // The shell will read the next person's choice after verifying membership.
 });

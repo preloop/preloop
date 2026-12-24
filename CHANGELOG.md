@@ -106,6 +106,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   768 px up, so a page can use the full width. The choice is kept in this
   browser. While it is hidden, the button carries the Inbox count.
 - New console: a person's page and **Delivery** no longer jump while they load.
+- New console: an agent, a run, a person, **Gateway traffic** and **Imports**
+  show their last answer at once when you return, then update. A kept answer
+  belongs to one person in one account and is dropped at sign-out, on an account
+  switch or when access is refused. The menu is drawn the same way after a
+  reload, so it no longer waits on grey bars.
+- New console: Runners, Webhooks, Cost breakdowns, Extensions, the weekly review,
+  Imports, Pricing and the agent page move less, or not at all, while they load.
+- Permission checks read a role in one database statement instead of one for each
+  permission. A runner policy provider can answer for a whole roster at once.
 - New console: people who may not read the audit log no longer see **Audit log**
   in the menu. The entry is named **Records** or **Artifacts**, the page they can
   open.

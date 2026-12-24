@@ -100,7 +100,7 @@ export class ConsoleReadCache {
 
   constructor(
     scope: ConsoleScope,
-    private readonly capacity = 64
+    private readonly capacity = 128
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1)
       throw new RangeError('Invalid cache capacity');

@@ -101,6 +101,22 @@ describe('spend-pricing-models', () => {
           String(c.args[0]).includes('/attention/dismissals')
       );
 
+  it('says when both lists have their height', async () => {
+    const settled = sinon.spy();
+    const element = document.createElement('spend-pricing-models');
+    element.addEventListener('models-settled', settled);
+    document.body.append(element);
+    await waitUntil(() =>
+      element.shadowRoot!.querySelector('#missing ~ ul li')
+    );
+    // The list of $0 models still waits for the usage of the period.
+    expect(settled.called).to.equal(false);
+    element.usage = [usage('zero-model')];
+    await element.updateComplete;
+    expect(settled.calledOnce).to.equal(true);
+    element.remove();
+  });
+
   it('opens one price form at a time, on the row', async () => {
     const element = await mount();
     row(element, 'gap:model-a')
