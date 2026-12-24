@@ -509,6 +509,37 @@ describe('Fix and run again', () => {
     });
   });
 
+  it('offers an amount the form takes for a very small spend limit', async () => {
+    reply['flows/flow'] = () =>
+      json({ id: 'flow', prompt_template: 'Review it', max_budget: 0.004 });
+    const el = await open({
+      limit: { ...turnLimit, setting: 'max_budget', allowed: 0.004 },
+    });
+    await click(el, 'Continue');
+    await waitUntil(() => root(el).querySelector('input[name="max_budget"]'));
+    expect(button(el, 'Check change')!.hasAttribute('disabled')).to.equal(
+      false
+    );
+    await click(el, 'Check change');
+    await waitUntil(() => posts.length === 1);
+    expect(posts[0].body.changes).to.deep.equal({ max_budget: 0.01 });
+  });
+
+  it('offers another way out when the limit cannot be raised', async () => {
+    const top = {
+      ...turnLimit,
+      setting: 'timeout_seconds' as const,
+      allowed: 86_400,
+    };
+    expect(branchFor('limit_time', top)).to.equal('prompt');
+    const el = await open({ limit: top });
+    expect(root(el).textContent).to.not.contain('A higher limit');
+    expect(root(el).textContent).to.contain('cannot be set higher');
+    await click(el, 'Continue');
+    await waitUntil(() => root(el).querySelector('textarea'));
+    expect(button(el, 'Recheck') ?? button(el, 'Check change')).to.exist;
+  });
+
   it('keeps a limit someone already raised', async () => {
     reply['flows/flow'] = () =>
       json({ id: 'flow', prompt_template: 'Review it', max_iterations: 200 });

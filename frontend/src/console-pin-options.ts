@@ -266,7 +266,7 @@ export default {
     "sort": "amount name"
   },
   "gateway": {
-    "range": "24h 7d 30d 90d",
+    "range": "24h 7d 30d 90d 1y",
     "result": "allowed failed rate_limited unpriced"
   },
   "budgets": {
