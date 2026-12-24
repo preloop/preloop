@@ -12,7 +12,8 @@ import { pinControl } from '../../components/pin-view';
 import { css, html, LitElement, nothing, svg, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
 import { repeat } from 'lit/directives/repeat.js';
-import { getAccountDetails } from '../../api';
+import { getAccountDetails, getUserProfile } from '../../api';
+import '../../components/fleet-map-launcher';
 import '../../components/map-node';
 import './home-map-table';
 import type { MapTableRow } from './home-map-table';
@@ -37,6 +38,7 @@ import {
   type MapKind,
   type MapLane,
   type MapNode,
+  type MapWindow,
 } from '../../console-map-api';
 import { currentConsoleSession } from '../../console-session';
 import {
@@ -45,6 +47,7 @@ import {
 } from '../../console-transition';
 import { LOCATION_CHANGED } from '../../router';
 import { historyStateForNavigation } from '../../utils/in-app-history';
+import { memberMayOpenActivity } from '../../utils/fleet-map-access';
 import { pageTitle } from '../../utils/page-title';
 import consoleStyles from '../../styles/console-styles.css?inline';
 import { reducedMotionStyles } from '../../styles/reduced-motion';
@@ -55,6 +58,13 @@ import {
   updateConsolePreferences,
 } from '../../utils/console-preferences';
 
+/** The work activity map opens on the period the map already shows. */
+const WINDOW_RANGE: Record<MapWindow, string> = {
+  '24h': 'last-24h',
+  '7d': 'last-7',
+  '30d': 'last-30',
+  '1y': 'last-365',
+};
 /** Nodes shown per kind before a group is drilled into. */
 export const GROUP_PREVIEW = 8;
 const LEGEND = 'Solid line · Own sign-in. Dashed line · Shared connection.';
@@ -501,6 +511,9 @@ export class HomeMap extends LitElement {
     `,
   ];
 
+  /** Who opens the work activity map; the server scopes what it shows. */
+  @state() private reader?: { userId: string; instanceAdmin: boolean };
+
   connectedCallback(): void {
     super.connectedCallback();
     document.title = pageTitle('Map');
@@ -529,6 +542,7 @@ export class HomeMap extends LitElement {
       this.scopeLost = true;
       this.map = undefined;
       this.account = this.selected = this.addFor = '';
+      this.reader = undefined;
       this.extra.clear();
       this.cursors.clear();
       this.extraEdges = [];
@@ -544,11 +558,22 @@ export class HomeMap extends LitElement {
     const nav = (): void => {
       const mask = getNavigation();
       if (mask && !mask.children.home?.includes('map')) clear();
+      this.requestUpdate();
     };
     nav();
     this.cleanup.push(subscribeConsolePreferences(nav));
     if (this.scopeLost) return;
     void this.read();
+    // The work activity map keeps its own places and filters per person.
+    void getUserProfile()
+      .then((user) => {
+        if (user?.id && this.isConnected && !this.scopeLost && !cache?.disposed)
+          this.reader = {
+            userId: String(user.id),
+            instanceAdmin: user.is_superuser === true,
+          };
+      })
+      .catch(() => undefined);
     void getAccountDetails()
       .then((details: { organization_name?: string | null }) => {
         const name = details?.organization_name?.trim();
@@ -1445,6 +1470,20 @@ export class HomeMap extends LitElement {
           ${gaps}${this.view === 'map' ? html`${gaps ? html`<br />` : nothing}${LEGEND}` : nothing}
         </p>
         ${devices ? html`<a href="/console/devices">Devices</a>` : nothing}
+        ${
+          this.reader &&
+          memberMayOpenActivity(
+            getNavigation(),
+            currentConsoleSession()?.permissions
+          )
+            ? html`<fleet-map-launcher
+                activity
+                time-range=${WINDOW_RANGE[this.filters.window]}
+                user-id=${this.reader.userId}
+                ?instance-admin=${this.reader.instanceAdmin}
+              ></fleet-map-launcher>`
+            : nothing
+        }
       </div>
       ${
         this.staleSince && this.map

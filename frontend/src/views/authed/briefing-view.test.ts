@@ -1207,7 +1207,7 @@ describe('Home in the new frame', () => {
     const card = view.shadowRoot!.querySelector('plan-card')!;
     await card.updateComplete;
     expect(card.shadowRoot!.querySelector('.summary')!.textContent).to.equal(
-      '0 verified · 0 skipped · Bring the team next · Jane Doe'
+      'Bring the team next · Jane Doe'
     );
   });
 
@@ -1325,7 +1325,7 @@ describe('Home in the new frame', () => {
     };
 
     beforeEach(() => {
-      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      mask = { home: ['briefing'], agents: ['agents'] };
       fleet = sinon.stub().returns(new Promise<Response>(() => undefined));
       const stub = window.fetch as sinon.SinonStub;
       stub.withArgs(sinon.match(/console\/navigation$/)).callsFake(async () =>
@@ -1363,6 +1363,14 @@ describe('Home in the new frame', () => {
         expect(view.shadowRoot!.querySelector('dashboard-view')).to.equal(null);
       });
     }
+
+    it('leaves it to the Map page once Home has a Map tab', async () => {
+      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      const view = await memberHome(['view_agents']);
+      await waitUntil(() => view.shadowRoot!.querySelector('nav.tabs'));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(launcher(view)).to.equal(null);
+    });
 
     it('opens by keyboard, dismisses with Escape and returns focus', async () => {
       await setViewport({ width: 1280, height: 900 });
@@ -1405,7 +1413,7 @@ describe('Home in the new frame', () => {
       mask = { home: ['briefing'] };
       await loadNavigation();
       await waitUntil(() => !launcher(view));
-      mask = { home: ['briefing', 'map'], agents: ['agents'] };
+      mask = { home: ['briefing'], agents: ['agents'] };
       await loadNavigation();
       await waitUntil(() => launcher(view));
       setConsoleSession(null);
