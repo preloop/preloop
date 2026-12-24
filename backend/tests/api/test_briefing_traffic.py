@@ -216,6 +216,31 @@ def test_requests_the_caller_cancelled_are_not_failures(
     assert read() == (1, [502], [502])
 
 
+@pytest.mark.parametrize(
+    ("status", "hours", "over"), [(503, 48, True), (503, 1, False), (403, 48, False)]
+)
+def test_an_outage_that_ended_is_over_on_home_and_in_the_inbox(
+    client: TestClient,
+    db_session: Session,
+    test_user: models.User,
+    status: int,
+    hours: int,
+    over: bool,
+) -> None:
+    """Home sends nobody to the Inbox for a failure the Inbox dropped."""
+    _save(client, new_console=True)
+    usage = _seed(db_session, test_user, "paid")
+    usage.status_code = status
+    usage.error_class = "upstream_overloaded" if status == 503 else None
+    usage.model_alias = "large-model"
+    usage.timestamp = (datetime.now(UTC) - timedelta(hours=hours)).replace(tzinfo=None)
+    db_session.flush()
+    plane = client.get(ROOT + "gateway?range=7d").json()["details"]["planes"]["model"]
+    assert [group["over"] for group in plane["failures"]] == [over]
+    items = client.get("/api/v1/console/inbox?kind=failures").json()["items"]
+    assert any(item["id"] == "model:large-model" for item in items) is not over
+
+
 def test_threshold() -> None:
     """Projection starts at one tenth of a finite period with positive spend."""
     start = datetime.now(UTC)

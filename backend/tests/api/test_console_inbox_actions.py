@@ -1,11 +1,13 @@
 """Inbox rows carry what a person needs to answer them in place."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -263,10 +265,38 @@ def test_usage_rows_carry_the_id_of_the_free_answer(
         "estimated_cost": 0,
         "zero_priced_request_count": 1,
     }
-    read = ModelGatewayUsageService._model_row_to_schema
+    read = ModelGatewayUsageService._account_model_row_to_schema
     assert read(row).zero_price_item_id == item
     row["zero_priced_request_count"] = 0
     assert read(row).zero_price_item_id is None
+
+
+def test_only_account_usage_carries_the_free_answer_id(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """Session, flow and key usage have no such question, so no id."""
+    from preloop.schemas import gateway_usage as schemas
+
+    used(db_session, test_user, "example-free")
+    summary = client.get("/api/v1/account/gateway-usage/summary").json()
+    assert [row["zero_price_item_id"] for row in summary["usage_by_model"]] == [
+        "pricing:zero-priced:example-free"
+    ]
+    # A later priced request does not move the time of the newest $0 one.
+    newest = rows(db_session, test_user, "pricing:")[0]["evidence"]["newest_at"]
+    used(db_session, test_user, "example-free", ago=timedelta(0), estimated_cost=2)
+    (row,) = client.get("/api/v1/account/gateway-usage/summary").json()[
+        "usage_by_model"
+    ]
+    assert datetime.fromisoformat(row["zero_priced_last_at"]) == (
+        datetime.fromisoformat(newest)
+    )
+    for other in (
+        schemas.RuntimeSessionUsageByModel,
+        schemas.GatewayUsageByModel,
+        schemas.ManagedAgentUsageByModel,
+    ):
+        assert "zero_price_item_id" not in other.model_fields
 
 
 def test_a_set_answer_lists_each_model_and_its_own_id(
@@ -474,10 +504,44 @@ def test_large_groups_read_a_bounded_sample(
 ) -> None:
     """The count is complete; the callers come from the newest requests."""
     monkeypatch.setattr(usage_reads, "GROUP_SAMPLE", 2)
-    for _ in range(4):
-        failed(db_session, test_user)
+    old, new = (agent(db_session, test_user, name) for name in ("Old", "New"))
+    for minutes, caller in ((5, new), (6, new), (7, old), (8, old)):
+        failed(
+            db_session,
+            test_user,
+            ago=timedelta(minutes=minutes),
+            runtime_principal_type="managed_agent",
+            runtime_principal_id=str(caller.id),
+        )
     group = rows(db_session, test_user, "model:")[0]["evidence"]["failures"][0]
     assert (group["count"], group["sampled"]) == (4, 2)
+    assert [(c["name"], c["count"]) for c in group["callers"]] == [("New", 2)]
+    assert group["first_at"] < group["at"]
+
+
+def test_failures_never_collect_every_id_of_a_group(
+    db_session: Session, test_user: models.User
+) -> None:
+    """Each group is cut to its sample before its ids are put in an array."""
+    failed(db_session, test_user)
+    fail(db_session, flow(db_session, test_user), "timeout")
+    seen: list[str] = []
+    bind = db_session.get_bind()
+
+    def record(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        if "array_agg" in statement:
+            seen.append(statement)
+
+    event.listen(bind, "before_cursor_execute", record)
+    try:
+        assert len(rows(db_session, test_user, "failure:")) == 1
+        assert len(rows(db_session, test_user, "model:")) == 1
+    finally:
+        event.remove(bind, "before_cursor_execute", record)
+    collected = [s for s in seen if re.search(r"array_agg\(\w+\.id\b", s)]
+    assert collected
+    for statement in collected:
+        assert "row_number()" in statement and "FILTER (WHERE" in statement
 
 
 # -- Flows and order -------------------------------------------------------

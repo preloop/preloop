@@ -700,16 +700,18 @@ export class BriefingGateway extends LitElement {
             <span class="meta"
               >${who ? `${who} · ` : ''}${group.model ? `${group.model} · ` : ''}last
               ${relativeTime(group.at ?? data.as_of)}.
-              ${causeText(group, group.model ?? 'The model')}</span
+              ${causeText(group, group.model ?? 'The model')}
+              ${group.over ? 'This is over.' : nothing}</span
             >
           </li>`;
         })}
       </ul>
       ${rest > 0 ? html`<p class="note">${plural(rest, 'request')} failed for other reasons.</p>` : nothing}
       ${
-        // The Inbox holds a week of failures, each with its fix.
+        // The Inbox holds a week of failures, without outages that ended.
         plane.failures.some(
           (g) =>
+            !g.over &&
             Date.parse(data.as_of) - Date.parse(g.at ?? '') < 7 * 24 * 3600_000
         )
           ? html`<a href="/console/inbox?kind=failures">Fix in Inbox</a>`

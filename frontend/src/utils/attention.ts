@@ -118,6 +118,7 @@ export interface AttentionUnpricedModel {
   aiModelId: string | null;
   /** Item that stores this model's own $0 answer, named by the server. */
   zeroPriceItemId?: string | null;
+  zeroPricedLastAt?: string | null;
 }
 
 /** One sentence about an agent, with the thing to do about it. */
@@ -1590,6 +1591,7 @@ function zeroPricedModelsOf(
       ...unpricedModelOf(model),
       requests: model.zero_priced_request_count || 0,
       zeroPriceItemId: model.zero_price_item_id,
+      zeroPricedLastAt: model.zero_priced_last_at,
     }))
     .sort((left, right) => right.requests - left.requests);
 }
@@ -1614,7 +1616,7 @@ function zeroPricedItem(
         answer,
         `zero:${model.alias}`,
         now,
-        model.lastRequestAt
+        model.zeroPricedLastAt ?? model.lastRequestAt
       )
     );
   });

@@ -17,7 +17,7 @@ from typing import Any, Iterable, Sequence
 from uuid import UUID
 
 from sqlalchemy import Text, and_, case, cast, func, literal, or_, select, tuple_
-from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session
@@ -978,17 +978,19 @@ def _failure_entries(
             db, user, account_hooks.VISIBLE_FLOW, candidates
         )
         allowed.append(flow.id.in_([item.id for item in visible]))
-    rows = db.execute(
+    ranked = (
         select(
+            run.id,
             run.flow_id,
             flow.name,
-            cause,
-            func.count(run.id),
-            func.max(run.start_time),
-            func.min(run.start_time),
-            func.array_agg(
-                aggregate_order_by(run.id, run.start_time.desc(), run.id.desc())
-            )[1],
+            cause.label("cause"),
+            run.start_time,
+            func.row_number()
+            .over(
+                partition_by=(run.flow_id, cause),
+                order_by=(run.start_time.desc(), run.id.desc()),
+            )
+            .label("position"),
         )
         .join(flow, flow.id == run.flow_id)
         .where(
@@ -996,8 +998,20 @@ def _failure_entries(
             run.status.in_(FAILURE_STATUSES),
             started >= since,
         )
-        .group_by(run.flow_id, flow.name, cause)
-        .order_by(func.max(run.start_time).desc())
+        .subquery()
+    ).c
+    rows = db.execute(
+        select(
+            ranked.flow_id,
+            ranked.name,
+            ranked.cause,
+            func.count(),
+            func.max(ranked.start_time),
+            func.min(ranked.start_time),
+            func.array_agg(ranked.id).filter(ranked.position == 1)[1],
+        )
+        .group_by(ranked.flow_id, ranked.name, ranked.cause)
+        .order_by(func.max(ranked.start_time).desc())
         .limit(GROUP_LIMIT + 1)
     ).all()
     entries = []

@@ -312,18 +312,22 @@ def failure_groups(
 
     usage = models.ApiUsage
     model: Any = func.coalesce(usage.model_alias, usage.provider_name)
-    newest_first = aggregate_order_by(usage.id, usage.timestamp.desc(), usage.id.desc())
-    rows = db.execute(
+    identity = (model, usage.status_code, usage.error_class, usage.provider_name)
+    ranked = (
         select(
             model.label("model"),
             usage.status_code,
             usage.error_class,
             usage.provider_name,
-            func.count().label("count"),
-            func.min(usage.timestamp).label("first"),
-            func.max(usage.timestamp).label("last"),
-            func.max(cast(usage.ai_model_id, Text)).label("ai_model_id"),
-            func.array_agg(newest_first)[1:GROUP_SAMPLE].label("sample"),
+            usage.ai_model_id,
+            usage.timestamp,
+            usage.id,
+            func.row_number()
+            .over(
+                partition_by=identity,
+                order_by=(usage.timestamp.desc(), usage.id.desc()),
+            )
+            .label("position"),
         )
         .where(
             usage.account_id == user.account_id,
@@ -331,8 +335,30 @@ def failure_groups(
             failed_request_condition(),
             model.is_not(None),
         )
-        .group_by(model, usage.status_code, usage.error_class, usage.provider_name)
-        .order_by(func.max(usage.timestamp).desc(), model, usage.status_code)
+        .subquery()
+    ).c
+    # The filter keeps each array at the sample, however large its group is.
+    rows = db.execute(
+        select(
+            ranked.model,
+            ranked.status_code,
+            ranked.error_class,
+            ranked.provider_name,
+            func.count().label("count"),
+            func.min(ranked.timestamp).label("first"),
+            func.max(ranked.timestamp).label("last"),
+            func.max(cast(ranked.ai_model_id, Text)).label("ai_model_id"),
+            func.array_agg(aggregate_order_by(ranked.id, ranked.position))
+            .filter(ranked.position <= GROUP_SAMPLE)
+            .label("sample"),
+        )
+        .group_by(
+            ranked.model,
+            ranked.status_code,
+            ranked.error_class,
+            ranked.provider_name,
+        )
+        .order_by(func.max(ranked.timestamp).desc(), ranked.model, ranked.status_code)
     ).all()
     per_model: dict[str, list[Any]] = defaultdict(list)
     for row in rows:
@@ -433,11 +459,15 @@ def callers_of(
     return caller
 
 
+def has_ended(cause: str, at: datetime, now: datetime) -> bool:
+    """Whether this was a provider's own trouble and nothing newer followed."""
+    return cause in PASSING_CAUSES and now - at > OUTAGE_WINDOW
+
+
 def is_over(groups: list[dict[str, Any]], now: datetime) -> bool:
-    """Whether only a provider's own trouble is left, and it has ended."""
+    """Whether every failure of a model has ended, so nobody can act on it."""
     return all(
-        group["cause"] in PASSING_CAUSES
-        and now - datetime.fromisoformat(group["at"]) > OUTAGE_WINDOW
+        has_ended(group["cause"], datetime.fromisoformat(group["at"]), now)
         for group in groups
     )
 
@@ -450,6 +480,7 @@ __all__ = [
     "callers_of",
     "describe_group",
     "failure_groups",
+    "has_ended",
     "is_over",
     "receipts_of",
     "visible_agents",

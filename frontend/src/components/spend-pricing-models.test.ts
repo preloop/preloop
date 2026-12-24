@@ -181,6 +181,36 @@ describe('spend-pricing-models', () => {
     );
   });
 
+  it('does not ask again after the price was set in the Inbox', async () => {
+    dismissals = [
+      {
+        item_id: 'pricing:zero-priced:zero-model',
+        fingerprint: 'last:2026-12-02T00:00:00.123456+00:00',
+        reason: 'fixed',
+        snooze_until: null,
+      },
+    ];
+    // A priced request came later. Only a newer $0 request asks again.
+    const at = (last: string) => ({
+      last_request_at: '2026-12-05T00:00:00Z',
+      zero_priced_last_at: last,
+    });
+    const element = await mount({
+      usage: [usage('zero-model', at('2026-12-02T00:00:00.123456Z'))],
+    });
+    const zero = row(element, 'zero:zero-model');
+    await waitUntil(() => zero.textContent!.includes('Marked as fixed'));
+    expect(zero.textContent).to.not.contain('Is it free for you?');
+    expect(zero.querySelector('[data-free]') === null).to.equal(true);
+    expect(zero.querySelector('[data-fix]') !== null).to.equal(true);
+    const again = await mount({
+      usage: [usage('zero-model', at('2026-12-04T00:00:00Z'))],
+    });
+    expect(
+      row(again, 'zero:zero-model').querySelector('[data-free]') !== null
+    ).to.equal(true);
+  });
+
   it('honours an older answer for a set and reopens one model of it', async () => {
     const id = (name: string) => 'pricing:zero-priced:' + name;
     dismissals = [

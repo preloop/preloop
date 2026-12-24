@@ -13,6 +13,7 @@ import { currentConsoleSession } from '../console-session';
 import { readPriceGaps, type PriceGap } from '../price-gap-api';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { GatewayUsageByModel } from '../types';
+import { dismissalHidesFingerprint } from '../utils/attention';
 import { formatLocalDateTime } from '../utils/date';
 import './inbox-price-form';
 import type {
@@ -33,6 +34,8 @@ interface ZeroRow {
   providers: string[];
   modelId: string | null;
   lastAt: string;
+  /** Newest request at $0. Later priced requests do not move it. */
+  lastZeroAt: string;
 }
 
 interface Receipt {
@@ -70,7 +73,7 @@ export class SpendPricingModels extends LitElement {
   @state() private gaps?: PriceGap[];
   @state() private gapsComplete = true;
   @state() private gapsFailed = false;
-  /** Answers of the account that something is as it should be. */
+  /** What the account answered about models and other notices. */
   @state() private answers: AttentionDismissal[] = [];
   @state() private open = '';
   @state() private receipts = new Map<string, Receipt>();
@@ -178,7 +181,7 @@ export class SpendPricingModels extends LitElement {
     try {
       const rows = await getAttentionDismissals(signal);
       if (signal.aborted || !Array.isArray(rows)) return;
-      this.answers = rows.filter((row) => row.reason === 'expected');
+      this.answers = rows;
     } catch {
       // The question is asked again; the answer is not lost.
     }
@@ -191,13 +194,32 @@ export class SpendPricingModels extends LitElement {
 
   /** Older answers that accepted this model together with others. */
   private setAnswers(row: ZeroRow): AttentionDismissal[] {
-    return this.answers.filter((answer) =>
-      answer.zero_price_models?.some((model) => model.model === row.alias)
+    return this.answers.filter(
+      (answer) =>
+        answer.reason === 'expected' &&
+        answer.zero_price_models?.some((model) => model.model === row.alias)
     );
   }
 
   private isFree(row: ZeroRow): boolean {
-    return !!this.ownAnswer(row) || this.setAnswers(row).length > 0;
+    return (
+      this.ownAnswer(row)?.reason === 'expected' ||
+      this.setAnswers(row).length > 0
+    );
+  }
+
+  /** Fixed, for example with a price, and no newer request was at $0. */
+  private isFixed(row: ZeroRow): boolean {
+    const answer = this.ownAnswer(row);
+    return (
+      answer?.reason === 'fixed' &&
+      dismissalHidesFingerprint(
+        answer,
+        `zero:${row.alias}`,
+        new Date(),
+        row.lastZeroAt
+      )
+    );
   }
 
   private get zeroRows(): ZeroRow[] {
@@ -220,6 +242,7 @@ export class SpendPricingModels extends LitElement {
           providers: usage.provider_name ? [usage.provider_name] : [],
           modelId: own,
           lastAt: usage.last_request_at ?? this.periodEnd,
+          lastZeroAt: usage.zero_priced_last_at ?? usage.last_request_at ?? '',
         });
         continue;
       }
@@ -227,6 +250,8 @@ export class SpendPricingModels extends LitElement {
       if (row.modelId !== own) shared.add(alias);
       if (usage.provider_name && !row.providers.includes(usage.provider_name))
         row.providers.push(usage.provider_name);
+      if ((usage.zero_priced_last_at ?? '') > row.lastZeroAt)
+        row.lastZeroAt = usage.zero_priced_last_at!;
       if ((usage.last_request_at ?? '') > row.lastAt)
         row.lastAt = usage.last_request_at!;
     }
@@ -327,7 +352,10 @@ export class SpendPricingModels extends LitElement {
         for (const other of answer.zero_price_models ?? [])
           if (
             other.model !== row.alias &&
-            !this.answers.some((own) => own.item_id === other.item_id)
+            !this.answers.some(
+              (own) =>
+                own.item_id === other.item_id && own.reason === 'expected'
+            )
           )
             await this.saveFree(other.item_id, other.model);
         await this.forget(answer.item_id);
@@ -463,6 +491,7 @@ export class SpendPricingModels extends LitElement {
     const key = 'zero:' + row.alias;
     const receipt = this.receipts.get(key);
     const free = this.isFree(row);
+    const fixed = !free && this.isFixed(row);
     return html`<li data-key=${key}>
       <div class="row">
         ${
@@ -473,14 +502,14 @@ export class SpendPricingModels extends LitElement {
                   <p class="meta">
                     ${row.providers.length ? row.providers.join(', ') + ' · ' : nothing}${row.requests.toLocaleString()}
                     ${row.requests === 1 ? 'request' : 'requests'} at $0.
-                    ${free ? 'Marked as free.' : 'Is it free for you?'}
+                    ${free ? 'Marked as free.' : fixed ? 'Marked as fixed, and no request was at $0 since.' : 'Is it free for you?'}
                   </p>
                 </div>
                 <div class="actions">
                   ${
                     !this.canAccept || !row.itemId
                       ? nothing
-                      : free
+                      : free || fixed
                         ? html`<sl-button
                             size="small"
                             data-ask

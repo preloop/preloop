@@ -100,6 +100,8 @@ export interface FailureGroup {
   /** Newest requests read to name the callers. */
   sampled?: number;
   callers?: FailureCaller[];
+  /** The provider had trouble and it has ended, so nothing is left to fix. */
+  over?: boolean;
 }
 
 const STATUS: Record<number, string> = {

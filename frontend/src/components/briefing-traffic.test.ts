@@ -323,6 +323,47 @@ describe('Home Usage and Gateway bodies', () => {
     expect(el.shadowRoot!.activeElement?.id).to.equal('causes');
   });
 
+  it('says an outage is over and offers no fix for it', async () => {
+    const failure = (over: boolean) => ({
+      status_code: 503,
+      count: 9,
+      cause: 'provider_down',
+      model: 'large-model',
+      sampled: 9,
+      at: base.as_of,
+      callers: [],
+      over,
+    });
+    const show = (failures: object[]) =>
+      fixture<BriefingGateway>(
+        html`<briefing-gateway
+          .data=${gateway({
+            planes: {
+              model: {
+                served: true,
+                requests: 20,
+                failed: 9,
+                failures,
+                endpoints: ['/openai/v1'],
+                docs: '/guide/ai-proxy',
+              },
+            },
+          } as never)}
+        ></briefing-gateway>`
+      );
+    let causes = (await show([failure(true)])).shadowRoot!.querySelector(
+      '.causes'
+    )!;
+    expect(causes.textContent).to.contain('This is over.');
+    expect(causes.querySelector('a')!.textContent).to.equal(
+      'Open failed requests'
+    );
+    causes = (
+      await show([failure(true), failure(false)])
+    ).shadowRoot!.querySelector('.causes')!;
+    expect(causes.querySelector('a')!.textContent).to.equal('Fix in Inbox');
+  });
+
   it('shows both planes with endpoint, copy, format, docs and Manage keys, and never a key value', async () => {
     const write = sinon.stub().resolves();
     sinon.stub(navigator, 'clipboard').value({ writeText: write });

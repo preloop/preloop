@@ -589,22 +589,28 @@ def _failures(read: Read) -> list[dict[str, Any]]:
     def only(values: set[str | None]) -> str | None:
         return values.pop() if len(values) == 1 else None
 
-    return [
-        {
-            **inbox.describe_group(
-                row.status_code,
-                row.error_class,
-                [receipts[item.id] for item in sample if item.id in receipts],
-                named,
-            ),
-            "count": int(row.requests),
-            "first_at": pulse.aware(row.first),
-            "at": pulse.aware(row.last),
-            "model": only({item.model_alias for item in sample}),
-            "provider": only({item.provider_name for item in sample}),
-        }
-        for row, sample in zip(rows, samples, strict=True)
-    ]
+    groups = []
+    for row, sample in zip(rows, samples, strict=True):
+        group = inbox.describe_group(
+            row.status_code,
+            row.error_class,
+            [receipts[item.id] for item in sample if item.id in receipts],
+            named,
+        )
+        last = pulse.aware(row.last)
+        groups.append(
+            {
+                **group,
+                "count": int(row.requests),
+                "first_at": pulse.aware(row.first),
+                "at": last,
+                # The Inbox drops these, so Home offers no repair for them.
+                "over": inbox.has_ended(group["cause"], last, read.now),
+                "model": only({item.model_alias for item in sample}),
+                "provider": only({item.provider_name for item in sample}),
+            }
+        )
+    return groups
 
 
 def gateway(read: Read) -> Result:

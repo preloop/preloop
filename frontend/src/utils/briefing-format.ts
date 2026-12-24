@@ -750,7 +750,7 @@ export function gatewayText(data: BriefingSection<GatewayDetails>): RowText {
       headline,
       sentence: `${failureWords(model)}.`,
       action:
-        model.failures?.length && share >= FAILURE_SHARE
+        model.failures?.some((group) => !group.over) && share >= FAILURE_SHARE
           ? { label: 'See cause', run: 'causes' }
           : undefined,
     };
