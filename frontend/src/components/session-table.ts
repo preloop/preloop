@@ -102,15 +102,17 @@ const narrow = css`
     padding: 0;
   }
   .subject {
-    height: 58px;
+    /* The free part below the name holds the line of facts. */
+    min-height: 58px;
     justify-content: flex-start;
-    padding-top: 6px;
+    padding-block: 6px 31px;
     box-sizing: border-box;
   }
   .small {
     display: block;
-    position: absolute;
-    inset: 35px 52px auto 12px;
+    position: relative;
+    width: calc(100cqi - 64px);
+    margin-block: -29px 10px;
     pointer-events: none;
   }
   .state {
@@ -447,17 +449,12 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
         outline: 2px solid var(--console-action);
         outline-offset: -2px;
       }
+      /* The name takes the spare width, then more lines: its length is bound. */
       .title {
-        font-weight: 600;
-        line-height: 21px;
-      }
-      /* The name takes the spare width, then a second line. */
-      .title {
-        display: -webkit-box;
-        -webkit-box-orient: vertical;
-        -webkit-line-clamp: 2;
         white-space: normal;
         overflow-wrap: anywhere;
+        font-weight: 600;
+        line-height: 21px;
       }
       .wide {
         white-space: normal;
