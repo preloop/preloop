@@ -11,10 +11,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Claude Code: the prompts it still raises itself, also with
   `--dangerously-skip-permissions`, can now be answered in Preloop. Onboarding
-  adds a `PermissionRequest` hook. On an existing setup, run `preloop update`,
-  accept the offer and restart sessions. The approval route's timeout decides
-  how long it waits, and an unanswered prompt goes back to the terminal.
-  `preloop agents status` shows whether it works. While the hook is installed
+  adds a `PermissionRequest` hook. On an existing setup, run
+  `preloop agents approvals enable "Claude Code"` and restart sessions. It adds
+  the hook only, and works with native approvals off. To leave the prompts in
+  the terminal, use **Claude Code's own prompts** next to **Native tool
+  approvals** on the agent, or the account default. The approval route's
+  timeout decides how long it waits, and an unanswered prompt goes back to the
+  terminal. `preloop agents status` shows whether it works. While the hook is installed
   Claude Code ignores
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`; `--no-claude-prompts`
   leaves the hook out.
@@ -45,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `preloop update`: adding missing approval hooks or Claude Code's own prompts
+  no longer runs a complete onboarding. The agent keeps its key, model and MCP
+  servers. OpenCode, Pi and DeepSeek still go through onboarding.
 - New console, **Inbox** and **Home**: a held call says who wants to do what,
   then the main arguments, the rule and the deadline, each once. Approve and
   Deny are on the row. Calls that look destructive open first, and Deny always
@@ -78,7 +84,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: **Add** has one entry for agents, then asks which agent you mean.
 - New console, **Add an agent**: tools that do not say whether they change
   anything can be chosen. Every call to them waits for approval.
-
 - New console: rows, groups, filters, banners, menus and tabs open, close and
   switch with one short motion. A page change fades once. Nothing moves on a
   first load, on a live update or with reduced motion.

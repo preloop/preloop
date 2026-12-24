@@ -42,7 +42,7 @@ from preloop.models.db.session import get_session_factory
 from preloop.services import operator_notes
 from preloop.services.agent_current_session import current_agent_session_id
 from preloop.services.agent_permission_service import (
-    APPROVALS_OFF_RELEASE_REASON,
+    CLAUDE_CODE_PROMPTS_RELEASE_REASON,
     PermissionConfigTimeoutError,
     is_claude_code_prompt,
     request_agent_permission,
@@ -1490,8 +1490,8 @@ async def _agent_permission_check(
         ):
             outcome, decided_by = None, None
     reason_code = None
-    if released and reason == APPROVALS_OFF_RELEASE_REASON:
-        reason_code = "native_approvals_off"
+    if released and reason == CLAUDE_CODE_PROMPTS_RELEASE_REASON:
+        reason_code = "claude_code_prompts_terminal"
     elif released:
         reason_code = "approval_route_missing"
     elif reason == "Required approval route is unavailable":

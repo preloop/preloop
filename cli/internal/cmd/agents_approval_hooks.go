@@ -440,7 +440,7 @@ func installApprovalHooks(agent AgentConfig, baseURL, token string, out io.Write
 
 	// The host renders this while the command is still running. Its hook
 	// configuration is static, so link to the signed-in pending list.
-	waitMessage := "Waiting for approval in Preloop: " + approvalHookBaseURL(baseURL) + "/console/approvals"
+	waitMessage := approvalHookWaitMessage(baseURL)
 
 	switch source {
 	case permissionSourceDevinCLI:
@@ -1074,6 +1074,10 @@ func approvalHookBaseURL(baseURL string) string {
 		return trimmed
 	}
 	return config.DefaultAPIURL
+}
+
+func approvalHookWaitMessage(baseURL string) string {
+	return "Waiting for approval in Preloop: " + approvalHookBaseURL(baseURL) + "/console/approvals"
 }
 
 func writePermissionHookCredential(
