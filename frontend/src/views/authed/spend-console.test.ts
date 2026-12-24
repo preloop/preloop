@@ -772,7 +772,7 @@ describe('spend-console', () => {
       });
     const element = await mount();
     const rows = element.shadowRoot!.querySelectorAll('tr.group');
-    expect(rows[1].textContent).to.contain('Unknown');
+    expect(rows[1].textContent).to.contain('Unpriced');
     expect(rows[1].textContent).to.contain('not ranked');
     expect(rows[1].querySelector('sl-badge')!.getAttribute('variant')).to.equal(
       'warning'

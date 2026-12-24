@@ -349,7 +349,7 @@ describe('AgentDetailView in the new console', () => {
       'Tool calls 742',
       'Held 16',
       'Denied 8',
-      'Estimated cost $26.84 est.',
+      'Cost $26.84 est.',
       'Last seen',
     ])
       expect(strip).to.contain(word);

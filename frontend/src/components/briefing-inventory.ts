@@ -22,7 +22,7 @@ import {
   TAB_WORDS,
 } from '../utils/briefing-format';
 import { formatCount } from '../utils/count-format';
-import { spendWords } from '../utils/agent-spend';
+import { costLabel } from '../utils/cost-label';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import { relativeTime } from '../utils/relative-time';
 import { briefingBodyStyles } from './briefing-trend';
@@ -84,20 +84,16 @@ const time = (key: string) => (row: InventoryRow) =>
     : '—';
 const count = (key: string) => (row: InventoryRow) =>
   row[key] == null ? '—' : formatCount(Number(row[key]));
-/** The same words as the Agents page: "≥" when some requests have no price. */
+/** The same words as the Agents page. */
 const spend = (row: InventoryRow) => {
-  const unpriced = Number(row.unpriced ?? 0);
-  if (row.spend == null && !unpriced) return '—';
-  const words = spendWords(
-    row.spend == null
-      ? { kind: 'unpriced', count: unpriced }
-      : { kind: 'amount', value: Number(row.spend), unpriced },
-    formatUsd,
-    formatUsdExact
-  );
-  return html`<span title=${words.title}
-    >${words.text}${row.spend == null ? '' : ' est.'}</span
-  >`;
+  const covered = Number(row.covered ?? 0);
+  const { text, title } = costLabel({
+    amount: row.spend == null ? null : Number(row.spend),
+    requests: Number(row.requests ?? 0),
+    unpriced: Number(row.unpriced ?? 0),
+    covered: covered ? { request_count: covered } : null,
+  });
+  return html`<span title=${title}>${text}</span>`;
 };
 const text = (key: string) => (row: InventoryRow) =>
   row[key] == null || row[key] === '' ? '—' : statusWord(String(row[key]));

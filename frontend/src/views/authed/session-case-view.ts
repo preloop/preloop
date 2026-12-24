@@ -41,13 +41,14 @@ import {
 } from '../../components/session-case-optimization';
 import '../../components/session-case-blocks';
 import '../../components/session-subagents';
+import { costText } from '../../components/session-case-blocks';
 import {
   confirmEndSession,
   confirmStopRunner,
 } from '../../components/session-end';
 import { showToast } from '../../components/confirm-dialog';
 import '../../components/session-new-dialog';
-import { formatEstimate, type CaseLink } from '../../work-case-api';
+import type { CaseLink } from '../../work-case-api';
 import type { ChipTone, CaseTab } from '../../components/work-case';
 import {
   consoleSessionReady,
@@ -289,12 +290,7 @@ export function sessionFacts(
       cost.unpriced_requests == null
     )
       facts.push('Price unknown');
-    else
-      facts.push(
-        'Est. ' +
-          formatEstimate(cost.estimated_cost!, cost.currency) +
-          (cost.unpriced_requests ? ' (partial)' : '')
-      );
+    else facts.push(costText(cost).split(' · ')[0]);
   } else if (!cost && row.cost_withheld === false && row.request_count === 0)
     facts.push('Cost not metered');
   const controller = controllerLabel(row);

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 SpendDimension = Literal["person", "agent", "flow", "model"]
 SpendRange = Literal["period", "24h", "7d", "30d", "1y"]
-GroupState = Literal["Actual", "Estimated", "Partial", "Unpriced", "Free"]
+GroupState = Literal["Actual", "Estimated", "Partial", "Unpriced", "Free", "Covered"]
 
 
 class SpendWindow(BaseModel):
@@ -43,6 +43,15 @@ class SpendPoint(BaseModel):
     unpriced: int = 0
 
 
+class SpendVolume(BaseModel):
+    """Requests and tokens of the window, and the part a subscription covers."""
+
+    requests: int = 0
+    tokens: int = 0
+    subscription_requests: int = 0
+    subscription_tokens: int = 0
+
+
 class SpendSeriesResponse(BaseModel):
     """Cumulative priced spend over the window against a matching limit."""
 
@@ -50,6 +59,7 @@ class SpendSeriesResponse(BaseModel):
     points: list[SpendPoint]
     total: float
     unpriced_requests: int
+    volume: SpendVolume = Field(default_factory=SpendVolume)
     last_observed: Optional[str] = None
     limit: Optional[SpendLimit] = None
     remaining_usd: Optional[float] = None
@@ -78,6 +88,7 @@ class SpendGroup(BaseModel):
     requests: int
     unpriced: int
     free: int
+    covered: int = Field(default=0, description="Requests a subscription paid for.")
     ranked: bool = Field(
         description="False when the amount is unknown, so the row sorts last."
     )

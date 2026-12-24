@@ -30,6 +30,7 @@ import {
   writeTablePreferences,
 } from '../../table/table-preferences';
 import { formatCount } from '../../utils/count-format';
+import { agentCostFacts, costLabel } from '../../utils/cost-label';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
 import { primeDirectory, request } from '../../components/tool-directory';
 import type { ConsoleSession } from '../../console-session';
@@ -125,24 +126,24 @@ const [NAME, STATE, CONNECTION, OWNER, SEEN, REQUESTS, TOKENS, SPEND] =
   agentsRoute.columns as ConsoleColumn[];
 const figure = { usage: true, descendingFirst: true, numeric: true };
 const COLUMNS: AgentColumn[] = [
-  { ...NAME, id: 'name', width: 'minmax(0, 1.6fr)' },
-  { ...STATE, id: 'state', width: 'minmax(7.5rem, 0.9fr)' },
-  { ...CONNECTION, id: 'connection', width: 'minmax(0, 1.1fr)' },
-  { ...OWNER, id: 'owner', width: 'minmax(0, 1.4fr)' },
-  { ...SEEN, id: 'seen', width: 'minmax(5.5rem, 0.8fr)' },
+  { ...NAME, id: 'name', width: 'minmax(0, 2fr)' },
+  { ...STATE, id: 'state', width: '8rem' },
+  { ...CONNECTION, id: 'connection', wrap: true, width: '6.25rem' },
+  { ...OWNER, id: 'owner', wrap: true, width: 'minmax(0, 1fr)' },
+  { ...SEEN, id: 'seen', width: '5.25rem' },
   {
     ...REQUESTS,
     ...figure,
     id: 'requests',
     sort: 'requests',
-    width: 'minmax(5.5rem, 0.7fr)',
+    width: '5.25rem',
   },
   {
     ...TOKENS,
     ...figure,
     id: 'tokens',
     sort: 'tokens',
-    width: 'minmax(5rem, 0.7fr)',
+    width: '4.5rem',
   },
   {
     ...SPEND,
@@ -150,7 +151,8 @@ const COLUMNS: AgentColumn[] = [
     id: 'spend',
     sort: 'spend',
     cost: true,
-    width: 'minmax(6.5rem, 0.9fr)',
+    wrap: true,
+    width: '8rem',
   },
   {
     label: 'Without subscriptions',
@@ -535,9 +537,10 @@ export class AgentInventory extends AgentCollection<AgentRow> {
     const a = r.agent;
     const usage = a?.is_shared || a?.usage_computed === false ? undefined : a;
     const spend = agentSpendOf(usage, this.can('view_cost'));
-    const cost = spendWords(spend, formatUsd, formatUsdExact);
-    const uncertain =
-      spend.kind === 'amount' && spend.value === 0 && spend.unpriced === null;
+    const cost =
+      usage && (spend.kind === 'amount' || spend.kind === 'unpriced')
+        ? costLabel(agentCostFacts(usage))
+        : { ...spendWords(spend, formatUsd, formatUsdExact), note: '' };
     const groups = (this.directory?.totals as unknown as Options)?.groups;
     const active = r.connections.filter((key) => key.state === 'active');
     const counts = r.connection_counts;
@@ -578,14 +581,17 @@ export class AgentInventory extends AgentCollection<AgentRow> {
         ? statusChip('pending')
         : statusChip(r.state === 'active' && a ? a.activity_status : r.state),
       connection: info,
-      owner: html`${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}
-      · ${r.device || 'Unknown device'}`,
+      owner: html`<span class="line" title=${r.owner || 'Unassigned'}
+          >${r.owner || 'Unassigned'}${a?.owner_claimed ? ' (claimed)' : ''}</span
+        ><small class="line" title=${r.device || ''}
+          >${r.device || 'Unknown device'}</small
+        >`,
       seen: when(r.seen),
       requests: count(usage?.total_requests),
       tokens: count(usage?.token_usage?.total_tokens),
       spend: a
         ? html`<span title=${cost.title} style="white-space: normal"
-            >${cost.text}${spend.kind === 'amount' && !uncertain ? ' est.' : ''}</span
+            >${cost.text}${cost.note ? html` <small>${cost.note}</small>` : nothing}</span
           >`
         : '—',
       unsubscribed: estimate
@@ -617,11 +623,12 @@ export class AgentInventory extends AgentCollection<AgentRow> {
           : nothing
       }
       ${this.filters.group ? html`<small>${agentKindLabel(r.agent_kind)} · ${groups?.[r.agent_kind] ?? ''}</small>` : nothing}`,
-      compactSummary: uncertain
-        ? html`<span style="display: block; white-space: normal"
-            >${cost.text}</span
-          >`
-        : nothing,
+      compactSummary:
+        usage && hasLegacyZero(usage)
+          ? html`<span style="display: block; white-space: normal"
+              >${cost.text}</span
+            >`
+          : nothing,
       facts: this.columns.slice(1).map((c) => facts[c.id]),
       actions: html`<section>
         <span class="full"

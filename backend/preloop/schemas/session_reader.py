@@ -124,6 +124,20 @@ class SubagentCounts(BaseModel):
     finished: int
 
 
+class SessionSubscription(BaseModel):
+    """Requests a subscription paid for. They add nothing to the estimate."""
+
+    request_count: int
+    covered_requests: int | None = Field(
+        default=None,
+        description="Those with a list price. Null while it is not counted.",
+    )
+    api_equivalent_cost: float | None = Field(
+        default=None,
+        description="What those would cost at list price, in USD. Not a bill.",
+    )
+
+
 class SessionRow(BaseModel):
     """One canonical interaction, including optional hosted routing."""
 
@@ -151,6 +165,7 @@ class SessionRow(BaseModel):
     cost_withheld: bool
     currency: str | None = None
     unpriced_requests: int | None = None
+    subscription: SessionSubscription | None = None
     can_continue: bool
     control: SessionControl
     is_subagent: bool = False

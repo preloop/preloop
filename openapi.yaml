@@ -61628,6 +61628,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -109374,6 +109378,10 @@ components:
           type: integer
           title: Unpriced Requests
           default: 0
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         metered:
           type: boolean
           title: Metered
@@ -110058,6 +110066,10 @@ components:
           - type: integer
           - type: 'null'
           title: Unpriced Requests
+        subscription:
+          anyOf:
+          - $ref: '#/components/schemas/SessionSubscription'
+          - type: 'null'
         can_continue:
           type: boolean
           title: Can Continue
@@ -111139,6 +111151,28 @@ components:
         ``chunk_index`` names the piece of it, so a console or a CLI can open the
 
         session at that turn rather than at the top.'
+    SessionSubscription:
+      properties:
+        request_count:
+          type: integer
+          title: Request Count
+        covered_requests:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Covered Requests
+          description: Those with a list price. Null while it is not counted.
+        api_equivalent_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Api Equivalent Cost
+          description: What those would cost at list price, in USD. Not a bill.
+      type: object
+      required:
+      - request_count
+      title: SessionSubscription
+      description: Requests a subscription paid for. They add nothing to the estimate.
     SessionViewFilters:
       properties:
         version:
@@ -112386,6 +112420,7 @@ components:
           - Partial
           - Unpriced
           - Free
+          - Covered
           title: State
         requests:
           type: integer
@@ -112396,6 +112431,11 @@ components:
         free:
           type: integer
           title: Free
+        covered:
+          type: integer
+          title: Covered
+          description: Requests a subscription paid for.
+          default: 0
         ranked:
           type: boolean
           title: Ranked
@@ -112762,6 +112802,8 @@ components:
         unpriced_requests:
           type: integer
           title: Unpriced Requests
+        volume:
+          $ref: '#/components/schemas/SpendVolume'
         last_observed:
           anyOf:
           - type: string
@@ -112790,6 +112832,28 @@ components:
       - unpriced_requests
       title: SpendSeriesResponse
       description: Cumulative priced spend over the window against a matching limit.
+    SpendVolume:
+      properties:
+        requests:
+          type: integer
+          title: Requests
+          default: 0
+        tokens:
+          type: integer
+          title: Tokens
+          default: 0
+        subscription_requests:
+          type: integer
+          title: Subscription Requests
+          default: 0
+        subscription_tokens:
+          type: integer
+          title: Subscription Tokens
+          default: 0
+      type: object
+      title: SpendVolume
+      description: Requests and tokens of the window, and the part a subscription
+        covers.
     SpendWindow:
       properties:
         range:

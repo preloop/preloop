@@ -298,7 +298,7 @@ describe('Sessions collection', () => {
       );
       expect(find(t, '.small').offsetWidth > 0).to.equal(width < 768);
       expect(find(t, 'td.cost').offsetWidth > 0).to.equal(width >= 1200);
-      expect(find(t, 'td.cost').textContent).to.include('est. $0.0400');
+      expect(find(t, 'td.cost').textContent).to.include('$0.0400 est.');
       expect(find(t, 'td.num').textContent).to.equal('8');
       expect(first.getAttribute('aria-rowindex')).to.equal('2');
       expect(requests.map((q) => q.limit)).to.deep.equal([50, 50]);
@@ -779,8 +779,8 @@ describe('Sessions collection', () => {
       table(el).shadowRoot!.querySelectorAll('td.cost'),
       (td) => td.textContent?.trim()
     );
-    expect(labels[0]).to.equal('est. $0.00');
-    expect(labels[1]).to.include('€').and.to.include('partial');
+    expect(labels[0]).to.equal('$0.00 est.');
+    expect(labels[1]).to.include('≥ €');
     expect(labels.slice(2)).to.deep.equal([
       'Unknown',
       'Multiple currencies',

@@ -192,6 +192,48 @@ def test_states_separate_actual_free_partial_and_unpriced(
     assert groups[-1]["key"] == "m-unpriced"
 
 
+def test_covered_use_is_named_and_counted_apart(
+    client: Any, db_session: Any, test_user: Any
+) -> None:
+    """A subscription's use is neither free nor hidden, and the volume adds up."""
+    day = NOW - timedelta(hours=1)
+
+    def log(model: str, cost: float | None, source: str | None = None) -> None:
+        _log(
+            db_session,
+            test_user,
+            when=day,
+            cost=cost,
+            model=model,
+            tokens=100,
+            cost_source=source,
+        )
+
+    log("covered", 0, "subscription")
+    log("covered", None, "subscription")
+    log("mixed", 0, "subscription")
+    log("mixed", 2)
+    log("free", 0)
+    groups = {
+        g["key"]: g for g in _groups(client, dimension="model", range="7d")["groups"]
+    }
+    assert {k: g["state"] for k, g in groups.items()} == {
+        "covered": "Covered",
+        "mixed": "Estimated",
+        "free": "Free",
+    }
+    assert [groups[k]["covered"] for k in ("covered", "mixed", "free")] == [2, 1, 0]
+    assert groups["mixed"]["note"] == "A subscription covers 1 of 2 requests."
+    series = client.get("/api/v1/cost/spend/series", params={"range": "7d"}).json()
+    assert series["total"] == 2 and series["unpriced_requests"] == 0
+    assert series["volume"] == {
+        "requests": 5,
+        "tokens": 500,
+        "subscription_requests": 3,
+        "subscription_tokens": 300,
+    }
+
+
 def test_sort_by_amount_pages_hundreds_with_a_stable_tie_breaker(
     client: Any, db_session: Any, test_user: Any
 ) -> None:

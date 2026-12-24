@@ -52,6 +52,7 @@ from preloop.models.models.user import User
 from preloop.models.schemas.flow_execution import ExecutionRetryKind
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.route_fields import RouteFields
+from preloop.schemas.session_reader import SessionSubscription
 from preloop.services.member_scope import (
     ensure_execution_visible,
     own_work_user_id,
@@ -1120,6 +1121,7 @@ class SessionCost(BaseModel):
     currency: str = "USD"
     requests: int = 0
     unpriced_requests: int = 0
+    subscription: Optional[SessionSubscription] = None
     metered: bool = False
     spend_href: Optional[str] = None
 
@@ -1337,6 +1339,7 @@ def read_session_case(
             currency=(usage.currency or "USD").upper(),
             requests=usage.requests,
             unpriced_requests=usage.requests - usage.priced,
+            subscription=usage.subscription,
             metered=usage.requests > 0,
             spend_href="/console/spend",
         )

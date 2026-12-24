@@ -331,6 +331,7 @@ def _metrics() -> tuple[Any, ...]:
         # nothing and is not a missing price.
         func.sum(U.estimated_cost).filter(priced()).label("spend"),
         func.count().filter(missing_price_condition()).label("unpriced"),
+        func.count().filter(U.cost_source == "subscription").label("covered"),
     )
 
 
@@ -371,6 +372,7 @@ def _agent_totals(read: Read, query: Any, keys: Any) -> Any:
         func.sum(g.tokens).cast(BigInteger).label("tokens"),
         func.sum(g.spend).label("spend"),
         func.sum(g.unpriced).cast(BigInteger).label("unpriced"),
+        func.sum(g.covered).cast(BigInteger).label("covered"),
     ).where(or_(g.runtime_session_id.is_(None), g.runtime_session_id.in_(visible)))
     if "models" in read.rights:
         result = result.add_columns(func.max(g.latest)[3].label("model"))

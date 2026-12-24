@@ -542,6 +542,7 @@ def _metered(
         Usage.timestamp,
         Usage.model_alias,
         Usage.estimated_cost,
+        Usage.cost_source,
         currency,
     )
     criteria = (
@@ -985,6 +986,54 @@ def lineage(
     return visible, counts
 
 
+def subscription_values(
+    db: Session, account: UUID, runtime_ids: list[UUID]
+) -> dict[str, tuple[int, float]]:
+    """Read the list price of covered requests from the stored counters.
+
+    Summing it from the requests would open every stored request body.
+
+    Args:
+        db: Database session.
+        account: The reader's account.
+        runtime_ids: Sessions to read.
+
+    Returns:
+        ``{session id: (requests with a list price, their total in USD)}``.
+        Empty until the counters hold all earlier requests.
+    """
+    from preloop.models.crud.managed_agent import _stored_totals_ready
+
+    if not runtime_ids or not _stored_totals_ready(db):
+        return {}
+    total = models.AgentUsageTotal
+    return {
+        str(session): (int(covered), float(value))
+        for session, covered, value in db.execute(
+            select(
+                total.session_id,
+                func.sum(total.sub_covered),
+                func.sum(total.sub_equivalent),
+            )
+            .where(total.account_id == account, _one_of(total.session_id, runtime_ids))
+            .group_by(total.session_id)
+        )
+    }
+
+
+def subscription_facts(
+    requests: int, value: tuple[int, float] | None
+) -> dict[str, Any] | None:
+    """Describe covered requests, or nothing when there are none."""
+    if not requests:
+        return None
+    return dict(
+        request_count=requests,
+        covered_requests=value[0] if value else None,
+        api_equivalent_cost=value[1] if value else None,
+    )
+
+
 def page_facts(
     db: Session,
     scope: ReaderScope,
@@ -1031,7 +1080,18 @@ def page_facts(
             receipts.target,
             receipts.model_alias,
             func.count().over(partition_by=receipts.target).label("requests"),
-            func.count(receipts.estimated_cost).over(partition_by=receipts.target),
+            # A covered request has no price of its own and misses none.
+            func.count()
+            .filter(
+                or_(
+                    receipts.estimated_cost.is_not(None),
+                    receipts.cost_source == "subscription",
+                )
+            )
+            .over(partition_by=receipts.target),
+            func.count()
+            .filter(receipts.cost_source == "subscription")
+            .over(partition_by=receipts.target),
             func.min(receipts.currency).over(partition_by=receipts.target),
             func.max(receipts.currency).over(partition_by=receipts.target),
             func.sum(receipts.estimated_cost)
@@ -1042,8 +1102,10 @@ def page_facts(
         .distinct(receipts.target)
         .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
     )
-    for key, model, requests, priced, low, high, cost in db.execute(latest):
+    values = subscription_values(db, scope.account, runtime_ids) if scope.costs else {}
+    for key, model, requests, priced, covered, low, high, cost in db.execute(latest):
         facts[key].update(
+            subscription=subscription_facts(covered, values.get(key)),
             model=model,
             requests=requests,
             priced=priced,

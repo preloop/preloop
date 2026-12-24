@@ -5,8 +5,13 @@ import '@shoelace-style/shoelace/dist/components/icon/icon.js';
 import { pendingCell } from './pending-cell';
 import './session-subagents';
 import { subagentOrigin } from './session-subagents';
-import { ConsoleWindowedList, type ConsoleRow } from './console-windowed-list';
+import {
+  ConsoleWindowedList,
+  shortName,
+  type ConsoleRow,
+} from './console-windowed-list';
 import { pressConsoleLink } from '../console-transition';
+import { costLabel, type CostLabel } from '../utils/cost-label';
 import { formatEstimate } from '../work-case-api';
 import type { SessionRow } from '../session-reader-api';
 import { sessionTitle } from '../utils/session-title';
@@ -39,21 +44,37 @@ export function cost(amount: number | null, currency = 'USD'): string {
   return 'est. ' + formatEstimate(amount, currency);
 }
 
-export function sessionPrice(row: SessionRow): string {
-  if (row.cost_withheld === true) return 'Withheld';
-  if (row.cost_withheld !== false) return 'Unknown';
-  if (!row.request_count) return 'Not metered';
-  if (row.currency === 'MIXED') return 'Multiple currencies';
-  if (
-    !row.currency ||
-    row.unpriced_requests == null ||
-    !Number.isFinite(row.estimated_cost)
-  )
-    return 'Price unknown';
-  return (
-    cost(row.estimated_cost, row.currency) +
-    (row.unpriced_requests ? ' (partial)' : '')
+/** What a session cost, worded as on every other page. */
+export function sessionCostLabel(row: SessionRow): CostLabel {
+  const say = (text: string): CostLabel => ({
+    kind: 'unknown',
+    text,
+    note: '',
+    title: text,
+  });
+  if (row.cost_withheld === true) return say('Withheld');
+  if (row.cost_withheld !== false) return say('Unknown');
+  if (!row.request_count) return say('Not metered');
+  if (row.currency === 'MIXED') return say('Multiple currencies');
+  if (!row.currency || row.unpriced_requests == null) return say('Unpriced');
+  const format = (value: number): string =>
+    formatEstimate(value, row.currency!);
+  return costLabel(
+    {
+      amount: row.estimated_cost,
+      requests: row.request_count,
+      unpriced: row.unpriced_requests,
+      covered: row.subscription,
+    },
+    format,
+    format
   );
+}
+
+/** The same in one line, for a sentence or a list of facts. */
+export function sessionPrice(row: SessionRow): string {
+  const { text, note } = sessionCostLabel(row);
+  return note ? `${text}, ${note}` : text;
 }
 
 export function agent(row: SessionRow): string {
@@ -146,6 +167,13 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
     this.dispatchEvent(new CustomEvent('sort-change', { detail: sort }));
   }
 
+  private costCell(row: SessionRow): unknown {
+    const { text, note, title } = sessionCostLabel(row);
+    return html`<span title=${title}
+      >${text}${note ? html`<small>${note}</small>` : nothing}</span
+    >`;
+  }
+
   protected override renderCells(item: ConsoleRow, index: number): unknown {
     const row = this.rows[index];
     const label = agent(row);
@@ -163,7 +191,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
           @focus=${warm}
           @pointerenter=${warm}
         >
-          <span class="title">${item.name}</span>
+          <span class="title">${shortName(item.name)}</span>
           <span class="meta activity"
             ><time
               datetime=${row.last_activity_at}
@@ -191,7 +219,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       <td class="wide" title=${model}>${model}</td>
       <td class="wide num">${turns}</td>
       <td class="wide num">${elapsed}</td>
-      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? sessionPrice(row) : this.checking ? pendingCell() : '—'}</td>` : nothing}
+      ${this.costs ? html`<td class="wide num cost">${this.confirmed ? this.costCell(row) : this.checking ? pendingCell() : '—'}</td>` : nothing}
       <td class="action">
         <a
           class="window"
@@ -329,7 +357,7 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
         position: relative;
       }
       .metered tr {
-        grid-template-columns: minmax(0, 1fr) 9% 14% 16% 7% 9% 11% 6%;
+        grid-template-columns: minmax(0, 1fr) 9% 14% 12% 6% 8% 14% 52px;
       }
       th,
       td {
@@ -422,6 +450,28 @@ export class SessionTable extends ConsoleWindowedList<SessionRow> {
       .title {
         font-weight: 600;
         line-height: 21px;
+      }
+      /* The name takes the spare width, then a second line. */
+      .title {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+      .wide {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.35;
+        padding-block: 8px;
+      }
+      .cost small {
+        display: block;
+        font-size: inherit;
+        color: var(--console-meta-color);
+      }
+      .subject {
+        padding-block: 8px;
       }
       .meta {
         line-height: 19px;

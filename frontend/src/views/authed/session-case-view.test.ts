@@ -269,7 +269,7 @@ describe('session-case-view', () => {
       'api-fixes · Check refund retries · Claude Code · S-1042'
     );
     expect(frame(el)!.facts).to.include('example-model');
-    expect(frame(el)!.facts).to.include('Est. $0.0123');
+    expect(frame(el)!.facts).to.include('$0.0123 est.');
   });
 
   it('shows a session skeleton while the case module loads without a session read', async () => {
@@ -2318,11 +2318,11 @@ describe('session-case-view', () => {
       expect(body).to.contain(title);
     expect(body).to.contain('Example member · Claude Code · Agent sign-in');
     expect(body).to.contain('2 held calls · 1 approved · 1 waiting');
-    const price = 'Est. ' + formatEstimate(0.25, 'USD');
+    const price = '≥ ' + formatEstimate(0.25, 'USD') + ' est.';
     expect(body).to.contain(price + ' · 2 model requests');
     // The header states the same figure as the Cost block, from the same
     // read, even where the list row priced it differently.
-    await waitUntil(() => frame(el)!.facts.includes(price + ' (partial)'));
+    await waitUntil(() => frame(el)!.facts.includes(price));
     expect(frame(el)!.facts.join(' ')).not.to.contain('0.0123');
     // Retention is stated once: in Record, not again under the body.
     expect(shadow(frame(el)!, '[data-testid="record-line"]')).to.equal(null);

@@ -36,6 +36,7 @@ from preloop.schemas.spend import (
     SpendPriceGap,
     SpendRange,
     SpendSeriesResponse,
+    SpendVolume,
     SpendWindow,
     SpendWorkResponse,
     SpendWorkUnit,
@@ -371,6 +372,12 @@ def build_series(
         points=points,
         total=round(running, 6),
         unpriced_requests=unpriced,
+        volume=SpendVolume(
+            **{
+                name: sum(row[name] for row in days.values())
+                for name in SpendVolume.model_fields
+            }
+        ),
         last_observed=last_observed,
         limit=limit,
         remaining_usd=remaining,
@@ -385,6 +392,8 @@ def _state(row: dict[str, Any]) -> GroupState:
         return "Unpriced"
     if row["unpriced"]:
         return "Partial"
+    if not row["amount"] and row["covered"]:
+        return "Covered"
     if row["amount"] == 0 and row["free"]:
         return "Free"
     if row["actual"] and row["actual"] >= requests:
@@ -444,6 +453,13 @@ def _groups(
             note = "No rate for these requests, so they are not ranked."
         elif state == "Partial":
             note = f"{row['unpriced']:,} of {row['requests']:,} requests had no price."
+        elif state == "Covered":
+            note = "A subscription covers this use, so nothing is billed per request."
+        elif row["covered"]:
+            note = (
+                f"A subscription covers {row['covered']:,} of "
+                f"{row['requests']:,} requests."
+            )
         groups.append(
             SpendGroup(
                 key=row["key"],
@@ -456,6 +472,7 @@ def _groups(
                 requests=row["requests"],
                 unpriced=row["unpriced"],
                 free=row["free"],
+                covered=row["covered"],
                 ranked=ranked,
                 note=note,
             )
