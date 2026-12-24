@@ -225,8 +225,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: review flows are named by repository, and a review that could not
   be posted says why.
 - The built-in agent tells members that it is for owners and admins.
-- Inbox: a failure leaves once a later run of the same schedule, manual flow or
-  retry succeeds.
+- Inbox: a flow's failures leave once a later run of the same schedule, manual
+  flow or retry succeeds.
 - New console on a phone: a session's header shrinks while you read or write,
   with **Details** to open it. A running run has one **Stop**.
 - An approval request says when the agent stopped waiting, before you decide. An

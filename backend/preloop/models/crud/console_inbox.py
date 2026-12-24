@@ -1102,7 +1102,10 @@ def _failure_entries(
     now: datetime,
     coverage: InboxCoverage | None = None,
 ) -> list[InboxEntry]:
-    """Failed runs of the last week that still need someone, by flow and cause."""
+    """Failed runs of the last week by flow and cause, while one needs someone.
+
+    The count covers the whole week, like the list the entry links to.
+    """
     if not access.view_flows:
         return []
     from preloop.plugins import account_hooks
@@ -1138,6 +1141,7 @@ def _failure_entries(
             flow.builtin_agent,
             cause.label("cause"),
             run.start_time,
+            _settled_failure(user.account_id, since).label("settled"),
             func.row_number()
             .over(
                 partition_by=(run.flow_id, cause),
@@ -1150,7 +1154,6 @@ def _failure_entries(
             *allowed,
             run.status.in_(FAILURE_STATUSES),
             started >= since,
-            not_(_settled_failure(user.account_id, since)),
         )
         .subquery()
     ).c
@@ -1166,6 +1169,7 @@ def _failure_entries(
             ranked.builtin_agent,
         )
         .group_by(ranked.flow_id, ranked.name, ranked.cause, ranked.builtin_agent)
+        .having(func.bool_or(not_(ranked.settled)))
         .order_by(func.max(ranked.start_time).desc())
         .limit(GROUP_LIMIT + 1)
     ).all()

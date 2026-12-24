@@ -115,7 +115,7 @@ def test_failures_group_by_cause_with_count(
 def test_failures_leave_once_a_later_run_settles_them(
     db_session: Session, test_user: models.User
 ) -> None:
-    """A retry settles its own chain; an event flow keeps its other failures."""
+    """A group leaves when all its runs are settled; until then all are counted."""
 
     def shown(target: models.Flow) -> int:
         return sum(
@@ -142,7 +142,7 @@ def test_failures_leave_once_a_later_run_settles_them(
     first = fail(db_session, reviews, "tool_error", ago=timedelta(hours=2))
     again = fail(db_session, reviews, "tool_error", ago=timedelta(hours=1))
     again.retry_of_execution_id = first.id
-    fail(db_session, reviews, "tool_error")
+    last = fail(db_session, reviews, "tool_error")
     db_session.flush()
     assert (shown(nightly), shown(reviews)) == (1, 3)
     before = count()
@@ -152,9 +152,12 @@ def test_failures_leave_once_a_later_run_settles_them(
     assert (shown(nightly), shown(reviews)) == (0, 3)
     assert count() == before - 1
     succeed(reviews, retry_of_execution_id=again.id)
-    assert shown(reviews) == 1
+    # One failure is still open. The link lists all three, so the count does too.
+    assert shown(reviews) == 3
+    succeed(reviews, retry_of_execution_id=last.id)
+    assert shown(reviews) == 0
     fail(db_session, nightly, "tool_error", ago=timedelta(seconds=-5))
-    assert shown(nightly) == 1
+    assert shown(nightly) == 2
 
 
 def test_failures_need_flow_access(db_session: Session, test_user: models.User) -> None:
