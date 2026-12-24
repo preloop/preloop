@@ -5070,8 +5070,7 @@ paths:
       tags:
       - Agent discovery
       summary: Current Hashes
-      description: List the content hashes an Approve would pin right now, for the
-        dialog.
+      description: List what an Approve would pin right now, for the dialog.
       operationId: current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
       security:
       - bearerAuth: []
@@ -5109,13 +5108,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties:
-                  type: array
-                  items:
-                    type: string
-                title: Response Current Hashes Api V1 Agents Extension Approvals  Agent
-                  Kind   Extension Kind   Extension Id  Current Hashes Get
+                $ref: '#/components/schemas/CurrentContentList'
         '422':
           description: Validation Error
           content:
@@ -74841,6 +74834,56 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrentContent:
+      properties:
+        content_hash:
+          type: string
+          title: Content Hash
+        versions:
+          items:
+            type: string
+          type: array
+          title: Versions
+        device_count:
+          type: integer
+          title: Device Count
+        device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device
+          description: Short device identifier when exactly one device reports it
+        last_seen_at:
+          type: string
+          format: date-time
+          title: Last Seen At
+      type: object
+      required:
+      - content_hash
+      - versions
+      - device_count
+      - device
+      - last_seen_at
+      title: CurrentContent
+      description: One content an Approve would pin, in terms a person can check.
+    CurrentContentList:
+      properties:
+        content_hashes:
+          items:
+            type: string
+          type: array
+          title: Content Hashes
+        contents:
+          items:
+            $ref: '#/components/schemas/CurrentContent'
+          type: array
+          title: Contents
+      type: object
+      required:
+      - content_hashes
+      - contents
+      title: CurrentContentList
+      description: What an Approve would pin right now.
     CustomCommands:
       properties:
         enabled:
