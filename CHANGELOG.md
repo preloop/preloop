@@ -193,6 +193,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   every tool with its schema. Search runs on the server, and a failed load says
   so and can be retried. `GET /tools/summary` accepts `limit`, `offset`, `q` and
   `source`.
+- Hosted Codex reviews on a self-managed install now default to the reviewer
+  image that includes the PDF tools (`pdfinfo`, `pdftotext`, `pdftoppm`), the
+  same image Preloop Cloud has used since 16 December. Expect one image pull of
+  about 11 GB on upgrade unless `CODEX_IMAGE` is set. The pull request review
+  guide gains a section on changed PDFs, and both guides name the current image.
 
 ### Fixed
 
