@@ -959,8 +959,11 @@ def _outside_principals(
 
     The list is every agent of the account. Written out in the statement, its
     hundreds of comparisons were checked against each partial index of the
-    table, and planning took longer than the read itself.
+    table, and planning took longer than the read itself. An empty list, as when
+    the only agent has no identity of its own, leaves nothing out.
     """
+    if not principals:
+        return true()
     kinds, keys = zip(*principals, strict=True)
     known = (
         func.unnest(
