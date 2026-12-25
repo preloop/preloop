@@ -414,6 +414,8 @@ def catalogue(
                 config=config,
                 rules=by_config[config.id] if config else [],
                 fields=fields(schema),
+                # Discovery refreshes updated_at even when the schema is unchanged.
+                proposal_schema_revision=digest(schema, row and row["id"]),
                 schema_revision=digest(
                     schema, row and row["id"], row and row["updated_at"]
                 ),
@@ -625,12 +627,12 @@ def ordered(
     return rules, draft, existing
 
 
-def target_revision(target: dict[str, Any]) -> str:
+def target_revision(target: dict[str, Any], *, scoped_proposal: bool = False) -> str:
     """Bind the form to the rule order and schema shown when it opened."""
     config = target["config"]
     return digest(
         target["id"],
-        target["schema_revision"],
+        target["proposal_schema_revision" if scoped_proposal else "schema_revision"],
         config and (config.id, config.updated_at),
         [serialize(r) for r in target["rules"]],
     )

@@ -87,12 +87,20 @@ def scoped_effect(
     change: rules.RuleChange,
     routing: rules.Routing,
     caller: str,
+    *,
+    patch: Json,
+    version: int,
 ) -> tuple[str, Json]:
     """Bind the same evaluator results and ordered inputs at submission and apply.
 
     Exclude account timestamps, unrelated tool buckets and route usage counts.
     Empty samples mean unknown arguments, never a replay of a historical call.
     """
+    # Unversioned reviews bound display strings and the inventory timestamp.
+    # Preserve that exact comparison until those proposals leave the queue.
+    if version not in (1, 2):
+        raise ValueError("Unknown scoped review version.")
+    legacy = version == 1
     scopes = [change.subject]
     owner = change.member_id
     if change.agent_id:
@@ -111,6 +119,13 @@ def scoped_effect(
         for kind, key in scopes
     ]
     defaults = get_account_governance_defaults(account.meta_data)
+    if not legacy:
+        # Model availability and unrelated client preferences do not govern
+        # the selected tools.
+        fields = ["approval_workflow_id", "justification_mode"]
+        if any(t["source"] == "agent" for t in chosen):
+            fields.extend(("native_tool_approvals", "claude_code_prompts"))
+        defaults = {key: defaults.get(key) for key in fields}
     if any(t["source"] == "mcp" for t in chosen):
         defaults["policy"] = parse_defaults(
             (account.meta_data or {}).get(POLICY_DEFAULTS_META_KEY)
@@ -152,7 +167,9 @@ def scoped_effect(
                 rows,
                 (config.get("tool_enabled_overrides") or {}).get(name),
                 config.get("approval_workflow_id"),
-                config.get("native_tool_approvals"),
+                config.get("native_tool_approvals")
+                if legacy or target["source"] == "agent"
+                else None,
             )
             for config, rows in zip(configs, scoped, strict=True)
         ]
@@ -211,12 +228,12 @@ def scoped_effect(
         )
         evidence.append(
             (
-                rules.target_revision(target),
+                rules.target_revision(target, scoped_proposal=not legacy),
                 name,
                 target["default_enabled"],
                 inputs,
-                old,
-                new,
+                old if legacy else (before["outcome"], old_behavior),
+                new if legacy else (after["outcome"], new_behavior),
                 [(before.get("rule_id"), old_id), (after.get("rule_id"), new_id)],
             )
         )
@@ -230,7 +247,9 @@ def scoped_effect(
         user.id,
         scopes,
         defaults,
-        change.model_dump(exclude={"samples", "sample_id"}),
+        # Hash the submitted fields. Revalidating an old patch can populate
+        # defaults for editor fields that did not exist when it was queued.
+        {k: v for k, v in patch.items() if k not in ("samples", "sample_id")},
         evidence,
         revisions,
     )
