@@ -1,3 +1,4 @@
+import { feeDetails, feeComparison, feeStyles } from './subscription-fees';
 import '../../components/page-filters';
 import { pageFrameStyles } from '../../styles/page-frame';
 import '../../components/conversation-activity';
@@ -227,6 +228,7 @@ type AgentGroupRow = {
 
 // Aggregated row for the Users tab (grouped sessions by resolved owner).
 type UserGroupRow = {
+  fees?: number;
   username: string;
   requests: number;
   /** The in/out/cache split behind the row, or null when unmeasured. */
@@ -555,6 +557,7 @@ export class CostView extends AuthedElement {
   }
 
   static styles = [
+    feeStyles,
     investigationStyles,
     tableScrollStyles,
     [
@@ -736,6 +739,13 @@ export class CostView extends AuthedElement {
           display: flex;
           flex-direction: column;
           gap: var(--sl-spacing-medium);
+        }
+
+        .metric-grid.subscription-usage {
+          grid-template-columns: repeat(
+            auto-fit,
+            minmax(min(100%, 210px), 1fr)
+          );
         }
 
         .subscription-usage-heading {
@@ -2698,19 +2708,38 @@ export class CostView extends AuthedElement {
     const projectedPeriodCost = this.getProjectedPeriodCost();
     return html`
       <div class="metric-grid" role="region" aria-label="Cost summary metrics">
+        ${
+          summary?.subscription_fees
+            ? html`<div class="metric-card">
+                <div class="metric-label">Total cost</div>
+                <div class="metric-value">
+                  ${formatUsd(summary.total_cost ?? summary.estimated_cost + summary.subscription_fees.total)}
+                </div>
+                <div class="metric-detail">
+                  ${formatUsd(summary.estimated_cost)} metered +
+                  ${formatUsd(summary.subscription_fees.total)} fees
+                </div>
+              </div>`
+            : nothing
+        }
         <div class="metric-card">
           <div class="metric-label">
             ${
-              !this.digestPeriod &&
-              (this.renderedRange ?? this.selectedRange) === 'this-month'
-                ? 'Month to date'
-                : `$ est. · ${this.rangeChipLabel()}`
+              summary?.subscription_fees
+                ? 'Metered spend'
+                : !this.digestPeriod &&
+                    (this.renderedRange ?? this.selectedRange) === 'this-month'
+                  ? 'Month to date'
+                  : `$ est. · ${this.rangeChipLabel()}`
             }
           </div>
           <div class="metric-value">
             ${html`<span title=${formatUsdExact(summary?.estimated_cost)}>${formatUsd(summary?.estimated_cost)}</span>`}
           </div>
-          <div class="metric-detail">${this.spendComparisonDetail()}</div>
+          <div class="metric-detail">
+            ${this.spendComparisonDetail()}
+            ${summary?.subscription_fees ? 'Budgets apply to metered spend.' : nothing}
+          </div>
         </div>
         <div class="metric-card">
           <div class="metric-label">Requests · ${this.rangeChipLabel()}</div>
@@ -2760,13 +2789,25 @@ export class CostView extends AuthedElement {
   }
 
   /**
-   * Subscription workload stays apart from marginal API spend (#1401): its
-   * spend is $0, the API-equivalent figure is an estimate, and billed
-   * subscription dollars are not tracked, so they are shown as unavailable.
+   * Show fees even when there were no subscription requests in this period.
    */
   private renderSubscriptionUsage() {
-    const block = this.summary?.subscription_usage;
-    if (!block?.request_count) return nothing;
+    const fees = this.summary?.subscription_fees;
+    const block = this.summary?.subscription_usage ?? {
+      request_count: 0,
+      total_tokens: 0,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      coverage: null,
+      covered_requests: 0,
+      api_equivalent_cost: null,
+    };
+    if (
+      !block.request_count &&
+      !fees?.by_subscription.length &&
+      !fees?.unpriced.length
+    )
+      return nothing;
     const coverage =
       block.coverage === null || block.coverage === undefined
         ? 'unknown'
@@ -2777,9 +2818,7 @@ export class CostView extends AuthedElement {
         role="region"
         aria-label="Subscription workload"
       >
-        <div class="subscription-usage-heading">
-          Subscription workload · not included in spend above
-        </div>
+        <div class="subscription-usage-heading">Subscription workload</div>
         <div class="metric-card">
           <div class="metric-label">Subscription requests</div>
           <div
@@ -2813,13 +2852,14 @@ export class CostView extends AuthedElement {
             of ${this.formatNumber(block.request_count)} requests carry an
             estimate
           </div>
+          ${feeComparison(block.api_equivalent_cost, fees)}
         </div>
-        <div class="metric-card" data-testid="subscription-billed">
-          <div class="metric-label">Billed subscription cost</div>
-          <div class="metric-value">Not tracked</div>
-          <div class="metric-detail">
-            No provider billing source; not derived from tokens
+        <div class="metric-card" data-testid="subscription-fees">
+          <div class="metric-label">Subscription fees</div>
+          <div class="metric-value">
+            ${fees ? formatUsd(fees.total) : 'Unavailable'}
           </div>
+          ${fees ? feeDetails(fees) : nothing}
         </div>
       </div>
     `;
@@ -3283,6 +3323,25 @@ export class CostView extends AuthedElement {
       existing.cost += session.estimated_cost || 0;
       groups.set(owner, existing);
     }
+    const fees = this.summary?.subscription_fees;
+    for (const user of fees?.by_user ?? []) {
+      const username = user.name || user.user_id;
+      const row = groups.get(username) ?? {
+        username,
+        requests: 0,
+        tokenUsage: null,
+        cost: 0,
+      };
+      groups.set(username, { ...row, fees: user.amount });
+    }
+    if (fees?.unassigned)
+      groups.set('unassigned-seats', {
+        username: 'Unassigned seats',
+        requests: 0,
+        tokenUsage: null,
+        cost: 0,
+        fees: fees.unassigned,
+      });
     return [...groups.values()];
   }
 
@@ -4656,6 +4715,13 @@ export class CostView extends AuthedElement {
           html`<span title=${formatUsdExact(r.cost)}
             >${formatUsd(r.cost)}</span
           >`,
+      },
+      {
+        key: 'fees',
+        label: 'Subscription fees',
+        numeric: true,
+        value: (r) => r.fees ?? 0,
+        cell: (r) => formatUsd(r.fees ?? 0),
       },
     ];
   }

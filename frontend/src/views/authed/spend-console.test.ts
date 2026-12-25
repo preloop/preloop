@@ -1,3 +1,7 @@
+import {
+  setNewConsoleForTest,
+  resetConsolePreferencesForTest,
+} from '../../utils/console-preferences';
 import { Router } from '../../router';
 import { fixture, html, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
@@ -198,6 +202,7 @@ describe('spend-console', () => {
   });
 
   afterEach(() => {
+    resetConsolePreferencesForTest();
     localStorage.removeItem('preloop.spend.chart');
     setConsoleSession(null);
     fetchStub.restore();
@@ -219,6 +224,46 @@ describe('spend-console', () => {
 
   const text = (element: SpendConsole): string =>
     element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+
+  // protects=per-person fees and vacant seats / fails_when=estimate included / no_claim=allocation to agents
+  it('labels plan prices and keeps them separate from account limits', async () => {
+    setNewConsoleForTest(true);
+    routes['/cost/spend/series'] = () =>
+      json({
+        ...series(),
+        total_cost: 1334,
+        points: series().points.map((p) => ({ ...p, subscription_fees: 1 })),
+        subscription_fees: {
+          total: 50,
+          currency: 'USD',
+          unpriced: [{ reason: 'needs_price' }],
+          other_currencies: [],
+          by_user: [{ user_id: 'user-0', name: 'Member', amount: 25 }],
+          unassigned: 25,
+          by_subscription: [
+            {
+              plan_label: 'Claude Team',
+              amount: 50,
+              currency: 'USD',
+              price_source: 'list',
+            },
+          ],
+        },
+      });
+    const el = await mount();
+    const root = el.shadowRoot!;
+    expect(text(el)).to.include('Total cost');
+    expect(text(el)).to.include('includes list prices');
+    expect(text(el)).to.include('Unassigned seats');
+    expect(root.querySelector('tr.group')?.textContent).to.include('$25.00');
+    expect(root.querySelector('.fee-detail a')?.getAttribute('href')).to.equal(
+      '/console/settings/account/subscriptions'
+    );
+    expect(root.querySelector('.fee-bar')).to.equal(null);
+    root.querySelector<HTMLInputElement>('.fee-toggle input')!.click();
+    await waitUntil(() => root.querySelector('rect.fee-bar'));
+    expect(text(el)).to.include('Subscription fees (accrued)');
+  });
 
   it('opens a linked pull request outside the period and groups on the server', async () => {
     const key = 'https://github.com/example/api/pull/42';

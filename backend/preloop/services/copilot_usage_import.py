@@ -40,6 +40,7 @@ from preloop.models.crud import (
     crud_account,
     crud_copilot_import_connection,
     crud_copilot_usage,
+    provider_subscription,
     crud_secret_reference,
 )
 from preloop.models.crud.copilot_import import (
@@ -1536,6 +1537,12 @@ def build_copilot_summary(
             "as_of": seats_as_of,
             "seat_price_monthly": seat_price,
             "currency": connection.currency if connection else "USD",
+            "counted_under_subscription_fees": bool(
+                connection
+                and provider_subscription.covers_copilot_organization(
+                    db, connection.account_id, connection.organization, start, end
+                )
+            ),
             "monthly_seat_estimate": monthly_estimate,
             "assigned": [
                 {
