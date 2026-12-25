@@ -52,7 +52,8 @@ def test_remote_turn_finished_pushes_the_sender(client, db_session, test_user):
     assert kwargs["category"] == "TALK_TURN_FINISHED"
     assert kwargs["data"]["runtime_session_id"] == str(agent.runtime_session_id)
     assert kwargs["data"]["managed_agent_id"] == str(agent.id)
-    assert kwargs["respect_notify_when_needed"] is False
+    assert kwargs["data"]["account_id"] == str(test_user.account_id)
+    assert kwargs["preference"] == "notify_talk_turn_finished"
 
 
 def test_terminal_turn_finished_does_not_push(client, db_session, test_user):
@@ -103,7 +104,7 @@ def test_waiting_input_pushes_the_owner_with_the_question(
     kwargs = send.call_args.kwargs
     assert kwargs["category"] == "TALK_WAITING_INPUT"
     assert kwargs["body"] == "Which branch should I use?"
-    assert kwargs["respect_notify_when_needed"] is True
+    assert kwargs["preference"] == "notify_when_needed"
 
 
 def test_other_kinds_never_push(client, db_session, test_user):
@@ -149,7 +150,7 @@ def test_send_push_to_owners_sets_category_and_can_skip_the_when_needed_gate() -
             body="b",
             data={"x": 1},
             category="TALK_TURN_FINISHED",
-            respect_notify_when_needed=False,
+            preference="notify_talk_turn_finished",
         )
     assert gated == 0
     assert sent == 1

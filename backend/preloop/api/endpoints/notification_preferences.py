@@ -4,7 +4,7 @@ import html as html_module
 import logging
 import os
 from datetime import datetime, UTC
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import HTMLResponse
@@ -113,6 +113,12 @@ async def update_my_notification_preferences(
         stagger_email=prefs_in.stagger_email,
         notify_when_needed=prefs_in.notify_when_needed,
         notify_talk_turn_finished=prefs_in.notify_talk_turn_finished,
+        notify_worker_questions=prefs_in.notify_worker_questions,
+        notify_worker_failures=prefs_in.notify_worker_failures,
+        notify_flow_failures=prefs_in.notify_flow_failures,
+        notify_budgets=prefs_in.notify_budgets,
+        notify_reports=prefs_in.notify_reports,
+        show_worker_text=prefs_in.show_worker_text,
     )
 
     db.commit()
@@ -128,6 +134,11 @@ async def register_mobile_device(
     current_user: models.User = Depends(get_current_active_user),
 ) -> models.NotificationPreferences:
     """Register a mobile device for push notifications.
+
+    A person can register several devices. A device that signed in by pairing
+    is known by its key, so a new token replaces the one it had. After a
+    password sign-in only the token identifies the device; its previous token
+    is removed when the push service reports it dead.
 
     Args:
         device_in: Device registration data.
@@ -152,12 +163,14 @@ async def register_mobile_device(
             detail=validation_error,
         )
 
+    pairing_scopes = _pairing_scopes(current_user)
     prefs = notification_preferences.add_device_token(
         db,
         current_user.id,
         device_in.platform,
         device_in.token,
         apns_environment=device_in.apns_environment,
+        replaces=pairing_scopes[-1]["device_token"] if pairing_scopes else None,
     )
     _link_pairing_key_to_device_token(db, current_user, device_in.token)
 
@@ -167,34 +180,70 @@ async def register_mobile_device(
     return prefs
 
 
+def _pairing_scopes(current_user: models.User) -> Optional[list[Any]]:
+    """Return the scopes of the QR pairing key that made this request.
+
+    Args:
+        current_user: Authenticated user; carries the API key used, if any.
+
+    Returns:
+        The key's scopes, the last one naming the device's push token (None
+        while it has none), or None when another credential was used.
+    """
+    scopes = getattr(getattr(current_user, "_auth_api_key", None), "scopes", None)
+    if (
+        isinstance(scopes, list)
+        and scopes
+        and isinstance(scopes[-1], dict)
+        and set(scopes[-1]) == {"device_token"}
+        and scopes[:-1] in ([], [DECISION_SCOPE])
+    ):
+        return scopes
+    return None
+
+
 def _link_pairing_key_to_device_token(
     db: Session, current_user: models.User, device_token: str
 ) -> None:
-    """Attach a push token to the QR pairing key that made this request.
+    """Make the QR pairing key of this request name the token just registered.
 
-    A device paired without a push token gets an API key whose metadata is
-    ``[{"device_token": None}]``. When that device later registers a token
-    with the same key, record the token on the key so unregistering the
-    device also revokes its key.
+    The key is the device's identity. It must name the device's current token,
+    so that unregistering that token also revokes the key. A phone that was
+    paired twice has an older key with the same token; that one follows too.
 
     Args:
         db: Database session.
         current_user: Authenticated user; carries the API key used, if any.
         device_token: The push token just registered.
     """
-    api_key = getattr(current_user, "_auth_api_key", None)
-    scopes = getattr(api_key, "scopes", None)
-    if scopes not in (
-        [{"device_token": None}],
-        [DECISION_SCOPE, {"device_token": None}],
-    ):
+    scopes = _pairing_scopes(current_user)
+    if scopes is None or scopes[-1]["device_token"] == device_token:
         return
-    crud_api_key.update(
-        db,
-        db_obj=api_key,
-        obj_in={"scopes": [*scopes[:-1], {"device_token": device_token}]},
-        commit=False,
-    )
+    previous = scopes[-1]["device_token"]
+    api_key = current_user._auth_api_key  # type: ignore[attr-defined]
+    keys = {api_key.id: api_key}
+    if previous is not None:
+        for key in crud_api_key.list_for_device_token(
+            db,
+            user_id=current_user.id,
+            account_id=current_user.account_id,
+            device_token=previous,
+        ):
+            keys.setdefault(key.id, key)
+    for key in keys.values():
+        crud_api_key.update(
+            db,
+            db_obj=key,
+            obj_in={
+                "scopes": [
+                    {"device_token": device_token}
+                    if scope == {"device_token": previous}
+                    else scope
+                    for scope in key.scopes
+                ]
+            },
+            commit=False,
+        )
 
 
 @router.delete("/me/device/{token}", response_model=NotificationPreferencesResponse)
@@ -214,30 +263,7 @@ async def unregister_mobile_device(
     Raises:
         HTTPException: If preferences not found.
     """
-    from preloop.models.models.api_key import ApiKey
-
-    # Find and delete any API keys that were created for this device token
-    # We search for API keys that match the device token pattern in their name
-    # or look for the token in a device_token metadata field if we stored it
-    api_keys = (
-        db.query(ApiKey)
-        .filter(
-            ApiKey.user_id == current_user.id,
-            ApiKey.account_id == current_user.account_id,
-        )
-        .all()
-    )
-
-    # Delete API keys that match the device token
-    for api_key in api_keys:
-        # Check if this API key was created for this device
-        # We stored the device token in the key metadata or name
-        key_metadata = api_key.scopes or []
-        if isinstance(key_metadata, list) and any(
-            isinstance(s, dict) and s.get("device_token") == token for s in key_metadata
-        ):
-            db.delete(api_key)
-
+    # Preferences before keys, the order registration locks them in.
     prefs = notification_preferences.remove_device_token(db, current_user.id, token)
 
     if not prefs:
@@ -245,6 +271,14 @@ async def unregister_mobile_device(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Notification preferences not found",
         )
+
+    for api_key in crud_api_key.list_for_device_token(
+        db,
+        user_id=current_user.id,
+        account_id=current_user.account_id,
+        device_token=token,
+    ):
+        db.delete(api_key)
 
     db.commit()
     db.refresh(prefs)
@@ -307,7 +341,11 @@ async def send_test_push_notification(
         len(devices),
     )
 
-    report = await send_test_push(devices=devices, kind=request_in.kind)
+    report = await send_test_push(
+        devices=devices,
+        kind=request_in.kind,
+        account_id=str(current_user.account_id),
+    )
     return report.as_dict()
 
 
