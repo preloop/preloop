@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from preloop.api.loop_safety import run_db_off_loop
 from preloop.models.crud.ai_model import ai_model as crud_ai_model
 from preloop.models.models.ai_model import AIModel
+from preloop.models.schemas.approval_request import is_question_tool
 from preloop.services.litellm_routing import to_litellm_model
 from preloop.services.model_credentials import (
     build_aux_kwargs,
@@ -21,6 +22,7 @@ from preloop.services.model_credentials import (
     check_reasoning_model_empty_content,
 )
 from preloop.utils.redaction import redact_dict
+from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
 
 logger = logging.getLogger(__name__)
 
@@ -39,11 +41,11 @@ SUMMARY_MAX_TOKENS = 150
 SUMMARY_MAX_CHARS = 400
 
 
-def _ask_user_question(tool_args: Optional[dict[str, Any]]) -> Optional[str]:
+def _ask_user_question(
+    tool_name: str, tool_args: Optional[dict[str, Any]]
+) -> Optional[str]:
     """Return ask_user question text when present."""
-    if not isinstance(tool_args, dict):
-        return None
-    if not tool_args.get("is_question"):
+    if not is_question_tool(tool_name) or not isinstance(tool_args, dict):
         return None
     question = tool_args.get("question")
     if isinstance(question, str) and question.strip():
@@ -59,7 +61,7 @@ def _compact_args(tool_args: dict[str, Any]) -> dict[str, Any]:
     """Shrink redacted args for the summarizer prompt."""
     compact: dict[str, Any] = {}
     for key, value in tool_args.items():
-        if key.startswith("_"):
+        if key in RESERVED_ARGUMENTS:
             continue
         if key in {"content", "body", "message", "prompt", "files"}:
             text = str(value)
@@ -196,7 +198,7 @@ def fallback_approval_summary(
     Built from the tool name and redacted top-level arguments so receivers
     (the webhook ``summary`` field) always get a sentence, never null.
     """
-    question = _ask_user_question(tool_args)
+    question = _ask_user_question(tool_name, tool_args)
     if question:
         return question[:SUMMARY_MAX_CHARS]
     from preloop.services.mcp_catalog import action_phrase, amount_phrases
@@ -221,7 +223,7 @@ def fallback_approval_summary(
     if action:
         shown = _flatten_one_level(shown)
     for key, value in shown.items():
-        if not isinstance(key, str) or key.startswith("_"):
+        if not isinstance(key, str) or key in RESERVED_ARGUMENTS:
             continue
         if value is None:
             null_keys.append(key)
@@ -271,7 +273,7 @@ async def generate_approval_summary(
     so a stored request never keeps a null summary.
     """
     args = tool_args or {}
-    question = _ask_user_question(args)
+    question = _ask_user_question(tool_name, args)
     if question:
         return question[:SUMMARY_MAX_CHARS]
 

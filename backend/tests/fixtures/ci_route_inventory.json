@@ -911,6 +911,7 @@
   "POST /api/v1/policies/proposals": "deny",
   "POST /api/v1/policies/proposals/{pid}/apply": "deny",
   "POST /api/v1/policies/proposals/{pid}/decline": "deny",
+  "POST /api/v1/policies/proposals/{pid}/resubmit": "deny",
   "POST /api/v1/policies/proposals/{pid}/withdraw": "deny",
   "POST /api/v1/policies/prune-plan": "deny",
   "POST /api/v1/policies/review": "deny",

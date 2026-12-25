@@ -679,7 +679,8 @@ async def test_hook_reuses_registry_request_when_parking(
         managed_agent_name=None,
         source="claude_code",
         tool_name="mcp__docs__fetch",
-        tool_input={},
+        tool_input={"page": 1, "_preloop_source": "claude_code"},
+        server_args={"_preloop_source": "claude_code"},
         agent_reasoning=None,
         client_decision="allow",
         api_key_id=key.id,
@@ -698,6 +699,8 @@ async def test_hook_reuses_registry_request_when_parking(
     request = db_session.get(models.ApprovalRequest, entry.approval_request_id)
     assert str(request.execution_id) == str(execution.id)
     assert request.api_key_id == key.id
+    # The registry stores the hook's stamp although no agent may send one.
+    assert request.tool_args == {"page": 1, "_preloop_source": "claude_code"}
     assert parked_calls[0]["expires_at"] == request.expires_at
     # created_at is PostgreSQL's transaction start, which can precede this
     # request's deadline calculation by arbitrary setup/summary work.

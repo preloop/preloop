@@ -53,6 +53,7 @@ separate tool precisely so we do not break that contract.
 from __future__ import annotations
 
 from preloop.utils.approval_origin import TOOL_ORIGIN_MARKER
+from preloop.utils.reserved_arguments import reserved_argument_error
 from preloop.services.external_approval import agent_visible_comment
 
 import asyncio
@@ -257,6 +258,8 @@ async def evaluate_permission_prompt(
     See the module docstring for the retry/re-attach protocol that bridges
     Claude's short MCP wait and Preloop's long approval timeouts.
     """
+    if reserved := reserved_argument_error(tool_input):
+        return _deny(reserved)
     tool_input = dict(tool_input or {})
     budget = wait_seconds if wait_seconds is not None else _wait_budget_seconds()
     fingerprint = permission_prompt_fingerprint(tool_name, tool_input)
@@ -351,22 +354,17 @@ async def evaluate_permission_prompt(
                 if rule_workflow is not None:
                     workflow = rule_workflow
 
-        tool_args = dict(tool_input)
-        # The MCP path has no validated repository field. Drop any marker the
-        # caller placed in tool_input so it cannot render as a trusted chip.
-        tool_args.pop("_preloop_repository", None)
-        tool_args.pop("_preloop_source", None)
-        tool_args.pop("_preloop_origin", None)
+        server_args: Dict[str, Any] = {}
         # Server-set origin (#2595): Claude Code names MCP tools ``mcp__...``;
         # every other name is one of its native tools.
-        tool_args[TOOL_ORIGIN_MARKER] = (
+        server_args[TOOL_ORIGIN_MARKER] = (
             "mcp" if str(tool_name).startswith("mcp__") else "native"
         )
-        tool_args[FINGERPRINT_KEY] = fingerprint
+        server_args[FINGERPRINT_KEY] = fingerprint
         if tool_use_id:
-            tool_args[TOOL_USE_ID_KEY] = str(tool_use_id)
+            server_args[TOOL_USE_ID_KEY] = str(tool_use_id)
         if source and source.strip():
-            tool_args["_preloop_source"] = source.strip()
+            server_args["_preloop_source"] = source.strip()
 
         service = ApprovalService(db, base_url)
         approval = await service.create_and_notify(
@@ -374,7 +372,8 @@ async def evaluate_permission_prompt(
             tool_configuration_id=config.id,
             approval_workflow=workflow,
             tool_name=tool_name,
-            tool_args=tool_args,
+            tool_args=dict(tool_input),
+            server_args=server_args,
             agent_reasoning=agent_reasoning,
             execution_id=None,
             user_id=user_id,

@@ -49,11 +49,13 @@ type Submission = Pick<
   | 'status'
   | 'summary'
   | 'can_withdraw'
+  | 'can_resubmit'
+  | 'resubmitted_as'
   | 'reason'
   | 'effect'
 > & { targets: string[]; submitted_at: string };
 type Proposal = PolicyProposal | Submission;
-type Decision = 'apply' | 'decline' | 'withdraw';
+type Decision = 'apply' | 'decline' | 'withdraw' | 'resubmit';
 
 const unavailable = 'This rule proposal is unavailable.';
 const denied =
@@ -113,6 +115,7 @@ export class PolicyProposals extends LitElement {
   @state() private more = false;
   private confirming?: {
     row: Proposal;
+    action: Decision;
     trigger: HTMLElement;
     controller: AbortController;
   };
@@ -323,7 +326,8 @@ export class PolicyProposals extends LitElement {
     if (
       question &&
       (!rows.includes(question.row) ||
-        this.activeDeadline(question.row, this.now) === undefined)
+        (question.action !== 'resubmit' &&
+          this.activeDeadline(question.row, this.now) === undefined))
     ) {
       trigger = question.trigger;
       question.controller.abort();
@@ -524,7 +528,11 @@ export class PolicyProposals extends LitElement {
     if (deadline !== null && deadline > now) return deadline;
   }
 
-  private canDecide(row: Proposal, signal: AbortSignal): boolean {
+  private canDecide(
+    row: Proposal,
+    signal: AbortSignal,
+    action: Decision
+  ): boolean {
     if (
       !this.current(signal) ||
       (this.proposal
@@ -532,6 +540,7 @@ export class PolicyProposals extends LitElement {
         : !this.rows.includes(row))
     )
       return false;
+    if (action === 'resubmit') return !!row.can_resubmit;
     if (this.activeDeadline(row, Date.now()) !== undefined) return true;
     this.requestUpdate();
     return false;
@@ -556,21 +565,29 @@ export class PolicyProposals extends LitElement {
     trigger: HTMLElement
   ): Promise<void> {
     const { signal } = this.lifetime;
-    if (this.confirming || this.disabled || !this.canDecide(row, signal))
+    if (
+      this.confirming ||
+      this.disabled ||
+      !this.canDecide(row, signal, action)
+    )
       return;
     // Keep the trigger focusable until the dialog has returned focus on Escape.
     const controller = new AbortController();
-    this.confirming = { row, trigger, controller };
+    this.confirming = { row, action, trigger, controller };
     const apply = action === 'apply',
       withdraw = action === 'withdraw';
-    const updating = !withdraw && row.status === 'conflict';
-    const label = withdraw
-      ? 'Withdraw'
-      : apply
-        ? 'Apply'
-        : updating
-          ? 'Request an update'
-          : 'Decline';
+    const resubmit = action === 'resubmit';
+    const decline = action === 'decline';
+    const updating = decline && row.status === 'conflict';
+    const label = resubmit
+      ? 'Resubmit'
+      : withdraw
+        ? 'Withdraw'
+        : apply
+          ? 'Apply'
+          : updating
+            ? 'Request an update'
+            : 'Decline';
     const reason = document.createElement('textarea');
     reason.rows = 3;
     reason.required = true;
@@ -578,7 +595,7 @@ export class PolicyProposals extends LitElement {
     reason.placeholder = 'Explain what should change';
     if (updating)
       reason.value =
-        'Please review the current rules and submit an updated rule proposal.';
+        'Please check the current rules and resubmit your proposal for review.';
     const content = document.createElement('label');
     content.textContent =
       'Reason shared with the proposer and recorded in audit';
@@ -593,19 +610,20 @@ export class PolicyProposals extends LitElement {
           : updating
             ? 'Decline and request an update?'
             : label + ' this rule proposal?',
-        message: withdraw
-          ? 'Reviewers will be notified. Your active rules will stay unchanged.'
-          : sentence(row),
-        content: apply || withdraw ? undefined : content,
-        validate:
-          apply || withdraw
-            ? undefined
-            : () => {
-                reason.setCustomValidity(
-                  reason.value.trim() ? '' : 'Enter a reason.'
-                );
-                return reason.reportValidity();
-              },
+        message: resubmit
+          ? 'Send the same change for a new review against the current rules. The rules will stay unchanged until another reviewer approves.'
+          : withdraw
+            ? 'Reviewers will be notified. Your active rules will stay unchanged.'
+            : sentence(row),
+        content: !decline ? undefined : content,
+        validate: !decline
+          ? undefined
+          : () => {
+              reason.setCustomValidity(
+                reason.value.trim() ? '' : 'Enter a reason.'
+              );
+              return reason.reportValidity();
+            },
         detail:
           apply && riskLabel(row) === 'May loosen access'
             ? 'This change may loosen access.'
@@ -614,11 +632,11 @@ export class PolicyProposals extends LitElement {
           apply && row.effect?.caller
             ? 'Apply ' + ruleCount(row) + ' for ' + row.effect.caller
             : label,
-        variant: apply ? 'primary' : 'danger',
+        variant: apply || resubmit ? 'primary' : 'danger',
       });
       // Recheck even on cancel: the timer may not have run while away.
       if (controller.signal.aborted) return;
-      if (!this.canDecide(row, signal)) {
+      if (!this.canDecide(row, signal, action)) {
         await this.updateComplete;
         return;
       }
@@ -630,7 +648,7 @@ export class PolicyProposals extends LitElement {
         endpoint + '/' + encodeURIComponent(row.id) + '/' + action,
         {
           method: 'POST',
-          ...(apply || withdraw
+          ...(!decline
             ? {}
             : {
                 headers: { 'Content-Type': 'application/json' },
@@ -664,7 +682,11 @@ export class PolicyProposals extends LitElement {
           typeof body.detail === 'string'
             ? body.detail
             : 'Could not record this decision.';
-        if (response.status === 409 && !response.headers.has('Retry-After')) {
+        if (
+          !resubmit &&
+          response.status === 409 &&
+          !response.headers.has('Retry-After')
+        ) {
           if (this.cache) {
             invalidateInboxPolicies(this.cache);
             void refreshInboxPolicies(this.cache);
@@ -680,11 +702,23 @@ export class PolicyProposals extends LitElement {
         await this.focusResult('[data-decision-error]');
         return;
       }
-      this.result = {
-        ...row,
-        status: withdraw ? 'withdrawn' : apply ? 'applied' : 'declined',
-        reason: apply || withdraw ? undefined : reason.value.trim(),
-      };
+      if (resubmit) {
+        const replacement = await response.json();
+        if (!this.current(signal)) return;
+        if (!replacement.id || replacement.status !== 'pending')
+          throw new Error();
+        this.result = {
+          ...row,
+          resubmitted_as: replacement.id,
+          status: 'resubmitted',
+        };
+      } else {
+        this.result = {
+          ...row,
+          status: withdraw ? 'withdrawn' : apply ? 'applied' : 'declined',
+          reason: decline ? reason.value.trim() : undefined,
+        };
+      }
       this.problemId = this.problem = '';
       this.rows = this.rows.filter((r) => r !== row);
       this.error = '';
@@ -752,6 +786,22 @@ export class PolicyProposals extends LitElement {
     await this.focusResult('.versions');
   }
 
+  private resubmitAction(row: Proposal, problem: string): unknown {
+    return html`<div class="actions">
+      ${problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
+      <span
+        >Check the current rules. If the same change still fits, resubmit it for
+        a new review.</span
+      >
+      <sl-button
+        variant="primary"
+        ?disabled=${this.disabled}
+        @click=${(event: Event) => this.decide(row, 'resubmit', event.currentTarget as HTMLElement)}
+        >Resubmit for review</sl-button
+      >
+    </div>`;
+  }
+
   private withdrawButton(row: Proposal): unknown {
     return html`<sl-button
       variant="danger"
@@ -799,7 +849,7 @@ export class PolicyProposals extends LitElement {
           <p>${row.id}</p>
           ${row.targets.map((t) => html`<p>${t}</p>`)}
         </details>
-        ${problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
+        ${row.can_resubmit ? this.resubmitAction(row, problem) : problem ? html`<div data-decision-error tabindex="-1" role="alert">${problem}</div>` : nothing}
         ${active && row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}
       </details>`;
     const { simulation, checks } = row;
@@ -927,42 +977,44 @@ ${JSON.stringify({ proposer: row.proposer, decided_by: row.decided_by }, null, 2
       </details>
       ${row.reason ? html`<p>Reason · ${row.reason}</p>` : nothing}
       ${
-        active && row.own_proposal
-          ? html`<p>
-                You submitted this proposal. Another reviewer must decide it.
-              </p>
-              ${row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}`
-          : active || problem
-            ? html`<div class="actions">
-                ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'Conflict · The rules, caller, approval route or permissions changed.'}</div>` : nothing}
-                ${
-                  active
-                    ? html`${
-                          conflict
-                            ? html`<sl-button
-                                ?disabled=${this.disabled}
-                                @click=${() => this.compare(row)}
-                                >Compare</sl-button
-                              >`
-                            : html`<sl-button
-                                variant="primary"
-                                ?disabled=${this.disabled}
-                                @click=${(event: Event) => this.decide(row, 'apply', event.currentTarget as HTMLElement)}
-                                >Apply</sl-button
-                              >`
-                        }
-                        <sl-button
-                          variant="danger"
-                          outline
-                          ?disabled=${this.disabled}
-                          @click=${(event: Event) => this.decide(row, 'decline', event.currentTarget as HTMLElement)}
-                          >${conflict ? 'Request an update' : 'Decline with reason'}</sl-button
-                        >
-                        ${row.can_withdraw && !conflict ? this.withdrawButton(row) : nothing}`
-                    : nothing
-                }
-              </div>`
-            : nothing
+        row.can_resubmit
+          ? this.resubmitAction(row, problem)
+          : active && row.own_proposal
+            ? html`<p>
+                  You submitted this proposal. Another reviewer must decide it.
+                </p>
+                ${row.can_withdraw ? html`<div class="actions">${this.withdrawButton(row)}</div>` : nothing}`
+            : active || problem
+              ? html`<div class="actions">
+                  ${conflict || problem ? html`<div tabindex="-1" role="alert" ?data-decision-error=${!!problem}>${problem || 'This proposal is out of date.'} ${conflict && active ? 'Ask the proposer to check the current rules and resubmit. Select “Request an update” to send them a message.' : nothing}</div>` : nothing}
+                  ${
+                    active
+                      ? html`${
+                            conflict
+                              ? html`<sl-button
+                                  ?disabled=${this.disabled}
+                                  @click=${() => this.compare(row)}
+                                  >Compare</sl-button
+                                >`
+                              : html`<sl-button
+                                  variant="primary"
+                                  ?disabled=${this.disabled}
+                                  @click=${(event: Event) => this.decide(row, 'apply', event.currentTarget as HTMLElement)}
+                                  >Apply</sl-button
+                                >`
+                          }
+                          <sl-button
+                            variant="danger"
+                            outline
+                            ?disabled=${this.disabled}
+                            @click=${(event: Event) => this.decide(row, 'decline', event.currentTarget as HTMLElement)}
+                            >${conflict ? 'Request an update' : 'Decline with reason'}</sl-button
+                          >
+                          ${row.can_withdraw && !conflict ? this.withdrawButton(row) : nothing}`
+                      : nothing
+                  }
+                </div>`
+              : nothing
       }
     </details>`;
   }

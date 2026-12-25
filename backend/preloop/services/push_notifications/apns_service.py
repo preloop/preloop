@@ -8,6 +8,8 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 import jwt
 
+from preloop.utils.visible_text import visible_push_payload
+
 logger = logging.getLogger(__name__)
 
 
@@ -144,6 +146,7 @@ class APNsService:
             500/503: Server error → RETRY
         """
         url = f"{self.apns_server}/3/device/{device_token}"
+        payload = visible_push_payload(payload)
 
         headers = {
             "authorization": f"bearer {self._generate_jwt_token()}",

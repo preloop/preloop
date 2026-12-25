@@ -67,10 +67,7 @@ import {
 import { formatDurationBetween, parseUTCDate } from '../../utils/date';
 import { sqlStatements } from '../../utils/sql-inspection';
 import { formatCallDuration } from '../../utils/duration';
-import {
-  visibleApprovalArguments,
-  withoutApprovalMetadata,
-} from '../../utils/approval-identity';
+import { visibleApprovalArguments } from '../../utils/approval-identity';
 import { argumentSummary } from '../../utils/argument-summary';
 import { ruleArgumentIssue } from '../../utils/rule-arguments';
 import {
@@ -2692,7 +2689,7 @@ export class AuditView extends AuthedElement {
             ? html`<div class="detail-block">
                 <span class="detail-label">Arguments</span>
                 <approval-request-content
-                  .args=${withoutApprovalMetadata(details.tool_args)}
+                  .args=${visibleApprovalArguments(details.tool_args)}
                   .inspection=${details.sql_inspection ?? details.code_inspection}
                 ></approval-request-content>
               </div>`
@@ -3027,7 +3024,7 @@ export class AuditView extends AuthedElement {
       Array.isArray(details.tool_args)
     )
       return '';
-    const args = withoutApprovalMetadata(
+    const args = visibleApprovalArguments(
       details.tool_args as Record<string, unknown>
     );
     const entries = Object.entries(args);

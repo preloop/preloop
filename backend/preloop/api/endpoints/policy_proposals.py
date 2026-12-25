@@ -36,6 +36,8 @@ from preloop.utils.permissions import (
     user_holds_permission,
 )
 
+SCOPED_REVIEW_VERSION = 2
+
 router = APIRouter(prefix="/policies/proposals")
 Db = Annotated[Session, Depends(get_db_session)]
 
@@ -268,6 +270,20 @@ def _own_proposal(row: models.PolicyProposal, user: models.User) -> bool:
     )
 
 
+def _can_resubmit(row: models.PolicyProposal, user: models.User) -> bool:
+    """Offer the original console proposer a fresh review of a scoped change."""
+    return (
+        row.proposer.get("user_id") == str(user.id)
+        and row.proposer.get("source") == "console"
+        and ("scoped_rule" in row.patch or "member_rule" in row.patch)
+        and (
+            row.status in ("conflict", "expired")
+            or row.review.get("update_requested") is True
+        )
+        and "resubmitted_as" not in row.review
+    )
+
+
 @router.get("")
 @require_permission("manage_policies")
 def pending(
@@ -297,6 +313,7 @@ def pending(
         item["can_withdraw"] = row.status == "pending" and row.proposer.get(
             "user_id"
         ) == str(current_user.id)
+        item["can_resubmit"] = _can_resubmit(row, current_user)
         item["own_proposal"] = _own_proposal(row, current_user)
         item["proposer_name"] = names.get(row.proposer.get("user_id", ""))
         change = row.patch.get("scoped_rule") or row.patch.get("member_rule")
@@ -331,6 +348,7 @@ def mine(
         {
             **display(row, summary_only=True),
             "can_withdraw": row.status == "pending",
+            "can_resubmit": _can_resubmit(row, current_user),
             "reason": row.review.get("reason"),
         }
         for row in rows
@@ -354,6 +372,30 @@ def _lock_pending(
     if row.status != "pending" and not (allow_conflict and row.status == "conflict"):
         raise HTTPException(409, f"Proposal already {row.status}")
     return row
+
+
+@router.post("/{pid}/resubmit", status_code=201)
+@require_permission("view_policies")
+def resubmit(pid: UUID, db: Db, current_user: Human) -> dict[str, str]:
+    """Revalidate the proposer's original change and queue a new independent review."""
+    ensure_permission_in_oss(db, current_user, "view_policies")
+    row = queue.fetch(
+        db, current_user.account_id, pid, proposer_id=current_user.id, lock=True
+    )
+    if not row:
+        raise HTTPException(404, "Proposal unavailable")
+    if not _can_resubmit(row, current_user):
+        raise HTTPException(
+            409, "This proposal cannot be resubmitted. Refresh the list."
+        )
+    personal = "member_rule" in row.patch
+    change = editor.rules.RuleChange.model_validate(
+        row.patch["member_rule" if personal else "scoped_rule"]
+    )
+    # Rebuild the tool comparison. Keep rule_revision so a changed original
+    # rule still requires the proposer to reopen the editor.
+    change.original_revision = None
+    return _propose_scoped(db, current_user, change, personal=personal, replaces=row)
 
 
 @router.post("/{pid}/withdraw")
@@ -397,6 +439,10 @@ def decline(
     from preloop.services.policy_proposal_delivery import notify_decline
 
     row = locked(db, current_user, pid, allow_conflict=True)
+    if row.status == "conflict" and (
+        "scoped_rule" in row.patch or "member_rule" in row.patch
+    ):
+        row.review = {**row.review, "update_requested": True}
     if body:
         row.review = {**row.review, "reason": body.reason.strip()}
     queue.finish(db, row, "declined", current_user.id)
@@ -507,6 +553,7 @@ def _propose_scoped(
     change: editor.rules.RuleChange,
     *,
     personal: bool,
+    replaces: models.PolicyProposal | None = None,
 ) -> dict[str, str]:
     """Freeze the authenticated scope and the reviewed tool and workflow revisions."""
     from preloop.services.policy_proposal_delivery import notify
@@ -526,6 +573,7 @@ def _propose_scoped(
     subject = {f"{kind}_id": change.subject[1]}
     proposer = {"user_id": str(user.id), "source": "console"}
     chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
+    patch = change.model_dump(mode="json")
     revision, effect = scoped_effect(
         db,
         user,
@@ -534,6 +582,8 @@ def _propose_scoped(
         change,
         routing,
         (user.full_name or user.username) if personal else label,
+        patch=patch,
+        version=SCOPED_REVIEW_VERSION,
     )
     operation = "remove" if change.remove else "replace" if change.rule_id else "add"
     changes = []
@@ -581,16 +631,14 @@ def _propose_scoped(
         changes.append(item)
     row = queue.create(
         db,
+        replaces=replaces,
         account_id=user.account_id,
         proposer=proposer,
         author=digest(proposer),
         base_digest=revision,
-        patch={
-            ("member_rule" if personal else "scoped_rule"): change.model_dump(
-                mode="json"
-            )
-        },
+        patch={("member_rule" if personal else "scoped_rule"): patch},
         review={
+            "scoped_revision": SCOPED_REVIEW_VERSION,
             "effect": effect,
             "diff": {"changes": changes, "has_changes": True},
             "summary": {
@@ -631,9 +679,13 @@ def _apply_scoped(
     if personal:
         editor.require_rule_write(db, reviewer)
     account = editor.account_for(db, reviewer, lock=True)
-    change = editor.rules.RuleChange.model_validate(
-        row.patch["member_rule" if personal else "scoped_rule"]
-    )
+    patch = row.patch["member_rule" if personal else "scoped_rule"]
+    change = editor.rules.RuleChange.model_validate(patch)
+    version = row.review.get("scoped_revision", 1)
+    if version == 2:
+        # The editor's timestamp-bound revision was checked on submission.
+        # The scoped digest below now guards the selected schemas and rules.
+        change.original_revision = None
     if personal:
         is_owner = reviewer.id == account.primary_user_id or any(
             role.is_system_role
@@ -662,7 +714,15 @@ def _apply_scoped(
             )
             chosen = [t for t in targets if editor.rules.match(t, change) == "Matched"]
             revision, current = scoped_effect(
-                db, member, account, chosen, change, routing, caller
+                db,
+                member,
+                account,
+                chosen,
+                change,
+                routing,
+                caller,
+                patch=patch,
+                version=version,
             )
             if revision != row.base_digest:
                 row.review = {**row.review, "current_effect": current}

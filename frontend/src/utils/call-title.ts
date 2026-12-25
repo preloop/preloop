@@ -1,11 +1,12 @@
 import { visibleApprovalArguments } from './approval-identity';
+import { visibleLine } from './visible-text';
 
 /** The longest command a title spells out before it is cut with an ellipsis. */
 const COMMAND_LENGTH = 60;
 /** A longer description is a text, not one line about the call. */
 const WORDS_LENGTH = 160;
-// eslint-disable-next-line no-control-regex
-const UNREADABLE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]+/g;
+/** Quotes that would end the agent's words early and fake what follows. */
+const QUOTES = /["\u201c-\u201f\u2033\u2036\u301d-\u301f\uff02]/g;
 
 type Args = Record<string, unknown> | null | undefined;
 
@@ -26,7 +27,7 @@ export function commandLine(
 ): { text: string; length: number } | null {
   const command = callCommand(args);
   if (!command) return null;
-  const line = command.replace(UNREADABLE, ' ');
+  const line = visibleLine(command);
   return {
     text:
       line.length > COMMAND_LENGTH
@@ -37,7 +38,9 @@ export function commandLine(
 }
 
 /**
- * What the agent said the command does, when it said so in one line.
+ * What the agent said the command does, when it said so in one line. Hidden
+ * characters are written out and its quotes are replaced, so the words cannot
+ * pass for the end of the quote and another command after it.
  *
  * Only next to a command: elsewhere `description` is an ordinary argument,
  * such as the text of a new ticket.
@@ -47,7 +50,7 @@ export function agentWords(args: Args): string | null {
   if (typeof said !== 'string' || !callCommand(args)) return null;
   const line = said.trim();
   if (!line || line.length > WORDS_LENGTH || /[\r\n]/.test(line)) return null;
-  return line.replace(UNREADABLE, ' ');
+  return visibleLine(line).replace(QUOTES, '\u2019');
 }
 
 /**
@@ -67,13 +70,17 @@ export function agentCallTitle(
     : null;
 }
 
-/** The arguments that a title made by `agentCallTitle` leaves to its line. */
+/**
+ * The arguments that a title made by `agentCallTitle` leaves to its line.
+ * Words that the title could not repeat as they are stay in the line.
+ */
 export function argumentsBesideTitle(
   args: Record<string, unknown>
 ): Record<string, unknown> {
   const rest = visibleApprovalArguments(args);
-  if (!agentWords(args)) return rest;
+  const words = agentWords(args);
+  if (!words) return rest;
   delete rest.command;
-  delete rest.description;
+  if (words === args.description) delete rest.description;
   return rest;
 }

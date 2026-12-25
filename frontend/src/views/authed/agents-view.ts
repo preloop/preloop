@@ -3202,6 +3202,8 @@ export class AgentsView extends LitElement {
     if (!agent.live_validation_supported) return 'No live check';
     if (agent.live_validation_status === 'passed') return 'Live validated';
     if (agent.live_validation_status === 'failed') return 'Live check failed';
+    if (agent.live_validation_status === 'usage_pending')
+      return 'Gateway responded, usage unverified';
     if (agent.live_validation_status === 'timeout')
       return 'Live check timed out, unverified';
     if (agent.live_validation_status === 'throttled')
@@ -4092,14 +4094,18 @@ export class AgentsView extends LitElement {
 
   /**
    * Whether the live-validation badge belongs on the list card. Quiet chrome:
-   * only failure states surface here (badges mean "look here"); passed and
+   * only failures and inconclusive checks surface here (badges mean "look here"); passed and
    * not-run stay off the card and remain visible on the detail page.
    */
   private shouldShowValidationBadge(agent: ManagedAgentSummary): boolean {
     if (!agent.live_validation_supported) return false;
-    return ['failed', 'throttled', 'upstream_unavailable', 'timeout'].includes(
-      agent.live_validation_status
-    );
+    return [
+      'failed',
+      'throttled',
+      'upstream_unavailable',
+      'timeout',
+      'usage_pending',
+    ].includes(agent.live_validation_status);
   }
 
   /**

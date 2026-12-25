@@ -15,6 +15,7 @@ import {
   argumentsBesideTitle,
   commandLine,
 } from '../utils/call-title';
+import { visibleText } from '../utils/visible-text';
 import './bounded-content';
 import { pressConsoleLink } from '../console-transition';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -349,7 +350,9 @@ export function inlineArguments(args: Record<string, unknown>): string | null {
   const entries = Object.entries(args ?? {});
   if (!entries.length || entries.length > 8) return null;
   if (entries.some(([, v]) => v !== null && typeof v === 'object')) return null;
-  const line = entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ');
+  const line = visibleText(
+    entries.map(([k, v]) => `${k}: ${String(v)}`).join(' · ')
+  );
   return line.length <= 240 ? line : null;
 }
 

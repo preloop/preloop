@@ -404,3 +404,20 @@ def test_device_page_uses_plugin_inventory_label(client: TestClient, org: dict) 
     assert page["bootstrap_counts"] == {"none": 1}
     assert page["items"][0]["device_label"] == "Build Mac"
     assert page["items"][0]["workstation_fingerprint"] is None
+
+
+def test_local_setup_marker_requires_auto_discovery(
+    client: TestClient, org: dict
+) -> None:
+    """protects=explicit opt-in; fails_when=offer enables setup; no_claim=CLI writes."""
+    _patch(
+        client,
+        org["id"],
+        block_sections=["discovery", "local_setup"],
+        bootstrap_mode="auto",
+    )
+    settings = _settings(client, org["id"])["composed_settings"]
+    assert settings["env"]["PRELOOP_ORG_LOCAL_SETUP"] == org["id"]
+    _patch(client, org["id"], bootstrap_mode="offer")
+    settings = _settings(client, org["id"])["composed_settings"]
+    assert "PRELOOP_ORG_LOCAL_SETUP" not in settings["env"]

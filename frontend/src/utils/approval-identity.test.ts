@@ -1,3 +1,4 @@
+import { RESERVED_ARGUMENTS } from '../generated/reserved-arguments';
 import { expect } from '@open-wc/testing';
 
 import {
@@ -7,7 +8,6 @@ import {
   getApprovalRepository,
   getApprovalSource,
   visibleApprovalArguments,
-  withoutApprovalMetadata,
 } from './approval-identity';
 
 describe('approval identity', () => {
@@ -89,10 +89,21 @@ describe('approval identity', () => {
     expect(args._preloop_source).to.equal('transport');
   });
 
+  it('hides exactly the names the server reserves', () => {
+    const reserved = Object.fromEntries(
+      RESERVED_ARGUMENTS.map((name) => [name, 'stamp'])
+    );
+    expect(RESERVED_ARGUMENTS).to.include('_preloop_external_grant');
+    expect(
+      visibleApprovalArguments({ ...reserved, _preloop_note: 'rm -rf ~' })
+    ).to.deep.equal({ _preloop_note: 'rm -rf ~' });
+    expect(visibleApprovalArguments(null)).to.deep.equal({});
+  });
+
   it('keeps adapter metadata out of tool arguments', () => {
     const toolArgs = { command: 'git status', _preloop_source: 'cursor' };
     expect(getApprovalSource(toolArgs)).to.equal('cursor');
-    expect(withoutApprovalMetadata(toolArgs)).to.deep.equal({
+    expect(visibleApprovalArguments(toolArgs)).to.deep.equal({
       command: 'git status',
     });
   });
@@ -141,7 +152,7 @@ describe('approval identity', () => {
       _preloop_source: 'cursor',
       _preloop_repository: { remote: 'github.com/example/repo' },
     };
-    expect(withoutApprovalMetadata(toolArgs)).to.deep.equal({
+    expect(visibleApprovalArguments(toolArgs)).to.deep.equal({
       command: 'git status',
     });
   });

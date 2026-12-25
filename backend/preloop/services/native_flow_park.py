@@ -34,6 +34,8 @@ import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from preloop.utils.reserved_arguments import is_reserved_argument
+
 logger = logging.getLogger(__name__)
 
 #: ``tool_args`` key that marks an approval as a native command park.
@@ -48,8 +50,8 @@ _MAX_COMMAND_CHARS = 2000
 def command_fingerprint(tool_name: str, tool_input: Optional[Dict[str, Any]]) -> str:
     """Stable fingerprint of one native call, without Preloop's own markers.
 
-    Keys starting with ``_preloop`` and the observed ``cwd`` are context, not
-    the command, so they do not change what was approved.
+    Reserved names and the observed ``cwd`` are context, not the command, so
+    they do not change what was approved.
 
     Args:
         tool_name: Native tool name.
@@ -61,7 +63,7 @@ def command_fingerprint(tool_name: str, tool_input: Optional[Dict[str, Any]]) ->
     clean = {
         key: value
         for key, value in (tool_input or {}).items()
-        if not str(key).startswith("_preloop") and key != "cwd"
+        if not is_reserved_argument(key) and key != "cwd"
     }
     body = json.dumps(
         {"tool": tool_name, "input": clean}, sort_keys=True, default=str
@@ -97,7 +99,7 @@ def command_text(tool_input: Optional[Dict[str, Any]]) -> str:
             value = " ".join(str(part) for part in value)
         if isinstance(value, str) and value.strip():
             return value.strip()[:_MAX_COMMAND_CHARS]
-    clean = {k: v for k, v in data.items() if not str(k).startswith("_preloop")}
+    clean = {k: v for k, v in data.items() if not is_reserved_argument(k)}
     return json.dumps(clean, sort_keys=True, default=str)[:_MAX_COMMAND_CHARS]
 
 

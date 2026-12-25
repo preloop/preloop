@@ -37,6 +37,30 @@ outlast the decision. See
 for channel behavior and [sensitive data](../guide/sensitive-data.md) for
 `approver_view` and reference-only rules.
 
+## Reserved argument names
+
+Preloop stores its own facts about a call (the hook that sent it, the
+repository, retry fingerprints) next to the call's arguments, and clients leave
+those names out. An agent must not be able to use one, or the approver would
+decide on less than the tool receives.
+
+- `preloop/utils/reserved_arguments.py` holds the only list. Run
+  `python scripts/generate_reserved_arguments.py` after changing it; the console
+  and the CLI use generated copies and a test fails when one differs.
+- A call with a listed name, or any other top-level `_preloop_*` name, is
+  refused before it runs. It is not renamed or cleaned, because a hook's harness
+  runs the original input whatever Preloop stores. The message names the
+  argument so the agent can send the call again without it.
+- `ApprovalService.create_approval_request` enforces this for every route. The
+  server passes its own stamps in `server_args`, never in `tool_args`.
+- Clients hide only the exact names on the list. Nested names, a tool's own `_`
+  names and unknown `_preloop_*` names on older requests are shown.
+- A request is a question only when its tool is `ask_user`. An `is_question`
+  argument is an ordinary argument.
+
+Older requests are not rewritten. Characters that hide or reverse text are
+written out (`\u{202E}`) in the title, subtitle and body of every push.
+
 ## Check native approval readiness
 
 Full CLI onboarding installs approval hooks for supported agents. New

@@ -29,7 +29,7 @@ async def test_disconnect_skips_following_queries(classic: bool) -> None:
     read = Read(
         db, user, "scope", None, {"audit"}, InboxAccess(), "24h", datetime.now(UTC)
     )
-    app.dependency_overrides[console_briefing._context] = lambda: MagicMock(
+    app.dependency_overrides[console_briefing._reader] = lambda: MagicMock(
         request=MagicMock(return_value=read)
     )
     app.dependency_overrides[get_current_active_user] = lambda: user

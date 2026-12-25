@@ -32,6 +32,7 @@ from preloop.services.agent_permission_service import (
     external_call_fingerprint,
 )
 from preloop.utils.agent_kind import COPILOT_STUDIO_AGENT_KIND
+from preloop.utils.reserved_arguments import ReservedArgumentError
 
 TOOL = "Send-an-email"
 ARGS = {"to": "a@example.test", "bcc": "b@example.test", "subject": "hi"}
@@ -449,13 +450,13 @@ def test_consume_external_grant_rejects_other_fingerprint_and_account(
         )
 
 
-def test_fingerprint_ignores_key_order_and_preloop_markers() -> None:
+def test_fingerprint_ignores_key_order_only() -> None:
     """protects=the identical retry matches its approval; fails_when=key
-    order or Preloop markers change the fingerprint, or a changed value does
-    not; no_claim=runtime-side argument normalisation."""
+    order changes the fingerprint, or a changed or added value does not;
+    no_claim=runtime-side argument normalisation."""
     base = external_call_fingerprint(TOOL, {"a": 1, "b": [1, 2]})
     assert base == external_call_fingerprint(TOOL, {"b": [1, 2], "a": 1})
-    assert base == external_call_fingerprint(
+    assert base != external_call_fingerprint(
         TOOL, {"a": 1, "b": [1, 2], "_preloop_external_grant": {"x": 1}}
     )
     assert base != external_call_fingerprint(TOOL, {"a": 2, "b": [1, 2]})
@@ -550,16 +551,19 @@ def test_grant_from_another_source_is_not_spent(
 def test_caller_preloop_prefixed_arguments_count(
     sync_engine, account, agent, async_sessions
 ) -> None:
-    """protects=caller arguments named _preloop* are seen by rules and the
-    fingerprint, while server markers are not; fails_when=such an argument
-    is hidden from a deny rule or two calls differing in it share a grant;
-    no_claim=other server markers added later."""
-    _rule(sync_engine, account, action="deny", expression="has(args._preloop_x)")
-    assert _decide(account, agent, {**ARGS, "_preloop_x": 1}).action == "deny"
+    """protects=caller arguments named _preloop* are refused and count in the
+    fingerprint; fails_when=such a call is allowed, asks an approver who does
+    not see the argument, or shares a grant with a call without it;
+    no_claim=nested names."""
+    _rule(sync_engine, account, action="require_approval", expression="true")
+    decision = _decide(account, agent, {**ARGS, "_preloop_x": 1})
+    assert decision.action == "deny"
+    assert "_preloop_x" in decision.reason
+    assert _requests(sync_engine, account) == []
     assert external_call_fingerprint(TOOL, {"_preloop_x": 1}) != (
         external_call_fingerprint(TOOL, {"_preloop_x": 2})
     )
-    assert external_call_fingerprint(TOOL, {"a": 1}) == external_call_fingerprint(
+    assert external_call_fingerprint(TOOL, {"a": 1}) != external_call_fingerprint(
         TOOL, {"a": 1, EXTERNAL_GRANT_MARKER: {"fingerprint": "planted"}}
     )
 
@@ -668,7 +672,7 @@ def test_concurrent_first_calls_one_request_when_workflow_is_created(
     assert len(_requests(sync_engine, account)) == 1
 
 
-def test_marker_planted_through_another_path_is_dropped(
+def test_marker_planted_through_another_path_is_refused(
     sync_engine, account, agent, async_sessions
 ) -> None:
     """protects=an approval created by any other path cannot carry an
@@ -710,10 +714,9 @@ def test_marker_planted_through_another_path_is_dropped(
             await db.commit()
             return row.id
 
-    request_id = asyncio.run(plant())
-    _resolve(sync_engine, request_id, "approved")
-    [row] = _requests(sync_engine, account)
-    assert EXTERNAL_GRANT_MARKER not in row.tool_args
+    with pytest.raises(ReservedArgumentError, match=EXTERNAL_GRANT_MARKER):
+        asyncio.run(plant())
+    assert _requests(sync_engine, account) == []
     assert _decide(account, agent).action == "approval_required"
 
 

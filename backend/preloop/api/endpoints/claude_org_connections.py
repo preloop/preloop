@@ -561,6 +561,8 @@ def get_claude_org_managed_settings(
         )
         if (name in stored if value is None else value)
     ]
+    if "local_setup" in stored and connection.bootstrap_mode == "auto":
+        chosen.append("local_setup")
     connection_header = gateway_claude_seat_auth.connection_header_value(connection.id)
     try:
         block, created_at = compose_connection_block(db, connection, base_url, chosen)

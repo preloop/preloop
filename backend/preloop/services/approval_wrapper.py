@@ -185,11 +185,7 @@ def with_approval(tool_func: Callable) -> Callable:
                             tool_configuration_id=config.id,
                             approval_workflow=workflow,
                             tool_name=tool_name,
-                            tool_args={
-                                key: value
-                                for key, value in kwargs.items()
-                                if key != "_preloop_origin"
-                            },  # Use kwargs as tool arguments
+                            tool_args=dict(kwargs),
                             agent_reasoning=agent_reasoning_for(kwargs),
                             execution_id=caller.execution_id,
                             managed_agent_id=caller.managed_agent_id,

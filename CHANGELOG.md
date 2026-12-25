@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evidence and **Mark as handled**. Rows leave on their own when the worker is
   restarted, stopped on purpose or reports something newer. The Inbox and Worker
   results link to each other.
+- API: a paired phone can read the Inbox, its counts and dismissed items, the
+  rollout plan and the Home sections, with the permissions of the person who
+  paired it. Other API keys are still refused, and nothing that writes is open.
+  Its count has `web_only`: how many access requests, server requests and rule
+  reviews wait in the web console, as numbers only.
+- API: reading one supervised worker also returns `last_step`, the last tool call
+  of a worker that failed or asked, with its input and output redacted and cut to
+  500 characters. Worker result counts accept `since`, for the workers that
+  finished after a time.
 - Claude Code's own prompts can be answered without a person. The setting
   **Claude Code's own prompts**, on the agent and as account default, gets
   **Follow my rules** (an allow rule you wrote, or an AI review that approves)
@@ -31,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- Invite developers to manage their own agents. Claude administrators can
+  enable local approvals and Agent Control for verified, signed-in members.
+  Onboarding recognizes organization routing and keeps a successful probe
+  unverified while Preloop checks for a delayed usage receipt.
 - New console: a run's page shows why it failed or stopped under the title and
   lists its sessions beside the calls. The run's last message is shown as text
   instead of event lines; the **Output** tab keeps the full record. Steps with
@@ -393,6 +406,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An agent can no longer hide part of a call from the person who approves it. A
+  call with an argument name that Preloop reserves (`_preloop_*` and a few
+  others) is refused with a message that names the argument. An `is_question`
+  argument no longer turns a call into a question. The console shows every
+  argument that is not Preloop's own, also below a file diff, and an argument
+  named `target` no longer changes what a held call looks like.
+- Push notifications write out characters that hide or reverse text, for example
+  `\u{202E}`.
 - Session summaries that Preloop writes itself no longer count as failed requests
   of the agent, the flow or the model, also for older rows. If a budget, the plan
   or a missing default model prevents a summary, the session says so.
@@ -403,7 +424,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, approvals: **Approve** and **Deny** stay in view however long the
   call is. Long arguments fold with their length and **Show everything**. The
   title starts with the agent's own words, marked as such, and the command
-  stays beside the buttons.
+  stays beside the buttons. Characters that hide or reverse text are written
+  out there too.
 - New console: a model is **Failing** only while its own latest requests fail. A
   flow has one cost for a period on Flows, Runs and Spend. The counts on Home
   equal those of the pages they open.
