@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, Optional
 
-from sqlalchemy import String, cast, func, literal_column
+from sqlalchemy import String, cast, func, literal_column, tuple_
 from sqlalchemy.orm import Session
 
 from preloop.models import models
@@ -65,6 +67,143 @@ def _utc_now() -> datetime:
 
 class CRUDManagedAgentEnrollment(CRUDBase[ManagedAgentEnrollment]):
     """CRUD helpers for managed-agent enrollment records."""
+
+    @staticmethod
+    def receipt_fields(
+        evidence: dict[str, Any], marker_field: str
+    ) -> tuple[str, str, str] | None:
+        """Accept only the non-secret CLI probe format for accounting lookups."""
+        marker = evidence.get(marker_field)
+        alias = evidence.get("live_validation_model_alias")
+        principal = evidence.get("live_validation_runtime_source")
+        if (
+            evidence.get("live_validation_status") == "usage_pending"
+            and isinstance(marker, str)
+            and re.fullmatch(r"preloop-validation-[0-9]{16,20}", marker)
+            and isinstance(alias, str)
+            and 0 < len(alias) <= 255
+            and isinstance(principal, str)
+            and 0 < len(principal) <= 255
+        ):
+            return marker, alias, principal
+        return None
+
+    def pending_receipts(self, db: Session) -> Iterator[list[ManagedAgentEnrollment]]:
+        """Recover recent probes missed by the fast path after a restart."""
+        now = _utc_now().replace(tzinfo=None)
+        query = (
+            db.query(self.model)
+            .filter(
+                self.model.status == "validation_inconclusive",
+                self.model.last_validated_at.between(
+                    now - timedelta(minutes=15), now - timedelta(seconds=45)
+                ),
+                self.model.validation_result["live_validation_status"].astext
+                == "usage_pending",
+                self.model.validation_result["usage_receipt_marker"].astext.isnot(None),
+            )
+            .order_by(self.model.last_validated_at, self.model.id)
+        )
+        # Freeze the time window and capture the cursor before the caller
+        # validates any rows. Successful rows leave the set, so OFFSET skips.
+        page = query
+        while batch := page.limit(50).all():
+            last = batch[-1]
+            page = query.filter(
+                tuple_(self.model.last_validated_at, self.model.id)
+                > (last.last_validated_at, last.id)
+            )
+            yield batch
+            if len(batch) < 50:
+                break
+
+    def confirm_pending_receipt(
+        self,
+        db: Session,
+        *,
+        account_id: str,
+        agent_id: str,
+        enrollment_id: str,
+        checked_at: datetime,
+        marker: str,
+        alias: str,
+        principal: str,
+    ) -> Optional[ManagedAgentEnrollment]:
+        """Confirm only the current probe, using recent indexed agent traffic."""
+        usage, key = models.ApiUsage, models.ApiKey
+        doc = models.GatewayUsageSearchDocument
+        now = _utc_now().replace(tzinfo=None)
+        recent = (
+            db.query(usage.id, usage.timestamp, usage.status_code)
+            .join(key, key.id == usage.api_key_id)
+            .filter(
+                usage.account_id == account_id,
+                key.account_id == account_id,
+                key.context_data.op("->>")(literal_column("'managed_agent_id'"))
+                == agent_id,
+                key.is_active.is_(True),
+                key.expires_at.is_(None) | (key.expires_at > now),
+                usage.action_type == "model_gateway",
+                usage.model_alias == alias,
+                usage.runtime_principal_id == principal,
+                usage.timestamp >= now - timedelta(minutes=15),
+                usage.status_code >= 200,
+                usage.status_code < 300,
+            )
+            .order_by(usage.timestamp.desc())
+            .limit(100)
+            .subquery()
+        )
+        hit = (
+            db.query(recent)
+            .join(doc, doc.api_usage_id == recent.c.id)
+            .filter(doc.searchable_text.regexp_match(r"\m" + re.escape(marker) + r"\M"))
+            .first()
+        )
+        if hit is None:
+            return None
+        row = self.get_for_agent(
+            db,
+            account_id=account_id,
+            agent_id=agent_id,
+            enrollment_id=enrollment_id,
+            for_update=True,
+        )
+        if (
+            row is None
+            or row.status != "validation_inconclusive"
+            or row.last_validated_at != checked_at
+            or row.last_restored_at is not None
+            or (row.validation_result or {}).get("live_validation_status")
+            != "usage_pending"
+            or hit.timestamp
+            < (row.last_applied_at or row.created_at).replace(tzinfo=None)
+            or self.get_latest_for_agent_by_type(
+                db,
+                account_id=account_id,
+                agent_id=agent_id,
+                enrollment_type=row.enrollment_type,
+            )
+            is not row
+        ):
+            return None
+        return self.mark_validated(
+            db,
+            account_id=account_id,
+            agent_id=agent_id,
+            enrollment_id=enrollment_id,
+            status="validated",
+            commit=False,
+            validation_result={
+                "live_validation_passed": True,
+                "live_validation_status": "passed",
+                "live_validation_request_logged": True,
+                "live_validation_api_usage_id": str(hit.id),
+                "live_validation_status_code": hit.status_code,
+                "live_validation_logged_at": hit.timestamp.isoformat(),
+                "live_validation_lookup_error": None,
+            },
+        )
 
     def gateway_verified_enrollments(
         self, db: Session, *, account_id: str, enrollment_ids: list[str]

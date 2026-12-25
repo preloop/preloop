@@ -35,21 +35,22 @@ type claudeOrgPolicy struct {
 }
 
 const (
-	orgDisableHooks = "disableAllHooks"
-	orgPluginHooks  = "strictPluginOnlyCustomization.hooks"
-	orgPluginMCP    = "strictPluginOnlyCustomization.mcp"
-	orgHooks        = "allowManagedHooksOnly"
-	orgMCP          = "allowManagedMcpServersOnly"
-	orgDeny         = "deniedMcpServers"
-	orgTools        = "permissions.deny"
-	orgMarket       = "strictKnownMarketplaces"
-	orgRouteWarning = "Routing through Preloop on this device stops Claude Code from fetching and applying your organization's remote managed settings."
-	orgRouteGuide   = "https://docs.preloop.ai/guide/clients/claude-code/#organization-managed-routing"
-	orgRouteJSON    = `{"env":{"ANTHROPIC_BASE_URL":"https://<preloop-host>/anthropic"},"allowedMcpServers":[{"serverName":"preloop"}]}`
-	orgAllowFix     = `{"allowedMcpServers":[{"serverName":"preloop"}]}`
-	orgMarketFix    = `{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/claude-plugins"}]}`
-	orgPolicyFlag   = "accept-claude-policy-loss"
-	excludedByOrg   = "installed_but_not_loaded"
+	orgDisableHooks         = "disableAllHooks"
+	orgPluginHooks          = "strictPluginOnlyCustomization.hooks"
+	orgPluginMCP            = "strictPluginOnlyCustomization.mcp"
+	orgHooks                = "allowManagedHooksOnly"
+	orgMCP                  = "allowManagedMcpServersOnly"
+	orgDeny                 = "deniedMcpServers"
+	orgTools                = "permissions.deny"
+	orgMarket               = "strictKnownMarketplaces"
+	organizationRouteNotice = "Claude organization settings already route through Preloop. Keeping organization routing and the existing model login."
+	orgRouteWarning         = "Routing through Preloop on this device stops Claude Code from fetching and applying your organization's remote managed settings."
+	orgRouteGuide           = "https://docs.preloop.ai/guide/clients/claude-code/#organization-managed-routing"
+	orgRouteJSON            = `{"env":{"ANTHROPIC_BASE_URL":"https://<preloop-host>/anthropic"},"allowedMcpServers":[{"serverName":"preloop"}]}`
+	orgAllowFix             = `{"allowedMcpServers":[{"serverName":"preloop"}]}`
+	orgMarketFix            = `{"strictKnownMarketplaces":[{"source":"github","repo":"preloop/claude-plugins"}]}`
+	orgPolicyFlag           = "accept-claude-policy-loss"
+	excludedByOrg           = "installed_but_not_loaded"
 )
 
 // Unknown settings can contain arbitrary keys or credentials. Skip the JSON
@@ -695,4 +696,22 @@ func (s *enrollmentPlanState) confirmOrgRoute(input *bufio.Reader, w io.Writer, 
 		}
 	}
 	return fmt.Errorf("Claude model routing requires explicit consent; use --no-model-routing to keep the organization route or --%s to accept the policy loss", orgPolicyFlag)
+}
+
+// claudeOrganizationRoutes reads only the managed route. An unrelated provider
+// or a different instance must never be treated as this organization's route.
+func claudeOrganizationRoutes(home, baseURL string) bool {
+	dir := claudeStatusDir(home)
+	data, err := os.ReadFile(filepath.Join(dir, "remote-settings.json"))
+	var remote claudeUserPolicy
+	if err != nil || json.Unmarshal(data, &remote) != nil || remote.thirdParty() {
+		return false
+	}
+	base := strings.TrimRight(baseURL, "/")
+	user := readClaudeUserPolicy(dir, os.ReadFile, true)
+	local := strings.TrimRight(user.Env.BaseURL, "/")
+	if user.thirdParty() || (local != "" && local != "https://api.anthropic.com" && local != base+"/anthropic") {
+		return false
+	}
+	return base != "" && strings.TrimRight(remote.Env.BaseURL, "/") == base+"/anthropic"
 }

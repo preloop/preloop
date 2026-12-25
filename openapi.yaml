@@ -71832,8 +71832,9 @@ components:
               - discovery
               - overlay
               - telemetry
+              - local_setup
             type: array
-            maxItems: 5
+            maxItems: 6
           - type: 'null'
           title: Block Sections
         telemetry_tool_details:
@@ -91783,6 +91784,32 @@ components:
       - decision
       title: LimitedTool
       description: One tool an agent's sets leave it, by the name it is called with.
+    LocalSetupTarget:
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          title: Account Id
+        member_id:
+          type: string
+          format: uuid
+          title: Member Id
+        connection_id:
+          type: string
+          format: uuid
+          title: Connection Id
+        runner_id:
+          type: string
+          format: uuid
+          title: Runner Id
+      type: object
+      required:
+      - account_id
+      - member_id
+      - connection_id
+      - runner_id
+      title: LocalSetupTarget
+      description: Match the signed-in member and installed runner. Grants no authority.
     LoginRequest:
       properties:
         username:
@@ -97696,6 +97723,10 @@ components:
           title: Allow Opt Out
         notice:
           $ref: '#/components/schemas/PluginNotice'
+        local_setup:
+          anyOf:
+          - $ref: '#/components/schemas/LocalSetupTarget'
+          - type: 'null'
       type: object
       required:
       - discovery

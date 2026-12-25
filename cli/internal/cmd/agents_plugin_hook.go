@@ -74,10 +74,11 @@ const (
 // pluginHookPolicy is the policy part of the plugin report response, cached in
 // ~/.preloop/org-bootstrap/policy.json.
 type pluginHookPolicy struct {
-	Discovery       *bool  `json:"discovery"`
-	FailMode        string `json:"fail_mode"`
-	DecisionMaxAgeS int    `json:"decision_max_age_s"`
-	UnknownPolicy   string `json:"unknown_policy"`
+	LocalSetup      *orgLocalSetupTarget `json:"local_setup,omitempty"`
+	Discovery       *bool                `json:"discovery"`
+	FailMode        string               `json:"fail_mode"`
+	DecisionMaxAgeS int                  `json:"decision_max_age_s"`
+	UnknownPolicy   string               `json:"unknown_policy"`
 	Notice          struct {
 		Pending bool   `json:"pending"`
 		OrgName string `json:"org_name"`
@@ -731,7 +732,7 @@ func runPluginHookSessionStart(env pluginHookEnv, deps pluginHookDeps, input []b
 // keyed in the plugin data directory exactly as the shell layer keys it, so
 // a notice shown by either layer is not shown again by the other.
 func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.Writer) {
-	if policy == nil || !policy.Notice.Pending || env.PluginData == "" || headlessClaudeSession() {
+	if policy == nil || (!policy.Notice.Pending && policy.LocalSetup == nil) || env.PluginData == "" || headlessClaudeSession() {
 		return
 	}
 	if os.MkdirAll(env.PluginData, 0o700) != nil {
@@ -739,6 +740,9 @@ func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.W
 	}
 	marker := filepath.Join(env.PluginData, "notice-shown")
 	key := policy.Notice.Mode + ":" + policy.Notice.OrgName
+	if policy.LocalSetup != nil {
+		key += ":local_setup:" + policy.LocalSetup.ConnectionID
+	}
 	if shown, err := os.ReadFile(marker); err == nil && string(shown) == key { //nolint:gosec
 		return
 	}
@@ -751,6 +755,9 @@ func writePluginHookNotice(env pluginHookEnv, policy *pluginHookPolicy, out io.W
 	message := "Your organization (" + policy.Notice.OrgName + ") uses Preloop to inventory AI agents and their extensions on this device."
 	if policy.Notice.Mode == "auto" {
 		message += " A small background service is being installed for your user account. Details and opt-out: " + url + "/docs/org-device"
+	}
+	if policy.LocalSetup != nil {
+		message += " Your organization enables Preloop tool approvals and Agent Control on verified devices. Setup uses your signed-in Preloop account. If needed, run preloop login and restart Claude Code. Run preloop claude for remote control."
 	}
 	if os.WriteFile(marker, []byte(key), 0o600) != nil {
 		return
@@ -805,6 +812,12 @@ func spawnPluginHookRefresh(trigger, project string) error {
 		args = append(args, "--project", project)
 	}
 	child := exec.Command(binary, args...) //nolint:gosec
+	// Never run setup from a project directory with project-local npm settings.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	child.Dir = home
 	child.Stdin, child.Stdout, child.Stderr = nil, nil, nil
 	child.SysProcAttr = pluginHookDetachAttr()
 	if err := child.Start(); err != nil {
@@ -855,6 +868,10 @@ func runPluginHookRefresh(env pluginHookEnv, deps pluginHookDeps, trigger, proje
 		default:
 			logPluginHook("policy", "ok", "", stepStart)
 			discovery = policy.Discovery == nil || *policy.Discovery
+			if discovery && trigger == "session_start" && policy.LocalSetup != nil && !headlessClaudeSession() {
+				// Run after inventory, under the same per-profile refresh lock.
+				defer completeOrgLocalSetup(env, state, *policy.LocalSetup)
+			}
 			stepStart = time.Now()
 			if !discovery {
 				_ = os.Remove(filepath.Join(env.Dir, pluginHookDecisionsFile))

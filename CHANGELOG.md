@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the emergency stop still apply. Needs an updated CLI on the agent's machine;
   with an older one these prompts stay in the terminal. The approval of such a
   prompt links to the setting.
+- Invite developers to manage their own agents. Claude administrators can
+  enable local approvals and Agent Control for verified, signed-in members.
+  Onboarding recognizes organization routing and keeps a successful probe
+  unverified while Preloop checks for a delayed usage receipt.
 - New console: a run's page shows why it failed or stopped under the title and
   lists its sessions beside the calls. The run's last message is shown as text
   instead of event lines; the **Output** tab keeps the full record. Steps with

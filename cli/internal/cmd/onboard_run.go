@@ -458,7 +458,7 @@ func (r *onboardRun) plan() onboardPlan {
 		}
 		state, err := r.planAgent(agent, opts)
 
-		if !opts.NoModelRouting && r.modelLoginUnavailable(agent, opts, state, err) {
+		if !opts.NoModelRouting && (state == nil || !state.organizationRouting) && r.modelLoginUnavailable(agent, opts, state, err) {
 			id := onboardAgentID(agent)
 			if !r.sel.AllowModelFallback {
 				plan.Skipped = append(plan.Skipped, skippedAgent{Name: agent.Name, Reason: "Model login unavailable for setup", fallbackID: id, loginErr: err})
@@ -1097,6 +1097,10 @@ func (r *onboardRun) runProbes(enrolled []AgentConfig, outcomes []agentOnboardin
 			name := resolveAgentDisplayName(result.Agent)
 			if result.Outcome.Passed {
 				r.emit(stepEvent{Agent: name, Step: stepProbe, Status: stepStatusOK, Detail: "test request through the gateway (" + formatStepSeconds(result.Duration) + ")"})
+				continue
+			}
+			if result.Outcome.ValidationResult["live_validation_status"] == "usage_pending" {
+				r.emit(stepEvent{Agent: name, Step: stepProbe, Status: stepStatusWaiting, Detail: "gateway request succeeded; usage confirmation pending"})
 				continue
 			}
 			detailText := "test request through the gateway"
