@@ -381,6 +381,14 @@ def preview_agent_access(
         )
 
 
+def _request_digest(draft: setup.Selection) -> str:
+    """Name one request. An unused newer choice leaves older names unchanged."""
+    fields = draft.model_dump()
+    if not fields["treat_as_read"]:
+        del fields["treat_as_read"]
+    return digest(fields)
+
+
 def issue(
     db: Session, user: models.User, row: models.AgentAccess, checked: setup.Reviewed
 ) -> AgentAccessIssuance:
@@ -396,7 +404,8 @@ def issue(
         assert name
         action = surface.decision(server_id, name, {})[0]
         if action == "deny" or (
-            (server_id, name) in checked.proposal.rules and action != "require_approval"
+            checked.proposal.rules.get((server_id, name)) == "require_approval"
+            and action != "require_approval"
         ):
             raise HTTPException(409, "The effective limits changed.")
     db.commit()
@@ -422,7 +431,7 @@ def create_agent_with_access(
         if existing:
             if existing.revision != payload.revision or (existing.selection or {}).get(
                 "request"
-            ) != digest(draft.model_dump()):
+            ) != _request_digest(draft):
                 raise HTTPException(409, "Operation already used or cancelled.")
             return AgentAccessIssuance(
                 **status(db, current_user, existing).model_dump()
@@ -457,6 +466,7 @@ def create_agent_with_access(
             read_only=p.read_only,
             approve_changes=p.approve_changes,
             rules=p.rules,
+            presets=p.presets,
             commit=False,
         )
         agent = crud_managed_agent.create_custom_agent(
@@ -487,7 +497,7 @@ def create_agent_with_access(
         row.revision, row.scope_revision = checked.revision, checked.scope_revision
         row.selection = dict(
             **checked.selection,
-            request=digest(draft.model_dump()),
+            request=_request_digest(draft),
             owner=str(agent.owner_user_id),
             set_revision=tool_sets.revision(selected),
             bindings=digest(links),

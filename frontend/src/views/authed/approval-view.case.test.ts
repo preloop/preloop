@@ -8,6 +8,8 @@ import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
 
+import { ConsoleReadCache } from '../../console-read-cache';
+import { setConsoleSession } from '../../console-session';
 import { denyConfirmation } from '../../actions/approval-actions';
 import { invalidateApiCaches } from '../../api';
 import './approval-view';
@@ -20,6 +22,7 @@ import {
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
 import type { ApprovalCase } from '../../work-case-api';
+import { putAwayRefusal, refusedDecisions } from '../../console-refusals';
 
 /** Rendered text with template line wrapping collapsed. */
 function text(node: Node | null | undefined): string {
@@ -226,6 +229,44 @@ describe('ApprovalView in the new console', () => {
       expect(decisions).to.deep.equal([]);
     } finally {
       endLive();
+    }
+  });
+
+  it('offers no decision from a kept case once somebody else decided', async () => {
+    const cache = new ConsoleReadCache({
+      account: 'acc-1',
+      scope: 'account',
+      person: 'p',
+      effectivePerson: 'p',
+      accessRevision: '1',
+    });
+    setConsoleSession({ enabled: true, permissions: null, cache });
+    try {
+      const current = request();
+      const data = caseOf();
+      stubFetch(current, data);
+      const first = await mount();
+      await waitUntil(() => first.view['caseData']);
+      first.view.remove();
+      Object.assign(current, { status: 'declined' });
+      // The case itself never answers, so only the kept one could be drawn.
+      fetchStub
+        .withArgs(sinon.match(/cases\/approval\/req-1$/))
+        .returns(new Promise(() => undefined));
+      const view = await fixture<ApprovalView>(
+        html`<approval-view requestId="req-1"></approval-view>`
+      );
+      await waitUntil(() => view['approvalRequest']?.status === 'declined');
+      await view.updateComplete;
+      const frame = view.shadowRoot!.querySelector('work-case')!;
+      expect(frame.chip).not.to.equal('Held');
+      const actions = [
+        ...view.shadowRoot!.querySelectorAll('work-case > [slot="actions"]'),
+      ].map((node) => node.textContent!.trim());
+      expect(actions).not.to.include('Approve');
+      expect(actions).not.to.include('Deny');
+    } finally {
+      setConsoleSession(null);
     }
   });
 
@@ -601,6 +642,42 @@ describe('ApprovalView in the new console', () => {
     expect(decisions).to.deep.equal([]);
   });
 
+  for (const status of [400, 409])
+    it(`never shows a decision refused with ${status} as made`, async () => {
+      const current = request();
+      stubFetch(current, caseOf());
+      fetchStub.callsFake(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          if (init?.method === 'POST' && url.includes('/req-1/')) {
+            Object.assign(current, { status: 'declined' });
+            return json({ detail: 'Request already declined' }, status);
+          }
+          return url.endsWith('/api/v1/approval-requests/req-1')
+            ? json(current)
+            : url.endsWith('/api/v1/cases/approval/req-1')
+              ? json(caseOf({ status: current.status as string }))
+              : json([]);
+        }
+      );
+      const { view } = await mount();
+      view
+        .shadowRoot!.querySelector<HTMLElement>(
+          'work-case > sl-button.approve'
+        )!
+        .click();
+      await waitUntil(() => refusedDecisions().length === 1);
+      const [lost] = refusedDecisions();
+      expect(lost.text).to.equal('Already denied. Your Approve did not count.');
+      expect(lost.about).to.contain('24000');
+      expect(view['decisionTaken']).to.equal(false);
+      await waitUntil(() => view['approvalRequest']?.status === 'declined');
+      expect(
+        view.shadowRoot!.querySelector('work-case > sl-button.approve')
+      ).to.equal(null);
+      putAwayRefusal(lost.id);
+    });
+
   it('answers a routed question without using the tool-call shortcuts', async () => {
     stubFetch(
       request({
@@ -946,6 +1023,18 @@ describe('ApprovalView in the new console', () => {
     expect(text(frame.shadowRoot)).to.include(
       'Cannot tell yet. No result was recorded'
     );
+  });
+
+  it('names a plain key once when it is what asked', async () => {
+    stubFetch(
+      request({ managed_agent_name: null }),
+      caseOf({ agent_name: 'API key Example key' })
+    );
+    const { frame } = await mount();
+    expect(frame.heading).to.equal(
+      'API key Example key asked to run create_refund'
+    );
+    expect(text(frame.shadowRoot)).not.to.include('signed in as');
   });
 
   for (const [ran, chip, result] of [

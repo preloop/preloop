@@ -13,7 +13,8 @@ import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jwt import PyJWTError
-from sqlalchemy.exc import SQLAlchemyError, TimeoutError as SQLAlchemyPoolTimeout
+from sqlalchemy.exc import InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy.exc import TimeoutError as SQLAlchemyPoolTimeout
 from sqlalchemy.orm import Session
 
 from preloop.api.auth.approval_credentials import (
@@ -852,6 +853,29 @@ def _authenticate_rest_key(
     return user
 
 
+#: The database did not answer. This says nothing about the credential.
+DATABASE_UNAVAILABLE = (OperationalError, InterfaceError)
+
+
+def identity_check_unavailable(exc: Exception) -> HTTPException:
+    """Answer a failed identity lookup as temporary, never as a bad credential.
+
+    A client told 401 throws its session away. A client told 503 tries again.
+
+    Args:
+        exc: The database error; only its type is logged.
+
+    Returns:
+        The 503 to raise.
+    """
+    logger.warning("Could not check identity: error_type=%s", type(exc).__name__)
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Preloop could not check your sign-in just now. Try again shortly.",
+        headers={"Retry-After": "1"},
+    )
+
+
 def get_current_user(
     token: str = Depends(oauth2_scheme),
     db: Session = Depends(get_db_session),
@@ -901,6 +925,8 @@ def get_current_user(
         except (HTTPException, SQLAlchemyPoolTimeout):
             # Preserve authentication errors and transient database capacity failures
             raise
+        except DATABASE_UNAVAILABLE as exc:
+            raise identity_check_unavailable(exc) from exc
         except Exception as e:
             logger.error(
                 f"Error in API key first-try authentication: {type(e).__name__}"
@@ -1005,6 +1031,8 @@ def get_current_user(
             return user  # Return the full User object
         except (HTTPException, SQLAlchemyPoolTimeout):
             raise
+        except DATABASE_UNAVAILABLE as exc:
+            raise identity_check_unavailable(exc) from exc
         except Exception as e:
             logger.error(f"Error getting current user from JWT: {type(e).__name__}")
             raise HTTPException(
@@ -1051,6 +1079,8 @@ def get_current_user(
             except (HTTPException, SQLAlchemyPoolTimeout):
                 # Preserve authentication errors and transient database capacity failures
                 raise
+            except DATABASE_UNAVAILABLE as exc:
+                raise identity_check_unavailable(exc) from exc
             except Exception as e:
                 logger.error(f"Error authenticating with API key: {type(e).__name__}")
                 raise HTTPException(
@@ -1240,6 +1270,9 @@ def get_user_from_token_if_valid_sync(
     except SQLAlchemyPoolTimeout:
         # Capacity failures are retryable service overload, not bad credentials.
         raise
+    except DATABASE_UNAVAILABLE as exc:
+        # Callers already answer this type as "try again" on every transport.
+        raise SQLAlchemyPoolTimeout("Identity lookup unavailable") from exc
     except HTTPException as e:
         # Raised by _authenticate_with_api_key with the concrete rejection
         # reason (inactive key, expired key, deleted/suspended managed agent).

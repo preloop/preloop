@@ -121,11 +121,11 @@ paths:
       description: 'Read the Overview shell in parallel without cross-user caching.
 
 
-        The update status is an instance-admin read; other users would get a
+        The update and licence states are instance-admin reads; other users would
 
-        403 on every refresh, so it is only in their manifest when they can read
+        get a 403 on every refresh, so they are only in the manifest of people who
 
-        it.'
+        can read them.'
       operationId: overview_shell_api_v1_overview_shell_get
       responses:
         '200':
@@ -731,7 +731,8 @@ paths:
       summary: Refresh Token
       description: "Refresh an access token using a refresh token.\n\nArgs:\n    request:\
         \ Refresh token request.\n\nReturns:\n    New access token.\n\nRaises:\n \
-        \   HTTPException: If the refresh token is invalid or expired."
+        \   HTTPException: 401 if the refresh token is invalid, revoked or\n     \
+        \   expired; 503 if the database could not be asked."
       operationId: refresh_token_api_v1_auth_refresh_post
       requestBody:
         content:
@@ -5069,8 +5070,7 @@ paths:
       tags:
       - Agent discovery
       summary: Current Hashes
-      description: List the content hashes an Approve would pin right now, for the
-        dialog.
+      description: List what an Approve would pin right now, for the dialog.
       operationId: current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
       security:
       - bearerAuth: []
@@ -5108,13 +5108,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties:
-                  type: array
-                  items:
-                    type: string
-                title: Response Current Hashes Api V1 Agents Extension Approvals  Agent
-                  Kind   Extension Kind   Extension Id  Current Hashes Get
+                $ref: '#/components/schemas/CurrentContentList'
         '422':
           description: Validation Error
           content:
@@ -9672,7 +9666,8 @@ paths:
         \ of the previous page.\n    case_status: Keep only cases in this state.\n\
         \    request: Verified console operator context.\n    credential_id: Filter\
         \ cases by this agent credential.\n    count_only: Include totals without\
-        \ loading a case page.\n\nReturns:\n    The facts and a page of cases. Cases\
+        \ loading a case page.\n    parts: The parts to read, so that a slow one does\
+        \ not hold the others.\n\nReturns:\n    The facts and a page of cases. Cases\
         \ name an approver only when the\n    caller may read other people's work.\n\
         \nRaises:\n    HTTPException: 404 for an agent the caller cannot see."
       operationId: read_agent_activity_api_v1_agents__agent_id__activity_get
@@ -9750,6 +9745,18 @@ paths:
             type: string
           - type: 'null'
           title: Case Status
+      - name: parts
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Comma list of facts, cost and cases. All three when omitted.
+            The answer names the parts it holds.
+          title: Parts
+        description: Comma list of facts, cost and cases. All three when omitted.
+          The answer names the parts it holds.
       responses:
         '200':
           description: Successful Response
@@ -10009,6 +10016,19 @@ paths:
         schema:
           type: string
           title: Flow Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -10119,6 +10139,19 @@ paths:
         schema:
           type: string
           title: Agent Id
+      - name: expected_revision
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 64
+          - type: 'null'
+          description: The revision this change is based on. The change is refused
+            with 409 when the stored settings are no longer that revision.
+          title: Expected Revision
+        description: The revision this change is based on. The change is refused with
+          409 when the stored settings are no longer that revision.
       requestBody:
         required: true
         content:
@@ -26186,6 +26219,30 @@ paths:
       security:
       - bearerAuth: []
       x-restricted-ci: deny
+  /api/v1/console/me/agent-work:
+    get:
+      tags:
+      - Console
+      summary: Read Agent Work
+      description: Say what switching to Classic would end, in all of the person's
+        accounts.
+      operationId: read_agent_work_api_v1_console_me_agent_work_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleAgentWork'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
   /api/v1/console/navigation:
     get:
       tags:
@@ -26658,6 +26715,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26800,6 +26858,7 @@ paths:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -26872,6 +26931,35 @@ paths:
           description: Operation or resource denied for restricted CI credentials
         '503':
           description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/console/inbox/home:
+    get:
+      tags:
+      - Console
+      summary: Read Home Inbox
+      description: 'Return the first waiting rows, the notices behind them and the
+        counts.
+
+
+        The same rights, routing and order as ``/inbox`` and ``/inbox/count``. The
+
+        cursor continues on ``/inbox``. Nothing is kept between requests.'
+      operationId: read_home_inbox_api_v1_console_inbox_home_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HomeInbox'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
       x-restricted-ci: deny
   /api/v1/console/inbox/dismissed:
     get:
@@ -47992,6 +48080,48 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/policies/proposals/{pid}/resubmit:
+    post:
+      tags:
+      - Policies
+      summary: Resubmit
+      description: Revalidate the proposer's original change and queue a new independent
+        review.
+      operationId: resubmit_api_v1_policies_proposals__pid__resubmit_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: pid
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Pid
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  type: string
+                title: Response Resubmit Api V1 Policies Proposals  Pid  Resubmit
+                  Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/policies/proposals/{pid}/withdraw:
     post:
       tags:
@@ -50744,6 +50874,19 @@ paths:
             maxLength: 200
           - type: 'null'
           title: Q
+      - name: since
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          description: Count only workers whose process ended at this time or later.
+            A time without an offset is UTC.
+          title: Since
+        description: Count only workers whose process ended at this time or later.
+          A time without an offset is UTC.
       responses:
         '200':
           description: Successful Response
@@ -50792,7 +50935,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/TreeNode'
+                $ref: '#/components/schemas/WorkerNode'
         '422':
           description: Validation Error
           content:
@@ -54479,11 +54622,17 @@ paths:
       tags:
       - Users
       summary: Create User
-      description: "Create a new user in the current account.\n\nArgs:\n    user_data:\
+      description: "Create a new user in the current account.\n\nA pending invitation\
+        \ for the same address is settled: the person gets the\ntool set, teams and\
+        \ roles they were invited to, and it stops being pending.\n``invitation_id``\
+        \ names the invitation the caller reviewed, so that one\nwhich finished or\
+        \ appeared meanwhile never changes the access unnoticed.\n\nArgs:\n    user_data:\
         \ User creation data\n    current_user: Current authenticated user\n    db:\
         \ Database session\n\nReturns:\n    UserResponse: Created user data\n\nRaises:\n\
         \    HTTPException: If username or email already exists, or the account has\n\
-        \        no seat left on its plan (402)."
+        \        no seat left on its plan (402), the caller may not assign the\n \
+        \       tools (403), or a pending invitation carries other access or is\n\
+        \        not the one the caller reviewed (409)."
       operationId: create_user_api_v1_users_post
       security:
       - bearerAuth: []
@@ -55736,6 +55885,53 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/InvitationResendResult'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/invitations/{invitation_id}/link:
+    post:
+      tags:
+      - Invitations
+      summary: Show Invitation Link
+      description: "Show the join link of a pending invitation on a server without\
+        \ email.\n\nWhere email works the link proves the inbox, so it only travels\
+        \ by email.\nWithout email there is no other way to deliver it. The person\
+        \ asking must\nbe allowed to give the whole access the invitation carries,\
+        \ because they\ncould open the link themselves.\n\nArgs:\n    invitation_id:\
+        \ Invitation to share.\n    request: Current request; only a person in a browser\
+        \ may ask.\n    response: Marked as not cacheable.\n    current_user: Current\
+        \ authenticated user.\n    db: Database session.\n\nReturns:\n    The link\
+        \ and when it stops working.\n\nRaises:\n    HTTPException: 404 outside the\
+        \ account, 409 when email works or the\n        invitation is finished, 403\
+        \ without authority over its access."
+      operationId: show_invitation_link_api_v1_invitations__invitation_id__link_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: invitation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Invitation Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationLink'
         '422':
           description: Validation Error
           content:
@@ -59178,6 +59374,26 @@ components:
           type: boolean
           title: Is Active
           default: true
+        tool_set_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Tool Set Id
+        no_tools:
+          type: boolean
+          title: No Tools
+          default: false
+        invitation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Invitation Id
+          description: The pending invitation whose access the caller reviewed, or
+            null when they reviewed that none is pending for this address. The request
+            is refused with 409 when that is no longer true. When the field is left
+            out, a pending invitation is applied as found.
       type: object
       required:
       - username
@@ -59418,6 +59634,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id005
           - type: string
@@ -59608,6 +59830,12 @@ components:
           type: array
           maxItems: 50
           title: Writes
+        treat_as_read:
+          items:
+            type: string
+          type: array
+          maxItems: 50
+          title: Treat As Read
         workflow_id:
           anyOf: &id006
           - type: string
@@ -59815,6 +60043,15 @@ components:
           - type: string
           - type: 'null'
           title: Next Cursor
+        parts:
+          items:
+            type: string
+            enum:
+            - facts
+            - cost
+            - cases
+          type: array
+          title: Parts
       type: object
       required:
       - totals
@@ -61430,6 +61667,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         approver:
           anyOf:
           - type: string
@@ -62817,6 +63062,11 @@ components:
         name:
           type: string
           title: Name
+        key_prefix:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Key Prefix
         created_at:
           type: string
           format: date-time
@@ -73100,6 +73350,20 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleAgentWork:
+      properties:
+        conversations:
+          type: integer
+          title: Conversations
+        changes:
+          type: integer
+          title: Changes
+      type: object
+      required:
+      - conversations
+      - changes
+      title: ConsoleAgentWork
+      description: The person's own built-in agent work that a switch to Classic ends.
     ConsoleMapOut:
       properties:
         scope:
@@ -75161,6 +75425,56 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrentContent:
+      properties:
+        content_hash:
+          type: string
+          title: Content Hash
+        versions:
+          items:
+            type: string
+          type: array
+          title: Versions
+        device_count:
+          type: integer
+          title: Device Count
+        device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device
+          description: Short device identifier when exactly one device reports it
+        last_seen_at:
+          type: string
+          format: date-time
+          title: Last Seen At
+      type: object
+      required:
+      - content_hash
+      - versions
+      - device_count
+      - device
+      - last_seen_at
+      title: CurrentContent
+      description: One content an Approve would pin, in terms a person can check.
+    CurrentContentList:
+      properties:
+        content_hashes:
+          items:
+            type: string
+          type: array
+          title: Content Hashes
+        contents:
+          items:
+            $ref: '#/components/schemas/CurrentContent'
+          type: array
+          title: Contents
+      type: object
+      required:
+      - content_hashes
+      - contents
+      title: CurrentContentList
+      description: What an Approve would pin right now.
     CustomCommands:
       properties:
         enabled:
@@ -83548,7 +83862,8 @@ components:
             the flow result schema), result_selection_failed (the agent''s answer
             arrived but Preloop could not select the result from it), review_binding_mismatch
             (a read-only review result names another revision than the admitted one),
-            review_degenerate (a review has no usable narrative), review_not_inspected
+            review_degenerate (a review has no usable narrative), review_not_posted
+            (the review ran but was not found on the pull request), review_not_inspected
             (no command read the bound change), setup_failed, repository_access (git
             refused the repository credential), verification_failed, verification_blocked,
             tool_error, agent_error, model_stream_idle (timed out while the model
@@ -83910,6 +84225,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'
@@ -88179,6 +88499,53 @@ components:
       - zero_model_requests
       title: HollowSuccesses
       description: Successful executions without tool calls or without model requests.
+    HomeInbox:
+      properties:
+        scope:
+          type: string
+          title: Scope
+        page:
+          anyOf:
+          - $ref: '#/components/schemas/InboxPage'
+          - type: 'null'
+        behind:
+          anyOf:
+          - additionalProperties:
+              items:
+                additionalProperties: true
+                type: object
+              type: array
+            type: object
+          - type: 'null'
+          title: Behind
+        counts:
+          anyOf:
+          - $ref: '#/components/schemas/InboxCount'
+          - type: 'null'
+        failed:
+          items:
+            type: string
+            enum:
+            - notices
+            - workers
+            - items
+            - counts
+          type: array
+          title: Failed
+          default: []
+      type: object
+      required:
+      - scope
+      - page
+      - behind
+      - counts
+      title: HomeInbox
+      description: 'The waiting queue as Home shows it, from one evaluation.
+
+
+        A part that could not be read is null and named in ``failed``. The caller
+
+        can then ask for that part alone.'
     HostExecProfileAdvertisement:
       properties:
         name:
@@ -89044,6 +89411,13 @@ components:
           type: object
           title: Outcomes
           default: {}
+        web_only:
+          anyOf:
+          - $ref: '#/components/schemas/InboxWebOnly'
+          - type: 'null'
+          description: 'Only for a paired phone: decisions its owner can make in the
+            web console and not here. In no other number, and never filtered. `decisions`
+            plus these is the number on the console''s Inbox.'
       type: object
       required:
       - scope
@@ -89097,6 +89471,24 @@ components:
       - next_cursor
       title: InboxPage
       description: One page of routed items in tab order.
+    InboxWebOnly:
+      properties:
+        access:
+          type: integer
+          title: Access
+        server_requests:
+          type: integer
+          title: Server Requests
+        rule_reviews:
+          type: integer
+          title: Rule Reviews
+      type: object
+      required:
+      - access
+      - server_requests
+      - rule_reviews
+      title: InboxWebOnly
+      description: How many decisions wait in the web console and not on a phone.
     InheritedSet:
       properties:
         source:
@@ -89399,6 +89791,22 @@ components:
       - token
       title: InvitationJoin
       description: Redeem an invitation without supplying new credentials.
+    InvitationLink:
+      properties:
+        url:
+          type: string
+          title: Url
+        expires_at:
+          type: string
+          format: date-time
+          title: Expires At
+      type: object
+      required:
+      - url
+      - expires_at
+      title: InvitationLink
+      description: The join address of a pending invitation, for a server without
+        email.
     InvitationListResponse:
       properties:
         invitations:
@@ -91079,6 +91487,31 @@ components:
       - kinds
       title: LaneOut
       description: A fixed lane and the kinds the caller may read in it.
+    LastStep:
+      properties:
+        tool:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Tool
+          description: Tool name.
+        input:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Input
+          description: What the tool was asked to do, redacted and cut to 500 characters.
+            Null when it was not recorded or may not be read.
+        output:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Output
+          description: What came back, redacted and cut to 500 characters. Null when
+            nothing was recorded.
+      type: object
+      title: LastStep
+      description: The newest recorded tool call of a session.
     LedgerBackfillBucket:
       properties:
         day:
@@ -110858,6 +111291,14 @@ components:
         status:
           type: string
           title: Status
+        local_prompt:
+          anyOf:
+          - type: string
+            enum:
+            - ran
+            - unknown
+          - type: 'null'
+          title: Local Prompt
         agent_gone:
           type: boolean
           title: Agent Gone
@@ -112156,6 +112597,7 @@ components:
             enum:
             - code_writes
             - code_no_delete
+            - treat_as_read
           - type: 'null'
           title: Preset
       type: object
@@ -114369,6 +114811,11 @@ components:
           title: Subject Id
         config:
           $ref: '#/components/schemas/SubjectGovernanceConfig'
+        revision:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Revision
         tool_limit:
           anyOf:
           - $ref: '#/components/schemas/AgentToolLimitView'
@@ -119096,6 +119543,7 @@ components:
             - approvals
             - questions
             - access
+            - steps
             - discoveries
             - failures
             - limits
@@ -120332,6 +120780,92 @@ components:
       - session_id
       title: WorkerAnswerTarget
       description: The session an answer was sent to.
+    WorkerNode:
+      properties:
+        id:
+          type: string
+          format: uuid
+          title: Id
+        parent_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Parent Session Id
+        root_session_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Root Session Id
+        spawn_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Spawn Id
+        spawned_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Spawned At
+        alias:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Alias
+        supervision_state:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Supervision State
+        task:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task
+        exit_code:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Code
+        exit_signal:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Exit Signal
+        stop_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Stop Reason
+        exited:
+          type: boolean
+          title: Exited
+          default: false
+        outcome:
+          anyOf:
+          - $ref: '#/components/schemas/Outcome'
+          - type: 'null'
+        inbox_item_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Inbox Item Id
+          description: Set while this result waits in the caller's Inbox.
+        last_step:
+          anyOf:
+          - $ref: '#/components/schemas/LastStep'
+          - type: 'null'
+          description: The newest recorded tool call of a worker that asked, failed
+            or ended without a report. Null for other results, when nothing is recorded,
+            or when the caller may not open the worker's session.
+      type: object
+      required:
+      - id
+      title: WorkerNode
+      description: One worker, with what it did last.
     WorkerResultCounts:
       properties:
         counts:

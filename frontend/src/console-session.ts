@@ -3,7 +3,13 @@
  * permissions and the one read cache of the resolved scope. The console shell
  * owns it; routed leaves read it before they connect (never from a URL).
  */
-import type { ConsoleReadCache } from './console-read-cache';
+import {
+  readStatus,
+  SectionRefused,
+  type ConsoleQuery,
+  type ConsoleReadCache,
+  type SavedRead,
+} from './console-read-cache';
 import {
   currentUserProfile,
   onApiCachesInvalidated,
@@ -105,6 +111,39 @@ export function matchesConsoleReader(profile: UserProfile): boolean {
 /** The live session, or null before identity resolves or after sign-out. */
 export function currentConsoleSession(): ConsoleSession | null {
   return current && !current.cache.disposed ? current : null;
+}
+
+/**
+ * Read one section of a page in the new console: the kept answer, when this
+ * person has one, and the live read behind it. Classic, and a page without a
+ * session, only get the live read. A refused section leaves the rest of the
+ * page alone and forgets its own copy.
+ */
+export function readKept<T>(
+  query: ConsoleQuery,
+  load: (signal?: AbortSignal) => Promise<T>,
+  signal?: AbortSignal
+): { hit?: SavedRead<T>; refresh: Promise<T> } {
+  const session = currentConsoleSession();
+  if (!session?.enabled) return { refresh: load(signal) };
+  return session.cache.read<T>(
+    query,
+    async (inner) => {
+      try {
+        return await load(inner);
+      } catch (error) {
+        if (readStatus(error) === 403)
+          throw new SectionRefused((error as Error).message);
+        throw error;
+      }
+    },
+    signal
+  );
+}
+
+/** Forget kept sections after a change made on this page. */
+export function forgetKept(...resources: string[]): void {
+  currentConsoleSession()?.cache.invalidate(...resources);
 }
 
 /** Called by the shell only. Disposes the previous cache when it changes. */

@@ -1,3 +1,4 @@
+import { unreachableSentence } from '../utils/server-contact';
 import type { ConsoleColumn } from './console-windowed-list';
 import { sortChoices } from './page-filters';
 import './page-filters';
@@ -121,6 +122,7 @@ function serverState(row: ServerSummary): string {
   if (row.status === 'error')
     return signInIssue(row) ? 'Sign-in needed' : 'Scan failed';
   if (row.status !== 'active') return 'Unknown';
+  if (row.unreachable) return 'Unreachable';
   if (!row.last_scan_at) return 'Unverified';
   return row.connection_mode === 'per_member' ? 'Active' : 'Connected';
 }
@@ -1193,10 +1195,52 @@ export class ServerInventory extends LitElement {
       }
     </div>`;
   }
+  /** The server did not answer the last call: since when, and what to do. */
+  private contactNotice(row: ServerSummary): unknown {
+    if (!row.unreachable) return nothing;
+    return html`<div class="full" role="status" data-unreachable>
+      <p>
+        Unreachable${row.unreachable_since ? html` since ${stamp(row.unreachable_since)}` : nothing}.
+        Callers get: “${unreachableSentence(row.name)}”
+      </p>
+      ${
+        this.canScan(row)
+          ? html`<sl-button
+              size="small"
+              ?loading=${this.pending === row.id}
+              ?disabled=${!!this.pending}
+              @click=${() => void this.checkAgain(row)}
+              >Check again</sl-button
+            >`
+          : nothing
+      }
+    </div>`;
+  }
+
+  /** One scan, asked for by a person. It changes nothing when it fails. */
+  private async checkAgain(row: ServerSummary): Promise<void> {
+    if (this.pending || !this.canScan(row)) return;
+    const directory = this.source ?? this.list;
+    this.pending = row.id;
+    this.message = '';
+    this.scanned = undefined;
+    try {
+      const result = await scanMCPServer(row.id);
+      if (directory !== (this.source ?? this.list)) return;
+      this.message = `${row.name} answers again · ${result.tool_count} tools.`;
+    } catch {
+      if (directory !== (this.source ?? this.list)) return;
+      this.message = `${row.name} still cannot be reached. Its tools stay listed and work again as soon as it answers.`;
+    } finally {
+      this.pending = '';
+      if (this.isConnected && !this.session.cache.disposed) this.refresh();
+    }
+  }
+
   private serverActions(row: ServerSummary): unknown {
     const href = serverHref(row.id);
     return html`<section>
-      ${this.discoveryNotice(row)}
+      ${this.discoveryNotice(row)} ${this.contactNotice(row)}
       <a href=${href}>Open server</a
       ><a href=${href + '&section=connections'}>Connections</a>
       ${!row.shared && canReviewToolRule(this.session.permissions) ? html`<a href=${ruleHref(row.id)}>Write a rule</a>` : nothing}
@@ -1219,7 +1263,7 @@ export class ServerInventory extends LitElement {
     const label = serverState(row);
     const variant: StatusTone = signInIssue(row)
       ? 'warning'
-      : row.status === 'error'
+      : row.status === 'error' || label === 'Unreachable'
         ? 'danger'
         : label === 'Connected' || label === 'Active'
           ? 'success'
@@ -1999,6 +2043,7 @@ export class ServerInventory extends LitElement {
           ${this.server ? this.detailTabs() : all ? nothing : tabs('Servers', this.warmSets)}
         </div>
         <slot name="connection-status"></slot>
+        ${this.server && row ? this.contactNotice(row) : nothing}
         ${!this.server && !all && !this.can('create_mcp_servers') ? html`<server-asks></server-asks>` : nothing}
         ${this.message ? html`<div role="status" class=${this.scanned ? 'scan-result' : ''}>${this.message} ${this.recoveryActions()} ${this.scanned ? this.presetAction(this.scanned) : nothing}</div>` : nothing}
         ${this.pending ? html`<div role="status">Waiting for the server…</div>` : nothing}

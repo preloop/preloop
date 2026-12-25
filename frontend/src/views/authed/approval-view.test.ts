@@ -159,7 +159,7 @@ describe('ApprovalView', () => {
     );
     await waitUntil(() =>
       el.shadowRoot!.textContent!.includes(
-        'Your decline is recorded. Reviewer B can still approve.'
+        'Your denial is recorded. Reviewer B can still approve.'
       )
     );
     expect(el.shadowRoot!.querySelector('.decision-buttons')).not.to.exist;
@@ -2492,7 +2492,10 @@ describe('ApprovalView', () => {
       const element = (await fixture(
         html`<approval-view .requestId=${'req-1'}></approval-view>`
       )) as ApprovalView;
-      await waitUntil(() => !(element as any).loading, 'still loading');
+      // Renewing the session is tried three times before the link is used.
+      await waitUntil(() => !(element as any).loading, 'still loading', {
+        timeout: 4000,
+      });
       await element.updateComplete;
       return element;
     }

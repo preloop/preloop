@@ -15,7 +15,8 @@ from sqlalchemy.orm import Session
 from preloop.config import settings
 from preloop.cra.evidence_pack import canonical_manifest_json
 from preloop.models import models
-from preloop.models.crud import audit_events, evidence_job as jobs
+from preloop.models.crud import audit_events, crud_approval_request
+from preloop.models.crud import evidence_job as jobs
 from preloop.models.crud import runtime_session_artifact as files
 from preloop.plugins.account_hooks import AuthorizationContext, authorize
 from preloop.services import record_expiry, record_signing
@@ -125,13 +126,21 @@ def snapshot(
     filters["period"] = period
     if job_id:
         filters["exclude_job"] = str(job_id)
-    rows = audit_events.read(db, account.id, filters, limit=limit + 1, export=True)
+    halt_cutoff = crud_approval_request.stale_pending_cutoff(db, account_id=account.id)
+    rows = audit_events.read(
+        db,
+        account.id,
+        filters,
+        limit=limit + 1,
+        export=True,
+        halt_cutoff=halt_cutoff,
+    )
     _guard_limit(len(rows))
     events, decisions = [], {}
     sessions = set()
     executions: set[UUID] = set()
     for entry in rows:
-        event = describe_event(entry, rule, user)
+        event = describe_event(entry, rule, user, halt_cutoff=halt_cutoff)
         if session := event["details"].get("runtime_session_id"):
             sessions.add(str(session))
         approval = event["approval"]

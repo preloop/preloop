@@ -49,6 +49,7 @@ export function keyFacts(row: ApiKey): KeyFacts {
   const {
     id,
     name,
+    key_prefix,
     created_at,
     last_used_at,
     expires_at,
@@ -64,6 +65,7 @@ export function keyFacts(row: ApiKey): KeyFacts {
   return {
     id,
     name,
+    key_prefix,
     created_at,
     last_used_at,
     expires_at,

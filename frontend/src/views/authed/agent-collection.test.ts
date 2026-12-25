@@ -503,6 +503,29 @@ describe('Agents and connections directories', () => {
     expect(details.querySelector('a[href$="identify=key:live"]')).to.exist;
     expect(api.callsTo(connections)).to.have.length(0);
   });
+  it('opens a discovered agent in place from its name', async () => {
+    api = mockApi({
+      routes: [
+        page(agents, [
+          {
+            ...rows[0],
+            agent: null,
+            state: 'discovered',
+            candidate_id: 'candidate',
+          },
+        ]),
+      ],
+    });
+    const root = await inventory();
+    const address = location.href;
+    const name = list(root).querySelector<HTMLAnchorElement>('td.name a')!;
+    name.click();
+    await waitUntil(() => !!list(root).querySelector('.details'));
+    expect(list(root).querySelector('.details')!.textContent).to.include(
+      'Reported by'
+    );
+    expect(location.href).to.equal(address);
+  });
   it('retains the reversible discovery action without a type decision', async () => {
     session.permissions = ['view_agents', 'manage_own_agents'];
     api = mockApi({
@@ -730,6 +753,64 @@ describe('Agents and connections directories', () => {
         root.querySelector('sl-button[href="/console/agents?dialog=add"]')
       ).to.equal(null);
     } finally {
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
+  it('keeps Cards or Canvas for the next visit, whichever console chose it', async () => {
+    const KEY = 'preloop.agents.view_mode';
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: { items: [], total: 0, limit: 50, offset: 0 },
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    setConsoleSession({ ...session, permissions: ['view_agents'] });
+    const visit = async (path: string) => {
+      history.replaceState({}, '', path);
+      const host = await fixture(html`<agents-view></agents-view>`);
+      await waitUntil(() =>
+        host.shadowRoot!.querySelector('.mode-switch, agent-inventory')
+      );
+      return host.shadowRoot!;
+    };
+    try {
+      localStorage.setItem(KEY, 'cards');
+      const cards = await visit('/console/agents');
+      expect(location.search).to.equal('?view=cards');
+      expect(
+        cards.querySelector('[aria-current="page"]')!.getAttribute('data-mode')
+      ).to.equal('cards');
+
+      // A filtered link shows the list it names, and changes no choice.
+      const filtered = await visit('/console/agents?q=build');
+      expect(filtered.querySelector('.mode-switch')).to.equal(null);
+      expect(localStorage.getItem(KEY)).to.equal('cards');
+
+      // Usage and cost is a look aside. List is a choice.
+      const press = (root: ShadowRoot, mode: string) => {
+        const link = root.querySelector<HTMLElement>(`[data-mode="${mode}"]`)!;
+        link.addEventListener('click', (event) => event.preventDefault());
+        link.click();
+      };
+      const again = await visit('/console/agents');
+      press(again, 'metrics');
+      expect(localStorage.getItem(KEY)).to.equal('cards');
+      press(again, 'canvas');
+      expect(localStorage.getItem(KEY)).to.equal('canvas');
+      press(again, 'list');
+      expect(localStorage.getItem(KEY)).to.equal('list');
+      const list = await visit('/console/agents');
+      expect(location.search).to.equal('');
+      expect(list.querySelector('.mode-switch')).to.equal(null);
+    } finally {
+      localStorage.removeItem(KEY);
       setConsoleSession(null);
       resetConsolePreferencesForTest();
     }

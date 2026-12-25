@@ -268,6 +268,11 @@ export function unavailableCopy(access: AgentAccess): {
         title: 'The Preloop agent is not available for this account yet.',
         body: 'It is being turned on for accounts in stages. Your role is not the reason. Find still works.',
       };
+    case 'admins_only':
+      return {
+        title: 'The Preloop agent is for owners and admins of this account.',
+        body: 'Ask an owner or admin if you need it. Find still works.',
+      };
     case 'no_access':
       return {
         title: 'Your role cannot start this conversation.',
@@ -1185,9 +1190,13 @@ export class PreloopAgentPanel extends LitElement {
       ]);
       if (generation !== this.generation) return;
       if (
-        ['instance_off', 'no_access', 'rollout', 'old_console'].includes(
-          access.reason
-        )
+        [
+          'instance_off',
+          'no_access',
+          'rollout',
+          'admins_only',
+          'old_console',
+        ].includes(access.reason)
       ) {
         this.events = null;
         this.conversationId = '';
@@ -1596,7 +1605,7 @@ export class PreloopAgentPanel extends LitElement {
           : nothing
       }
       ${
-        ['no_access', 'rollout'].includes(access.reason)
+        ['no_access', 'rollout', 'admins_only'].includes(access.reason)
           ? html`
               <sl-button
                 size="small"
@@ -1985,7 +1994,7 @@ export class PreloopAgentPanel extends LitElement {
         this.open &&
         this.requestingAccess &&
         access &&
-        ['no_access', 'rollout'].includes(access.reason)
+        ['no_access', 'rollout', 'admins_only'].includes(access.reason)
           ? html`<access-request-dialog
               .launch=${{ agent: true }}
               @access-close=${() => {

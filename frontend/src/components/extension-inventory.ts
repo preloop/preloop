@@ -883,6 +883,7 @@ export class ExtensionInventory extends LitElement {
     const choice = await this.approveAsker({
       name: row.details?.name || row.extension_id,
       kind: row.extension_kind,
+      extension: row,
       hashes: await this.currentHashes(row),
       hasPins:
         row.approval_state === 'approved' &&
@@ -1803,6 +1804,7 @@ export class ExtensionInventory extends LitElement {
       const choice = await this.approveAsker({
         name: row.details?.name || row.extension_id,
         kind: row.extension_kind,
+        extension: row,
         hashes: [contentHash],
         hasPins: true,
         pinOnly: true,

@@ -100,6 +100,18 @@ describe('console route aliases', () => {
       resetConsolePreferencesForTest();
     }
   });
+  for (const [modern, page] of [
+    [true, '/console/reports/delivery'],
+    [false, '/console/delivery-reports'],
+  ] as const)
+    it(`opens the plan’s Reports link on a page (New ${modern})`, async () => {
+      setNewConsoleForTest(modern);
+      await router.render('/console/reports?week=1');
+      expect(leaf().localName).to.equal('delivery-reports-view');
+      expect(router.location!.pathname).to.equal(page);
+      expect(router.location!.search).to.equal('?week=1');
+    });
+
   it('lists every moved page once, new paths unique', () => {
     const paths = CONSOLE_ROUTE_ALIASES.map((alias) => alias.path);
     expect(new Set(paths).size).to.equal(paths.length);

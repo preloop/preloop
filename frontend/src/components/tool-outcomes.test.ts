@@ -224,6 +224,91 @@ describe('Tool outcomes', () => {
     expect(text(host)).to.include('Clear the filters');
   });
 
+  const several = {
+    ...review,
+    route: null,
+    routes: [
+      { id: 'day', name: 'Day shift' },
+      { id: 'night', name: 'Night shift' },
+    ],
+  };
+  const choose = async (host: Element, id: string): Promise<void> => {
+    const select = host.shadowRoot!.querySelector('sl-select')!;
+    await select.updateComplete;
+    expect(select.querySelectorAll('sl-option')).to.have.length(2);
+    select.value = id;
+    select.dispatchEvent(new CustomEvent('sl-change', { bubbles: true }));
+  };
+  const locked = (host: Element): boolean =>
+    host
+      .shadowRoot!.querySelector('sl-button[variant=primary]')!
+      .hasAttribute('disabled');
+
+  it('asks which route when none of several is the default', async () => {
+    answers.review = () =>
+      Response.json(
+        sent[sent.length - 1].body.approval_workflow_id
+          ? { ...review, route: 'Night shift', revision: 'r2' }
+          : several
+      );
+    const host = await mount('write');
+    radio(host, 'approval').click();
+    await waitUntil(() =>
+      text(host).includes('Who approves calls to shop_archive?')
+    );
+    expect(locked(host)).to.equal(true);
+    await choose(host, 'night');
+    await waitUntil(() => text(host).includes('They go to Night shift.'));
+    button(host, 'Confirm').click();
+    await waitUntil(() => sent.some((s) => s.path.endsWith('apply')));
+    expect(sent[sent.length - 1].body).to.deep.equal({
+      outcome: 'approval',
+      tools: ['one'],
+      revision: 'r2',
+      approval_workflow_id: 'night',
+    });
+  });
+
+  it('asks the same for a whole group, and links to the routes when there are none', async () => {
+    answers.review = () => Response.json(several);
+    const host = await fixture<ToolGroups>(
+      html`<tool-groups
+        server="shop"
+        .totals=${{ matched: 1, groups: { read: { allowed: 1 } }, rule_access: 'write' } as unknown as OutcomeTotals}
+      ></tool-groups>`
+    );
+    radio(host, 'approval').click();
+    await waitUntil(() =>
+      text(host).includes('Choose who approves calls to 1 tool.')
+    );
+    expect(locked(host)).to.equal(true);
+    answers.review = () => Response.json({ ...review, route: 'Night shift' });
+    await choose(host, 'night');
+    await waitUntil(() => text(host).includes('They go to Night shift.'));
+    expect(sent[1].body).to.deep.equal({
+      kind: 'read',
+      outcome: 'approval',
+      approval_workflow_id: 'night',
+    });
+    answers.review = () =>
+      Response.json(
+        {
+          detail: {
+            code: 'approval_route_missing',
+            message: 'Set up an approval route first.',
+          },
+        },
+        { status: 422 }
+      );
+    radio(host, 'approval').dispatchEvent(new Event('change'));
+    await waitUntil(() =>
+      text(host).includes('Set up an approval route first.')
+    );
+    expect(
+      host.shadowRoot!.querySelector('[role=alert] a')!.getAttribute('href')
+    ).to.equal('/console/inbox/approval-routes');
+  });
+
   it('writes counts as words', () => {
     expect(outcomeCounts({ allowed: 1200, approval: 1, depends: 2 })).to.equal(
       '1,200 allowed, 1 needs approval, 2 depend on the call'

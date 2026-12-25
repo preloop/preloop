@@ -1,4 +1,7 @@
-import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import '../members-view';
 import { keyed } from 'lit/directives/keyed.js';
 import {
@@ -345,10 +348,25 @@ export class UserManagementView extends LitElement {
 
   private directoryLocation = '';
 
+  private unbindFrame?: () => void;
+
   connectedCallback(): void {
     super.connectedCallback();
     this.directoryLocation = '';
     this.onAfterEnter();
+    // The combined directory reads its own rows. A person who switches to
+    // Classic here keeps this page, so its list has to be read now.
+    let combined = this.combinedDirectory;
+    this.unbindFrame = subscribeConsolePreferences(() => {
+      const before = combined;
+      combined = this.combinedDirectory;
+      if (before && !combined) this.editPermissions.reload();
+    });
+  }
+
+  disconnectedCallback(): void {
+    this.unbindFrame?.();
+    super.disconnectedCallback();
   }
 
   /** Back and same-page actions reuse this route host. */

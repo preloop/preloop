@@ -31,12 +31,14 @@ class Selection(RouteFields):
     expires_in_days: StrictInt = Field(default=30, ge=1, le=365)
     reads: list[str] = Field(default_factory=list, max_length=50)
     writes: list[str] = Field(default_factory=list, max_length=50)
+    #: Tools their server does not mark, which this person says only read.
+    treat_as_read: list[str] = Field(default_factory=list, max_length=50)
     workflow_id: UUID | None = None
 
     @model_validator(mode="after")
     def exact(self) -> "Selection":
         """Reject ambiguous, wildcard and repeated route identities."""
-        tools = self.reads + self.writes
+        tools = self.reads + self.writes + self.treat_as_read
         if not self.display_name.isprintable() or len(set(tools)) != len(tools):
             raise ValueError("Choose a printable name and distinct tools.")
         # No tools never means every tool.
@@ -102,7 +104,8 @@ def review(
     owner = access_request.member(db, account.id, draft.owner_user_id, lock=lock)
     reads = [access.parse_tool_id(value) for value in draft.reads]
     writes = [access.parse_tool_id(value) for value in draft.writes]
-    members = set(reads + writes)
+    trusted = [access.parse_tool_id(value) for value in draft.treat_as_read]
+    members = set(reads + writes + trusted)
     servers = {}
     service = set()
     server_ids = {sid for sid, _ in members if sid}
@@ -131,7 +134,7 @@ def review(
     }
     versions = []
     proof_names: dict[bool, list[str]] = {True: [], False: []}
-    for value in draft.reads + draft.writes:
+    for value in draft.reads + draft.writes + draft.treat_as_read:
         target = inventory.get(value)
         if not target:
             raise LookupError("Tool unavailable")
@@ -142,11 +145,15 @@ def review(
         if not tool or tool.shadowed:
             raise LookupError("Tool unavailable")
         hint = (tool.annotations or {}).get("readOnlyHint")
-        # A tool its server does not mark may be chosen, but only as a held
-        # call. Only an explicit read hint lets a call run without approval.
-        if (hint is True) is not (value in draft.reads):
+        # A tool its server does not mark may be chosen as a held call, or as
+        # a read when this person says so by name. Nothing is guessed, and an
+        # explicit hint of the server is never overruled.
+        treated = value in draft.treat_as_read
+        if treated and hint is not None:
+            raise ValueError("The server already says what this tool does.")
+        if not treated and (hint is True) is not (value in draft.reads):
             raise ValueError("Check each tool's read-only hint.")
-        proof_names[hint is True].append(target["name"])
+        proof_names[hint is True or treated].append(target["name"])
         versions.append(
             (
                 console_rules.target_revision(target),
@@ -178,8 +185,12 @@ def review(
         False,
         not writes,
         set(members),
-        {item: "require_approval" for item in writes},
+        {
+            **{item: "require_approval" for item in writes},
+            **{item: "allow" for item in trusted},
+        },
         approve_changes=bool(writes),
+        presets={item: tool_sets.TREAT_AS_READ for item in trusted},
     )
     overlay = access.AgentOverlay(
         owner.id,
@@ -194,6 +205,7 @@ def review(
     selection = dict(
         reads=[[str(s), t] for s, t in reads],
         writes=[[str(s), t] for s, t in writes],
+        **({"treat_as_read": [[str(s), t] for s, t in trusted]} if trusted else {}),
         workflow_id=str(draft.workflow_id) if draft.workflow_id else None,
         # The calls that prove the setup works: a read, or the first approved
         # call when this agent has no read to make.
@@ -222,7 +234,7 @@ def review(
         True,
     )
     # Validate every selected route, even when the shared sample cap is five.
-    for value in draft.reads + draft.writes:
+    for value in draft.reads + draft.writes + draft.treat_as_read:
         result = predict(db, account.id, checked, value, {})
         outcome = result.if_signed_in or result.outcome
         if outcome not in {"allowed", "approval_required"} or (
@@ -237,7 +249,7 @@ def review(
         ]
         examples = access.choose_samples(
             [],
-            [*writes, *access_samples.rule_targets(db, account.id)],
+            [*writes, *trusted, *access_samples.rule_targets(db, account.id)],
             tools,
             lambda t: (t.server_id, t.tool_name) in members,
         )
@@ -267,6 +279,7 @@ def predict(
             approve_changes=False,
             members=proposal.members - proposal.rules.keys(),
             rules={},
+            presets={},
         )
     return access.preview_access(
         db,

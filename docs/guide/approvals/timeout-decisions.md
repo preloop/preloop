@@ -1,7 +1,7 @@
 # Approval timeout decisions
 
 Open **Inbox → Approval routes** (Classic: **Audit → Approvals → Approval routes**), choose **Edit** on a route, and set **If nobody answers in
-time**. **Decline** is the default. An unanswered request expires and the tool
+time**. **Deny** is the default. An unanswered request expires and the tool
 call stops. **Approve** gives approvers until the deadline to respond. If the
 request is still unanswered, Preloop records an automatic approval and releases
 the waiting call. When a request is set to approve at timeout, any decline
@@ -23,7 +23,7 @@ Everything else stops as before: flow runs, headless runs (`claude -p`, a Cursor
 CLI in print or force mode), sessions on a runner, the other agents, and
 protected tools such as payments. A rule that requires approval works the same
 way: with nobody answering, the person at the agent decides. To make silence
-always mean no, open any approval route and save it with **Decline**, or write
+always mean no, open any approval route and save it with **Deny**, or write
 `timeout_decision: decline` in a policy file. One saved choice covers the whole
 account. A choice saved before this behaviour existed counts.
 
@@ -33,7 +33,7 @@ date; an older one denies the call.
 
 ## Votes before the deadline
 
-For routes that decline at timeout, **One decline closes the request**
+For routes that decline at timeout, **One denial closes the request**
 controls what happens before the deadline. New routes enable it. Existing
 routes keep their voting behavior until edited. For example, with the
 setting off and one approval required from two named approvers, the first

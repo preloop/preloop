@@ -1,5 +1,8 @@
 import '../access-directory';
-import { isNewConsole } from '../../../utils/console-preferences';
+import {
+  isNewConsole,
+  subscribeConsolePreferences,
+} from '../../../utils/console-preferences';
 import { renderRoles, roleStyles } from '../../../components/role-picker';
 import { ConsoleStatus } from '../../../controllers/console-status';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
@@ -283,9 +286,21 @@ export class TeamManagementView extends LitElement {
       new URLSearchParams(location.search).get('classic') !== '1'
     );
   }
+
+  private unbindFrame?: () => void;
+
+  disconnectedCallback(): void {
+    this.unbindFrame?.();
+    super.disconnectedCallback();
+  }
+
   async connectedCallback(): Promise<void> {
     super.connectedCallback();
     this.showingDirectory = this.directory;
+    // Switching to Classic keeps this page, whose own list was never read.
+    this.unbindFrame = subscribeConsolePreferences(() => {
+      if (this.showingDirectory !== this.directory) this.onAfterEnter();
+    });
     if (!this.directory) await this.loadClassic();
   }
 

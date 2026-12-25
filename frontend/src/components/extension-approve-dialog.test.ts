@@ -43,6 +43,50 @@ describe('extension approve dialog', () => {
     });
   });
 
+  // protects=a person can tell the contents apart; fails_when=only hashes
+  // are listed; no_claim=a failed read still lists the hashes.
+  it('names the version and devices behind each hash', async () => {
+    const el = await fixture<ExtensionApproveDialog>(
+      html`<extension-approve-dialog></extension-approve-dialog>`
+    );
+    el.modeLoader = async () => 'warn';
+    el.contentLoader = async () => [
+      {
+        content_hash: H1,
+        versions: ['1.4.0'],
+        device_count: 3,
+        device: null,
+        last_seen_at: new Date().toISOString(),
+      },
+      {
+        content_hash: H2,
+        versions: [],
+        device_count: 1,
+        device: 'abc123abc123',
+        last_seen_at: new Date().toISOString(),
+      },
+    ];
+    const extension = {
+      agent_kind: 'claude_code',
+      extension_kind: 'skill' as const,
+      extension_id: 'review',
+    };
+    void el.ask({ name: 'review', hashes: [H1, H2], extension });
+    await waitUntil(() =>
+      el.shadowRoot!.textContent!.includes('Version 1.4.0')
+    );
+    const items = [...el.shadowRoot!.querySelectorAll('.hashes li')].map((li) =>
+      li.textContent!.replace(/\s+/g, ' ').trim()
+    );
+    expect(items[0]).to.contain('Version 1.4.0 · 3 devices · last reported');
+    expect(items[1]).to.contain('No version reported · Device abc123abc123');
+    el.contentLoader = async () => Promise.reject(new Error('down'));
+    void el.ask({ name: 'review', hashes: [H1], extension });
+    await new Promise((resolve) => setTimeout(resolve));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelectorAll('.hashes code').length).to.equal(1);
+  });
+
   // protects=nothing to pin is stated, not hidden; fails_when=an empty list
   // reads as approving everything; no_claim=none.
   it('says the first reported content will need review when none exists', async () => {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any, Callable, Optional, get_args
 
@@ -80,6 +82,17 @@ def get_subject_governance(
         return {}
     config = subject_bucket.get(str(subject_id))
     return deepcopy(config) if isinstance(config, dict) else {}
+
+
+def governance_revision(config: Optional[dict[str, Any]]) -> str:
+    """Name one stored config, so a change based on an older one is noticed.
+
+    An absent config and one that sets nothing govern alike and share a name.
+    """
+    stored = sanitize_subject_governance_config(config or {})
+    return hashlib.sha256(
+        json.dumps(stored, sort_keys=True, default=str).encode()
+    ).hexdigest()[:32]
 
 
 # Fields added after clients started to save whole configs.

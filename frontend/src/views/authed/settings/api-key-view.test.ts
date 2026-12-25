@@ -822,6 +822,24 @@ describe('ApiKeyView', () => {
     expect(total.textContent?.trim()).to.equal('$1.23');
     expect(total.getAttribute('title')).to.equal('$1.23');
   });
+
+  it('names the start of the key, never a piece of its record id', async () => {
+    setNewConsoleForTest(true);
+    for (const [prefix, shown] of [
+      ['Ab3dEf6hIj9k', true],
+      [null, false],
+    ] as const) {
+      fetchStub?.restore();
+      fetchStub = createFetchStub({
+        key: { key_prefix: prefix },
+      });
+      const element = await mount();
+      const text = element.shadowRoot!.textContent!.replace(/\s+/g, ' ');
+      expect(text.includes('The key starts with Ab3dEf6hIj9k')).to.equal(shown);
+      expect(text).not.to.include('…key-1');
+      element.remove();
+    }
+  });
 });
 
 describe('scoped rule save settlement', () => {

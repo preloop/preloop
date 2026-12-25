@@ -58,6 +58,8 @@ describe('Tool outcomes on a server page', () => {
   let access: string | null;
   let manage: boolean;
   let empty: boolean;
+  let away: boolean;
+  let scans: number;
   const host = (): ShadowRoot =>
     view.shadowRoot!.querySelector('server-inventory')!.shadowRoot!;
   /** Text of an element with every shadow root inside it. */
@@ -134,6 +136,8 @@ describe('Tool outcomes on a server page', () => {
     access = 'write';
     manage = true;
     empty = false;
+    away = false;
+    scans = 0;
     reads = [];
     setConsoleSession({
       enabled: true,
@@ -157,7 +161,17 @@ describe('Tool outcomes on a server page', () => {
       const p = url.searchParams;
       if (path === '/mcp-servers/inventory') {
         if (p.has('tools')) reads.push(p);
-        const items = empty ? [] : p.has('tools') ? [tool, refund] : [server];
+        const items = empty
+          ? []
+          : p.has('tools')
+            ? [tool, refund]
+            : [
+                {
+                  ...server,
+                  unreachable: away,
+                  unreachable_since: away ? '2026-01-02T00:00:00Z' : null,
+                },
+              ];
         return Response.json(
           p.has('count')
             ? {
@@ -170,6 +184,17 @@ describe('Tool outcomes on a server page', () => {
               }
             : { items, nextCursor: null }
         );
+      }
+      if (path === '/mcp-servers/shop/scan') {
+        scans++;
+        if (scans === 1)
+          return Response.json({ detail: 'Scan failed.' }, { status: 502 });
+        away = false;
+        return Response.json({
+          server_id: 'shop',
+          tool_count: '2',
+          scanned_at: '2026-01-03T00:00:00Z',
+        });
       }
       if (path === '/effective-access/choices')
         return Response.json({
@@ -206,6 +231,51 @@ describe('Tool outcomes on a server page', () => {
     expect(find('input[name="outcome-t1"]')).to.have.length(3);
     expect(find('input[name="outcome-t2"]')).to.have.length(0);
     expect(reads.some((p) => p.get('mcp_sort') === 'coverage')).to.equal(false);
+  });
+
+  it('says since when a server is unreachable, what callers get, and checks again', async () => {
+    away = true;
+    setConsoleSession({
+      enabled: true,
+      permissions: [
+        'view_tools',
+        'view_mcp_servers',
+        'view_policies',
+        'manage_mcp_servers',
+      ],
+      cache: new ConsoleReadCache({
+        person: 'p',
+        effectivePerson: 'p',
+        account: 'a',
+        scope: 'account',
+        accessRevision: '2',
+      }),
+    });
+    await open('/console/tools?server=shop');
+    await waitUntil(() => find('[data-unreachable] sl-button').length);
+    const page = deep(host());
+    expect(page).to.include('Unreachable since');
+    expect(page).to.include(
+      "The 'Shop' MCP server is temporarily unavailable, so the tool could not run."
+    );
+    expect(page).not.to.include('Connected ·');
+    find('[data-unreachable] sl-button')[0].click();
+    await waitUntil(() => deep(host()).includes('still cannot be reached'));
+    expect(find('[data-unreachable]')).to.have.length(1);
+    await waitUntil(
+      () => !find('[data-unreachable] sl-button')[0].hasAttribute('disabled')
+    );
+    find('[data-unreachable] sl-button')[0].click();
+    await waitUntil(() => deep(host()).includes('answers again · 2 tools'));
+    await waitUntil(() => !find('[data-unreachable]').length);
+  });
+
+  it('gives a reader the reason without a button', async () => {
+    away = true;
+    manage = false;
+    await open('/console/tools?server=shop');
+    await waitUntil(() => find('[data-unreachable]').length);
+    expect(find('[data-unreachable] sl-button')).to.be.empty;
   });
 
   it('filters by the outcome in the address', async () => {

@@ -868,23 +868,25 @@ def test_each_plan_change_writes_exactly_one_event(
 
 
 def inbox(db: Session, user: models.User) -> list[dict[str, Any]]:
-    """The person's assignment rows."""
+    """The steps handed to this person and the notices about hand-offs."""
     from preloop.models.crud import console_inbox
 
-    rows, _ = console_inbox.read_page(
-        db, user, console_inbox.InboxAccess(view_flows=True), kind="assignments"
-    )
-    return rows
+    access = console_inbox.InboxAccess(view_flows=True)
+    return [
+        row
+        for kind in ("steps", "assignments")
+        for row in console_inbox.read_page(db, user, access, kind=kind)[0]
+    ]
 
 
 def inbox_count(db: Session, user: models.User) -> int:
-    """The assignments count."""
+    """The count of handed steps."""
     from preloop.models.crud import console_inbox
 
     counts = console_inbox.read_counts(
         db, user, console_inbox.InboxAccess(view_flows=True)
     )
-    return int(counts["by_kind"].get("assignments", 0))
+    return int(counts["by_kind"].get("steps", 0))
 
 
 def hand(client: TestClient, key: str, to: models.User) -> dict[str, Any]:
@@ -918,6 +920,18 @@ def test_inbox_row_carries_the_step_and_leaves_when_verified(
     assert row["evidence"]["can_hand_back"] is True
     assert row["fingerprint"] is None  # cannot be dismissed
     assert inbox_count(db_session, priya) == 1
+    # Another person asked for it, so it is a request and not a problem.
+    from preloop.models.crud import console_inbox
+
+    access = console_inbox.InboxAccess(view_flows=True)
+    places = {
+        group: [
+            r["id"]
+            for r in console_inbox.read_page(db_session, priya, access, group=group)[0]
+        ]
+        for group in ("requests", "problems")
+    }
+    assert places == {"requests": ["assignment:presets"], "problems": []}
     # Verified: the row leaves by itself.
     saved = flow(
         db_session, test_user, source_preset_id=preset(db_session, test_user).id

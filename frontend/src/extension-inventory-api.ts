@@ -439,6 +439,32 @@ async function getExtensionDecision(
   return response.json() as Promise<ExtensionDecision>;
 }
 
+/** One content an Approve would pin, in terms a person can check. */
+export interface CurrentContent {
+  content_hash: string;
+  versions: string[];
+  device_count: number;
+  /** Short device identifier when exactly one device reports it. */
+  device: string | null;
+  last_seen_at: string;
+}
+
+/** Version, devices and last report of what an Approve would pin. */
+export async function getCurrentContents(
+  extension: Pick<
+    ExtensionKey,
+    'agent_kind' | 'extension_kind' | 'extension_id'
+  >
+): Promise<CurrentContent[]> {
+  return (
+    (
+      await request<{ contents?: CurrentContent[] }>(
+        `/extension-approvals/${approvalPath(extension as ExtensionKey)}/current-hashes`
+      )
+    ).contents ?? []
+  );
+}
+
 /** The content hashes an Approve would pin right now. */
 export async function getCurrentHashes(
   extension: Pick<

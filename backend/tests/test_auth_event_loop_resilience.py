@@ -215,6 +215,22 @@ async def test_manual_auth_does_not_disguise_pool_exhaustion(
 
 
 @pytest.mark.asyncio
+async def test_manual_auth_reports_a_database_fault_as_overload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database that does not answer is retryable, not an unknown token."""
+    from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeout
+    from preloop.api.auth import jwt
+
+    def gone(*args: Any, **kwargs: Any) -> None:
+        raise OperationalError("select 1", {}, Exception("gone"))
+
+    monkeypatch.setattr(jwt.crud_api_key, "get_by_key", gone)
+    with pytest.raises(PoolTimeout):
+        await get_user_from_token_if_valid("local-test-key", object())
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["initial", "fallback"])
 async def test_summary_model_queries_run_off_loop(
     monkeypatch: pytest.MonkeyPatch, phase: str

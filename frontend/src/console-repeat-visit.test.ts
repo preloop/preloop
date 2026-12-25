@@ -19,10 +19,12 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from './utils/console-preferences';
+import './views/authed/agent-detail-view';
 import './views/authed/agent-inventory';
 import './views/authed/audit-view';
 import './views/authed/briefing-view';
 import './views/authed/device-coverage';
+import './views/authed/flow-execution-view';
 import './views/authed/grouped-runs';
 import './views/authed/inbox-view';
 import './views/authed/members-view';
@@ -30,6 +32,8 @@ import './views/authed/model-providers';
 import './views/authed/flows-view';
 import './views/authed/sessions-collection';
 import './views/authed/spend-console';
+import './components/copilot-usage-panel';
+import './components/person-access';
 import './components/rule-directory';
 import './components/server-inventory';
 
@@ -81,8 +85,220 @@ const usage = {
   ],
 };
 
+const runRow = {
+  id: 'run',
+  flow_id: 'flow',
+  flow_name: 'Sample flow',
+  status: 'SUCCEEDED',
+  start_time: NOW,
+  end_time: NOW,
+  trigger_subject: '#7 Sample change',
+  mcp_usage_logs: [],
+  logs: [],
+};
+
 /** The first match wins, so counts come before their lists. */
 const answers: [RegExp, unknown][] = [
+  [
+    /auth\/users\/me$/,
+    { id: 'reader', account_id: 'account', permissions: null },
+  ],
+  [/executions\/run\/logs/, { logs: [], source: 'database', has_more: false }],
+  [/executions\/run\/gateway-events/, { logs: [], source: 'database' }],
+  [/flows\/executions\/run(\?|$)/, runRow],
+  [
+    /cases\/run\/run/,
+    {
+      kind: 'run',
+      id: 'run',
+      status: 'SUCCEEDED',
+      flow_id: 'flow',
+      flow_name: 'Sample flow',
+      owner: 'Sample owner',
+      owner_hidden: false,
+      started_at: NOW,
+      ended_at: NOW,
+      failure_category: null,
+      attempts: [],
+      cost: {
+        estimated_cost: 0.04,
+        total_tokens: 10,
+        input_tokens: 8,
+        output_tokens: 2,
+        api_requests: 1,
+        tool_calls: 0,
+        partial: false,
+        unpriced_requests: 0,
+        metered: true,
+        spend_href: '/console/spend',
+      },
+      publications: [],
+      publication_verified: false,
+      can_retry: false,
+      can_stop: false,
+      links: [],
+      record: {
+        retention_days: 365,
+        retention_class: 'evidence',
+        can_open: true,
+        events: [],
+        more: false,
+        missing: false,
+        href: '/console/audit',
+      },
+    },
+  ],
+  [
+    /agents\/agent\/activity/,
+    {
+      totals: {
+        sessions: 86,
+        tool_calls: 742,
+        held: 16,
+        denied: 8,
+        last_seen: NOW,
+      },
+      cases: [],
+      cases_visible: true,
+      next_cursor: null,
+    },
+  ],
+  [
+    /agents\/agent(\?|$)/,
+    {
+      agent: {
+        id: 'agent',
+        runtime_session_id: null,
+        display_name: 'Sample agent',
+        session_source_type: 'codex',
+        session_source_id: 'sample',
+        session_reference: null,
+        agent_kind: 'codex',
+        lifecycle_state: 'active',
+        lifecycle_updated_at: NOW,
+        onboarding_state: 'fully_onboarded',
+        owner_username: 'Sample owner',
+        control_enabled: false,
+        control_capabilities: [],
+        tags: {},
+      },
+      aggregate: {
+        session_count: 86,
+        total_requests: 90,
+        successful_requests: 90,
+        failed_requests: 0,
+        token_usage: {},
+        estimated_cost: 26.84,
+        unpriced_requests: 0,
+      },
+      devices: [],
+      usage_by_model: [],
+      activity_by_server: [],
+      activity_by_tool: [],
+      sessions: [],
+    },
+  ],
+  [
+    /effective-access\/samples/,
+    {
+      samples: [
+        {
+          tool_id: 'server/refund',
+          tool_name: 'refund',
+          server_name: 'Payments',
+          reason: 'read',
+          read_only: false,
+          preview: {
+            outcome: 'allowed',
+            scope: 'saved',
+            controlling: null,
+            stages: [],
+            assignments: [],
+            credential: { upstream: { mode: 'member', auth_type: 'oauth' } },
+            approval_route: null,
+            unknowns: [],
+            signin: [],
+            if_signed_in: null,
+          },
+        },
+      ],
+    },
+  ],
+  [/person-access\/person\/activity\?.*count=true/, { total: 0, matched: 0 }],
+  [
+    /person-access\/person\/activity/,
+    { first: null, items: [], next_cursor: null },
+  ],
+  [
+    /person-access\/person(\?|$)/,
+    {
+      id: 'person',
+      name: 'Sample person',
+      active: true,
+      self: false,
+      can_manage: true,
+      teams: [],
+      roles: ['executor'],
+      inherited: [],
+      limits: [],
+      servers: [],
+    },
+  ],
+  [
+    /cost\/copilot\?/,
+    {
+      metered_by_gateway: false,
+      marker: 'Not metered by the gateway',
+      period_start: '2026-12-01T00:00:00Z',
+      period_end: NOW,
+      connection: {
+        id: 'connection',
+        organization: 'example-org',
+        enterprise: null,
+        has_enterprise_token: false,
+        seat_price_monthly: 19,
+        currency: 'USD',
+        is_active: true,
+        last_synced_at: NOW,
+        last_synced_day: '2026-12-19',
+        last_error: null,
+        per_user_billing_status: 'available',
+        per_user_billing_reason: null,
+        metrics_status: 'available',
+        metrics_reason: null,
+        last_warning: null,
+      },
+      seats: {
+        total_seats: 1,
+        plan_type: 'business',
+        as_of: NOW,
+        seat_price_monthly: 19,
+        currency: 'USD',
+        monthly_seat_estimate: 19,
+        assigned: [
+          {
+            login: 'sample-login',
+            last_activity_at: NOW,
+            last_activity_editor: null,
+          },
+        ],
+      },
+      premium_requests: {
+        total_net_amount: 1.6,
+        currency: 'USD',
+        per_user_status: 'available',
+        per_user_unavailable_reason: null,
+        org_aggregate_net_amount: null,
+        unattributed_net_amount: null,
+        aggregate_days: 0,
+        by_developer: [
+          { login: 'sample-login', net_amount: 1.6, net_quantity: 40 },
+        ],
+        by_model: [],
+      },
+      model_mix: [],
+    },
+  ],
   [
     /console\/inbox\/count/,
     {
@@ -632,6 +848,38 @@ const pages: Page[] = [
     shows: ['Sample person', '$2.00'],
     warm: true,
   },
+  {
+    name: 'An agent',
+    path: '/console/agents/agent',
+    mount: () => {
+      const el = document.createElement('agent-detail-view');
+      el.onBeforeEnter({ params: { agentId: 'agent' }, search: '' });
+      return el;
+    },
+    shows: ['Sample agent', '742', '$26.84'],
+  },
+  {
+    name: 'A run',
+    path: '/console/runs/run',
+    mount: element('flow-execution-view', () => ({ executionId: 'run' })),
+    shows: ['Sample flow'],
+  },
+  {
+    name: 'A person',
+    path: '/console/people/person',
+    mount: element('person-access', () => ({ memberId: 'person' })),
+    shows: ['Sample person', 'Refund on Payments'],
+  },
+  {
+    name: 'Imports',
+    path: '/console/spend/imports',
+    mount: element('copilot-usage-panel', () => ({
+      startDate: '2026-12-01T00:00:00Z',
+      endDate: NOW,
+      keptRange: 'last-30',
+    })),
+    shows: ['sample-login'],
+  },
 ];
 
 /** The text a person can read, through open shadow roots. */
@@ -774,6 +1022,32 @@ describe('opening a main page again', () => {
       const again = page.mount(current);
       host.append(again);
       await paints(page, again, held);
+    });
+
+    it(`${page.name} never shows its last answer to another person`, async () => {
+      history.replaceState(null, '', page.path);
+      const first = page.mount(current);
+      host.append(first);
+      await waitUntil(() => !missing(page, first).length, undefined, {
+        timeout: 5000,
+      });
+      first.remove();
+
+      silent = true;
+      cache = new ConsoleReadCache({
+        ...cache.scope,
+        person: 'someone-else',
+        effectivePerson: 'someone-else',
+      });
+      current = { ...current, cache };
+      setConsoleSession(current);
+      history.replaceState(null, '', page.path);
+      const theirs = page.mount(current);
+      host.append(theirs);
+      await settle(theirs);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      await settle(theirs);
+      expect(missing(page, theirs)).to.eql(page.shows);
     });
 
     if (!page.warm) continue;

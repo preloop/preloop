@@ -453,10 +453,13 @@ describe('Settings in the new console', () => {
     const fact = keyFacts({
       id: 'id',
       key: 'sensitive',
+      key_prefix: 'Ab3dEf6hIj9k',
       scopes: [{ device_token: 'private' }, 'mcp:read'],
       runtime_principal_name: 'restricted',
     } as unknown as ApiKey);
     expect(fact.scopes).to.eql(['mcp:read']);
+    // The server calls the start of a key safe to show.
+    expect(fact.key_prefix).to.equal('Ab3dEf6hIj9k');
     expect(JSON.stringify(fact)).not.to.match(/sensitive|private|restricted/);
   });
 

@@ -33,6 +33,7 @@ from preloop.schemas.session_reader import TurnWindow
 from preloop.services import session_reader, builtin_conversation as agent
 from preloop.services.agent_cancellation import cancel_owner
 from preloop.models.crud import agent_settings
+from preloop.services.agent_visibility import agent_fact_allowed
 from preloop.services.flow_conversations import (
     admission_notice,
     budget_notice,
@@ -61,7 +62,7 @@ def visible_flow(db: Session, user: models.User, flow_id: UUID) -> models.Flow:
         or not agent.new_console(db, user)
         or not agent.rollout(db, user)
         or not agent.personal(user)
-        or not agent.user_holds_permission(db, user, "view_runtime_sessions")
+        or not agent_fact_allowed(db, user, "view_runtime_sessions")
     ):
         raise HTTPException(404, "Flow not found")
     return flow

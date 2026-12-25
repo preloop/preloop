@@ -28,6 +28,8 @@ describe('Budget periods and delivery', () => {
   let previous: string;
   let failRead = false;
   let refuse = '';
+  let advanced = true;
+  let over: Record<string, unknown> = {};
   let budgetGaps: string[] = [];
   let priceGaps: () => Response = () => json({ items: [] });
   let fetchStub: sinon.SinonStub;
@@ -50,6 +52,8 @@ describe('Budget periods and delivery', () => {
     writes = [];
     budgetGaps = [];
     refuse = '';
+    advanced = true;
+    over = {};
     priceGaps = () => json({ items: [] });
     forgetPriceGapTargets();
     fetchStub = sinon
@@ -63,7 +67,7 @@ describe('Budget periods and delivery', () => {
         if (url.pathname.endsWith('/auth/users/me'))
           return json({ id: 'self', permissions: null });
         if (url.pathname.endsWith('/configuration-capabilities'))
-          return json({ advanced_budget_administration: true });
+          return json({ advanced_budget_administration: advanced });
         if (
           failRead &&
           url.pathname.endsWith('/budget/page') &&
@@ -82,7 +86,7 @@ describe('Budget periods and delivery', () => {
         }
         if (url.pathname.endsWith('/budget/page'))
           return json({
-            items: [{ ...budget, gaps: budgetGaps }],
+            items: [{ ...budget, gaps: budgetGaps, ...over }],
             nextCursor: null,
           });
         if (url.pathname.endsWith('/budget/count'))
@@ -217,6 +221,39 @@ describe('Budget periods and delivery', () => {
     expect(el.shadowRoot!.textContent).not.to.contain('Edit budget');
     expect(writes).to.be.empty;
   });
+  for (const [name, row, says] of [
+    ['notifications', { notify_on_hard: true }, 'sends notifications'],
+    ['one person', { subject_type: 'user' }, 'Budgets for one person'],
+  ] as const)
+    it(`says why a budget for ${name} cannot be edited on this edition`, async () => {
+      history.replaceState({}, '', '/console/spend/budgets?policy=p1');
+      over = row;
+      advanced = false;
+      const locked = await mount();
+      const shown = () => locked.shadowRoot!.querySelector('sl-dialog[open]');
+      await waitUntil(() => !!shown()?.querySelector('[data-locked]'));
+      expect(shown()!.textContent).to.contain(says);
+      expect(shown()!.textContent).not.to.contain('Edit budget');
+      locked.remove();
+
+      cache.dispose();
+      cache = new ConsoleReadCache({
+        person: 'self',
+        effectivePerson: 'self',
+        scope: 'scope',
+        accessRevision: '2',
+        account: 'account',
+      });
+      setConsoleSession({ enabled: true, permissions: null, cache });
+      advanced = true;
+      const open = await mount();
+      await waitUntil(() =>
+        open
+          .shadowRoot!.querySelector('sl-dialog[open]')
+          ?.textContent?.includes('Edit budget')
+      );
+      expect(open.shadowRoot!.querySelector('[data-locked]')).to.equal(null);
+    });
   it('shows the forecast in cents, with the exact amount on hover', async () => {
     const now = Date.parse('2026-12-11T00:00:00Z');
     const day = 86_400_000;
@@ -278,6 +315,61 @@ describe('Budget periods and delivery', () => {
     expect(writes.length).to.equal(2);
   });
 
+  it('keeps the typed values and can save after somebody else changed or removed the budget', async () => {
+    const el = await mount();
+    let stored: Record<string, unknown> | null = {
+      ...budget,
+      version: '2',
+      hard_limit_usd: 61,
+      soft_limit_usd: null,
+    };
+    const inner = window.fetch;
+    fetchStub.restore();
+    fetchStub = sinon
+      .stub(window, 'fetch')
+      .callsFake(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.origin);
+        if (url.pathname.endsWith('/budget/page'))
+          return json({ items: stored ? [stored] : [], nextCursor: null });
+        if (url.pathname.endsWith('/budget/review')) {
+          const body = JSON.parse(String(init?.body));
+          if (body.policy_id && body.version !== stored?.version)
+            return json({ detail: 'Review the change again.' }, 409);
+        }
+        return inner(input, init);
+      });
+    el.openEditor({ ...budget, notification_user_ids: ['self'] } as never);
+    await el.updateComplete;
+    input(el, '55');
+    await el.updateComplete;
+    const press = async (): Promise<string> => {
+      primary(el).click();
+      await waitUntil(() => !(el as unknown as { busy: boolean }).busy);
+      await el.updateComplete;
+      return el.shadowRoot!.querySelector('sl-dialog')!.textContent!;
+    };
+    const scrolled = sinon.spy(Element.prototype, 'scrollIntoView');
+    expect(await press()).to.contain('It now has a limit of $61');
+    // The footer hides the end of this form on a phone.
+    expect(
+      scrolled.thisValues.some((node: Element) =>
+        node.textContent?.includes('It now has a limit of $61')
+      )
+    ).to.equal(true);
+    scrolled.restore();
+    expect(
+      el.shadowRoot!.querySelector<HTMLInputElement>('input[type=number]')!
+        .value
+    ).to.equal('55');
+    expect(await press()).to.contain('Refuse new priced calls');
+    expect(writes.at(-1)).to.include({ version: '2', hard_limit_usd: 55 });
+
+    stored = null;
+    expect(await press()).to.contain('Somebody else removed this budget');
+    await press();
+    expect(writes.at(-1)!.policy_id).to.equal(undefined);
+    expect(writes.at(-1)!.hard_limit_usd).to.equal(55);
+  });
   it('pages model aliases and subjects, and cancels an unconfirmed launch', async () => {
     const el = await mount();
     const root = el.shadowRoot!;

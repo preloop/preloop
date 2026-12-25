@@ -119,6 +119,24 @@ def key_has_decision_scope(key: models.ApiKey) -> bool:
     )
 
 
+def is_pairing_key(key: models.ApiKey | None) -> bool:
+    """Recognize the key a phone got when a person paired it in the console.
+
+    Pairing alone writes the ``device_token`` entry, after the decision scope
+    when the person granted it. Any other scope or a runtime binding means the
+    key does something else.
+    """
+    scopes = getattr(key, "scopes", None)
+    if not isinstance(scopes, (tuple, list)) or not scopes or is_runtime_key(key):
+        return False
+    *granted, device = scopes
+    return (
+        isinstance(device, dict)
+        and set(device) == {"device_token"}
+        and all(scope == DECISION_SCOPE for scope in granted)
+    )
+
+
 def require_decision_credential(
     db: Session, user: models.User, approval: models.ApprovalRequest
 ) -> None:

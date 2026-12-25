@@ -9,8 +9,10 @@ import {
   failureCategoryCounts,
   failureCategoryLabel,
   failureCategoryTooltip,
+  plainFailure,
   renderFailureCategoryChip,
 } from './failure-category';
+import { errorHeadline } from './attention';
 
 describe('failure-category', () => {
   it('names no internal config keys in its tooltips (#2817)', () => {
@@ -51,6 +53,7 @@ describe('failure-category', () => {
       'review_binding_mismatch',
       'review_not_inspected',
       'review_degenerate',
+      'review_not_posted',
       'tool_error',
       'agent_error',
       'model_stream_idle',
@@ -64,6 +67,21 @@ describe('failure-category', () => {
       'cancelled',
       'unknown',
     ]);
+  });
+
+  it('says a review that was not posted in words, and keeps other errors', () => {
+    expect(plainFailure('review_publication_incomplete: no_receipt')).to.equal(
+      'The run finished without posting its review on the pull request.'
+    );
+    expect(
+      plainFailure('review_publication_incomplete: something_new')
+    ).to.equal('The review was not posted.');
+    expect(
+      errorHeadline('review_publication_incomplete: no_receipt')
+    ).to.not.contain('_');
+    expect(plainFailure('Model refused the key')).to.equal(
+      'Model refused the key'
+    );
   });
 
   it('gives every category a one line tooltip', () => {

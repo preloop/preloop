@@ -515,7 +515,7 @@ def test_agent_access_ask_is_self_only_and_idempotent(
     )
     monkeypatch.setattr(agent, "rollout", lambda *_: False)
     denied = panel.state()
-    assert denied["reason"] == "rollout"
+    assert denied["reason"] == "admins_only"
     data = {
         "revision": panel.client.get(path).json()["revision"],
         "reason": "Review work",

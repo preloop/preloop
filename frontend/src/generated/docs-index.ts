@@ -812,7 +812,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Destructive shell preset',
     ],
     excerpt:
-      'Open Inbox → Approval routes (Classic: Audit → Approvals → Approval routes), choose Edit on a route, and set If nobody answers in time. Decline is the default. An unanswered request expires and the tool call stops.…',
+      'Open Inbox → Approval routes (Classic: Audit → Approvals → Approval routes), choose Edit on a route, and set If nobody answers in time. Deny is the default. An unanswered request expires and the tool call stops. Approve…',
   },
   {
     title: 'Per-tool justification',
@@ -1024,6 +1024,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Classic UI',
       'Enforce the limit for a caller',
       'See what happens when an agent calls a tool',
+      'Treat as read',
       'Preview effective access',
       'Change or retire a tool set',
       'Policy assistant',

@@ -154,10 +154,13 @@ def _names_scoped_resource(kwargs: dict) -> bool:
 def _check_member_scope(kwargs: dict) -> None:
     """Hide another member's session or execution from a member kept to their own.
 
-    See :mod:`preloop.services.member_scope`. Without the RBAC plugin every
-    member sees everything, so this returns before touching the database.
+    See :mod:`preloop.services.member_scope`. Without the RBAC plugin and
+    without an account authorizer that could refuse it, every member sees
+    everything, so this returns before touching the database.
     """
-    if members_have_full_access():
+    from preloop.plugins.account_hooks import get_authorizer
+
+    if members_have_full_access() and get_authorizer() is None:
         return
     from preloop.services.member_scope import ensure_path_resources_visible
 

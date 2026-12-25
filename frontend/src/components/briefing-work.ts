@@ -1,3 +1,4 @@
+import { unreachableSentence } from '../utils/server-contact';
 import { disclose } from '../console-motion';
 import { pinControl } from './pin-view';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -453,7 +454,7 @@ function errorText(counts: NonNullable<ActivityDetails['counts']>): string {
 /**
  * Activity, expanded: tool call totals and the histogram with All, Errors
  * and Work; one newest-first list of case sentences, filtered by kind or
- * agent; adjacent identical calls folded with their count; each row expands
+ * agent; adjacent calls of one tool folded with their count; each row expands
  * to its evidence, links and Copy id; the record line closes the section.
  */
 @customElement('briefing-activity')
@@ -840,7 +841,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         >${activityStatus(item) || 'No state recorded'} ·
         ${new Date(item.at).toLocaleString()}${
           item.count > 1
-            ? html` · ${plural(item.count, 'identical call')} in a row`
+            ? ` · ${plural(item.count, item.kind === 'tool' ? 'call' : 'event')}, newest first`
             : nothing
         }${
           item.estimated_cost != null
@@ -853,6 +854,14 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
           ? html`<span
               >The tool set ${item.tool_set} does not include this tool. An
               administrator can add it.</span
+            >`
+          : nothing
+      }
+      ${
+        item.unreachable != null
+          ? html`<span
+              >${unreachableSentence(item.unreachable, item.subject || 'called')}
+              <a href="/console/tools">Open Tools</a></span
             >`
           : nothing
       }

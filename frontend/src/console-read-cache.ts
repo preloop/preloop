@@ -35,7 +35,12 @@ interface Entry {
   outdated?: boolean;
   /** The read under way was started ahead of a visit. */
   ahead?: boolean;
+  /** Started for a part of this page that is not on screen yet, at this time. */
+  begun?: number;
 }
+
+/** How long an answer waits for the part of the page it was read for. */
+const BEGUN_MS = 5_000;
 
 export function sameScope(a: ConsoleScope, b: ConsoleScope): boolean {
   return (
@@ -100,7 +105,7 @@ export class ConsoleReadCache {
 
   constructor(
     scope: ConsoleScope,
-    private readonly capacity = 64
+    private readonly capacity = 128
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1)
       throw new RangeError('Invalid cache capacity');
@@ -144,7 +149,7 @@ export class ConsoleReadCache {
    * Forget saved values without aborting pending reads. A read in flight
    * belongs to the same person and still saves its result.
    */
-  private dropSaved(): void {
+  dropSaved(): void {
     for (const [key, entry] of this.entries) {
       if (entry.pending) entry.saved = undefined;
       else this.entries.delete(key);
@@ -153,7 +158,9 @@ export class ConsoleReadCache {
 
   /**
    * Something changed elsewhere: forget the saved values, but let a read in
-   * flight finish. Use `invalidate` only for a change made here.
+   * flight finish. Its result goes to whoever waits for it and is not kept,
+   * because it may show what was withheld meanwhile. Use `invalidate` only for
+   * a change made here.
    */
   expire(...resources: string[]): void {
     for (const [key, entry] of this.entries)
@@ -168,8 +175,7 @@ export class ConsoleReadCache {
   /** A value read since the last `expire`, for a passive reader to reuse. */
   fresh<T>(query: ConsoleQuery, maxAge: number): T | undefined {
     const saved = this.peek<T>(query);
-    const entry = this.entries.get(this.key(query));
-    return saved && !entry?.outdated && Date.now() - saved.savedAt < maxAge
+    return saved && Date.now() - saved.savedAt < maxAge
       ? saved.value
       : undefined;
   }
@@ -240,6 +246,26 @@ export class ConsoleReadCache {
     );
   }
 
+  /**
+   * Start a read for a part of the opening page that mounts a moment later.
+   * That part's own `read` joins it, or takes its answer without asking again.
+   * Only the first reader does. A refusal is met by that reader.
+   *
+   * @returns The answer, for a second use of it by the page itself.
+   */
+  begin<T>(
+    query: ConsoleQuery,
+    load: (signal: AbortSignal) => Promise<T>,
+    observer?: AbortSignal
+  ): Promise<T> | undefined {
+    if (this.disposed || observer?.aborted) return;
+    const { refresh } = this.read(query, load, observer);
+    const entry = this.entries.get(this.key(query));
+    if (entry) entry.begun = Date.now();
+    refresh.catch(() => undefined);
+    return refresh;
+  }
+
   /** Paint hit synchronously. All observers share the same background refresh. */
   read<T>(
     query: ConsoleQuery,
@@ -257,6 +283,17 @@ export class ConsoleReadCache {
       resource: query.resource,
       observers: 0,
     };
+    const begun = entry.begun;
+    entry.begun = undefined;
+    if (
+      !entry.pending &&
+      hit &&
+      !entry.outdated &&
+      begun !== undefined &&
+      hit.savedAt >= begun &&
+      Date.now() - begun < BEGUN_MS
+    )
+      return { hit, refresh: Promise.resolve(hit.value) };
     if (entry.pending) {
       this.observe(entry, observer);
       const pending = entry.pending as Promise<T>;
@@ -286,7 +323,7 @@ export class ConsoleReadCache {
           return load(controller.signal);
         });
         controller.signal.throwIfAborted();
-        entry.saved = { value, savedAt: Date.now() };
+        if (!entry.outdated) entry.saved = { value, savedAt: Date.now() };
         return value;
       } catch (error) {
         controller.signal.throwIfAborted();

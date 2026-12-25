@@ -9,6 +9,7 @@
  */
 import type { SessionState } from '../session-reader-api';
 import type { AgentRangeWindow, AgentRecentCase } from '../agent-page-api';
+import { LOCAL_PROMPT_LABELS } from './approvals';
 
 export type AgentPageTab =
   'activity' | 'access' | 'rules' | 'cost' | 'extensions';
@@ -208,19 +209,24 @@ export function allSessionsHref(
 export type CaseTone = 'ok' | 'warn' | 'bad' | '';
 
 /** The decision word of a case and its chip tone. */
-export function caseDecision(row: Pick<AgentRecentCase, 'status'>): {
+export function caseDecision(
+  row: Pick<AgentRecentCase, 'status' | 'local_prompt'>
+): {
   label: string;
   tone: CaseTone;
 } {
+  // The agent asked at its own prompt, so nothing was refused.
+  if (row.local_prompt)
+    return { label: LOCAL_PROMPT_LABELS[row.local_prompt], tone: '' };
   switch (row.status) {
     case 'approved':
       return { label: 'Approved', tone: 'ok' };
     case 'declined':
-      return { label: 'Declined', tone: 'bad' };
+      return { label: 'Denied', tone: 'bad' };
     case 'pending':
       return { label: 'Held', tone: 'warn' };
     case 'expired':
-      return { label: 'Expired', tone: 'bad' };
+      return { label: 'Not answered', tone: 'bad' };
     case 'cancelled':
       return { label: 'Cancelled', tone: '' };
     default:

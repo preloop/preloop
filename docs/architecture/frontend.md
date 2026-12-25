@@ -412,6 +412,10 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   moves a shown entry to More; Pin brings it back. Home, Inbox and Audit log
   always stay. Writes made while impersonating are refused, and those changes
   last only for the session.
+- `GET /api/v1/console/me/agent-work` counts the person's own open built-in
+  agent conversations and unapplied changes in all their accounts. A switch to
+  Classic ends them, so the switch asks first when there are any, or when this
+  read fails.
 - `GET /api/v1/console/navigation` returns the permitted destinations,
   content indicators, saved account outcomes and a `basis`. A person who can
   set the account up reads `account` evidence; anyone else reads `personal`
@@ -465,6 +469,23 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+  A plan step handed to a person has its own kind, `steps`, and stands with the
+  requests; notices about hand-offs stay `assignments`.
+- A decision the server refused is kept in `src/console-refusals.ts` and shown
+  above every page by `refused-decisions` until the person puts it away.
+- The router asks the shell through `beforePage` before it builds another page,
+  so that the page matches the person's current access.
+- Home reads its rows, the notices behind them and the count with
+  `GET /api/v1/console/inbox/home`: one evaluation, the same rights and order
+  as the Inbox. A part that fails is null and named, and Home asks for it
+  alone. With an older server Home uses the separate requests.
+- The first Inbox count of a visit waits for the page's own reads
+  (`src/utils/after-page-reads.ts`): 150 ms without a request, two seconds at
+  most. Until then the badge shows the last known number of this person and
+  account. A decision or opening the review reads the count at once. Runner
+  notices do not wait.
+- `ConsoleReadCache.begin` starts a read for a part that mounts a moment
+  later. The part's own `read` joins it or takes its answer.
 - Home reads three live sessions once for its "working now" line
   (`src/components/working-now.ts`) and again only when the person returns to
   the page after a minute. It needs `view_runtime_sessions`.

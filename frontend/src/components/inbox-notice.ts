@@ -1,3 +1,5 @@
+import { saveGovernanceChange } from '../utils/governance-change';
+import type { SubjectGovernanceResponse } from '../types';
 import { ESTIMATE_BASIS, ESTIMATE_LABEL } from '../utils/budget-basis';
 import { disclose } from '../console-motion';
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
@@ -57,7 +59,12 @@ import {
 } from '../permissions';
 import consoleStyles from '../styles/console-styles.css?inline';
 import { POLICY_NOTICE_HREF } from '../utils/attention-policy';
-import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import {
+  formatFutureRelativeTime,
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUTCDate,
+} from '../utils/date';
 import { formatUsd, formatUsdExact } from '../utils/money';
 import {
   announcePlanChange,
@@ -124,8 +131,10 @@ const TARGETS: Record<string, string> = {
 
 function when(at: unknown): unknown {
   if (typeof at !== 'string' || !at) return 'Unknown';
+  // A minute of slack, so a clock that runs ahead never puts news in the future.
+  const coming = parseUTCDate(at).getTime() > Date.now() + 60_000;
   return html`<time datetime=${at} title=${formatLocalDateTime(at)}
-    >${formatRelativeTime(at)}</time
+    >${coming ? formatFutureRelativeTime(at) : formatRelativeTime(at)}</time
   >`;
 }
 
@@ -1001,7 +1010,7 @@ export class InboxNotice extends LitElement {
         ],
         ...(estimate ? [['Basis', ESTIMATE_LABEL] as Fact] : []),
         ['Projected spend', usd(e.projected)],
-        ['Reset', when(e.reset)],
+        ['Resets', when(e.reset)],
         ['Warning at', usd(e.soft_limit_usd)],
         ...(estimate ? [] : [['Stop at', usd(e.hard_limit_usd)] as Fact]),
         ['Period', String(e.period ?? '')],
@@ -1571,16 +1580,21 @@ export class InboxNotice extends LitElement {
       const change = async (
         edit: (allowed: string[]) => string[]
       ): Promise<void> => {
-        const { config } = await (flow
-          ? getFlowGovernance(caller.id)
-          : getAgentGovernance(caller.id));
-        const next = {
-          ...config,
-          allowed_models: edit(config.allowed_models ?? []),
-        };
-        await (flow
-          ? updateFlowGovernance(caller.id, next)
-          : updateAgentGovernance(caller.id, next));
+        const read = (): Promise<SubjectGovernanceResponse> =>
+          flow ? getFlowGovernance(caller.id) : getAgentGovernance(caller.id);
+        const base = await read();
+        await saveGovernanceChange({
+          base,
+          mine: {
+            ...base.config,
+            allowed_models: edit(base.config.allowed_models ?? []),
+          },
+          read,
+          write: (next, revision) =>
+            flow
+              ? updateFlowGovernance(caller.id, next, revision)
+              : updateAgentGovernance(caller.id, next, revision),
+        });
       };
       let changed = false;
       await change((allowed) => {
@@ -1876,6 +1890,7 @@ export class InboxNotice extends LitElement {
             : nothing,
         });
       }
+      case 'steps':
       case 'assignments': {
         const report = this.row.evidence.report_id;
         if (typeof report === 'string' && report)

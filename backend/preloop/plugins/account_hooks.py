@@ -802,20 +802,58 @@ def is_token_revoked(db: "Session", user: "User", claims: Mapping[str, Any]) -> 
 #: default. The mapping is the ``runner_policy`` object on ``GET /users/me``.
 RunnerPolicyProvider = Callable[["Session", Any, "User"], Optional[Mapping[str, Any]]]
 
+#: The same answers for many members of one account, by user id. A provider
+#: that reads the database should offer it, so a roster is not one round trip
+#: per member. A member missing from the answer counts as ``None``.
+RunnerPolicyBatch = Callable[
+    ["Session", Any, Sequence["User"]], Mapping[Any, Optional[Mapping[str, Any]]]
+]
+
 _runner_policy_provider: Optional[RunnerPolicyProvider] = None
+_runner_policy_batch: Optional[RunnerPolicyBatch] = None
 
 
 def register_runner_policy_provider(
     provider: Optional[RunnerPolicyProvider],
+    *,
+    batch: Optional[RunnerPolicyBatch] = None,
 ) -> None:
-    """Register (or clear, with ``None``) the H10 runner policy provider."""
-    global _runner_policy_provider
+    """Register (or clear, with ``None``) the H10 runner policy provider.
+
+    Args:
+        provider: Answers for one member.
+        batch: Answers for many members at once. Optional.
+    """
+    global _runner_policy_provider, _runner_policy_batch
     _runner_policy_provider = provider
+    _runner_policy_batch = batch if provider is not None else None
 
 
 def get_runner_policy_provider() -> Optional[RunnerPolicyProvider]:
     """Return the registered H10 provider, or ``None``."""
     return _runner_policy_provider
+
+
+def provided_runner_policies(
+    db: "Session", account_id: Any, users: Sequence["User"]
+) -> list[Optional[Mapping[str, Any]]]:
+    """Return what the H10 provider says about each user, in order.
+
+    Args:
+        db: Database session of the request.
+        account_id: The account all users belong to.
+        users: Members to ask about.
+
+    Returns:
+        One mapping or ``None`` per user. All ``None`` without a provider.
+    """
+    provider, batch = get_runner_policy_provider(), _runner_policy_batch
+    if provider is None:
+        return [None] * len(users)
+    if batch is not None:
+        known = batch(db, account_id, users)
+        return [known.get(user.id) for user in users]
+    return [provider(db, account_id, user) for user in users]
 
 
 def oss_default_runner_policy(db: "Session", user: "User") -> dict[str, Any]:

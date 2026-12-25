@@ -127,7 +127,11 @@ import './similar-sessions-panel';
 import './browser-step-strip';
 import './session-recording-player';
 import type { SessionRecordingPlayer } from './session-recording-player';
-import type { RecordingSync, MediaSyncResponse } from '../types';
+import type {
+  AccountRuntimeSessionDetailResponse,
+  RecordingSync,
+  MediaSyncResponse,
+} from '../types';
 import { getRuntimeSessionMediaSync } from '../api';
 import './artifact-image-viewer';
 import './session-artifact-summary';
@@ -250,6 +254,12 @@ const DEFAULT_FEATURES: Required<SessionObserverFeatures> = {
   liveDesktop: false,
   syncedRecordingPlayer: true,
 };
+
+/** A session read that the page started before this reader was mounted. */
+export interface EarlyDetail {
+  id: string;
+  read: Promise<AccountRuntimeSessionDetailResponse>;
+}
 
 @customElement('preloop-session-observer')
 export class PreloopSessionObserver extends LitElement {
@@ -1825,6 +1835,18 @@ export class PreloopSessionObserver extends LitElement {
     }
   }
 
+  /** The page's own read of the pinned session. Used once, for that one. */
+  @property({ attribute: false }) earlyDetail?: EarlyDetail;
+  private usedDetail?: EarlyDetail;
+
+  private readDetail(id: string): Promise<AccountRuntimeSessionDetailResponse> {
+    const early = this.earlyDetail;
+    if (!early || early === this.usedDetail || early.id !== id)
+      return getAccountRuntimeSessionDetail(id);
+    this.usedDetail = early;
+    return early.read.catch(() => getAccountRuntimeSessionDetail(id));
+  }
+
   private pinnedSessionRequest = 0;
   private failedPinnedSessionId: string | null = null;
   @state() private pinnedSessionPending: string | null = null;
@@ -1918,7 +1940,7 @@ export class PreloopSessionObserver extends LitElement {
       if (!/^[a-zA-Z0-9_-]+$/.test(sessionId))
         throw new Error('Invalid session');
       const { session, related_sessions = [] } =
-        await getAccountRuntimeSessionDetail(sessionId);
+        await this.readDetail(sessionId);
       if (
         request !== this.pinnedSessionRequest ||
         scopeId !== this.scopeId ||

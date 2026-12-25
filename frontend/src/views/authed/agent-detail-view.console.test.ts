@@ -3,6 +3,12 @@
  * cases, five sessions, Talk and Open in window, tabs and old links.
  * Synthetic data only; every request is answered by a local stub.
  */
+import {
+  dropLive,
+  endLive,
+  returnLive,
+  startLive,
+} from '../../test-helpers/live-gap';
 import { expect, fixture, html, waitUntil } from '@open-wc/testing';
 import { render as litRender } from 'lit';
 import sinon from 'sinon';
@@ -17,6 +23,7 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import { forgetAgentCopies } from '../../agent-page-api';
 import { invalidateApiCaches } from '../../api';
 import { resetSessionWindowsForTests } from '../../utils/session-window';
 import type { AgentDetailView } from './agent-detail-view';
@@ -382,6 +389,102 @@ describe('AgentDetailView in the new console', () => {
     ).to.deep.equal(['Activity', 'Access', 'Rules', 'Cost', 'Extensions']);
   });
 
+  it('replaces the kept copy with the live answer', async () => {
+    const query = { resource: 'agent-identity', filters: { agent: 'agent-1' } };
+    (await mount()).remove();
+    world.agent = agent({ display_name: 'Renamed agent' });
+    await waitUntil(() => currentConsoleSession()!.cache.peek(query));
+    const el = await mount();
+    await waitUntil(() =>
+      $(el, 'h1[data-agent-heading]')!.textContent!.includes('Renamed agent')
+    );
+  });
+
+  it('asks again after a gap, past a kept copy and a spend read from before it', async () => {
+    startLive();
+    try {
+      (await mount()).remove();
+      const totals = {
+        resource: 'agent-totals',
+        filters: { agent: 'agent-1', range: 'last-30' },
+      };
+      const cache = currentConsoleSession()!.cache;
+      await waitUntil(() => cache.peek(totals));
+      // This visit's spend read hangs; its answer is from before the gap.
+      let spendReads = 0;
+      fetchStub.callsFake((input: RequestInfo | URL, init?: RequestInit) =>
+        /\/agents\/agent-1\?.*include=aggregate/.test(String(input)) &&
+        ++spendReads === 1
+          ? new Promise<Response>(() => {})
+          : route(input, init)
+      );
+      const el = await mount();
+      await waitUntil(() => spendReads === 1);
+      dropLive();
+      world.agent = agent({ display_name: 'Renamed in the gap' });
+      returnLive();
+      await waitUntil(
+        () =>
+          $(el, 'h1[data-agent-heading]')!.textContent!.includes(
+            'Renamed in the gap'
+          ),
+        'the kept name stayed',
+        { timeout: 4000 }
+      );
+      await waitUntil(() => spendReads === 2, 'spend was not read again');
+    } finally {
+      endLive();
+    }
+  });
+
+  it('drops the kept copy when the server no longer answers for it', async () => {
+    (await mount()).remove();
+    const query = { resource: 'agent-identity', filters: { agent: 'agent-1' } };
+    await waitUntil(() => currentConsoleSession()!.cache.peek(query));
+    fetchStub.callsFake(async (input: RequestInfo | URL, init?: RequestInit) =>
+      /\/agents\/agent-1\?.*include=&/.test(String(input))
+        ? json({}, 404)
+        : route(input, init)
+    );
+    const el = document.createElement('agent-detail-view') as AgentDetailView;
+    el.onBeforeEnter({ params: { agentId: 'agent-1' }, search: '' });
+    await fixture(el);
+    await waitUntil(() => el.shadowRoot!.textContent!.includes('Failed'));
+    expect($(el, 'h1[data-agent-heading]')).to.equal(null);
+    expect(currentConsoleSession()!.cache.peek(query)).to.equal(undefined);
+  });
+
+  it('keeps nothing of a spend read under way when the copies are forgotten', async () => {
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    const query = {
+      resource: 'agent-totals',
+      filters: { agent: 'agent-1', range: 'last-30' },
+    };
+    await waitUntil(() => cache.peek(query));
+    const held = Promise.withResolvers<object>();
+    const { refresh } = cache.read(query, () => held.promise);
+    forgetAgentCopies('agent-totals');
+    held.resolve({ aggregate: { estimated_cost: 4 } });
+    await refresh;
+    expect(cache.peek(query)).to.equal(undefined);
+    el.remove();
+  });
+
+  it('never keeps a withheld price', async () => {
+    world.agent = agent({ cost_withheld: true });
+    await mount();
+    const cache = currentConsoleSession()!.cache;
+    await waitUntil(() =>
+      cache.peek({ resource: 'agent-identity', filters: { agent: 'agent-1' } })
+    );
+    const totals = cache.peek<{ aggregate: unknown }>({
+      resource: 'agent-totals',
+      filters: { agent: 'agent-1', range: 'last-30' },
+    });
+    expect(totals?.value.aggregate ?? null).to.equal(null);
+  });
+
   it('offers sharing in the header, read only for an agent shared with you', async () => {
     type Mount = HTMLElement & { context: Json };
     const sharing = (el: AgentDetailView) =>
@@ -404,8 +507,9 @@ describe('AgentDetailView in the new console', () => {
       read_only: true,
       owner_name: 'Example parent',
     });
+    // The page returns with its kept copy; the live answer corrects it.
     const shared = await mount();
-    expect(sharing(shared).context.readOnly).to.equal(true);
+    await waitUntil(() => sharing(shared).context.readOnly === true);
     expect(sharing(shared).context.sharedFrom).to.equal('Example parent');
   });
 
@@ -690,6 +794,7 @@ describe('AgentDetailView in the new console', () => {
       el.remove();
     }
     world.agent = agent({ tags: { compute: 'ssh', vnc: 'true' } });
+    currentConsoleSession()!.cache.invalidate();
     for (const panel of PANELS) {
       const el = await mount('?tab=' + panel);
       await waitUntil(() => $(el, '.ap-panel-head h2'), panel);
@@ -1397,5 +1502,154 @@ describe('AgentDetailView in the new console', () => {
       () =>
         el.shadowRoot!.activeElement?.getAttribute('data-tab') === 'extensions'
     );
+  });
+
+  describe('the first load', () => {
+    const asked = (part: string): number =>
+      world.requests.filter(({ url }) => url.includes(part)).length;
+
+    it('reads its own parts first and the header counts after them', async () => {
+      const activity = Promise.withResolvers<Response>();
+      const value = world.activity;
+      world.activity = () => activity.promise;
+      const el = await mount();
+      await waitUntil(() => asked('/sessions/query'));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(asked('/governance')).to.equal(0);
+      expect(asked('/credentials')).to.equal(0);
+      // Not read yet is not "0 connections".
+      expect($(el, '[data-testid="agent-connections-link"]')).to.equal(null);
+      expect($(el, '[data-testid="agent-rules-link"]')).to.equal(null);
+      // Their place is held, so nothing in the line moves when they come.
+      const facts = $(el, '[data-testid="agent-header-facts"]')!;
+      const right = (): number =>
+        [...facts.children].at(-1)!.getBoundingClientRect().right;
+      const [before, height] = [right(), facts.offsetHeight];
+      activity.resolve(json(value));
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect($(el, '.ap-hold')).to.equal(null);
+      expect(right()).to.be.closeTo(before, 20);
+      expect(facts.offsetHeight).to.equal(height);
+      expect($(el, '[data-testid="agent-connections-link"]')).to.exist;
+    });
+
+    it('shows the cases while the counts are still being read', async () => {
+      const facts = Promise.withResolvers<Response>();
+      const value = world.activity as Json;
+      world.activity = () =>
+        world.requests.at(-1)!.url.includes('parts=facts')
+          ? facts.promise
+          : Promise.resolve(
+              json({ ...value, totals: { sessions: null }, parts: ['cases'] })
+            );
+      const el = await mount();
+      const list = () => $(el, 'agent-page-activity')!.textContent!;
+      await waitUntil(() => list().includes('Read a customer record'));
+      const strip = () => $(el, '[data-testid="agent-facts"]')!;
+      await waitUntil(() => strip().textContent!.includes('$'));
+      // Not known yet is a placeholder, never a dash or a zero.
+      expect(strip().querySelectorAll('sl-skeleton').length).to.equal(5);
+      expect(strip().textContent).not.to.match(/—|\b0\b/);
+      facts.resolve(json({ ...value, cases: [], parts: ['facts'] }));
+      await waitUntil(() => !strip().querySelector('sl-skeleton'));
+      expect(strip().textContent).to.contain('742');
+      expect(list()).to.contain('Read a customer record');
+      expect(
+        world.requests.filter((r) => r.url.includes('/activity')).length
+      ).to.equal(2);
+    });
+
+    for (const failing of ['facts', 'cases'])
+      it(`keeps the other part when only the ${failing} fail`, async () => {
+        const value = world.activity as Json;
+        world.activity = async () =>
+          world.requests.at(-1)!.url.includes('parts=' + failing)
+            ? json({ detail: 'busy' }, 500)
+            : json(value);
+        const el = await mount();
+        const strip = () => $(el, '[data-testid="agent-facts"]')!;
+        const list = () => $(el, 'agent-page-activity')!.textContent!;
+        await waitUntil(() =>
+          failing === 'facts'
+            ? strip().querySelector('[title="Could not load"]')
+            : list().includes('Could not load')
+        );
+        await waitUntil(() =>
+          failing === 'facts'
+            ? list().includes('Read a customer record')
+            : strip().textContent!.includes('742')
+        );
+      });
+
+    it('holds the place of the five cases it is about to show', async () => {
+      const waiting = Promise.withResolvers<Response>();
+      const value = world.activity;
+      world.activity = () => waiting.promise;
+      const el = await mount();
+      await waitUntil(() => $(el, 'agent-page-activity li.ap-row'));
+      expect(
+        el.renderRoot.querySelectorAll(
+          'agent-page-activity li.ap-row[aria-hidden="true"]'
+        ).length
+      ).to.be.at.least(5);
+      waiting.resolve(json(value));
+    });
+
+    it('takes the newest session from the list it reads anyway', async () => {
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect(
+        world.requests
+          .filter(({ url }) => url.includes('/sessions/query'))
+          .map(({ body }) => body?.limit)
+      ).to.deep.equal([5]);
+    });
+
+    it('asks for the newest session when the range shows none', async () => {
+      world.sessions = () => [];
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-talk"]'));
+      expect(
+        world.requests
+          .filter(({ url }) => url.includes('/sessions/query'))
+          .map(({ body }) => body?.limit)
+      ).to.deep.equal([5, 1]);
+    });
+
+    it('reads the people only for the Change owner dialog', async () => {
+      const el = await mount();
+      await waitUntil(() => $(el, '[data-testid="agent-rules-link"]'));
+      expect(asked('/users')).to.equal(1); // the profile, /auth/users/me
+      const users = Promise.withResolvers<Response>();
+      fetchStub.callsFake(async (input: RequestInfo | URL, init) =>
+        String(input).endsWith('/api/v1/users')
+          ? users.promise
+          : route(input, init)
+      );
+      const host = el as unknown as { promptChangeOwner(): Promise<void> };
+      const opened = host.promptChangeOwner();
+      await el.updateComplete;
+      const select = () =>
+        $(el, 'sl-dialog[label="Change Owner"] sl-select') as HTMLElement & {
+          disabled: boolean;
+          placeholder: string;
+          value: string;
+        };
+      expect(select().disabled).to.equal(true);
+      expect(select().placeholder).to.equal('Loading people…');
+      users.resolve(
+        json({
+          users: [
+            { id: 'user-2', username: 'jane', email: 'jane@example.com' },
+            { id: 'user-1', username: 'Example owner', email: 'o@example.com' },
+          ],
+        })
+      );
+      await opened;
+      await el.updateComplete;
+      expect(select().disabled).to.equal(false);
+      expect(select().value).to.equal('user-1');
+    });
   });
 });

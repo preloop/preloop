@@ -427,6 +427,122 @@ describe('add-agent', () => {
     expect($(el, '[data-workflow]')!.textContent).to.contain('Ready');
   });
 
+  it('treats an unmarked tool as a read only when the person says so', async () => {
+    handlers['GET /api/v1/tools'] = () =>
+      json(TOOLS.filter((tool) => tool.upstream_name === 'purge_cache'));
+    const el = await mount();
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    const trust = `[data-list="trusted"] [data-tool="${OTHER}/purge_cache"]`;
+    const hold = `[data-list="writes"] [data-tool="${OTHER}/purge_cache"]`;
+    await waitUntil(() => $(el, trust));
+    const choice = $(el, '[data-treat-as-read]') as HTMLDetailsElement;
+    // Nothing is chosen for the person, and the choice says what it does.
+    expect(choice.open).to.equal(false);
+    expect(($(el, trust) as HTMLInputElement).checked).to.equal(false);
+    expect(choice.textContent!.replace(/\s+/g, ' ')).to.contain(
+      'its calls run without approval'
+    );
+    await check(el, hold);
+    await check(el, trust);
+    expect(($(el, hold) as HTMLInputElement).checked).to.equal(false);
+    expect(primary(el).disabled).to.equal(false);
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json(
+        review({
+          providers: [
+            {
+              server_id: OTHER,
+              server_name: 'Tickets',
+              mode: 'shared',
+              auth_type: 'bearer',
+            },
+          ],
+        })
+      );
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-review-trusted]'));
+    const body = sent('POST', '/with-access/preview').pop()!.body!;
+    expect(body.treat_as_read).to.deep.equal([`${OTHER}/purge_cache`]);
+    expect(body.reads).to.deep.equal([]);
+    expect(body.writes).to.deep.equal([]);
+    expect($(el, '[data-review-sentence]')!.textContent).to.contain(
+      'Only the 1 named read'
+    );
+  });
+
+  for (const [mark, words] of [
+    [false, 'a change'],
+    [true, 'a read'],
+    [undefined, 'gone'],
+  ] as const)
+    it(`drops a tool treated as read once its server says ${words}`, async () => {
+      const id = `${OTHER}/purge_cache`;
+      const el = await mount();
+      await waitUntil(() => $(el, 'input[name="display_name"]'));
+      await type(el, 'input[name="display_name"]', 'support-agent');
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-list="trusted"]'));
+      await check(
+        el,
+        `[data-list="reads"] [data-tool="${SERVER}/read_customer"]`
+      );
+      await check(el, `[data-list="trusted"] [data-tool="${id}"]`);
+
+      // The server marks the tool between the choice and the preview.
+      handlers['GET /api/v1/tools'] = () =>
+        json(
+          TOOLS.flatMap((tool) =>
+            tool.upstream_name !== 'purge_cache'
+              ? [tool]
+              : mark === undefined
+                ? []
+                : [{ ...tool, read_only_hint: mark }]
+          )
+        );
+      handlers['POST /api/v1/account/agents/with-access/preview'] = (call) =>
+        call.body!.treat_as_read
+          ? json(
+              { detail: 'The server already says what this tool does.' },
+              422
+            )
+          : json(review());
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-dropped]'));
+      expect($(el, '[data-dropped]')!.textContent).to.contain('Purge cache');
+      expect($(el, '[data-error]')).to.equal(null);
+      expect(
+        ($(el, `[data-tool="${SERVER}/read_customer"]`) as HTMLInputElement)
+          .checked
+      ).to.equal(true);
+      for (const box of el.shadowRoot!.querySelectorAll<HTMLInputElement>(
+        `[data-tool="${id}"]`
+      ))
+        expect(box.checked).to.equal(false);
+
+      primary(el).click();
+      await waitUntil(() => $(el, '[data-review-sentence]'));
+      const body = sent('POST', '/with-access/preview').pop()!.body!;
+      expect(body).not.to.have.property('treat_as_read');
+      expect(body.reads).to.deep.equal([`${SERVER}/read_customer`]);
+    });
+
+  it('keeps the choices when a review is refused for another reason', async () => {
+    const el = await mount();
+    handlers['POST /api/v1/account/agents/with-access/preview'] = () =>
+      json({ detail: 'Choose an active server.' }, 422);
+    await waitUntil(() => $(el, 'input[name="display_name"]'));
+    await type(el, 'input[name="display_name"]', 'support-agent');
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-list="reads"]'));
+    await check(el, `[data-tool="${SERVER}/read_customer"]`);
+    primary(el).click();
+    await waitUntil(() => $(el, '[data-error]'));
+    expect($(el, '[data-dropped]')).to.equal(null);
+    expect($(el, '[data-step-status]')!.textContent).to.contain('Step 3 of 4');
+  });
+
   it('is never a dead end when a server marks none of its tools', async () => {
     handlers['GET /api/v1/tools'] = () =>
       json(TOOLS.filter((tool) => tool.upstream_name === 'purge_cache'));

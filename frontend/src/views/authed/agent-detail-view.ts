@@ -1,3 +1,10 @@
+import {
+  COMBINED_NOTICE,
+  GovernanceConflictError,
+  mergeGovernance,
+  saveGovernanceChange,
+  type GovernanceState,
+} from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
 import { pageCrumb } from '../../components/page-crumb';
@@ -9,7 +16,12 @@ import { takeAgentPageReturn } from '../../components/agent-page-activity';
 import {
   AgentPageReadError,
   invalidateAgentPage,
-  readAgentActivity,
+  forgetAgentCopies,
+  beginAgentSessions,
+  readAgentCases,
+  readAgentFacts,
+  readAgentIdentity,
+  readAgentTotals,
   readNewestSession,
   type AgentActivity,
 } from '../../agent-page-api';
@@ -207,7 +219,7 @@ import {
   WAITING_FOR_LOCAL_CONFIG_LABEL,
 } from '../../utils/agent-display';
 import { consoleDialogStyles } from '../../styles/console-dialog';
-import '../../components/capability-extension';
+import { preloadExtension } from '../../components/capability-extension';
 import '../../components/desktop-view';
 import '../../components/desktop-enable';
 import '../../components/extension-inventory';
@@ -380,6 +392,7 @@ export class AgentDetailView extends LitElement {
     ) {
       if (!this.spendWithheld)
         forgetAgentSnapshots(access.scope ?? this.access?.scope ?? null);
+      forgetAgentCopies('agent-totals');
       this.clearSpend();
     }
     this.access = access;
@@ -569,10 +582,12 @@ export class AgentDetailView extends LitElement {
    * Last server-confirmed governance config; model-editor saves roll back to
    * this on failure so toggles never show unpersisted selections.
    */
-  private confirmedGovernance: SubjectGovernanceConfig | null = null;
+  private confirmedGovernance: GovernanceState | null = null;
+  /** The newest settings this page sent, stored or still on their way. */
+  private submittedGovernance: SubjectGovernanceConfig | null = null;
 
   /** Serializes available-model saves so rapid toggles cannot race. */
-  private modelSaveChain: Promise<void> = Promise.resolve();
+  private governanceSaveChain: Promise<void> = Promise.resolve();
 
   @state()
   private modelBudgetsText = '{}';
@@ -1077,6 +1092,9 @@ export class AgentDetailView extends LitElement {
       .ap-head-facts span {
         white-space: nowrap;
       }
+      .ap-hold {
+        visibility: hidden;
+      }
       .ap-wait {
         width: 9rem;
         height: var(--page-control);
@@ -1323,6 +1341,12 @@ export class AgentDetailView extends LitElement {
         .ap-page .page-head .page-state {
           min-height: 40px;
         }
+        /* Range, access and tags, then More: three lines of controls. The
+           middle one comes last, so its place is held. */
+        .page-head .page-actions.with-access {
+          min-height: 135px;
+          align-content: flex-start;
+        }
         .ap-row,
         .ap-card-head {
           padding-left: 14px;
@@ -1371,10 +1395,15 @@ export class AgentDetailView extends LitElement {
   @state() private pageActivity: AgentActivity | null = null;
   @state() private pageActivityLoading = false;
   @state() private pageActivityError = '';
+  /** The counts of the range, read beside the cases. */
+  @state() private pageFacts: AgentActivity | null = null;
+  @state() private pageFactsError = '';
   @state() private newestSession: SessionRow | null = null;
   @state() private newestLoaded = false;
   @state() private headerRules: number | null = null;
   @state() private headerConnections: number | null = null;
+  /** The two counts are still to come. Their place in the line is held. */
+  @state() private headerPending = true;
   @state() private pageNotice = '';
   private pageGeneration = 0;
   private pageActivityController: AbortController | null = null;
@@ -1490,12 +1519,13 @@ export class AgentDetailView extends LitElement {
   private resetForAgent(): void {
     {
       ++this.pageGeneration;
-      this.pageActivity = null;
-      this.pageActivityError = '';
+      this.pageActivity = this.pageFacts = null;
+      this.pageActivityError = this.pageFactsError = '';
       this.newestSession = null;
       this.newestLoaded = false;
       this.headerRules = null;
       this.headerConnections = null;
+      this.headerPending = true;
       this.pageNotice = '';
       ++this.detailLoadGeneration;
       ++this.editorContextGeneration;
@@ -1531,8 +1561,15 @@ export class AgentDetailView extends LitElement {
     if (this.activeTab === 'credentials') this.credentialsOpened = true;
   }
 
+  /** The header will hold access and tags, which take a line on a phone. */
+  @state() private accessControls = false;
+
   connectedCallback(): void {
     super.connectedCallback();
+    if (isNewConsole())
+      void preloadExtension('resource-access').then(
+        (has) => (this.accessControls = has)
+      );
     const retire = (): void => {
       ++this.pageGeneration;
       ++this.newestGeneration;
@@ -1540,7 +1577,7 @@ export class AgentDetailView extends LitElement {
       ++this.spendGeneration;
       this.pageActivityController?.abort();
       this.clearSpend();
-      this.pageActivity = null;
+      this.pageActivity = this.pageFacts = null;
       this.aggregate = null;
       this.newestSession = null;
       this.headerConnections = this.headerRules = null;
@@ -1896,14 +1933,23 @@ export class AgentDetailView extends LitElement {
     // Identity, sessions and spend have independent critical paths.
     void this.loadActiveTabData(isSoftRefresh);
     const access = readAgentAccess();
-    const identity = getAccountAgent(this.agentId, {
-      include: [],
-      lightweight: true,
-    });
+    const read = this.readIdentity();
+    // A return paints the kept identity at once. The live answer replaces it.
+    const kept = !isSoftRefresh && !this.agent ? read.hit?.value : undefined;
+    if (kept) {
+      this.agent = kept.agent;
+      this.devices = kept.devices ?? [];
+      this.selectedOwnerUserId = kept.agent.owner_user_id ?? '';
+      this.editableDisplayName = kept.agent.display_name;
+      this.loading = false;
+    }
+    const identity = read.refresh;
     void this.loadSpend();
     if (isNewConsole()) {
-      void this.refreshPageSessions();
-      void this.loadHeaderFacts();
+      if (isSoftRefresh) {
+        void this.refreshPageSessions();
+        void this.loadHeaderFacts();
+      } else void this.openPage(identity, generation);
     }
     try {
       await Promise.all([
@@ -1917,11 +1963,16 @@ export class AgentDetailView extends LitElement {
           this.agent = visibleAgent(detail.agent, !this.spendWithheld);
           this.devices = detail.devices ?? [];
           this.selectedOwnerUserId = detail.agent.owner_user_id ?? '';
-          if (!isSoftRefresh)
+          // Keep a name the person began to edit on the kept copy.
+          if (
+            !isSoftRefresh &&
+            (!kept || this.editableDisplayName === kept.agent.display_name)
+          )
             this.editableDisplayName = detail.agent.display_name;
           this.loading = false;
         }),
-        (isSoftRefresh
+        // Only the Change owner dialog of the new page needs the people.
+        (isSoftRefresh || isNewConsole()
           ? Promise.resolve(this.availableUsers)
           : this.fetchUsers()
         )
@@ -1955,6 +2006,9 @@ export class AgentDetailView extends LitElement {
       const verified = await access;
       if (generation !== this.detailLoadGeneration) return;
       this.assignmentStatus = 'unavailable';
+      // A copy the server no longer confirms does not stay on screen.
+      forgetAgentCopies('agent-identity', 'agent-totals');
+      if (kept) this.agent = null;
       this.checkAccess(null, verified);
       this.clearSpend();
       forgetAgentSnapshots(verified.scope);
@@ -1976,6 +2030,22 @@ export class AgentDetailView extends LitElement {
 
   private loadedSectionsAgentId = '';
 
+  /** Only the new page keeps copies. A withheld price is never kept. */
+  private readIdentity(): ReturnType<typeof readAgentIdentity> {
+    if (!isNewConsole())
+      return {
+        refresh: getAccountAgent(this.agentId, {
+          include: [],
+          lightweight: true,
+        }),
+      };
+    const spend = this.pagePermission('view_cost');
+    return readAgentIdentity(this.agentId, (detail) => ({
+      ...detail,
+      agent: visibleAgent(detail.agent, spend),
+    }));
+  }
+
   /** `start_date` of the spend range picked on the summary strip. */
   private rangeStartDate(): string | undefined {
     if (isNewConsole()) return agentRangeWindow(this.pageRange).start;
@@ -1992,9 +2062,13 @@ export class AgentDetailView extends LitElement {
   @state() private spendLoading = false;
   @state() private spendError: string | null = null;
   private spendGeneration = 0;
+  private spendController?: AbortController;
 
   private async loadSpend(): Promise<void> {
     const generation = ++this.spendGeneration;
+    // A read under way may be older than what made this one necessary.
+    this.spendController?.abort();
+    const controller = (this.spendController = new AbortController());
     if (isNewConsole() && !this.pagePermission('view_cost')) {
       this.aggregate = null;
       this.spendLoading = false;
@@ -2005,14 +2079,29 @@ export class AgentDetailView extends LitElement {
     this.spendError = null;
     const access = readAgentAccess();
     try {
-      const detail = await getAccountAgent(agentId, {
-        lightweight: true,
-        include: ['aggregate'],
-        start_date: this.rangeStartDate(),
-        end_date: isNewConsole()
-          ? agentRangeWindow(this.pageRange).end
-          : undefined,
-      });
+      let read: ReturnType<typeof readAgentTotals>;
+      if (isNewConsole()) {
+        read = readAgentTotals(
+          agentId,
+          agentRangeWindow(this.pageRange),
+          (detail) =>
+            detail.agent?.cost_withheld || detail.agent?.is_shared
+              ? { ...detail, aggregate: null }
+              : detail,
+          controller.signal
+        );
+        if (read.hit && !this.spendWithheld)
+          this.aggregate = read.hit.value.aggregate;
+      } else {
+        read = {
+          refresh: getAccountAgent(agentId, {
+            lightweight: true,
+            include: ['aggregate'],
+            start_date: this.rangeStartDate(),
+          }),
+        };
+      }
+      const detail = await read.refresh;
       const verified = await access;
       if (generation !== this.spendGeneration || agentId !== this.agentId)
         return;
@@ -2339,7 +2428,8 @@ export class AgentDetailView extends LitElement {
         this.toolLimitUnknown =
           isNewConsole() && !!governance.tool_limit_unknown;
         this.governance = governance.config;
-        this.confirmedGovernance = governance.config;
+        this.confirmedGovernance = governance;
+        this.submittedGovernance = governance.config;
         this.accountNativeApprovalDefault =
           defaults?.defaults.native_tool_approvals ?? null;
         this.accountClaudeCodePrompts =
@@ -3542,7 +3632,21 @@ export class AgentDetailView extends LitElement {
     }
   }
 
-  private promptChangeOwner(): void {
+  /** The people to choose from: not read yet, read, or not available. */
+  @state() private ownerChoices: 'loading' | 'ready' | 'failed' = 'ready';
+
+  private async promptChangeOwner(): Promise<void> {
+    if (isNewConsole() && !this.availableUsers.length) {
+      const agentId = this.agentId;
+      this.ownerChoices = 'loading';
+      this.selectedOwnerUserId = '';
+      this.changeOwnerDialogOpen = true;
+      const users = await this.fetchUsers().catch(() => []);
+      if (agentId !== this.agentId || !this.isConnected) return;
+      this.availableUsers = users;
+      this.ownerChoices = users.length ? 'ready' : 'failed';
+      if (!users.length || !this.changeOwnerDialogOpen) return;
+    }
     const defaultVal =
       this.agent?.owner_username || this.agent?.owner_email || '';
     const user = this.availableUsers.find(
@@ -3977,7 +4081,6 @@ export class AgentDetailView extends LitElement {
       return;
     }
     this.actionLoading = true;
-    const generation = this.editorContextGeneration;
     try {
       const parsedBudgets = JSON.parse(this.modelBudgetsText || '{}');
       const config: SubjectGovernanceConfig = {
@@ -3991,26 +4094,15 @@ export class AgentDetailView extends LitElement {
         native_tool_approvals: this.governance.native_tool_approvals ?? null,
         claude_code_prompts: this.governance.claude_code_prompts ?? null,
       };
-      const response = await updateAgentGovernance(this.agentId, config);
-      if (generation !== this.editorContextGeneration) return;
-      this.governance = response.config;
-      this.confirmedGovernance = response.config;
-      this.scopedToolRules = normalizeScopedToolRules(
-        response.config.tool_rules
-      );
-      this.toolEnabledOverrides = response.config.tool_enabled_overrides || {};
-      this.allowedModelsText = this.formatAllowedModelsText(
-        response.config.allowed_models
-      );
-      this.modelBudgetsText = JSON.stringify(
-        response.config.model_budgets || {},
-        null,
-        2
-      );
+      await this.storeGovernance(config);
     } catch (error) {
-      console.error('Failed to update agent governance:', error);
-      this.error =
-        error instanceof Error ? error.message : 'Failed to update governance';
+      if (!(error instanceof GovernanceConflictError)) {
+        console.error('Failed to update agent governance:', error);
+        this.error =
+          error instanceof Error
+            ? error.message
+            : 'Failed to update governance';
+      } else if (!propagateError) this.reportGovernanceConflict(error);
       if (propagateError) throw error;
     } finally {
       this.actionLoading = false;
@@ -4018,13 +4110,89 @@ export class AgentDetailView extends LitElement {
   }
 
   /**
+   * Save one change to the stored settings, after any save still running.
+   *
+   * Only what this person changed is applied. When somebody else saved in
+   * between, their change stays: both are combined, or the person is told
+   * when both changed the same part.
+   */
+  private storeGovernance(mine: SubjectGovernanceConfig): Promise<void> {
+    const generation = this.editorContextGeneration;
+    const agentId = this.agentId;
+    const before = this.submittedGovernance ?? mine;
+    this.submittedGovernance = mine;
+    const current = () =>
+      generation === this.editorContextGeneration &&
+      agentId === this.agentId &&
+      this.canSaveEditorContext();
+    const task = this.governanceSaveChain.then(async () => {
+      if (!current()) return;
+      const stored = this.confirmedGovernance ?? { config: before };
+      try {
+        const own = mergeGovernance(before, mine, stored.config);
+        if (own.conflicts.length)
+          throw new GovernanceConflictError(own.conflicts, stored);
+        const { saved, combined } = await saveGovernanceChange({
+          base: stored,
+          mine: own.config,
+          read: () => getAgentGovernance(agentId),
+          write: (config, revision) =>
+            updateAgentGovernance(agentId, config, revision),
+        });
+        if (!current()) return;
+        this.confirmedGovernance = saved;
+        // A later change waits in line and already shows on the page.
+        if (this.submittedGovernance === mine)
+          this.showGovernance(saved.config);
+        if (combined) this.toast(COMBINED_NOTICE, 'success');
+      } catch (error) {
+        if (current()) {
+          if (error instanceof GovernanceConflictError) {
+            this.confirmedGovernance = error.current;
+            this.showGovernance(error.current.config);
+          } else if (this.submittedGovernance === mine)
+            this.submittedGovernance = this.confirmedGovernance?.config ?? null;
+        }
+        throw error;
+      }
+    });
+    this.governanceSaveChain = task.catch(() => undefined);
+    return task;
+  }
+
+  /** Put the stored settings into every editor of this page. */
+  private showGovernance(config: SubjectGovernanceConfig): void {
+    this.submittedGovernance = config;
+    this.governance = config;
+    this.scopedToolRules = normalizeScopedToolRules(config.tool_rules);
+    this.toolEnabledOverrides = config.tool_enabled_overrides || {};
+    this.allowedModelsText = this.formatAllowedModelsText(
+      config.allowed_models
+    );
+    this.modelBudgetsText = JSON.stringify(config.model_budgets || {}, null, 2);
+  }
+
+  private reportGovernanceConflict(error: GovernanceConflictError): void {
+    this.toast(error.message, 'warning');
+  }
+
+  private toast(message: string, variant?: string): void {
+    this.dispatchEvent(
+      new CustomEvent('show-toast', {
+        detail: { message, variant },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  /**
    * Persist an explicit available-model list for this agent through the
    * governance endpoint, preserving every other governance field.
    *
-   * Updates are applied optimistically for immediate checkbox feedback, then
-   * serialized through a promise chain so rapid toggles cannot resolve out of
-   * order; a failed PUT rolls the editor back to the last server-confirmed
-   * state instead of leaving unpersisted selections on screen.
+   * The change shows at once. A failed save rolls the editor back to the last
+   * settings the server confirmed instead of leaving an unsaved selection on
+   * screen.
    */
   private async saveAllowedModels(models: string[]): Promise<void> {
     if (!this.canSaveEditorContext()) {
@@ -4033,58 +4201,29 @@ export class AgentDetailView extends LitElement {
     this.governance = { ...this.governance, allowed_models: [...models] };
     this.allowedModelsText = this.formatAllowedModelsText(models);
     this.actionLoading = true;
-    const generation = this.editorContextGeneration;
-    const agentId = this.agentId;
-    const task = this.modelSaveChain.then(() => {
-      if (
-        generation === this.editorContextGeneration &&
-        agentId === this.agentId
-      )
-        return this.persistAllowedModels();
-    });
-    this.modelSaveChain = task.then(
-      () => undefined,
-      () => undefined
-    );
     try {
-      await task;
-    } finally {
-      this.actionLoading = false;
-    }
-  }
-
-  private async persistAllowedModels(): Promise<void> {
-    if (!this.canSaveEditorContext()) {
-      return;
-    }
-    const generation = this.editorContextGeneration;
-    try {
-      const response = await updateAgentGovernance(this.agentId, {
-        ...this.governance,
+      await this.storeGovernance({
+        ...(this.submittedGovernance ?? this.governance),
+        allowed_models: [...models],
       });
-      if (generation !== this.editorContextGeneration) return;
-      this.confirmedGovernance = response.config;
-      this.governance = response.config;
-      this.scopedToolRules = normalizeScopedToolRules(
-        response.config.tool_rules
-      );
-      this.toolEnabledOverrides = response.config.tool_enabled_overrides || {};
-      this.allowedModelsText = this.formatAllowedModelsText(
-        response.config.allowed_models
-      );
       this.error = null;
     } catch (error) {
+      if (error instanceof GovernanceConflictError) {
+        this.reportGovernanceConflict(error);
+        return;
+      }
       console.error('Failed to update agent models:', error);
       this.error =
         error instanceof Error ? error.message : 'Failed to update models';
-      // Roll back to the last state the server confirmed so the toggles do
-      // not keep showing a selection that was never persisted.
       if (this.confirmedGovernance) {
-        this.governance = { ...this.confirmedGovernance };
+        const { config } = this.confirmedGovernance;
+        this.governance = { ...config };
         this.allowedModelsText = this.formatAllowedModelsText(
-          this.confirmedGovernance.allowed_models
+          config.allowed_models
         );
       }
+    } finally {
+      this.actionLoading = false;
     }
   }
 
@@ -4408,7 +4547,9 @@ export class AgentDetailView extends LitElement {
         })
       );
     } catch (err) {
-      this.scopedToolRules = previous;
+      // After a conflict the page already shows the other person's rules.
+      if (!(err instanceof GovernanceConflictError))
+        this.scopedToolRules = previous;
       settlement?.reject?.(
         err instanceof Error ? err.message : 'Failed to save rule'
       );
@@ -4595,7 +4736,7 @@ export class AgentDetailView extends LitElement {
       `,
       onRename: () => this.promptRename(),
       onEditTags: () => this.promptEditTags(),
-      onChangeOwner: () => this.promptChangeOwner(),
+      onChangeOwner: () => void this.promptChangeOwner(),
       onLifecycle: (_agent, move) => {
         void this.updateAgentLifecycle(move);
       },
@@ -5619,6 +5760,34 @@ export class AgentDetailView extends LitElement {
     return panels;
   }
 
+  /**
+   * The first load of the page. Its own parts are read side by side. The
+   * counts in the header follow, so they do not hold back the page.
+   */
+  private async openPage(
+    identity: Promise<unknown>,
+    generation: number
+  ): Promise<void> {
+    const parts: Promise<unknown>[] = [identity, this.loadPageActivity()];
+    const range = agentRangeWindow(this.pageRange);
+    const rows =
+      !this.pageIdentity &&
+      this.pageTab === 'activity' &&
+      !this.sessionsWithheld &&
+      this.pagePermission('view_runtime_sessions')
+        ? beginAgentSessions(this.agentId, range, this.pageStatus || null)
+        : {};
+    if (rows.answer) parts.push(rows.answer);
+    // The first row of an open range without a filter is the newest session.
+    void this.loadNewestSession(
+      false,
+      this.pageStatus || range.end ? undefined : rows
+    );
+    await Promise.allSettled(parts);
+    if (generation === this.detailLoadGeneration && this.isConnected)
+      void this.loadHeaderFacts();
+  }
+
   private async refreshPageSessions(): Promise<void> {
     await Promise.all([
       this.loadPageActivity(),
@@ -5627,7 +5796,10 @@ export class AgentDetailView extends LitElement {
     ]);
   }
 
-  /** Range facts and the first five cases; a saved answer paints at once. */
+  /**
+   * The counts and the first five cases; a saved answer paints at once. They
+   * are two reads, so that a long count does not keep the cases away.
+   */
   private async loadPageActivity(): Promise<void> {
     const agentId = this.agentId;
     if (!agentId) return;
@@ -5635,50 +5807,65 @@ export class AgentDetailView extends LitElement {
     this.pageActivityController?.abort();
     const controller = new AbortController();
     this.pageActivityController = controller;
-    this.pageActivityError = '';
-    let read: ReturnType<typeof readAgentActivity>;
-    try {
-      read = readAgentActivity(
-        agentId,
-        agentRangeWindow(this.pageRange),
-        { limit: 5 },
-        controller.signal
-      );
-    } catch {
-      return;
-    }
-    if (read.hit) this.pageActivity = read.hit.value;
-    this.pageActivityLoading = true;
-    try {
-      const value = await read.refresh;
-      if (generation !== this.pageGeneration || agentId !== this.agentId)
+    const current = () =>
+      generation === this.pageGeneration && agentId === this.agentId;
+    const range = agentRangeWindow(this.pageRange);
+    const follow = async (
+      start: typeof readAgentCases,
+      show: (value: AgentActivity) => void,
+      fail: (message: string) => void
+    ): Promise<void> => {
+      fail('');
+      let read: ReturnType<typeof readAgentCases>;
+      try {
+        read = start(agentId, range, controller.signal);
+      } catch {
         return;
-      this.pageActivity = value;
-    } catch (error) {
-      if (
-        generation !== this.pageGeneration ||
-        agentId !== this.agentId ||
-        controller.signal.aborted
-      )
-        return;
-      if (
-        error instanceof AgentPageReadError &&
-        [401, 403, 404].includes(error.status)
-      ) {
-        this.pageActivity = null;
-        this.newestSession = null;
-        this.newestLoaded = false;
-        this.aggregate = null;
-        invalidateAgentPage();
       }
-      this.pageActivityError = 'Could not load this agent’s activity.';
-    } finally {
-      if (generation === this.pageGeneration) this.pageActivityLoading = false;
-    }
+      if (read.hit) show(read.hit.value);
+      try {
+        const value = await read.refresh;
+        if (current()) show(value);
+      } catch (error) {
+        if (!current() || controller.signal.aborted) return;
+        if (
+          error instanceof AgentPageReadError &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          this.pageActivity = this.pageFacts = null;
+          this.newestSession = null;
+          this.newestLoaded = false;
+          this.aggregate = null;
+          forgetAgentCopies('agent-identity', 'agent-totals');
+          invalidateAgentPage();
+        }
+        fail('Could not load this agent’s activity.');
+      }
+    };
+    const cases = follow(
+      readAgentCases,
+      (value) => (this.pageActivity = value),
+      (message) => (this.pageActivityError = message)
+    );
+    this.pageActivityLoading = true;
+    void cases.then(() => {
+      if (current()) this.pageActivityLoading = false;
+    });
+    await Promise.all([
+      cases,
+      follow(
+        readAgentFacts,
+        (value) => (this.pageFacts = value),
+        (message) => (this.pageFactsError = message)
+      ),
+    ]);
   }
 
   /** The newest visible session, whatever the Activity filter: Talk's target. */
-  private async loadNewestSession(refresh = false): Promise<SessionRow | null> {
+  private async loadNewestSession(
+    refresh = false,
+    rows: ReturnType<typeof beginAgentSessions> = {}
+  ): Promise<SessionRow | null> {
     const agentId = this.agentId;
     const generation = ++this.newestGeneration;
     if (
@@ -5689,6 +5876,19 @@ export class AgentDetailView extends LitElement {
       return null;
     if (refresh) invalidateAgentPage();
     try {
+      const kept = rows.hit?.value.items[0];
+      if (kept) {
+        this.newestSession = kept;
+        this.newestLoaded = true;
+      }
+      const first = (await rows.answer)?.items[0];
+      if (agentId !== this.agentId || generation !== this.newestGeneration)
+        return null;
+      if (first) {
+        this.newestSession = first;
+        this.newestLoaded = true;
+        return first;
+      }
       const read = readNewestSession(agentId);
       if (read.hit && !refresh) {
         this.newestSession = read.hit.value.items[0] ?? null;
@@ -5722,6 +5922,7 @@ export class AgentDetailView extends LitElement {
       currentConsoleSession()?.cache.disposed
     )
       return;
+    this.headerPending = false;
     if (governance.status === 'fulfilled') {
       const rules = normalizeScopedToolRules(
         governance.value.config.tool_rules
@@ -5798,7 +5999,7 @@ export class AgentDetailView extends LitElement {
 
   private setPageRange(choice: AgentRangeChoice): void {
     this.pageRange = choice;
-    this.pageActivity = null;
+    this.pageActivity = this.pageFacts = null;
     this.aggregate = null;
     this.pageCustomDraft = null;
     this.rememberPageQuery();
@@ -5898,7 +6099,8 @@ export class AgentDetailView extends LitElement {
     const owner = agent.owner_user_id
       ? agent.owner_username || agent.owner_email || 'Unknown person'
       : null;
-    const links: TemplateResult[] = [];
+    /** A text holds the place of a fact that is not read yet. */
+    const links: (TemplateResult | string)[] = [];
     if (owner && agent.owner_user_id)
       links.push(
         html`<a data-testid="agent-owner" href=${userHref(agent.owner_user_id)}
@@ -5911,6 +6113,7 @@ export class AgentDetailView extends LitElement {
       );
     if (this.devices.length > 2)
       links.push(html`<span>+${this.devices.length - 2} devices</span>`);
+    if (this.headerPending) links.push('– connections', '– rules');
     if (this.headerConnections !== null)
       links.push(
         html`<a
@@ -5952,7 +6155,14 @@ export class AgentDetailView extends LitElement {
             >
               <span class=${state.problem ? 'ap-problem' : ''}
                 >${state.label}</span
-              >${links.map((link) => html`<span class="ap-dot" aria-hidden="true"> · </span>${link}`)}
+              >${links.map((link) =>
+                typeof link === 'string'
+                  ? html`<span class="ap-hold" aria-hidden="true">
+                      · ${link}</span
+                    >`
+                  : html`<span class="ap-dot" aria-hidden="true"> · </span
+                      >${link}`
+              )}
               ${
                 state.problem && canResumeSetup(this.setupSummary(agent))
                   ? html`<span class="ap-dot" aria-hidden="true"> · </span
@@ -5976,7 +6186,9 @@ export class AgentDetailView extends LitElement {
               }
             </p>
           </div>
-          <div class="ap-head-actions page-actions">
+          <div
+            class="ap-head-actions page-actions ${this.accessControls ? 'with-access' : ''}"
+          >
             ${this.renderRangeSelect()}
             <capability-extension
               name="resource-access"
@@ -6249,24 +6461,28 @@ export class AgentDetailView extends LitElement {
     action?.onClick?.();
   }
 
-  /** Six facts for the range; all six change together. */
+  /**
+   * Six facts for the range. The counts and the cost are two reads, and each
+   * shows when it is known. A new range drops both, so ranges never mix.
+   */
   private renderPageFacts(): TemplateResult {
     const canSpend = !this.hideCost && this.pagePermission('view_cost');
     const canSeeSessions =
       !this.sessionsWithheld && this.pagePermission('view_runtime_sessions');
     const canSeeCases =
-      this.pagePermission('view_approvals') &&
-      !!this.pageActivity?.cases_visible;
+      this.pagePermission('view_approvals') && !!this.pageFacts?.cases_visible;
     const aggregate = canSpend ? this.aggregate : null;
-    const activity = this.pageActivity;
-    const ready =
-      !!activity && (!canSpend || !!aggregate || !this.spendLoading);
+    const activity = this.pageFacts;
+    const spent = !canSpend || !!aggregate || !this.spendLoading;
+    const ready = !!activity && spent;
     const count = (
       value: number | null | undefined,
       permitted: boolean
     ): string => (permitted && value != null ? formatCount(value) : '—');
-    const busy = this.spendLoading || this.pageActivityLoading;
-    const unknown = !!this.spendError || !!this.pageActivityError;
+    // Kept facts are readable while the live ones load behind them.
+    const failed = !!this.pageFactsError;
+    const unknown = !!this.spendError || failed;
+    const busy = !ready && !((failed || !!activity) && spent);
     const seen = [
       canSeeSessions || (canSeeCases && activity?.totals.sessions == null)
         ? activity?.totals.last_seen
@@ -6281,12 +6497,12 @@ export class AgentDetailView extends LitElement {
       aggregate.total_requests === 0 &&
       aggregate.session_count > 0;
     const factSpend = aggregate ? this.spendLabel(aggregate) : null;
-    const fact = (label: string, value: unknown, title = '') =>
+    const fact = (label: string, known: boolean, value: unknown, title = '') =>
       html`<div class="ap-fact">
         <dt>${label}</dt>
         <dd title=${title}>
           ${
-            ready
+            known
               ? value
               : unknown
                 ? html`<span title="Could not load">—</span>`
@@ -6301,12 +6517,13 @@ export class AgentDetailView extends LitElement {
       data-testid="agent-facts"
     >
       <dl>
-        ${fact('Sessions', count(activity?.totals.sessions, canSeeSessions))}
-        ${fact('Tool calls', count(activity?.totals.tool_calls, canSeeSessions))}
-        ${fact('Held', count(activity?.totals.held, canSeeCases))}
-        ${fact('Denied', count(activity?.totals.denied, canSeeSessions && canSeeCases))}
+        ${fact('Sessions', !!activity, count(activity?.totals.sessions, canSeeSessions))}
+        ${fact('Tool calls', !!activity, count(activity?.totals.tool_calls, canSeeSessions))}
+        ${fact('Held', !!activity, count(activity?.totals.held, canSeeCases))}
+        ${fact('Denied', !!activity, count(activity?.totals.denied, canSeeSessions && canSeeCases))}
         ${fact(
           'Cost',
+          spent,
           !aggregate
             ? '—'
             : notMetered
@@ -6316,6 +6533,7 @@ export class AgentDetailView extends LitElement {
         )}
         ${fact(
           'Last seen',
+          ready,
           seen
             ? formatRelativeTime(seen)
             : activity?.totals.sessions == null && !canSeeCases
@@ -6578,7 +6796,10 @@ export class AgentDetailView extends LitElement {
               <sl-skeleton effect="pulse" style="width: 20rem"></sl-skeleton>
             </div>
           </div>
-          <div class="page-actions" aria-hidden="true">
+          <div
+            class="page-actions ${this.accessControls ? 'with-access' : ''}"
+            aria-hidden="true"
+          >
             <span class="ap-wait"></span>
           </div>
         </header>
@@ -7585,6 +7806,9 @@ export class AgentDetailView extends LitElement {
         <sl-select
           label="Select New Owner"
           value=${this.selectedOwnerUserId || ''}
+          ?disabled=${this.ownerChoices !== 'ready'}
+          placeholder=${this.ownerChoices === 'loading' ? 'Loading people…' : ''}
+          help-text=${this.ownerChoices === 'failed' ? 'Could not load the people. Close this and try again.' : ''}
           @sl-change=${(e: any) => {
             this.selectedOwnerUserId = e.target.value;
             void this.reviewOwner();

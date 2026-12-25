@@ -529,6 +529,28 @@ def mark_delivery(
             entry.evidence["answer_delivery"] = way.to_dict()
 
 
+def add_last_step(
+    db: Session, user: models.User, entries: Sequence[InboxEntry], search: str | None
+) -> None:
+    """Say what a worker did last, when the read names that one worker.
+
+    A list leaves ``last_step`` out: each one takes several reads of a session.
+
+    Args:
+        db: Active session.
+        user: The reader.
+        entries: The page, changed in place.
+        search: The search of the read, an Inbox id for a single item.
+    """
+    from preloop.services.last_step import read_last_step
+
+    for entry in entries:
+        if entry.id == (search or "").strip() and entry.id.startswith(ITEM_PREFIX):
+            session_id = entry.evidence["session_id"]
+            step = read_last_step(db, user, UUID(session_id) if session_id else None)
+            entry.evidence["last_step"] = step.model_dump() if step else None
+
+
 def answered_entries(
     db: Session,
     user: models.User,

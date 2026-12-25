@@ -1,9 +1,16 @@
+import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
 import { callLabel } from '../../utils/tool-label';
 import { pageTitle } from '../../utils/page-title';
 import { consoleHref } from '../../console-route-aliases';
 import { isNewConsole } from '../../utils/console-preferences';
+import type { InboxRow } from '../../console-inbox-item';
+import {
+  isFinalRefusal,
+  refusedStatus,
+  reportRefusal,
+} from '../../components/inbox-decision';
 import '../../components/work-case';
 import type { CaseStep, ChipTone } from '../../components/work-case';
 import {
@@ -46,7 +53,7 @@ import type {
   AnswerFieldError,
   ApprovalDecisionOptions,
   ApprovalRequest,
-  SubjectGovernanceConfig,
+  SubjectGovernanceResponse,
 } from '../../types';
 import { unifiedWebSocketManager } from '../../services/unified-websocket-manager';
 import '../../components/legal-hold-control';
@@ -74,6 +81,7 @@ import {
   localPromptAsker,
   localPromptOutcome,
   formatNextWaitingLabel,
+  historyDetail,
   isExpiringSoon,
   awaitsMyDecision,
   isUnexpiredPendingRequest,
@@ -1312,6 +1320,22 @@ export class ApprovalView extends AuthedElement {
       : this.canDecide;
   }
 
+  /** This request as its Inbox row, for the record of a refused decision. */
+  private inboxRow(): InboxRow {
+    const request = this.approvalRequest!;
+    return {
+      id: `approval:${this.requestId}`,
+      kind: this.isQuestion ? 'questions' : 'approvals',
+      title: this.isQuestion ? 'Question' : request.tool_name,
+      evidence: {
+        request_id: this.requestId,
+        tool: request.tool_name,
+        tool_source: request.tool_source,
+        arguments: request.tool_args ?? {},
+      },
+    } as unknown as InboxRow;
+  }
+
   private async submitDecision(
     action: 'approve' | 'decline',
     options: ApprovalDecisionOptions,
@@ -1332,6 +1356,7 @@ export class ApprovalView extends AuthedElement {
 
     const generation = this.requestGeneration;
     const requestId = this.requestId;
+    const asked = this.inboxRow();
     this.submitting = true;
     this.requesterCredentialError = false;
 
@@ -1461,6 +1486,17 @@ export class ApprovalView extends AuthedElement {
         const message = this.decisionErrorMessage(error, action);
         if (response.status === 400 || response.status === 409) {
           await this.reconcileDecision();
+          if (
+            isNewConsole() &&
+            isFinalRefusal({ status: response.status, message })
+          ) {
+            void reportRefusal(
+              asked,
+              action === 'approve',
+              refusedStatus(message)
+            );
+            return;
+          }
         }
         throw new Error(message);
       }
@@ -2358,7 +2394,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                         ></sl-icon>
                         <div class="timeline-body">
                           <p class="timeline-detail">
-                            ${this.undeliveredNotification(event) ?? event.detail?.replace(/^Expired:/, 'Not answered:')}
+                            ${this.undeliveredNotification(event) ?? historyDetail(event.detail)}
                           </p>
                           <p class="timeline-meta">
                             ${
@@ -2691,7 +2727,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       : (data?.requester ?? request.requester_name ?? null);
     const signIn = data?.sign_in ?? request.api_key?.name ?? null;
     const asked = html`${who}${person ? html` for ${person}` : nothing}${
-      signIn ? html`, signed in as ${signIn}` : nothing
+      signIn && who !== `API key ${signIn}`
+        ? html`, signed in as ${signIn}`
+        : nothing
     }.${
       request.session?.subject
         ? html` <span class="meta">Session: ${request.session.subject}</span>`
@@ -3374,15 +3412,15 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     try {
       const current = await getAgentGovernance(agentId);
       const config = current.config;
-      const previous = config.tool_rules || {};
-      const rules = normalizeScopedToolRules(previous);
+      const rules = normalizeScopedToolRules(config.tool_rules);
       const forTool = rules[request.tool_name] || [];
+      const ruleId = `scoped:${request.tool_name}:allow-from-${request.id.slice(
+        0,
+        8
+      )}`;
       rules[request.tool_name] = [
         {
-          id: `scoped:${request.tool_name}:allow-from-${request.id.slice(
-            0,
-            8
-          )}`,
+          id: ruleId,
           action: 'allow',
           condition_expression: null,
           condition_type: 'simple',
@@ -3396,7 +3434,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       ];
       await this.saveToolRules(
         agentId,
-        config,
+        current,
         serializeScopedToolRules(rules)
       );
       showToast(
@@ -3407,7 +3445,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         {
           label: 'Undo',
           onClick: () => {
-            void this.undoAlwaysAllow(agentId, config, previous);
+            void this.undoAlwaysAllow(agentId, request.tool_name, ruleId);
           },
         }
       );
@@ -3419,28 +3457,41 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
     }
   }
 
+  /** Take back this one rule. Everything saved since then stays. */
   private async undoAlwaysAllow(
     agentId: string,
-    config: SubjectGovernanceConfig,
-    previous: Record<string, Array<Record<string, unknown>>>
+    toolName: string,
+    ruleId: string
   ) {
     try {
-      await this.saveToolRules(agentId, config, previous);
+      const current = await getAgentGovernance(agentId);
+      const rules = normalizeScopedToolRules(current.config.tool_rules);
+      const left = (rules[toolName] || []).filter((rule) => rule.id !== ruleId);
+      if (left.length) rules[toolName] = left;
+      else delete rules[toolName];
+      await this.saveToolRules(
+        agentId,
+        current,
+        serializeScopedToolRules(rules)
+      );
       showToast('Rule removed.', 'neutral');
     } catch {
       showToast('Could not remove the rule.', 'danger');
     }
   }
 
-  /** PUT the whole subject config back with only `tool_rules` changed. */
+  /** Save the subject config with only `tool_rules` changed. */
   private async saveToolRules(
     agentId: string,
-    config: SubjectGovernanceConfig,
+    base: SubjectGovernanceResponse,
     toolRules: Record<string, Array<Record<string, unknown>>>
   ) {
-    await updateAgentGovernance(agentId, {
-      ...config,
-      tool_rules: toolRules,
+    await saveGovernanceChange({
+      base,
+      mine: { ...base.config, tool_rules: toolRules },
+      read: () => getAgentGovernance(agentId),
+      write: (config, revision) =>
+        updateAgentGovernance(agentId, config, revision),
     });
   }
 
