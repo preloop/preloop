@@ -8,6 +8,7 @@ import {
   exceptionsAuditHref,
   type ExceptionAuditGroup,
 } from './audit-exceptions';
+import { gatewayOutcome } from './outcome-label';
 
 let seq = 0;
 function toolCall(
@@ -135,6 +136,17 @@ describe('audit exceptions', () => {
         'budget_denied'
       )
     ).to.deep.equal(['Model not allowed']);
+  });
+
+  it('knows every text of a model list refusal that the backend knows', async () => {
+    const texts = (await (
+      await fetch(new URL('./model-refusal-details.test.json', import.meta.url))
+    ).json()) as { refused: string[]; other: string[] };
+    const named = (error_detail: string) =>
+      gatewayOutcome('budget_denied', { error_detail });
+    expect(texts.refused.filter((t) => named(t) !== 'model_not_allowed')).to.be
+      .empty;
+    expect(texts.other.filter((t) => named(t) !== 'budget_denied')).to.be.empty;
   });
 
   it('folds identical failures into one row, newest first', () => {

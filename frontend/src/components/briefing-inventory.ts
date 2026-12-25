@@ -117,12 +117,19 @@ export const COLUMNS: Record<InventoryTab, Column[]> = {
           ? html`${statusWord(String(r.status ?? ''))}
             ${r.subject ? html`· ${r.subject}` : nothing} ·
             ${relativeTime(String(r.last_run))}`
-          : 'No runs',
+          : // Another person's flow is listed by name only.
+            r.runs == null
+            ? '—'
+            : 'No runs',
     },
     { label: 'Runs', value: count('runs'), numeric: true },
     { label: 'Failed', value: count('failures'), numeric: true },
     { label: 'Tokens', value: count('tokens'), numeric: true },
-    { label: 'Est. cost', value: spend, numeric: true },
+    {
+      label: 'Est. cost',
+      value: (r) => (r.runs == null ? '—' : spend(r)),
+      numeric: true,
+    },
   ],
   models: [
     { label: 'Provider', value: (r) => r.provider ?? '—' },

@@ -1,7 +1,16 @@
 """Unit tests for allowlist entry resolution shared by the gateway and console."""
 
+import json
+from pathlib import Path
+
+import pytest
+
 from preloop.models.crud import crud_ai_model
 from preloop.services.model_allowlist import (
+    _SCOPE_WORDS,
+    REASON_BLOCKED,
+    REASON_NOT_LISTED,
+    ModelScopePolicy,
     allowlist_entry_matches_model,
     allowlist_permits_model,
     format_model_not_allowed_detail,
@@ -132,3 +141,26 @@ def test_release_floor_rules() -> None:
     assert floor("claude-opus-5-5-20261101") == "anthropic/claude-opus-5-5"
     assert floor("claude-opus-5-1") is None
     assert floor("claude-sonnet-5-5") is None
+
+
+def test_the_console_reads_the_same_refusals():
+    """The console tests its own check against this list of texts."""
+    path = (
+        Path(__file__).parents[3] / "frontend/src/utils/model-refusal-details.test.json"
+    )
+    if not path.parent.is_dir():
+        pytest.skip("The frontend is not part of this checkout.")
+    texts = json.loads(path.read_text())
+    assert all(is_model_not_allowed_detail(text) for text in texts["refused"])
+    assert not any(is_model_not_allowed_detail(text) for text in texts["other"])
+    written = {
+        format_model_not_allowed_detail(
+            "example",
+            ["other"],
+            reason=reason,
+            policy=ModelScopePolicy(scope_type=scope, allowed=("other",)),
+        )
+        for scope in _SCOPE_WORDS
+        for reason in (REASON_BLOCKED, REASON_NOT_LISTED)
+    }
+    assert written <= set(texts["refused"])

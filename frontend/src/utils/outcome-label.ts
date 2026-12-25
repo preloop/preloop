@@ -60,6 +60,10 @@ const OUTCOME_LABELS: Record<string, string> = {
   info: 'Info',
 };
 
+/** The refusals that `is_model_not_allowed_detail` in the backend knows. */
+const MODEL_REFUSAL =
+  /Model '[^]*?' is (?:not in [\w' ]{1,40} allowed models|blocked (?:for|by) )/;
+
 /**
  * The outcome of a model request, with a refusal by a model list told apart
  * from a refusal by a budget. The gateway stores both as `budget_denied`.
@@ -71,9 +75,7 @@ export function gatewayOutcome(
   const value = (outcome || '').trim().toLowerCase();
   if (value !== 'budget_denied') return value;
   return details?.error_type === 'model_not_allowed' ||
-    String(details?.error_detail ?? '').includes(
-      "is not in this agent's allowed models"
-    )
+    MODEL_REFUSAL.test(String(details?.error_detail ?? ''))
     ? 'model_not_allowed'
     : value;
 }

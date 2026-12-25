@@ -17,6 +17,7 @@ from preloop.models.crud import (
     crud_audit_log,
     crud_runtime_session,
 )
+from tests.api.test_console_preferences import _save
 
 NOW = datetime.now(UTC)
 
@@ -100,6 +101,83 @@ def test_internal_failures_cost_the_agent_but_are_not_its_failures(
     assert row["failed_requests"] == 1
     assert row["total_requests"] == 6
     assert row["estimated_cost"] == pytest.approx(0.8)
+
+
+def test_an_internal_success_does_not_make_a_failing_model_healthy(
+    world: SimpleNamespace, client: TestClient
+) -> None:
+    """Only the model's own requests say whether it works."""
+    model = models.AIModel(
+        account_id=world.user.account_id,
+        name="Example large",
+        provider_name="openai",
+        model_identifier="example-large",
+    )
+    world.db.add(model)
+    world.db.flush()
+
+    def call(minutes: int, status: int, purpose: str | None = None) -> None:
+        row = _usage(world, status, purpose, ai_model_id=str(model.id))
+        row.timestamp = (NOW - timedelta(minutes=minutes)).replace(tzinfo=None)
+        world.db.flush()
+
+    def health() -> tuple[str, Any]:
+        rows = client.get("/api/v1/ai-models/directory").json()["items"]
+        row = next(item for item in rows if item["id"] == str(model.id))
+        return row["health"], row["verified"]
+
+    call(60, 200, "session_title")
+    assert health() == ("Pending", None)
+    call(50, 200)
+    healthy, verified = health()
+    assert healthy == "Healthy" and verified
+    call(40, 500)
+    call(30, 200, "session_summary")
+    assert health() == ("Failing", verified)
+    call(20, 200)
+    assert health()[0] == "Healthy"
+
+
+@pytest.mark.parametrize("purpose", ["session_optimization", "session_summary"])
+def test_the_home_errors_leave_out_every_internal_call(
+    world: SimpleNamespace, client: TestClient, purpose: str
+) -> None:
+    """An internal call can use the same endpoint as an agent's request."""
+    _save(client, new_console=True)
+    listed = []
+    for kind in (None, purpose):
+        usage = _usage(world, 500, kind)
+        row = crud_audit_log.log_action(
+            world.db,
+            account_id=world.user.account_id,
+            user_id=world.user.id,
+            action="model_gateway_request",
+            resource_type="model_gateway",
+            resource_id="example",
+            status="error",
+            details={
+                "api_usage_id": str(usage.id),
+                "endpoint": "/openai/v1/chat/completions",
+            },
+        )
+        listed.append(str(row.id))
+    # An event without a readable usage row is still somebody's failure.
+    for details in ({}, {"api_usage_id": "gone"}, {"api_usage_id": str(uuid4())}):
+        row = crud_audit_log.log_action(
+            world.db,
+            account_id=world.user.account_id,
+            user_id=world.user.id,
+            action="model_gateway_request",
+            resource_type="model_gateway",
+            resource_id="example",
+            status="error",
+            details=details,
+        )
+        listed.append(str(row.id))
+    body = client.get("/api/v1/console/briefing/activity?filter=errors").json()
+    assert body["details"]["counts"]["total"] == 4
+    shown = {uid for item in body["items"] for uid in item["ids"]}
+    assert shown == {listed[0], *listed[2:]}
 
 
 def test_both_refusals_have_their_own_name_in_the_audit_log(

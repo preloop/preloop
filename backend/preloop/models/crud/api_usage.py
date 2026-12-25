@@ -2520,9 +2520,9 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             include_zero_priced_count: Count zero-priced requests excluding
                 subscriptions and client cancellations. Pass False to skip this work and return
                 zero for that field when the caller does not read it.
-            include_failures: Count the failed requests, which is a read of its
-                own. Pass False to leave the failure fields empty when the
-                caller only adds up cost.
+            include_failures: Count the failed requests and find the last
+                success, which are reads of their own. Pass False to leave
+                those fields empty when the caller only adds up cost.
             require_complete_cost: Return null for a model total if any receipt
                 is unpriced, and the priced subtotal as ``priced_cost``.
                 Otherwise keep the priced subtotal and report
@@ -2537,8 +2537,8 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
             One dict per (model, alias, provider) group with request counts,
             token totals, estimated cost, how many of those requests carried no
             price, how many were priced at exactly zero, how many failed, when
-            the model was last called, when it last failed, and how many of the
-            failures came after the ``failed_since`` moment for that model.
+            the model was last called, when a request of the caller last
+            succeeded or failed, and how many of the failures came after the ``failed_since`` moment for that model.
         """
         # A request with no price and a request priced at zero look identical
         # in a cost total and mean opposite things: the first is a hole in the
@@ -2604,9 +2604,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "unpriced_request_count"
             ),
             func.max(ApiUsage.timestamp).label("last_request_at"),
-            func.max(case((ApiUsage.status_code < 400, ApiUsage.timestamp))).label(
-                "last_success_at"
-            ),
             *cache_split_columns(),
         ).filter(
             # Aggregate by model identity; aliases that share ai_model_id still
@@ -2751,6 +2748,28 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 .group_by(*model_key)
             }
         no_failures = SimpleNamespace(failed=0, failed_since=0, last_at=None)
+        # A summary that Preloop wrote does not prove that the caller's own
+        # requests work. One index lookup per model, newest first, so that the
+        # metadata of all the other rows is never read.
+        successes: dict[Any, Any] = {}
+        model_ids = {row.ai_model_id for row in rows if row.ai_model_id}
+        if include_failures and model_ids:
+            asked = (
+                select(models.AIModel.id).where(models.AIModel.id.in_(model_ids))
+            ).subquery()
+            newest = (
+                base_query.with_entities(ApiUsage.timestamp)
+                .filter(
+                    ApiUsage.ai_model_id == asked.c.id,
+                    ApiUsage.status_code < literal_column("400"),
+                    internal_purpose_condition().is_not(true()),
+                )
+                .order_by(ApiUsage.timestamp.desc())
+                .limit(1)
+                .correlate(asked)
+                .scalar_subquery()
+            )
+            successes = {uid: at for uid, at in db.query(asked.c.id, newest)}
         return [
             {
                 "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
@@ -2776,7 +2795,7 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 "failed_request_count": int(failure.failed),
                 "failed_request_count_since": int(failure.failed_since or 0),
                 "last_request_at": row.last_request_at,
-                "last_success_at": row.last_success_at,
+                "last_success_at": successes.get(row.ai_model_id),
                 "last_failure_at": failure.last_at,
                 **cache_split_from_row(row),
             }
