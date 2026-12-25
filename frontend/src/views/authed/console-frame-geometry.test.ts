@@ -394,7 +394,7 @@ describe('console frame in the shell', () => {
     await setNewConsole(false);
   }
 
-  it('keeps the selected preset and unsaved flow name when switching back', async () => {
+  it('keeps the console and an unsaved flow when the person stays with it', async () => {
     const { PreloopFlowForm } =
       await import('../../components/preloop-flow-form');
     fetchStub
@@ -441,8 +441,11 @@ describe('console frame in the shell', () => {
     >('sl-input[data-field="name"]')!;
     field.value = 'Draft';
     field.dispatchEvent(new CustomEvent('sl-input'));
-    for (const enabled of [true, false]) {
-      await setNewConsole(enabled);
+    // The page asked whether to give up the edits, and the answer was no.
+    const asked = sinon.stub(router, 'mayRebuild').resolves(false);
+    for (const enabled of [true, true]) {
+      expect(await setNewConsole(enabled)).to.equal(false);
+      expect(isNewConsole()).to.equal(false);
       await el.updateComplete;
       await form.updateComplete;
       expect(form.isConnected).to.equal(true);
@@ -452,6 +455,8 @@ describe('console frame in the shell', () => {
         '?preset_id=preset#draft'
       );
     }
+    expect(asked.callCount).to.equal(2);
+    asked.restore();
   });
 
   for (const route of ['runs', 'sessions']) {
@@ -2603,6 +2608,11 @@ describe('console frame in the shell', () => {
     await setNewConsole(true);
     const add = () => el.shadowRoot!.querySelector('console-add-menu')!;
     const find = () => el.shadowRoot!.querySelector('console-find-dialog')!;
+    // Find also lists the Help links, which need no permission.
+    const forms = () =>
+      find()
+        .actions.map((row) => row.id)
+        .filter((id) => !id.startsWith('help.'));
     await waitUntil(() => add()?.actions.length === 1);
     expect(add().actions[0]).to.include({
       id: 'model.add',
@@ -2614,11 +2624,11 @@ describe('console frame in the shell', () => {
     );
     await el.updateComplete;
     expect(add().actions.map((row) => row.id)).to.eql(['model.add']);
-    expect(find().actions.map((row) => row.id)).to.eql(['model.add']);
+    expect(forms()).to.eql(['model.add']);
     catalogue.callsFake(async () => new Response(null, { status: 403 }));
     await find().open();
     await waitUntil(() => add().actions.length === 0);
-    expect(find().actions).to.be.empty;
+    expect(forms()).to.be.empty;
     await openClassic(el);
     expect(find()).to.equal(null);
   });

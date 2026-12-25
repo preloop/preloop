@@ -73,20 +73,22 @@ KINDS = (
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",
     "assignments",
 )
 # Urgency first: a held call blocks an agent now, a hard stop blocks spend.
-# Requests a person asked for (approvals, questions, access) come before
-# every notice, so an approver lands on what needs their decision (#3355).
+# Requests a person asked for (approvals, questions, access and plan steps
+# handed over) come before every notice, so an approver lands on what needs their decision (#3355).
 # Discoveries come last: with no rule for new extensions an account can have
 # hundreds, and a budget or a failing flow must not wait behind them.
 PRIORITY = {
     "approvals": 0,
     "questions": 0,
     "access": 1,
+    "steps": 1,
     "limits_hard": 2,
     "limits": 3,
     "failures": 4,
@@ -101,11 +103,12 @@ FAR_FUTURE = datetime(9999, 12, 31, tzinfo=UTC)
 DECISION_KINDS = ("approvals", "questions", "access")
 # Two places on the Inbox: what a person must decide, and what went wrong or
 # needs someone to act. New discoveries are a choice as well, so they stay
-# with the requests, after all of them and counted on their own.
+# with the requests, after all of them and counted on their own. A plan step
+# somebody handed to this person is a request as well.
 REQUESTS = "requests"
 PROBLEMS = "problems"
 GROUPS = {
-    REQUESTS: (*DECISION_KINDS, "discoveries"),
+    REQUESTS: (*DECISION_KINDS, "steps", "discoveries"),
     PROBLEMS: ("failures", "limits", "assignments"),
 }
 # Grouped sources are one aggregate row per decision identity, flow and
@@ -627,34 +630,35 @@ def request_askers(
     access: InboxAccess,
     rows: Sequence[models.ApprovalRequest],
 ) -> dict[UUID, str]:
-    """Name the agent or flow behind each request that stored no agent name.
+    """Name the agent, flow or key behind each request that stored no name.
 
     A request can carry only ids. The agent is found by its id, else by the
     session the call was made in, else the flow whose run made it is named.
     Being allowed to decide a request does not show who made it: a name is
-    returned only when this person may open that agent or flow. Reads nothing
-    when every request already has a name.
+    returned only when this person may open that agent or flow. A call with
+    neither was made with a plain API key, which is named instead. Reads
+    nothing when every request already has a name.
     """
     bare = [row for row in rows if not (row.managed_agent_name or "").strip()]
     if not bare:
         return {}
     agents: dict[str, str] = {}
     acting: dict[UUID, str] = {}
-    if access.view_agents:
-        session = models.RuntimeSession
-        sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
-        if sessions:
-            acting = {
-                found: principal
-                for found, principal in db.execute(
-                    select(session.id, session.runtime_principal_id).where(
-                        session.id.in_(sessions),
-                        session.account_id == user.account_id,
-                        session.runtime_principal_type == "managed_agent",
-                    )
+    session = models.RuntimeSession
+    sessions = {row.runtime_session_id for row in bare if row.runtime_session_id}
+    if sessions:
+        acting = {
+            found: principal
+            for found, principal in db.execute(
+                select(session.id, session.runtime_principal_id).where(
+                    session.id.in_(sessions),
+                    session.account_id == user.account_id,
+                    session.runtime_principal_type == "managed_agent",
                 )
-                if principal
-            }
+            )
+            if principal
+        }
+    if access.view_agents:
         wanted = {str(row.managed_agent_id) for row in bare if row.managed_agent_id}
         wanted |= set(acting.values())
         if wanted:
@@ -680,20 +684,63 @@ def request_askers(
             runs[row.id] = UUID(str(row.execution_id))
         except ValueError:
             continue
-    if runs and access.view_flows:
+    flow_of: dict[UUID, UUID] = {}
+    if runs:
         from preloop.models.crud import crud_flow_execution
 
         found = crud_flow_execution.get_for_attribution(
             db, ids=list(set(runs.values())), account_ids=[user.account_id]
         )
         flow_of = {run_id: flow.id for run_id, (_, flow) in found.items() if flow}
-        flows = visible_flows(db, user, set(flow_of.values())) if flow_of else {}
+    if flow_of and access.view_flows:
+        flows = visible_flows(db, user, set(flow_of.values()))
         for request_id, run_id in runs.items():
             if run_id in flow_of:
                 label = (flows.get(flow_of[run_id]) or "").strip()
                 if label:
                     names[request_id] = label
+    # An agent or run that stays unnamed must not show through its key's name.
+    names.update(
+        _key_names(
+            db,
+            user,
+            [
+                row
+                for row in bare
+                if row.id not in names
+                and not row.managed_agent_id
+                and runs.get(row.id) not in flow_of
+                and row.runtime_session_id not in acting
+            ],
+        )
+    )
     return names
+
+
+def _key_names(
+    db: Session, user: models.User, rows: Sequence[models.ApprovalRequest]
+) -> dict[UUID, str]:
+    """Name the plain API key behind each request, in one read."""
+    keys = {row.api_key_id for row in rows if row.api_key_id}
+    if not keys:
+        return {}
+    found = {
+        key: name
+        for key, name, context in db.execute(
+            select(
+                models.ApiKey.id, models.ApiKey.name, models.ApiKey.context_data
+            ).where(
+                models.ApiKey.id.in_(keys),
+                models.ApiKey.account_id == user.account_id,
+            )
+        )
+        if not {"managed_agent_id", "flow_execution_id"} & set(context or {})
+    }
+    return {
+        row.id: f"API key {found[row.api_key_id]}"
+        for row in rows
+        if row.api_key_id in found
+    }
 
 
 def rule_text(context: dict[str, Any] | None) -> str | None:
@@ -1391,8 +1438,8 @@ def _assignment_entries(
         entries.append(
             InboxEntry(
                 id=f"assignment:{step.step_key}",
-                kind="assignments",
-                priority=PRIORITY["assignments"],
+                kind="steps",
+                priority=PRIORITY["steps"],
                 deadline=None,
                 requested=_aware(step.updated_at) or now,
                 revision=f"step:{step.step_key}:{step.revision}",
@@ -1877,12 +1924,17 @@ def _grouped(
         "discoveries": _discovery_entries,
         "failures": _failure_entries,
         "limits": _limit_entries,
-        "assignments": _assignment_entries,
     }
     entries: list[InboxEntry] = []
     for name, read in sources.items():
         if kind is None or kind == name:
             entries.extend(read(db, user, access, now, coverage))
+    if kind in (None, "steps", "assignments"):
+        entries.extend(
+            entry
+            for entry in _assignment_entries(db, user, access, now, coverage)
+            if kind is None or entry.kind == kind
+        )
     if kind in (None, "failures"):
         entries.extend(agent_entries(db, user, access, now, coverage))
     if kind in (None, "assignments"):

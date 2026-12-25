@@ -510,6 +510,43 @@ describe('Needs you and the Inbox badge', () => {
     expect(label(el)).to.equal('1 request needs your decision. 3 notices.');
   });
 
+  it('names handed steps and discoveries instead of claiming nothing waits', async () => {
+    (window.fetch as sinon.SinonStub).callsFake(async (input) =>
+      json(
+        String(input).endsWith('/inbox/count')
+          ? {
+              waiting: 4,
+              decisions: 0,
+              by_kind: { steps: 1, discoveries: 1, failures: 2 },
+            }
+          : {
+              items: [
+                row(1),
+                {
+                  ...row(2),
+                  id: 'assignment:agents',
+                  kind: 'steps',
+                  title: 'Jane Doe handed you Onboard agents',
+                  evidence: { step: 'agents', href: '/console/plan#agents' },
+                },
+              ],
+              next_cursor: null,
+            }
+      )
+    );
+    const el = await fixture<InboxNeedsYou>(
+      html`<inbox-needs-you></inbox-needs-you>`
+    );
+    await waitUntil(() => label(el).length > 0);
+    expect(label(el)).to.equal(
+      '1 plan step was handed to you. 1 new discovery to review. 2 notices.'
+    );
+    // A person waits for the step, so it stands before the notice.
+    expect(
+      el.shadowRoot!.querySelector('article[data-id]')!.getAttribute('data-id')
+    ).to.equal('assignment:agents');
+  });
+
   it('shows both counts and keeps Open Inbox in reach at 390px', async () => {
     await setViewport({ width: 390, height: 844 });
     await loadShoelaceTokens();
@@ -2215,6 +2252,36 @@ describe('Needs you: a saved read that the refresh changes', () => {
         'approval:new'
       );
       expect(writes).to.deep.equal([]);
+    });
+
+  for (const width of [390, 1440])
+    it(`says how many requests wait when another one comes at ${width}`, async () => {
+      await setViewport({ width, height: 900 });
+      items = [approval, row(2)];
+      const el = await revisit();
+      const root = el.shadowRoot!;
+      const height = root.querySelector('header')!.offsetHeight;
+      items = [
+        approval,
+        {
+          ...approval,
+          id: 'approval:new',
+          title: 'Example worker asks to publish',
+          evidence: { ...approval.evidence, request_id: 'new' },
+        } as InboxRow,
+        row(2),
+      ];
+      open();
+      await waitUntil(() => root.querySelector('button.latest'));
+      await el.updateComplete;
+      const count = root.querySelector<HTMLElement>('.count')!;
+      expect(count.textContent!.replace(/\s+/g, ' ').trim()).to.equal(
+        '2 requests waiting'
+      );
+      expect(count.innerText.trim()).to.equal(
+        width < 768 ? '2 waiting' : '2 requests waiting'
+      );
+      expect(root.querySelector('header')!.offsetHeight).to.equal(height);
     });
 
   it('updates a moved deadline and another vote in place', async () => {

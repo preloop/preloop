@@ -144,7 +144,7 @@ export class ConsoleReadCache {
    * Forget saved values without aborting pending reads. A read in flight
    * belongs to the same person and still saves its result.
    */
-  private dropSaved(): void {
+  dropSaved(): void {
     for (const [key, entry] of this.entries) {
       if (entry.pending) entry.saved = undefined;
       else this.entries.delete(key);

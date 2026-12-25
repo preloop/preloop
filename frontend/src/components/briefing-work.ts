@@ -454,7 +454,7 @@ function errorText(counts: NonNullable<ActivityDetails['counts']>): string {
 /**
  * Activity, expanded: tool call totals and the histogram with All, Errors
  * and Work; one newest-first list of case sentences, filtered by kind or
- * agent; adjacent identical calls folded with their count; each row expands
+ * agent; adjacent calls of one tool folded with their count; each row expands
  * to its evidence, links and Copy id; the record line closes the section.
  */
 @customElement('briefing-activity')
@@ -841,7 +841,7 @@ export class BriefingActivity extends WorkFeed<ActivityRead> {
         >${activityStatus(item) || 'No state recorded'} ·
         ${new Date(item.at).toLocaleString()}${
           item.count > 1
-            ? html` · ${plural(item.count, 'identical call')} in a row`
+            ? ` · ${plural(item.count, item.kind === 'tool' ? 'call' : 'event')}, newest first`
             : nothing
         }${
           item.estimated_cost != null

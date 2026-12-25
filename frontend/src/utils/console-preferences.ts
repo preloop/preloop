@@ -147,6 +147,10 @@ let checkingViews = 0;
 let stale = false;
 let pending: 'overview' | 'switch' | undefined;
 let returnTo: { from: string; to: string } | undefined;
+/** An agent page as New left it: Classic adds the session it opens there. */
+let agentPage: { path: string; href: string } | undefined;
+/** Going back to New at the address this person left it from. */
+let returning = false;
 let comparison = consumeClassicComparison();
 /** Tests only: a choice that a mounted shell's own read cannot overwrite. */
 let testChoice: boolean | null = null;
@@ -195,6 +199,15 @@ export function isClassicConsoleKnown(): boolean {
 /** Run the leave guard without starting Briefing on the way to Classic. */
 export function returningToOverview(): boolean {
   return pending === 'overview';
+}
+
+/**
+ * How the page on screen follows a frame that just changed: not at all when
+ * another address opens next, and without asking twice about its edits.
+ */
+export function framePageChange(): 'moves' | 'agreed' | 'ask' {
+  if (returning) return 'moves';
+  return pending ? 'agreed' : 'ask';
 }
 
 export function getNavigation(): ConsoleNavigation | null {
@@ -308,6 +321,7 @@ function notify(change: PreferenceChange = 'preferences'): void {
 function clearNavigation(): void {
   clearBootAccount();
   navigation = null;
+  accessReadAt = 0;
   projecting = initialMask = undefined;
 }
 
@@ -738,6 +752,27 @@ async function confirmed(): Promise<void> {
   while (provisional && reading) await reading;
 }
 
+/** Least time between two reads of the person's access from `confirmAccess`. */
+export const ACCESS_FRESH_MS = 10_000;
+let accessReadAt = 0;
+
+/**
+ * Read the person's access again, so that the next page matches it. Returns
+ * nothing when there is nothing to wait for. A failed read changes nothing.
+ */
+export function confirmAccess(): Promise<void> | undefined {
+  if (
+    !isNewConsole() ||
+    !navigation ||
+    Date.now() - accessReadAt < ACCESS_FRESH_MS
+  )
+    return undefined;
+  return loadNavigation().then(
+    () => undefined,
+    () => undefined
+  );
+}
+
 /** Refresh the authorized mask without replacing a valid hit on a transient error. */
 export function loadNavigation(): Promise<ConsoleNavigation | null> {
   if (projecting) return projecting;
@@ -763,6 +798,7 @@ export function loadNavigation(): Promise<ConsoleNavigation | null> {
       }
       resyncedScope = undefined;
       navigation = data;
+      accessReadAt = Date.now();
       rememberNavigation(data);
       notify();
       return data;
@@ -1158,15 +1194,27 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
       : undefined
     : legacyTarget();
   pending = !on && to === '/console' ? 'overview' : 'switch';
+  returning = on && !!to;
   notify();
   try {
     if (!on && to && !(await replaceRoute(to, signal))) return false;
+    // The page is built again in the other frame. Unsaved edits are asked
+    // about first, so staying with them also keeps the console.
+    if (!to && !(await router.mayRebuild())) return false;
+    if (signal.aborted) return false;
     const target = router.location;
+    const here = location.pathname + location.search + location.hash;
+    const suffix = consoleRouteSuffix(location.search, location.hash);
+    const agent = !to && /^\/console\/agents\/[^/]+$/.test(from);
+    if (on && agent && agentPage?.path === from)
+      history.replaceState(history.state, '', agentPage.href);
     try {
       if (!on && preferences.revision !== revision)
         throw new Error('Confirm the current view.');
       await updateConsolePreferences({ new_console: on });
     } catch (error) {
+      if (agent && location.pathname === from)
+        history.replaceState(history.state, '', here);
       // Do not move a user who has since left the fallback or changed accounts.
       if (
         !on &&
@@ -1186,8 +1234,10 @@ export async function setNewConsole(on: boolean): Promise<boolean> {
     if (signal.aborted) return false;
     returnTo =
       !on && to && router.location === target ? { from, to } : undefined;
+    agentPage = !on && agent ? { path: from, href: from + suffix } : undefined;
     return true;
   } finally {
+    returning = false;
     if (!signal.aborted) {
       pending = undefined;
       notify();

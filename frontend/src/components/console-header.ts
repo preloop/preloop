@@ -30,6 +30,7 @@ import '@shoelace-style/shoelace/dist/components/spinner/spinner.js';
 import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import './talking-indicator';
 import './theme-switcher.ts';
+import { consoleMoves } from '../utils/console-moves';
 import './console-frame-switch';
 import './user-avatar.ts';
 import * as api from '../api';
@@ -85,6 +86,8 @@ export function personHelpLinks(
   if (!hasBrandConfig()) return [];
   const brand = getBrandConfig();
   const links: [string, string][] = [];
+  if (isNewConsole() && consoleMoves().length)
+    links.push(['What moved', 'what-moved']);
   if (cloudSupport) links.push(['Ask Preloop support', 'cloud-support']);
   if (brand.docs_url) links.push(['Documentation', brand.docs_url]);
   const changelog = releaseBlogUrl(brand.changelog_url, version);
@@ -93,6 +96,7 @@ export function personHelpLinks(
     links.push(['Report an issue', brand.report_issue_url]);
   return links.filter(([, value]) => {
     if (value === 'cloud-support') return cloudSupport;
+    if (value === 'what-moved') return true;
     try {
       return ['https:', 'http:'].includes(
         new URL(value, location.origin).protocol
@@ -104,6 +108,10 @@ export function personHelpLinks(
 }
 
 export function openPersonHelp(value: string): void {
+  if (value === 'what-moved') {
+    void import('./what-moved').then((module) => module.openWhatMoved());
+    return;
+  }
   if (value === 'cloud-support') {
     window.dispatchEvent(new Event('preloop-open-support'));
     return;

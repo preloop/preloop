@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.models.crud.action_receipt import undo_id
+from preloop.models.crud.approval_request import crud_approval_request
 
 Log = models.AuditLog
 Approval = models.ApprovalRequest
@@ -222,16 +223,31 @@ def _contains(column: Any, value: str) -> Any:
     return cast(column, String).icontains(value, autoescape=True)
 
 
+def _state(halt_cutoff: datetime | None) -> Any:
+    """An approval's state as the list shows it, before a sweep writes it.
+
+    Args:
+        halt_cutoff: Result of ``crud_approval_request.stale_pending_cutoff``.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return case(
+        (crud_approval_request._stale_pending(now, halt_cutoff), "expired"),
+        else_=cast(Approval.status, String),
+    )
+
+
 def _events(
     account_id: UUID,
     filters: dict[str, Any],
     group: str | None = None,
     *,
     linked_only: bool = False,
+    halt_cutoff: datetime | None = None,
 ) -> Any:
     """Return one normalized key per matching audit row or decision."""
     actor = models.User
     vote = _decisions(account_id)
+    state = _state(halt_cutoff)
     aid = _text("approval_id")
     corr = _text("correlation_id")
     key = _group()
@@ -292,7 +308,7 @@ def _events(
         literal(False).label("approval"),
         case((Log.action == "tool_call", 0), else_=1).label("priority"),
         outcome.label("outcome"),
-        cast(Approval.status, String).label("decision"),
+        state.label("decision"),
         Log.status.label("status"),
     )
     query = (
@@ -326,7 +342,7 @@ def _events(
         literal(True).label("approval"),
         literal(2).label("priority"),
         cast(Approval.status, String).label("outcome"),
-        cast(Approval.status, String).label("decision"),
+        state.label("decision"),
         cast(Approval.status, String).label("status"),
     ).where(Approval.account_id == account_id, decision_stamp.is_not(None))
     if filters.get("q"):
@@ -397,7 +413,7 @@ def _events(
             )
         )
     for name, col in (
-        ("decision", cast(Approval.status, String)),
+        ("decision", state),
         ("session_id", Approval.runtime_session_id),
     ):
         if value := filters.get(name):
@@ -510,7 +526,10 @@ def _events(
         # A call can require approval, receive it, and then fail. Match the
         # whole scoped lifecycle, even if a different child carries each state.
         history = _events(
-            account_id, {k: filters.get(k) for k in ("start", "end")}, group
+            account_id,
+            {k: filters.get(k) for k in ("start", "end")},
+            group,
+            halt_cutoff=halt_cutoff,
         )
         combine = or_ if filters.get("outcome_match") == "any" else and_
         matching = (
@@ -521,12 +540,12 @@ def _events(
                     *(
                         func.bool_or(
                             or_(
-                                history.c.outcome == state,
-                                history.c.decision == state,
-                                history.c.status == state,
+                                history.c.outcome == wanted,
+                                history.c.decision == wanted,
+                                history.c.status == wanted,
                             )
                         )
-                        for state in set(states)
+                        for wanted in set(states)
                     )
                 )
             )
@@ -614,6 +633,7 @@ def count_groups(
     filters: dict[str, Any],
     *,
     cap: int | None = None,
+    halt_cutoff: datetime | None = None,
 ) -> tuple[int, bool]:
     """Count the timeline lines of a selection.
 
@@ -626,6 +646,7 @@ def count_groups(
         account_id: Account whose audit rows are read.
         filters: The selection, as for :func:`read`.
         cap: Most rows a bounded part reads, or None for no bound.
+        halt_cutoff: Halt that freezes the deadline of undecided requests.
 
     Returns:
         The count and whether a bounded part stopped at ``cap``. When it did,
@@ -644,7 +665,7 @@ def count_groups(
         rest = db.scalar(select(func.count()).select_from(unlinked.subquery())) or 0
         if cap is not None and rest > cap:
             return cap, True
-    events = _events(account_id, filters, linked_only=split)
+    events = _events(account_id, filters, linked_only=split, halt_cutoff=halt_cutoff)
     groups = select(events.c.group_id).distinct()
     if cap is not None:
         groups = groups.limit(cap + 1)
@@ -674,20 +695,26 @@ def read(
     count: bool = False,
     cap: int | None = None,
     export: bool = False,
+    halt_cutoff: datetime | None = None,
 ) -> Any:
     """Select identifiers before hydrating rows. A cursor never splits a group.
 
     With ``count``, return the number of groups, as :func:`count_groups`.
+    ``halt_cutoff`` is the halt that freezes the deadline of undecided requests.
     """
     split = not group and not export and _splits(filters)
-    events = _events(account_id, filters, group, linked_only=split)
+    events = _events(
+        account_id, filters, group, linked_only=split, halt_cutoff=halt_cutoff
+    )
     singles = _singletons(account_id, filters) if split else None
     if count:
         if group:
             # One group is never split: count its own lines.
             lines = select(events.c.group_id).distinct().subquery()
             return db.scalar(select(func.count()).select_from(lines)) or 0
-        return count_groups(db, account_id, filters, cap=cap)[0]
+        return count_groups(db, account_id, filters, cap=cap, halt_cutoff=halt_cutoff)[
+            0
+        ]
     rows = events
     if not group and not export:
         rows = (

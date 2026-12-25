@@ -394,7 +394,7 @@ describe('Home Activity and Delivery bodies', () => {
     );
   });
 
-  it('folds identical calls, expands evidence with links and Copy id, and ends with the record line', async () => {
+  it('folds calls of one tool, expands evidence with links and Copy id, and ends with the record line', async () => {
     const write = sinon.stub().resolves();
     sinon.stub(navigator, 'clipboard').value({ writeText: write });
     const el = await fixture<BriefingActivity>(
@@ -428,7 +428,7 @@ describe('Home Activity and Delivery bodies', () => {
     await el.updateComplete;
     expect(first.getAttribute('aria-expanded')).to.equal('true');
     const evidence = root.querySelector('#ev-e1')!;
-    expect(evidence.textContent).to.contain('12 identical calls in a row');
+    expect(evidence.textContent).to.contain('12 calls, newest first');
     expect(evidence.querySelector('a[href="/console/agents/a1"]')).to.exist;
     expect(
       evidence.querySelector('a[href^="/console/audit?"]')!.getAttribute('href')

@@ -236,6 +236,39 @@ describe('Grouped extension decisions', () => {
       .to.contain('Version 1.5.0 · Device dddddddd')
       .and.contain(old);
   });
+  it('says why Review is grey and brings the required box into view', async () => {
+    api = mockApi({
+      routes: [
+        page({
+          hashes: [hash, old],
+          files: [{ ...reported.files[0], verification: 'unverified' }],
+        }),
+      ],
+    });
+    const root = await dialog();
+    const missing = (): HTMLElement | null => root.querySelector('.missing');
+    expect(missing()).to.equal(null);
+    await click(root, 'Pin');
+    expect(missing()!.textContent!.trim()).to.equal('Choose one hash first');
+    expect(button(root, 'Review').hasAttribute('disabled')).to.equal(true);
+    const radio = root.querySelector<HTMLInputElement>('.hash-choice input')!;
+    await waitUntil(() => root.activeElement === radio);
+    radio.click();
+    await waitUntil(
+      () =>
+        missing()!.textContent!.trim() === 'Accept the listed hashes first' &&
+        root.activeElement?.matches('.accept')
+    );
+    const box = root.querySelector('sl-checkbox.accept')!;
+    (root.querySelector('sl-button') as HTMLElement).focus();
+    missing()!.click();
+    await waitUntil(() => root.activeElement === box);
+    box.checked = true;
+    box.dispatchEvent(new CustomEvent('sl-change'));
+    await nextFrame();
+    expect(missing()).to.equal(null);
+    expect(button(root, 'Review').hasAttribute('disabled')).to.equal(false);
+  });
   it('stops on an Inbox hash that left the inventory', async () => {
     api = mockApi({ routes: [page()] });
     const selected = {

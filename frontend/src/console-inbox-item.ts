@@ -21,6 +21,7 @@ import type { CursorSource } from './console-paging';
 
 export type InboxKind =
   | 'access'
+  | 'steps'
   | 'discoveries'
   | 'approvals'
   | 'failures'
@@ -82,6 +83,7 @@ export const INBOX_KINDS: ReadonlyArray<readonly [InboxKind, string]> = [
   ['approvals', 'Approvals'],
   ['questions', 'Questions'],
   ['access', 'Access requests'],
+  ['steps', 'Plan steps'],
   ['discoveries', 'New discoveries'],
   ['failures', 'Failures and setup'],
   ['limits', 'Limits and prices'],
@@ -211,8 +213,9 @@ export function groupOf(kind: InboxKind): InboxGroup {
   return PROBLEM_KINDS.has(kind) ? 'problems' : 'requests';
 }
 
-/** Item ids of requests and discoveries; every other id is a problem's. */
-const REQUEST_ID = /^(approval|access|server-request|discovery|review):/;
+/** Item ids of requests, handed steps and discoveries; every other id is a problem's. */
+const REQUEST_ID =
+  /^(approval|access|server-request|assignment|discovery|review):/;
 
 /** The place that lists one linked item or one exact notice search. */
 function groupOfLink(params: URLSearchParams): InboxGroup {
@@ -229,7 +232,7 @@ export function groupOfItem(id: string | null): InboxGroup {
 /** How many wait in one place, apart from the new discoveries. */
 export function groupCount(counts: InboxCounts, group: InboxGroup): number {
   const kinds: Iterable<InboxKind> =
-    group === 'problems' ? PROBLEM_KINDS : DECISION_KINDS;
+    group === 'problems' ? PROBLEM_KINDS : REQUEST_KINDS;
   let sum = 0;
   for (const kind of kinds) sum += counts.by_kind[kind] ?? 0;
   return sum;
@@ -241,23 +244,64 @@ export function problemsText(counts: InboxCounts): string {
   return `${counts.partial ? 'at least ' : ''}${n.toLocaleString()} problem${n === 1 ? '' : 's'}`;
 }
 
-/** Waiting decisions and notices, counted apart (#3355). */
-export function decisionSentence(decisions: number, notices: number): string {
-  const asked =
-    decisions === 1
-      ? '1 request needs your decision.'
-      : decisions
-        ? `${decisions.toLocaleString()} requests need your decision.`
-        : 'No requests need your decision.';
-  if (!notices) return decisions ? asked : 'Nothing is waiting for you.';
-  return `${asked} ${notices.toLocaleString()} notice${notices === 1 ? '' : 's'}.`;
+/** What waits beside the decisions, when the counts are split by kind. */
+export interface InboxAsides {
+  steps: number;
+  discoveries: number;
 }
 
-/** Kinds that someone asked for and this person decides. The rest are notices. */
+export function inboxAsides(
+  counts: Partial<Pick<InboxCounts, 'by_kind'>> | undefined
+): InboxAsides {
+  return {
+    steps: counts?.by_kind?.steps ?? 0,
+    discoveries: counts?.by_kind?.discoveries ?? 0,
+  };
+}
+
+/** Waiting decisions, steps, discoveries and notices, counted apart (#3355). */
+export function decisionSentence(
+  decisions: number,
+  notices: number,
+  { steps, discoveries }: InboxAsides = { steps: 0, discoveries: 0 }
+): string {
+  const say = (n: number, one: string, many: string): string[] =>
+    n ? [n === 1 ? `1 ${one}` : `${n.toLocaleString()} ${many}`] : [];
+  const parts = [
+    ...say(
+      decisions,
+      'request needs your decision.',
+      'requests need your decision.'
+    ),
+    ...say(
+      steps,
+      'plan step was handed to you.',
+      'plan steps were handed to you.'
+    ),
+    ...say(
+      discoveries,
+      'new discovery to review.',
+      'new discoveries to review.'
+    ),
+  ];
+  if (!parts.length) {
+    if (!notices) return 'Nothing is waiting for you.';
+    parts.push('No requests need your decision.');
+  }
+  return [...parts, ...say(notices, 'notice.', 'notices.')].join(' ');
+}
+
+/** Kinds that someone asked for and this person decides. */
 export const DECISION_KINDS: ReadonlySet<InboxKind> = new Set([
   'approvals',
   'questions',
   'access',
+]);
+
+/** Everything a person asked of this person. The rest are notices. */
+export const REQUEST_KINDS: ReadonlySet<InboxKind> = new Set([
+  ...DECISION_KINDS,
+  'steps',
 ]);
 
 const INBOX = REST_API_PREFIX + '/console/inbox';
@@ -597,7 +641,8 @@ export class InboxCountEvent extends CustomEvent<number> {
 type BadgeSnapshot = Pick<
   InboxCounts,
   'waiting' | 'partial' | 'count' | 'scope' | 'next_expiry' | 'decisions'
->;
+> &
+  Partial<Pick<InboxCounts, 'by_kind'>>;
 let published: BadgeSnapshot | undefined;
 let pendingDelta = 0;
 
@@ -626,9 +671,18 @@ function bindCount(): number {
 }
 
 function publish(snapshot: BadgeSnapshot): void {
-  const { waiting, count, scope, partial, next_expiry, decisions } = snapshot;
+  const { waiting, count, scope, partial, next_expiry, decisions, by_kind } =
+    snapshot;
   if (!Number.isSafeInteger(waiting) || waiting < 0) return;
-  published = { waiting, count, scope, partial, next_expiry, decisions };
+  published = {
+    waiting,
+    count,
+    scope,
+    partial,
+    next_expiry,
+    decisions,
+    by_kind,
+  };
   const badge = inboxBadge(boundCache);
   window.dispatchEvent(
     new InboxCountEvent(
@@ -640,8 +694,8 @@ function publish(snapshot: BadgeSnapshot): void {
 }
 
 /**
- * Waiting decisions (approvals, questions, access requests) for the
- * navigation badge, so notices never inflate it. Undefined when the server
+ * Waiting requests (approvals, questions, access requests and handed plan
+ * steps) for the navigation badge, so notices never inflate it. Undefined when the server
  * does not report the split.
  */
 export function inboxDecisions(): number | undefined {
@@ -649,7 +703,11 @@ export function inboxDecisions(): number | undefined {
   if (decisions === undefined || !Number.isSafeInteger(decisions)) return;
   // Pending policy reviews are decisions too, as in inboxBadge().
   const preview = policyPreview(boundCache)?.count ?? 0;
-  return Math.max(0, decisions + pendingDelta) + preview;
+  return (
+    Math.max(0, decisions + pendingDelta) +
+    preview +
+    inboxAsides(published).steps
+  );
 }
 
 /** The last waiting count published to the badge, if any. */

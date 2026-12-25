@@ -60,6 +60,7 @@ Kind = Literal[
     "approvals",
     "questions",
     "access",
+    "steps",
     "discoveries",
     "failures",
     "limits",

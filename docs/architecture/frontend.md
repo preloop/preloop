@@ -469,6 +469,12 @@ Switching back from Start or Rollout plan returns to the classic dashboard.
   `GET /api/v1/console/inbox/count` reports a partial result when a bounded
   source has more rows. Direct links to server findings also work on
   installations that expose them through the optional findings API.
+  A plan step handed to a person has its own kind, `steps`, and stands with the
+  requests; notices about hand-offs stay `assignments`.
+- A decision the server refused is kept in `src/console-refusals.ts` and shown
+  above every page by `refused-decisions` until the person puts it away.
+- The router asks the shell through `beforePage` before it builds another page,
+  so that the page matches the person's current access.
 - Home reads three live sessions once for its "working now" line
   (`src/components/working-now.ts`) and again only when the person returns to
   the page after a minute. It needs `view_runtime_sessions`.

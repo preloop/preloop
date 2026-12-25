@@ -757,6 +757,64 @@ describe('Agents and connections directories', () => {
       resetConsolePreferencesForTest();
     }
   });
+  it('keeps Cards or Canvas for the next visit, whichever console chose it', async () => {
+    const KEY = 'preloop.agents.view_mode';
+    api = mockApi({
+      routes: [
+        page(agents, rows),
+        { path: summary, body: {} },
+        {
+          path: '/api/v1/agents',
+          body: { items: [], total: 0, limit: 50, offset: 0 },
+        },
+      ],
+    });
+    await import('./agents-view');
+    setNewConsoleForTest(true);
+    setConsoleSession({ ...session, permissions: ['view_agents'] });
+    const visit = async (path: string) => {
+      history.replaceState({}, '', path);
+      const host = await fixture(html`<agents-view></agents-view>`);
+      await waitUntil(() =>
+        host.shadowRoot!.querySelector('.mode-switch, agent-inventory')
+      );
+      return host.shadowRoot!;
+    };
+    try {
+      localStorage.setItem(KEY, 'cards');
+      const cards = await visit('/console/agents');
+      expect(location.search).to.equal('?view=cards');
+      expect(
+        cards.querySelector('[aria-current="page"]')!.getAttribute('data-mode')
+      ).to.equal('cards');
+
+      // A filtered link shows the list it names, and changes no choice.
+      const filtered = await visit('/console/agents?q=build');
+      expect(filtered.querySelector('.mode-switch')).to.equal(null);
+      expect(localStorage.getItem(KEY)).to.equal('cards');
+
+      // Usage and cost is a look aside. List is a choice.
+      const press = (root: ShadowRoot, mode: string) => {
+        const link = root.querySelector<HTMLElement>(`[data-mode="${mode}"]`)!;
+        link.addEventListener('click', (event) => event.preventDefault());
+        link.click();
+      };
+      const again = await visit('/console/agents');
+      press(again, 'metrics');
+      expect(localStorage.getItem(KEY)).to.equal('cards');
+      press(again, 'canvas');
+      expect(localStorage.getItem(KEY)).to.equal('canvas');
+      press(again, 'list');
+      expect(localStorage.getItem(KEY)).to.equal('list');
+      const list = await visit('/console/agents');
+      expect(location.search).to.equal('');
+      expect(list.querySelector('.mode-switch')).to.equal(null);
+    } finally {
+      localStorage.removeItem(KEY);
+      setConsoleSession(null);
+      resetConsolePreferencesForTest();
+    }
+  });
   it('never paints withheld or absent spend as a zero in any view', async () => {
     const base = {
       agent_kind: 'claude_code',

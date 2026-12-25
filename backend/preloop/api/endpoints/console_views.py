@@ -388,6 +388,7 @@ class PinnedView(BaseModel):
                 None: True,
                 "access": f.state in children.get("access", []),
                 "discoveries": access.manage_agents,
+                "steps": True,
                 "assignments": True,
                 "failures": (
                     access.view_agents
