@@ -9,6 +9,7 @@ import {
   consoleSessionResolving,
 } from '../../../console-session';
 import { ModelDirectory } from '../model-providers';
+import { reviewDefaultRemoval } from '../default-model';
 import '../model-providers';
 import {
   isNewConsole,
@@ -690,6 +691,7 @@ export class AIModelsView extends LitElement {
     this.stopClassic();
   }
   private stopClassic(): void {
+    this.defaultReview?.abort();
     this.acceptAdditionNotice = false;
     this.additionalModelsWarning = null;
     this.unsubscribeSnapshotReset?.();
@@ -1751,6 +1753,13 @@ export class AIModelsView extends LitElement {
         icon: 'star',
         onClick: () => void this.handleSetDefault(model),
       });
+    } else {
+      actions.push({
+        id: 'remove-default',
+        label: 'Remove default',
+        icon: 'star',
+        onClick: () => void this.handleRemoveDefault(model),
+      });
     }
     // Danger outline, last, after a gap (DESIGN.md "Destructive actions"): a
     // column of solid red circles read as a column of alarms.
@@ -2432,6 +2441,19 @@ export class AIModelsView extends LitElement {
       this.error =
         error instanceof Error ? error.message : 'Failed to set default model';
     }
+  }
+
+  private defaultReview?: AbortController;
+
+  async handleRemoveDefault(model: AIModel): Promise<void> {
+    this.additionalModelsWarning = null;
+    this.defaultReview?.abort();
+    this.defaultReview = new AbortController();
+    await reviewDefaultRemoval(
+      { id: model.id, name: model.name, kind: model.model_kind || 'llm' },
+      this.defaultReview.signal,
+      () => (this.isConnected ? this.fetchModels() : undefined)
+    );
   }
 
   async deleteModel() {

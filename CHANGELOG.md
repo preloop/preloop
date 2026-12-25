@@ -146,10 +146,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Models on the New console marks the account default with a chip, offers
+  **Remove default** with a review of what follows it and Undo, and has a
+  checkbox on each of the account's own rows instead of a selection mode.
+  Classic's row menu can remove the default too.
+- `PUT /api/v1/ai-models/{id}` takes an optional `expected_default_model_id`
+  with `is_default`. It answers 409 and changes nothing when the account's
+  default is another one, so Undo never replaces a default chosen meanwhile.
 - `GET /api/v1/auth/api-usage` now excludes new session GETs for approval
   lists, account gateway summaries, runner notices, approval bypass status
   and kill switch status. Traffic totals and historical counts are unchanged.
-
 - **Use Classic** and **New console** build the page again, so no page of one
   console stays inside the other. Unsaved edits, also an unsaved flow draft, are
   asked about first; **Stay** keeps the page and the console.
