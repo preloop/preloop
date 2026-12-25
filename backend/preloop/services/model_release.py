@@ -22,8 +22,10 @@ PROVIDER_GROUPS = {
 }
 
 # A preview can differ in price, limits and data terms from the release.
+# Clients choose the id, so this only finds the marker and never backtracks
+# over the text around it.
 _PRERELEASE_RE = re.compile(
-    r"^(?P<base>.+?)-(?:preview|experimental|exp|beta|alpha|rc)(?:[-.0-9].*)?$"
+    r"-(?:preview|experimental|exp|beta|alpha|rc)(?=[-.0-9]|\Z)"
 )
 
 # ``latest`` moves upstream, so an id that carries it has no fixed version.
@@ -87,9 +89,9 @@ class ModelRelease:
 
 def _parse(group: str, identifier: str) -> Optional[ModelRelease]:
     prerelease = False
-    match = _PRERELEASE_RE.match(identifier)
-    if match is not None:
-        identifier, prerelease = match.group("base"), True
+    marker = _PRERELEASE_RE.search(identifier)
+    if marker is not None:
+        identifier, prerelease = identifier[: marker.start()], True
     for pattern in _GRAMMARS[group]:
         found = pattern.fullmatch(identifier)
         if found is None:

@@ -7,6 +7,7 @@ through the gateway: first use, refusals, audit and the listing endpoints.
 from __future__ import annotations
 
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Iterator, Optional
@@ -34,7 +35,7 @@ from preloop.services.model_allowlist import (
 )
 from preloop.services.model_gateway_auth import ModelGatewayAuthContext
 from preloop.services.model_gateway_errors import ModelGatewayAPIError
-from preloop.services.model_release import parse_release
+from preloop.services.model_release import parse_release, parse_release_entry
 from preloop.services.openai_gateway import OpenAIGatewayService
 from preloop.services.subject_governance import (
     get_subject_governance,
@@ -95,6 +96,15 @@ def test_release_vectors() -> None:
         )
         expected = (vector["family"], vector["version"], vector["prerelease"])
         assert parsed == expected, vector["id"]
+
+
+def test_long_ids_parse_in_linear_time() -> None:
+    """A client picks the id, so a crafted one must not stall the gateway."""
+    crafted = "a" + "-rc-a" * 50_000 + "\n"
+    started = time.perf_counter()
+    assert parse_release("openai", crafted) is None
+    assert parse_release_entry(crafted) is None
+    assert time.perf_counter() - started < 5
 
 
 def test_other_family_stays_refused() -> None:
