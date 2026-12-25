@@ -14,7 +14,7 @@ import type { ApprovalRequest, ApprovalDecisionOptions } from '../types';
 import {
   awaitsMyDecision,
   normalizeApprovalRequest,
-  approvalStatusLabel,
+  approvalOutcomeLabel,
   approvalStatusVariant,
 } from '../utils/approvals';
 import './approval-request-content';
@@ -354,7 +354,7 @@ export class SessionApprovalCard extends LitElement {
           pill
           class="chip"
           variant=${approvedAtTimeout ? 'neutral' : approvalStatusVariant(r.status)}
-          >${approvedAtTimeout ? 'Approved at timeout' : approvalStatusLabel(r.status)}</sl-badge
+          >${approvedAtTimeout ? 'Approved at timeout' : approvalOutcomeLabel(r)}</sl-badge
         >
       </header>
       ${r.agent_reasoning ? html`<p><strong>Why the agent wants this</strong><br />${r.agent_reasoning}</p>` : nothing}

@@ -1356,6 +1356,12 @@ class ApprovalService:
                 }
             if tool_source := recorded_tool_source(approval_request.rule_context):
                 audit_details = {**(audit_details or {}), "tool_source": tool_source}
+            from preloop.services.approval_window import asked_locally_on_expiry
+
+            if approval_request.status == "expired" and asked_locally_on_expiry(
+                approval_request.rule_context
+            ):
+                audit_details = {**(audit_details or {}), "asked_locally": True}
             await self._enqueue_lifecycle(
                 account_id=str(approval_request.account_id),
                 approval_id=approval_request.id,

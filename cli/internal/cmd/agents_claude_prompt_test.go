@@ -3,13 +3,17 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -27,6 +31,8 @@ type promptServer struct {
 	mu      sync.Mutex
 	posted  []map[string]interface{}
 	expired []string
+	// closed holds the tool use ids the expire calls named.
+	closed []interface{}
 }
 
 func newPromptServer(t *testing.T, respond http.HandlerFunc) *promptServer {
@@ -43,7 +49,10 @@ func newPromptServer(t *testing.T, respond http.HandlerFunc) *promptServer {
 			respond(w, r)
 		case strings.HasSuffix(r.URL.Path, "/expire"):
 			s.mu.Lock()
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			s.expired = append(s.expired, r.URL.Path)
+			s.closed = append(s.closed, body["tool_use_id"])
 			s.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]string{"status": "expired"})
 		default:
@@ -393,6 +402,66 @@ func TestClaudePromptClosesApprovalAnsweredLocally(t *testing.T) {
 		if _, expired := server.calls(); len(expired) != 1 {
 			t.Errorf("subagent=%v expire calls=%v", subagent, expired)
 		}
+		if !reflect.DeepEqual(server.closed, []interface{}{"t1"}) {
+			t.Errorf("subagent=%v named calls %v, want t1", subagent, server.closed)
+		}
+	}
+}
+
+// Claude Code ends the hook when the person answers No in the terminal.
+func TestClaudePromptClosesApprovalWhenTheHookIsStopped(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no SIGTERM to a process on Windows")
+	}
+	// Keep a signal that arrives outside the hook from ending the test run.
+	guard := make(chan os.Signal, 1)
+	signal.Notify(guard, syscall.SIGTERM)
+	defer signal.Stop(guard)
+	server := newPromptServer(t, func(_ http.ResponseWriter, r *http.Request) {
+		self, _ := os.FindProcess(os.Getpid())
+		_ = self.Signal(syscall.SIGTERM)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+		}
+	})
+	claudePromptHome(t, server.URL)
+	start := time.Now()
+	out := invokeClaudeHook(t, "PermissionRequest", claudePromptEvent, false)
+	if len(out) != 0 || time.Since(start) > 3*time.Second {
+		t.Errorf("out=%v after %s", out, time.Since(start))
+	}
+	if _, expired := server.calls(); len(expired) != 1 {
+		t.Errorf("expire calls=%v", expired)
+	}
+}
+
+// The route's window ended first: Claude Code asks next, so the hook names the
+// call and the server can match the report that it ran.
+func TestClaudePromptNamesTheCallWhenTheRouteTimedOut(t *testing.T) {
+	previous := claudePromptPollInterval
+	claudePromptPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { claudePromptPollInterval = previous })
+	for _, known := range []bool{true, false} {
+		transcript := filepath.Join(t.TempDir(), "session-a.jsonl")
+		if known {
+			use := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cd logs; rm old/*","description":"Clear old logs"}}]}}` + "\n"
+			_ = os.WriteFile(transcript, []byte(use), 0o600)
+		}
+		server := newPromptServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			time.Sleep(200 * time.Millisecond)
+			_, _ = w.Write([]byte(`{"decision":"deny","reason":"Approval expired","timed_out":true,"request_id":"r1"}`))
+		})
+		claudePromptHome(t, server.URL)
+		path, _ := json.Marshal(transcript)
+		raw := strings.Replace(claudePromptEvent, `"session_id"`, `"transcript_path":`+string(path)+`,"session_id"`, 1)
+		out := invokeClaudeHook(t, "PermissionRequest", raw, false)
+		if out["hookSpecificOutput"] != nil || !strings.Contains(fmt.Sprint(out["systemMessage"]), "Answer it here") {
+			t.Errorf("known=%v out=%v", known, out)
+		}
+		if known && !reflect.DeepEqual(server.closed, []interface{}{"t1"}) || !known && len(server.closed) != 0 {
+			t.Errorf("known=%v named calls %v", known, server.closed)
+		}
 	}
 }
 
@@ -472,18 +541,21 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 	if err := installApprovalHooks(agent, "https://example.com", "agt_x", nil); err != nil {
 		t.Fatal(err)
 	}
+	noRoute := []string{"Not asked in Preloop", "no approval route", "/console/inbox/approval-routes?edit_workflow=new"}
 	for name, tc := range map[string]struct {
 		body string
 		want []string
 	}{
 		"on":             {`{"enforced":true,"route_name":"Team","route_id":"r1","timeout_seconds":300}`, []string{"Asked in Preloop", "Team, timeout 5 min", "only in Preloop", "edit_workflow=r1", "43200"}},
 		"long":           {`{"enforced":true,"workflow_name":"Team","workflow_id":"r1","timeout_seconds":43200}`, []string{"Team, timeout 12 h"}},
-		"old server off": {`{"enforced":false,"route_name":"Team"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
-		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
-		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
-		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
-		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},
+		"old server off": {`{"enforced":false,"route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "Update the server", "/console/agents/agent-1?tab=tools"}},
+		"native off":     {`{"enforced":false,"claude_code_prompts":"ask","claude_code_prompts_source":"default","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "Team, timeout 5 min", "nothing is set", "Native approvals are off", "does not affect these prompts", "/console/agents/agent-1?tab=tools"}},
+		"agent asks":     {`{"enforced":true,"claude_code_prompts":"ask","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Asked in Preloop", "setting on this agent decides"}},
+		"agent terminal": {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"agent","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "setting on this agent decides", "/console/agents/agent-1?tab=tools"}},
+		"account":        {`{"enforced":true,"claude_code_prompts":"terminal","claude_code_prompts_source":"account","route_name":"Team","route_id":"r1"}`, []string{"Not asked in Preloop", "account default decides", "Claude Code's own prompts"}},
 		"no route":       {`{"enforced":true}`, []string{"no approval route"}},
+		"preview route":  {`{"enforced":true,"claude_code_prompts":"ask","workflow_name":"Agent Tool Approvals","workflow_id":null,"timeout_seconds":300}`, noRoute},
+		"route missing":  {`{"enforced":true,"claude_code_prompts":"ask","workflow_name":"Team","workflow_id":"r1","issue_codes":["approval_route_missing"]}`, noRoute},
 		"unknown answer": {`{}`, []string{"could not be checked"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -495,6 +567,12 @@ func TestClaudePromptStatusSaysWhetherItWorks(t *testing.T) {
 			}))
 			defer server.Close()
 			got := claudePromptStatus(agent, api.NewClientWithToken(server.URL, "test-token"))
+			if strings.Contains(got, "edit_workflow= ") || strings.Contains(got, "edit_workflow=\n") {
+				t.Errorf("link without a route: %q", got)
+			}
+			if tc.want[0] == "Not asked in Preloop" && strings.Contains(got, "Asked in Preloop.") {
+				t.Errorf("says both: %q", got)
+			}
 			for _, want := range append(tc.want, "hook installed") {
 				if !strings.Contains(got, want) {
 					t.Errorf("%q lacks %q", got, want)
