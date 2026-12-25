@@ -2546,7 +2546,9 @@ async def _ask_without_workflow(
     *,
     rule_outcome: Any = None,
     approvals_off: bool = False,
-    prompts_local: bool = False,
+    prompts: str = "ask",
+    halted: bool = False,
+    decided: Optional[dict[str, Any]] = None,
     workflow: Any = None,
     configure: AsyncMock | None = None,
     **kwargs: Any,
@@ -2557,7 +2559,9 @@ async def _ask_without_workflow(
         source: Hook source reported by the adapter.
         rule_outcome: Result of the native access rules, None when none match.
         approvals_off: Whether native tool approvals are switched off.
-        prompts_local: Whether Claude Code's own prompts stay in the terminal.
+        prompts: The setting for Claude Code's own prompts.
+        halted: Whether the emergency stop covers tools.
+        decided: Fields the stored approval carries after it was created.
         workflow: A workflow every lookup returns, None for an empty account.
         configure: Spy for the workflow pinned on first use.
         **kwargs: Extra ``request_agent_permission`` arguments (flows).
@@ -2572,6 +2576,8 @@ async def _ask_without_workflow(
     approval.id = uuid.uuid4()
     approval.status = "approved"
     approval.approver_comment = ""
+    for name, value in (decided or {}).items():
+        setattr(approval, name, value)
     with (
         patch(
             "preloop.services.agent_permission_service.get_async_db_session"
@@ -2590,8 +2596,12 @@ async def _ask_without_workflow(
             new=AsyncMock(return_value=approvals_off),
         ),
         patch(
-            "preloop.services.agent_permission_service.claude_code_prompts_stay_local",
-            new=AsyncMock(return_value=prompts_local),
+            "preloop.services.agent_permission_service.claude_code_prompts_mode",
+            new=AsyncMock(return_value=prompts),
+        ),
+        patch(
+            "preloop.services.kill_switch.tools_halted_async",
+            new=AsyncMock(return_value=halted),
         ),
         patch(
             "preloop.services.native_flow_park.pending_park_reason",
@@ -2806,11 +2816,11 @@ class _RealDB:
 
 async def _stored_choices(
     db_session: Any, account_id: Any, agent: dict, defaults: dict
-) -> tuple[bool, bool]:
+) -> tuple[bool, str]:
     """Store governance for one agent and resolve both settings with real SQL."""
     from preloop.models.crud import crud_account
     from preloop.services.agent_permission_service import (
-        claude_code_prompts_stay_local,
+        claude_code_prompts_mode,
         native_tool_approvals_disabled,
     )
 
@@ -2830,7 +2840,7 @@ async def _stored_choices(
     db = _RealDB(db_session)
     return (
         await native_tool_approvals_disabled(db, str(account_id), agent_id),
-        await claude_code_prompts_stay_local(db, str(account_id), agent_id),
+        await claude_code_prompts_mode(db, str(account_id), agent_id),
     )
 
 
@@ -2850,16 +2860,16 @@ async def test_native_approvals_off_does_not_decide_claude_codes_own_prompt(
     db_session, test_user, agent, defaults
 ) -> None:
     """The stored settings ask for the prompt and auto-approve ordinary calls."""
-    approvals_off, prompts_local = await _stored_choices(
+    approvals_off, prompts = await _stored_choices(
         db_session, test_user.account_id, agent, defaults
     )
-    assert (approvals_off, prompts_local) == (True, False)
+    assert (approvals_off, prompts) == (True, "ask")
 
     _result, _db, create = await _ask_without_workflow(
         "claude_code",
         workflow=_HUMAN_ROUTE,
         approvals_off=approvals_off,
-        prompts_local=prompts_local,
+        prompts=prompts,
         hook_event_name="PermissionRequest",
     )
     create.assert_awaited_once()
@@ -2872,7 +2882,7 @@ async def test_native_approvals_off_does_not_decide_claude_codes_own_prompt(
         "claude_code",
         workflow=_HUMAN_ROUTE,
         approvals_off=approvals_off,
-        prompts_local=prompts_local,
+        prompts=prompts,
     )
     create.assert_awaited_once()
     assert (
@@ -2893,15 +2903,15 @@ async def test_an_administrator_leaves_claude_codes_prompts_in_the_terminal(
     db_session, test_user, agent, defaults
 ) -> None:
     """The choice works on the agent and as the account default."""
-    _off, prompts_local = await _stored_choices(
+    _off, prompts = await _stored_choices(
         db_session, test_user.account_id, agent, defaults
     )
-    assert prompts_local is True
+    assert prompts == "terminal"
 
     (decision, reason, request_id, _), _db, create = await _ask_without_workflow(
         "claude_code",
         workflow=_HUMAN_ROUTE,
-        prompts_local=prompts_local,
+        prompts=prompts,
         hook_event_name="PermissionRequest",
     )
     assert (decision, request_id) == ("release", None)
@@ -2919,7 +2929,7 @@ async def test_an_administrator_leaves_claude_codes_prompts_in_the_terminal(
         _result, _db, create = await _ask_without_workflow(
             "claude_code",
             workflow=_HUMAN_ROUTE,
-            prompts_local=prompts_local,
+            prompts=prompts,
             **extra,
         )
         create.assert_awaited_once()
@@ -2944,3 +2954,293 @@ async def test_native_approvals_off_keeps_the_deny_rule_and_the_missing_route() 
     )
     assert decision == "release"
     create.assert_not_awaited()
+
+
+def _written(allowed: bool = True) -> tuple:
+    """An allow rule's outcome, written by a person or generated."""
+    from preloop.services.agent_permission_service import NativeRuleOutcome
+
+    outcome = NativeRuleOutcome(("allow", "Clean the build folder", None, None))
+    outcome.written_allow = allowed
+    return outcome
+
+
+_AUTO = {"auto_approved_reason": "claude_code_prompts_auto", "decided_by_ai": False}
+_BY_AI = {"auto_approved_reason": None, "decided_by_ai": True}
+_BY_PERSON = {"auto_approved_reason": None, "decided_by_ai": False}
+
+
+async def _prompt(prompts: str, **kwargs: Any) -> tuple[Any, AsyncMock]:
+    """Ask about Claude Code's own prompt from a hook that knows the settings."""
+    kwargs = {
+        "workflow": _HUMAN_ROUTE,
+        "accepts_prompt_answers": True,
+        "decided": _BY_PERSON,
+        **kwargs,
+    }
+    result, _db, create = await _ask_without_workflow(
+        "claude_code", prompts=prompts, hook_event_name="PermissionRequest", **kwargs
+    )
+    return result, create
+
+
+def _by(result: Any) -> Any:
+    return getattr(result, "prompt_answered_by", None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["ask", "rules", "auto", "terminal"])
+async def test_a_deny_rule_refuses_in_every_prompt_mode(prompts: str) -> None:
+    result, create = await _prompt(
+        prompts, rule_outcome=("deny", "No deletes", None, None)
+    )
+    assert tuple(result) == ("deny", "No deletes", None, False)
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["ask", "rules", "auto", "terminal"])
+@pytest.mark.parametrize("decided", [_BY_PERSON, _BY_AI])
+async def test_a_rule_that_requires_approval_asks_a_person_in_every_mode(
+    prompts: str, decided: dict
+) -> None:
+    rule = {"source": "tool_access_rule", "rule_name": "Ask about shell"}
+    result, create = await _prompt(
+        prompts,
+        rule_outcome=("require_approval", "Ask", None, rule),
+        decided=decided,
+    )
+    call = create.await_args.kwargs
+    assert call["standing_bypass_reason"] is None
+    assert "ai_review_may_approve" not in call["rule_context"]
+    assert call["rule_context"]["asked_locally_on_expiry"] is True
+    assert _by(result) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompts,rule,answered",
+    [
+        ("ask", _written(), None),
+        ("rules", _written(), "rule"),
+        ("rules", _written(False), None),
+        ("rules", None, None),
+        ("auto", _written(), "auto_approve"),
+        ("auto", None, "auto_approve"),
+    ],
+)
+async def test_what_an_allow_rule_does_in_each_prompt_mode(
+    prompts: str, rule: Any, answered: Optional[str]
+) -> None:
+    result, create = await _prompt(
+        prompts,
+        rule_outcome=rule,
+        decided=_AUTO if prompts == "auto" else _BY_PERSON,
+    )
+    assert result[0] == "allow"
+    assert _by(result) == answered
+    if answered == "rule":
+        create.assert_not_awaited()
+        assert result[1] == "Allowed by your rule: Clean the build folder"
+        return
+    call = create.await_args.kwargs
+    if answered == "auto_approve":
+        assert call["standing_bypass_reason"] == "claude_code_prompts_auto"
+        assert "approved automatically" in call["standing_bypass_text"]
+    else:
+        assert call["standing_bypass_reason"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompts,said",
+    [
+        ("ask", "an allow rule or an earlier approval does not answer this"),
+        ("rules", "no allow rule a person wrote matches this call"),
+        ("auto", "approves such prompts automatically"),
+    ],
+)
+async def test_the_reason_shown_follows_the_prompt_mode(
+    prompts: str, said: str
+) -> None:
+    _result, create = await _prompt(
+        prompts, decided=_AUTO if prompts == "auto" else _BY_PERSON
+    )
+    explanation = create.await_args.kwargs["rule_context"]["explanation"]
+    assert said in explanation
+    if prompts != "ask":
+        assert "does not answer this" not in explanation
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["ask", "rules", "auto", "terminal"])
+async def test_a_required_approval_is_not_explained_by_the_setting(
+    prompts: str,
+) -> None:
+    """A rule without stored context still asks, whatever the setting says."""
+    _result, create = await _prompt(
+        prompts, rule_outcome=("require_approval", "Ask", None, None)
+    )
+    explanation = create.await_args.kwargs["rule_context"]["explanation"]
+    assert "a rule requires approval for this call" in explanation
+
+
+@pytest.mark.asyncio
+async def test_terminal_ignores_an_allow_rule() -> None:
+    result, create = await _prompt("terminal", rule_outcome=_written())
+    assert result[0] == "release"
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompts,decided,answered",
+    [
+        ("ask", _BY_AI, None),
+        ("rules", _BY_AI, "ai_review"),
+        ("rules", _BY_PERSON, None),
+        ("rules", {"auto_approved_reason": "timeout", "decided_by_ai": False}, None),
+        ("rules", {"auto_approved_reason": "bypass", "decided_by_ai": False}, None),
+        ("rules", {**_BY_AI, "status": "declined"}, None),
+    ],
+)
+async def test_only_an_approving_ai_review_answers_and_only_with_rules(
+    prompts: str, decided: dict, answered: Optional[str]
+) -> None:
+    result, create = await _prompt(prompts, decided=decided)
+    context = create.await_args.kwargs["rule_context"]
+    assert context.get("ai_review_may_approve") is (
+        True if prompts == "rules" else None
+    )
+    assert _by(result) == answered
+
+
+@pytest.mark.asyncio
+async def test_automatic_approval_needs_no_route() -> None:
+    """Nobody is asked, so a missing route must not send it to the terminal."""
+    configured = AsyncMock(return_value=MagicMock(id=uuid.uuid4()))
+    result, create = await _prompt(
+        "auto", workflow=None, decided=_AUTO, configure=configured
+    )
+    assert _by(result) == "auto_approve"
+    create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "prompts,rule,released",
+    [
+        ("ask", _written(), False),
+        ("auto", None, True),
+        ("auto", _written(), True),
+        ("rules", _written(), True),
+        ("rules", None, False),
+    ],
+)
+async def test_an_older_cli_never_gets_an_answer_it_would_drop(
+    prompts: str, rule: Any, released: bool
+) -> None:
+    result, create = await _prompt(
+        prompts, rule_outcome=rule, accepts_prompt_answers=False
+    )
+    assert _by(result) is None
+    if released:
+        assert result[0] == "release"
+        assert "preloop update" in result[1]
+        create.assert_not_awaited()
+        return
+    context = create.await_args.kwargs["rule_context"]
+    assert "ai_review_may_approve" not in context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["rules", "auto"])
+@pytest.mark.parametrize("rule", [None, _written()])
+async def test_the_emergency_stop_wins_over_an_automatic_answer(
+    prompts: str, rule: Any
+) -> None:
+    result, create = await _prompt(prompts, rule_outcome=rule, halted=True)
+    assert result[0] == "deny"
+    assert "kill switch" in result[1]
+    create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompts", ["rules", "auto"])
+@pytest.mark.parametrize(
+    "flow",
+    [
+        {"runs_in_flow": True},
+        {"flow_id": uuid.uuid4()},
+        {"flow_policy_label": "Nightly"},
+    ],
+)
+async def test_flow_runs_keep_asking(prompts: str, flow: dict) -> None:
+    result, create = await _prompt(prompts, rule_outcome=_written(), **flow)
+    create.assert_awaited_once()
+    call = create.await_args.kwargs
+    assert call["standing_bypass_reason"] != "claude_code_prompts_auto"
+    assert "ai_review_may_approve" not in call["rule_context"]
+    assert _by(result) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "agent,defaults,expected",
+    [
+        ({}, {}, "ask"),
+        ({}, {"claude_code_prompts": "auto"}, "auto"),
+        ({}, {"claude_code_prompts": "rules"}, "rules"),
+        ({"claude_code_prompts": "ask"}, {"claude_code_prompts": "auto"}, "ask"),
+        ({"claude_code_prompts": "auto"}, {"claude_code_prompts": "terminal"}, "auto"),
+        ({"claude_code_prompts": "always"}, {"claude_code_prompts": "rules"}, "rules"),
+    ],
+)
+async def test_the_agents_prompt_choice_wins_over_the_account_default(
+    db_session, test_user, agent, defaults, expected
+) -> None:
+    _off, prompts = await _stored_choices(
+        db_session, test_user.account_id, agent, defaults
+    )
+    assert prompts == expected
+
+
+@pytest.mark.parametrize(
+    "decision,written",
+    [
+        (("allow", None, "Clean up", {}), True),
+        (("deny", None, "Clean up", {}), False),
+        (("allow", None, "Clean up", {"source": "unknown_tools_default"}), False),
+        (("allow", None, "Clean up", {"source": "registry"}), False),
+        (("allow", None, "Clean up", {"matched": False}), False),
+        (("allow", None, "Reads run without approval", {"expression": None}), False),
+        (("allow", None, "Reads run without approval", {"expression": "true"}), True),
+        (
+            (
+                "allow",
+                None,
+                "Allow notes to this run and the workers it started",
+                {
+                    "expression": 'args.note_target_relation in ["descendant", "self"]',
+                },
+            ),
+            False,
+        ),
+    ],
+)
+def test_which_allow_rules_count_as_written_by_a_person(
+    decision: tuple, written: bool
+) -> None:
+    from preloop.services.agent_permission_service import _is_written_allow
+    from preloop.services.policy_evaluator import PolicyDecision
+
+    action, route, text, extra = decision
+    evaluated = PolicyDecision(
+        action,
+        route,
+        text,
+        source=extra.get("source", "tool_access_rule"),
+        matched=extra.get("matched", True),
+        matched_expression=extra.get("expression", 'args.command == "rm -f build/*"'),
+    )
+    assert _is_written_allow(evaluated) is written

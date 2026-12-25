@@ -33,6 +33,9 @@ from preloop.models.crud.approval_workflow import (
 )
 from preloop.models.db.session import end_read_transaction, get_async_db_session
 from preloop.schemas.subject_governance import (
+    CLAUDE_CODE_PROMPTS_ASK,
+    CLAUDE_CODE_PROMPTS_AUTO,
+    CLAUDE_CODE_PROMPTS_RULES,
     CLAUDE_CODE_PROMPTS_TERMINAL,
     NATIVE_TOOL_APPROVALS_ENFORCE,
     NATIVE_TOOL_APPROVALS_OFF,
@@ -41,7 +44,10 @@ from preloop.services.approval_readiness import (
     NATIVE_DELIVERY_WARNING,
     native_delivery_warning,
 )
-from preloop.services.approval_window import ASKED_LOCALLY_ON_EXPIRY
+from preloop.services.approval_window import (
+    AI_REVIEW_MAY_APPROVE,
+    ASKED_LOCALLY_ON_EXPIRY,
+)
 from preloop.services.approval_workflow_service import (
     AGENT_TOOL_APPROVALS_WORKFLOW_NAME,
     new_native_approval_workflow,
@@ -223,13 +229,13 @@ async def native_tool_approvals_disabled(
     return False
 
 
-async def claude_code_prompts_stay_local(
+async def claude_code_prompts_mode(
     db: Any,
     account_id: str,
     managed_agent_id: Optional[uuid.UUID],
     flow_id: Optional[uuid.UUID] = None,
-) -> bool:
-    """Return True when Claude Code's own prompts are left in the terminal.
+) -> str:
+    """Return how Claude Code's own prompts are answered for this caller.
 
     ``claude_code_prompts`` resolves like ``native_tool_approvals``: the most
     specific subject first, then the account default. Unset means ask, because
@@ -242,14 +248,14 @@ async def claude_code_prompts_stay_local(
         flow_id: Flow the agent runs in, when it does.
 
     Returns:
-        True when the setting that applies is "terminal".
+        "ask", "rules", "auto" or "terminal".
     """
     for value in await _governance_values(
         db, account_id, managed_agent_id, flow_id, "claude_code_prompts"
     ):
         if setting := claude_code_prompts_value(value):
-            return setting == CLAUDE_CODE_PROMPTS_TERMINAL
-    return False
+            return setting
+    return CLAUDE_CODE_PROMPTS_ASK
 
 
 async def _governance_values(
@@ -358,6 +364,41 @@ CLAUDE_CODE_PROMPTS_RELEASE_REASON = (
     "Claude Code's own prompts are left in the terminal by a setting in "
     "Preloop, so Claude Code's permission prompt decides this call."
 )
+
+#: Shown when the setting would answer but the installed CLI ignores that.
+CLAUDE_CODE_PROMPTS_OLD_CLI_REASON = (
+    "A setting in Preloop answers this prompt, but the Preloop CLI on this "
+    "machine is too old to pass the answer on. Claude Code asks in the "
+    "terminal. Run `preloop update` to change that."
+)
+
+#: Recorded on a prompt that the setting approved without asking anyone.
+CLAUDE_CODE_PROMPTS_AUTO_TEXT = (
+    "Claude Code's own prompts are set to be approved automatically. "
+    "No person looked at this call."
+)
+
+#: What an approver reads when a rule asks, whatever the setting says.
+CLAUDE_CODE_PROMPT_RULE_EXPLANATION = (
+    "Claude Code itself asked for confirmation, and a rule requires approval "
+    "for this call."
+)
+
+#: What an approver reads about a prompt, by the setting that applied.
+CLAUDE_CODE_PROMPT_EXPLANATIONS = {
+    CLAUDE_CODE_PROMPTS_ASK: (
+        "Claude Code itself asked for confirmation. This agent's setting asks "
+        "a person, so an allow rule or an earlier approval does not answer this."
+    ),
+    CLAUDE_CODE_PROMPTS_RULES: (
+        "Claude Code itself asked for confirmation. This agent's setting "
+        "follows your rules, and no allow rule a person wrote matches this call."
+    ),
+    CLAUDE_CODE_PROMPTS_AUTO: (
+        "Claude Code itself asked for confirmation, and this agent's setting "
+        "approves such prompts automatically."
+    ),
+}
 
 
 @overload
@@ -604,6 +645,71 @@ def _honour_native_policy_decision(
     return getattr(decision, "matched", False) is True
 
 
+class NativeRuleOutcome(tuple):
+    """The ``apply_native_access_rules`` 4-tuple plus where an allow came from.
+
+    Attributes:
+        written_allow: True for an allow rule a person wrote and that matched
+            this call. Read it with ``getattr``: tests return bare tuples.
+    """
+
+    written_allow: bool = False
+
+
+#: Who or what other than a person may answer Claude Code's own prompt. The
+#: hook passes on an allow only with one of these values.
+PromptAnsweredBy = Literal["rule", "ai_review", "auto_approve"]
+
+
+class PermissionDecision(tuple):
+    """The ``request_agent_permission`` 4-tuple plus who answered a prompt.
+
+    Attributes:
+        prompt_answered_by: Set when the account's setting let a rule, an AI
+            review or automatic approval answer Claude Code's own prompt. Read
+            it with ``getattr``: tests return bare tuples.
+    """
+
+    prompt_answered_by: Optional[PromptAnsweredBy] = None
+
+
+def _answered(
+    by: PromptAnsweredBy, reason: str, request_id: Optional[str] = None
+) -> PermissionDecision:
+    """An allow for Claude Code's own prompt that no person gave."""
+    outcome = PermissionDecision(("allow", reason, request_id, False))
+    outcome.prompt_answered_by = by
+    return outcome
+
+
+def _is_written_allow(decision: Any) -> bool:
+    """Whether a rule a person wrote allowed the call.
+
+    Rules Preloop seeds and starter rules a catalog server offers are not a
+    person's own words about this agent, unless somebody edited them.
+
+    Args:
+        decision: The evaluator's decision.
+
+    Returns:
+        True for a matching allow rule that is not a generated one.
+    """
+    from preloop.models.crud.agent_note_policy import is_seeded_allow
+    from preloop.services.mcp_catalog import is_starter_allow
+
+    if (
+        decision[0] != "allow"
+        or getattr(decision, "matched", False) is not True
+        or getattr(decision, "source", None) not in ("rule", "scoped_rule")
+    ):
+        return False
+    expression = decision.matched_expression
+    return not (
+        is_seeded_allow(expression, decision[2])
+        or is_starter_allow(expression, decision[2])
+    )
+
+
 async def apply_native_access_rules(
     db: Any,
     *,
@@ -629,7 +735,8 @@ async def apply_native_access_rules(
     rules return ``rule_context=None``). Subject-level disables are
     honoured as deny. Scoped rules with a stored ``source`` other than the
     call's tool source (``agent``, or ``mcp`` for ``mcp__`` hook calls) are
-    ignored. An absent stored source matches either. Returns ``None`` when
+    ignored. The result is a :class:`NativeRuleOutcome`, which says whether an
+    allow comes from a rule a person wrote. An absent stored source matches either. Returns ``None`` when
     no rule matched so the caller keeps its own path. A legacy tool
     workflow is recorded as the allow that takes effect only when
     ``record_unapplied_approval_as_allow`` is set, because that caller
@@ -698,12 +805,16 @@ async def apply_native_access_rules(
             None,
             ctx if isinstance(ctx, dict) else None,
         )
-    return (
-        action,
-        rule_description or f"{action} by access rule",
-        approval_workflow_id,
-        ctx if isinstance(ctx, dict) else None,
+    outcome = NativeRuleOutcome(
+        (
+            action,
+            rule_description or f"{action} by access rule",
+            approval_workflow_id,
+            ctx if isinstance(ctx, dict) else None,
+        )
     )
+    outcome.written_allow = _is_written_allow(decision)
+    return outcome
 
 
 class PermissionConfigTimeoutError(RuntimeError):
@@ -731,6 +842,8 @@ async def request_agent_permission(
     flow_policy_label: Optional[str] = None,
     approval_request_id: Optional[uuid.UUID] = None,
     flow_execution_id: Optional[uuid.UUID] = None,
+    accepts_prompt_answers: bool = False,
+    runs_in_flow: bool = False,
 ) -> Tuple[str, str, Optional[str], bool]:
     """Decide whether an agent's native tool call may proceed.
 
@@ -786,7 +899,15 @@ async def request_agent_permission(
             returned as ``"park"``, which callers must send as a deny.
         hook_event_name: Harness event; Cursor MCP calls never get native read
             defaults. ``PermissionRequest`` from Claude Code is its own prompt
-            (:func:`is_claude_code_prompt`): only a person or a deny answers it.
+            (:func:`is_claude_code_prompt`): only a person or a deny answers
+            it, unless the ``claude_code_prompts`` setting lets a rule, an AI
+            review or automatic approval do so.
+        accepts_prompt_answers: The hook understands an answer to such a prompt
+            that no person gave. Without it, a call the setting would answer is
+            left to the terminal and nothing is recorded as approved.
+        runs_in_flow: The hook says the call belongs to a flow run, even when
+            the run could not be verified. Its prompts are never answered
+            without a person.
         tool_origin: Harness-observed MCP origin excludes native read defaults.
         evaluation_phase: ``pre_tool_use`` checks central native rules before
             the host permission decision, skipping no-rule automatic escalation.
@@ -803,7 +924,9 @@ async def request_agent_permission(
         an approval row was created, and ``timed_out`` is True only when the
         deny is the expiry of an unanswered approval rather than a human (or
         policy) judgement. Both remain denials; adapters must not replace
-        required central approval with a local prompt.
+        required central approval with a local prompt. An allow that answers
+        Claude Code's own prompt without a person is a
+        :class:`PermissionDecision` that says what answered.
 
     Raises:
         PermissionConfigTimeoutError: The initial tool configuration read timed out.
@@ -892,12 +1015,16 @@ async def request_agent_permission(
             # Allow/deny paths return without creating an approval request.
             await db.commit()
         matched_require: Optional[Tuple[str, Optional[Any], Optional[dict]]] = None
+        written_allow: Optional[str] = None
         if rule_outcome is not None:
             action, reason, rule_wf_id, rule_ctx = rule_outcome
             if action == "deny":
                 return (action, reason, None, False)
-            if action == "allow" and not claude_code_prompt:
-                return (action, reason, None, False)
+            if action == "allow":
+                if not claude_code_prompt:
+                    return (action, reason, None, False)
+                if getattr(rule_outcome, "written_allow", False):
+                    written_allow = reason
             if action == "require_approval":
                 matched_require = (reason, rule_wf_id, rule_ctx)
 
@@ -952,14 +1079,37 @@ async def request_agent_permission(
         ):
             return ("allow", "", None, False)
 
-        if (
-            claude_code_prompt
-            and matched_require is None
-            and await claude_code_prompts_stay_local(
+        prompt_mode = CLAUDE_CODE_PROMPTS_ASK
+        if claude_code_prompt and matched_require is None:
+            prompt_mode = await claude_code_prompts_mode(
                 db, account_id, managed_agent_id, flow_id=flow_id
             )
-        ):
-            return ("release", CLAUDE_CODE_PROMPTS_RELEASE_REASON, None, False)
+            if prompt_mode == CLAUDE_CODE_PROMPTS_TERMINAL:
+                return ("release", CLAUDE_CODE_PROMPTS_RELEASE_REASON, None, False)
+            if runs_in_flow or flow_id or flow_execution_id or flow_policy_label:
+                prompt_mode = CLAUDE_CODE_PROMPTS_ASK
+        if prompt_mode != CLAUDE_CODE_PROMPTS_ASK:
+            from preloop.services.kill_switch import (
+                TOOL_DENIAL_MESSAGE,
+                tools_halted_async,
+            )
+
+            # Nothing is approved without a person during an emergency stop. An
+            # unreadable halt state raises, which leaves the terminal prompt.
+            if await tools_halted_async(db, account_id):
+                return ("deny", TOOL_DENIAL_MESSAGE, None, False)
+            by_rule = prompt_mode == CLAUDE_CODE_PROMPTS_RULES and written_allow
+            if not accepts_prompt_answers and (
+                by_rule or prompt_mode == CLAUDE_CODE_PROMPTS_AUTO
+            ):
+                # This hook would ignore the answer. Approving here would put
+                # an approval on record that never took effect.
+                return ("release", CLAUDE_CODE_PROMPTS_OLD_CLI_REASON, None, False)
+            if by_rule:
+                return _answered("rule", f"Allowed by your rule: {written_allow}")
+        prompt_auto = prompt_mode == CLAUDE_CODE_PROMPTS_AUTO
+        # An older hook drops an AI's answer, so a person is asked as before.
+        prompt_ai = prompt_mode == CLAUDE_CODE_PROMPTS_RULES and accepts_prompt_answers
         # Switched-off approvals are about calls that would otherwise run.
         # Claude Code stops for its own prompt in any case.
         approvals_off = (
@@ -986,6 +1136,7 @@ async def request_agent_permission(
         may_release = (
             matched_require is None
             and not approvals_off
+            and not prompt_auto
             and flow_id is None
             and flow_execution_id is None
             and not flow_policy_label
@@ -1035,7 +1186,8 @@ async def request_agent_permission(
             )
             delivery_warning = None
             if flow_execution_id is None and (
-                matched_require is not None or not (approvals_off or flow_policy_label)
+                matched_require is not None
+                or not (approvals_off or flow_policy_label or prompt_auto)
             ):
                 workflow_id = workflow.id
                 await db.run_sync(end_read_transaction)
@@ -1097,8 +1249,9 @@ async def request_agent_permission(
                             else "Agent permission hook"
                         ),
                         explanation=(
-                            "Claude Code itself asked for confirmation. An allow "
-                            "rule or an earlier approval does not answer this."
+                            CLAUDE_CODE_PROMPT_RULE_EXPLANATION
+                            if claude_code_prompt and matched_require
+                            else CLAUDE_CODE_PROMPT_EXPLANATIONS[prompt_mode]
                             if claude_code_prompt
                             else None
                         ),
@@ -1111,6 +1264,7 @@ async def request_agent_permission(
                         **rule_context,
                         "approval_behavior": "every_call",
                         ASKED_LOCALLY_ON_EXPIRY: True,
+                        **({AI_REVIEW_MAY_APPROVE: True} if prompt_ai else {}),
                     }
                 approval = await service.create_and_notify(
                     account_id=account_id,
@@ -1132,14 +1286,18 @@ async def request_agent_permission(
                     api_key_id=api_key_id,
                     request_id=approval_request_id,
                     standing_bypass_reason=(
-                        models.AutoApprovedReason.NATIVE_TOOL_APPROVALS_OFF
+                        models.AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO
+                        if prompt_auto
+                        else models.AutoApprovedReason.NATIVE_TOOL_APPROVALS_OFF
                         if approvals_off and matched_require is None
                         else models.AutoApprovedReason.FLOW_APPROVAL_POLICY
                         if flow_policy_label and matched_require is None
                         else None
                     ),
                     standing_bypass_text=(
-                        f"Auto-approved by the approval rule of flow {flow_policy_label}"
+                        CLAUDE_CODE_PROMPTS_AUTO_TEXT
+                        if prompt_auto
+                        else f"Auto-approved by the approval rule of flow {flow_policy_label}"
                         if flow_policy_label
                         and matched_require is None
                         and not approvals_off
@@ -1172,6 +1330,23 @@ async def request_agent_permission(
         request_id = str(approval.id)
         status = approval.status
         comment = agent_visible_comment(approval)
+        automatic = getattr(approval, "auto_approved_reason", None)
+        if status == "approved":
+            if (
+                prompt_auto
+                and automatic == models.AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO
+            ):
+                return _answered(
+                    "auto_approve", CLAUDE_CODE_PROMPTS_AUTO_TEXT, request_id
+                )
+            if (
+                prompt_ai
+                and getattr(approval, "decided_by_ai", False) is True
+                and automatic is None
+            ):
+                return _answered(
+                    "ai_review", comment or "Approved by AI review", request_id
+                )
         expires_at = getattr(approval, "expires_at", None)
         timeout_notice = (
             approval.timeout_approval_notice

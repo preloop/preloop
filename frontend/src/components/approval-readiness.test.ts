@@ -80,6 +80,8 @@ describe('Approval readiness', () => {
     localStorage.setItem('accessToken', 'test-token');
     for (const [claudePrompts, claude_code_prompts, shown] of [
       [true, 'ask', true],
+      [true, 'rules', true],
+      [true, 'auto', true],
       [true, 'terminal', false],
       [true, undefined, false],
       [false, 'ask', false],
