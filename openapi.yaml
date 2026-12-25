@@ -54303,12 +54303,15 @@ paths:
       summary: Create User
       description: "Create a new user in the current account.\n\nA pending invitation\
         \ for the same address is settled: the person gets the\ntool set, teams and\
-        \ roles they were invited to, and it stops being pending.\n\nArgs:\n    user_data:\
+        \ roles they were invited to, and it stops being pending.\n``invitation_id``\
+        \ names the invitation the caller reviewed, so that one\nwhich finished or\
+        \ appeared meanwhile never changes the access unnoticed.\n\nArgs:\n    user_data:\
         \ User creation data\n    current_user: Current authenticated user\n    db:\
         \ Database session\n\nReturns:\n    UserResponse: Created user data\n\nRaises:\n\
         \    HTTPException: If username or email already exists, or the account has\n\
         \        no seat left on its plan (402), the caller may not assign the\n \
-        \       tools (403), or a pending invitation carries other access (409)."
+        \       tools (403), or a pending invitation carries other access or is\n\
+        \        not the one the caller reviewed (409)."
       operationId: create_user_api_v1_users_post
       security:
       - bearerAuth: []
@@ -59048,6 +59051,16 @@ components:
           type: boolean
           title: No Tools
           default: false
+        invitation_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Invitation Id
+          description: The pending invitation whose access the caller reviewed, or
+            null when they reviewed that none is pending for this address. The request
+            is refused with 409 when that is no longer true. When the field is left
+            out, a pending invitation is applied as found.
       type: object
       required:
       - username

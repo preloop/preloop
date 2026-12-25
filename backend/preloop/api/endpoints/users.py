@@ -21,6 +21,7 @@ from preloop.models.crud import (
     crud_user_invitation,
     tool_sets,
 )
+from preloop.models.crud.billing import billing
 from preloop.models.crud.identity_directory import (
     IdentityPresentation,
     identity_directory,
@@ -225,6 +226,77 @@ def change_password(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+def _invitation_pending(invitation: models.UserInvitation) -> HTTPException:
+    """Refuse because a pending invitation already decides the access."""
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "invitation_pending",
+            "invitation_id": str(invitation.id),
+            "message": (
+                "This address has a pending invitation with its own access. "
+                "Create the account with that access, or cancel the invitation."
+            ),
+        },
+    )
+
+
+def _reviewed_invitation(
+    db: Session, current_user: User, data: AdminUserCreate
+) -> models.UserInvitation | None:
+    """Find the invitation to settle, and hold the caller to what they reviewed.
+
+    The caller holds the account lock, which issuing an invitation also takes,
+    so none can appear before the new account is committed.
+
+    Args:
+        db: Database session.
+        current_user: Administrator creating the account.
+        data: Submitted form.
+
+    Returns:
+        The pending invitation for this address, or None without one.
+
+    Raises:
+        HTTPException: 409 when the named invitation is no longer pending or is
+            not for this address, or when the caller reviewed that none is
+            pending and there is one.
+    """
+    if data.invitation_id is None:
+        pending = crud_user_invitation.get_by_email(
+            db, email=data.email, account_id=current_user.account_id
+        )
+        if pending is not None and "invitation_id" in data.model_fields_set:
+            raise _invitation_pending(pending)
+        return pending
+    invitation = crud_user_invitation.lock(
+        db, invitation_id=data.invitation_id, account_id=current_user.account_id
+    )
+    state = models.UserInvitationStatus
+    if invitation is None:
+        reason, message = "not_found", "The invitation is no longer available."
+    elif invitation.status == state.ACCEPTED:
+        reason, message = "accepted", "The invitation was already accepted."
+    elif invitation.status == state.CANCELLED:
+        reason, message = "cancelled", "The invitation was cancelled."
+    elif invitation.status != state.PENDING or invitation.expires_at <= datetime.now(
+        timezone.utc
+    ):
+        reason, message = "expired", "The invitation has expired."
+    elif invitation.email.strip().lower() != data.email.strip().lower():
+        reason, message = "other_address", "The invitation is for another address."
+    else:
+        return invitation
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "invitation_not_pending",
+            "reason": reason,
+            "message": message,
+        },
+    )
+
+
 def _chosen_tool_set(
     db: Session,
     current_user: User,
@@ -254,17 +326,7 @@ def _chosen_tool_set(
             status_code=422, detail="Choose either tool_set_id or no_tools"
         )
     if invitation is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "invitation_pending",
-                "invitation_id": str(invitation.id),
-                "message": (
-                    "This address has a pending invitation with its own access. "
-                    "Create the account with that access, or cancel the invitation."
-                ),
-            },
-        )
+        raise _invitation_pending(invitation)
     if not invitations.may_assign_tools(db, current_user):
         raise HTTPException(
             status_code=403, detail="Account administrator required to assign access"
@@ -295,6 +357,8 @@ def create_user(
 
     A pending invitation for the same address is settled: the person gets the
     tool set, teams and roles they were invited to, and it stops being pending.
+    ``invitation_id`` names the invitation the caller reviewed, so that one
+    which finished or appeared meanwhile never changes the access unnoticed.
 
     Args:
         user_data: User creation data
@@ -307,11 +371,11 @@ def create_user(
     Raises:
         HTTPException: If username or email already exists, or the account has
             no seat left on its plan (402), the caller may not assign the
-            tools (403), or a pending invitation carries other access (409).
+            tools (403), or a pending invitation carries other access or is
+            not the one the caller reviewed (409).
     """
-    invitation = crud_user_invitation.get_by_email(
-        db, email=user_data.email, account_id=current_user.account_id
-    )
+    billing.lock_account(db, str(current_user.account_id))
+    invitation = _reviewed_invitation(db, current_user, user_data)
     # Seat cap. No-ops without the billing plugin. A pending invitation
     # already holds the seat its person takes.
     enforce_seat_available(
@@ -339,7 +403,9 @@ def create_user(
     # Create user with password hash
     from preloop.api.auth.jwt import get_password_hash
 
-    user_dict = user_data.model_dump(exclude={"tool_set_id", "no_tools"})
+    user_dict = user_data.model_dump(
+        exclude={"tool_set_id", "no_tools", "invitation_id"}
+    )
     user_dict["tool_set_id"] = tool_set_id
     user_dict["account_id"] = current_user.account_id
     user_dict["hashed_password"] = get_password_hash(user_data.password)

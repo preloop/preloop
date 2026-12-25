@@ -5,9 +5,10 @@ reach the new person, whether they open a copied link or an administrator
 creates the account for them.
 """
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from unittest.mock import patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -129,6 +130,87 @@ def test_direct_creation_refuses_a_second_access_choice(
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "invitation_pending"
     assert crud_user.get_by_username(db_session, username="noor_h") is None
+
+
+@pytest.mark.parametrize(
+    "ended",
+    ["cancelled", "expired", "accepted", "other_address", "other_account", "unknown"],
+)
+def test_direct_creation_refuses_when_the_reviewed_invitation_ended(
+    client: TestClient, db_session: Session, admin: models.User, ended: str
+) -> None:
+    """Without the reviewed invitation nobody gets the account's default access."""
+    invited = _invite(client, tool_set_id=str(_set(db_session, admin).id))
+    invitation_id = UUID(invited["id"])
+    invitation = crud_user_invitation.get(db_session, id=invitation_id)
+    person = _person(invitation_id=invited["id"])
+    if ended == "cancelled":
+        cancelled = client.delete(f"{INVITATIONS}/{invitation_id}")
+        assert cancelled.status_code in (200, 204), cancelled.text
+    elif ended == "expired":
+        invitation.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+        db_session.commit()
+    elif ended == "accepted":
+        crud_user_invitation.accept(
+            db_session, invitation_id=invitation_id, user_id=admin.id
+        )
+    elif ended == "other_address":
+        person["email"] = "someone.else@example.com"
+    elif ended == "other_account":
+        other = crud_account.create(db_session, obj_in={"organization_name": "Other"})
+        foreign = crud_user_invitation.create(
+            db_session,
+            obj_in={"account_id": other.id, "email": EMAIL, "invited_by": admin.id},
+        )
+        person["invitation_id"] = str(foreign.id)
+    else:
+        person["invitation_id"] = str(uuid4())
+
+    response = client.post(USERS, json=person)
+
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "invitation_not_pending"
+    # Another account's invitation is indistinguishable from none.
+    hidden = ended in ("other_account", "unknown")
+    assert detail["reason"] == ("not_found" if hidden else ended)
+    assert crud_user.get_by_username(db_session, username="noor_h") is None
+
+
+def test_direct_creation_applies_the_reviewed_invitation(
+    client: TestClient, db_session: Session, admin: models.User
+) -> None:
+    """Naming the pending invitation gives its access."""
+    tool_set = _set(db_session, admin)
+    invited = _invite(client, tool_set_id=str(tool_set.id))
+    response = client.post(USERS, json=_person(invitation_id=invited["id"]))
+    assert response.status_code == 201, response.text
+    user = crud_user.get(db_session, id=UUID(response.json()["id"]))
+    assert user.tool_set_id == tool_set.id
+
+
+@pytest.mark.parametrize("choice", [{}, {"no_tools": True}])
+def test_direct_creation_refuses_an_invitation_that_appeared(
+    client: TestClient, db_session: Session, admin: models.User, choice: dict[str, Any]
+) -> None:
+    """Whoever reviewed that there was none is told, whatever they chose."""
+    invited = _invite(client, tool_set_id=str(_set(db_session, admin).id))
+    response = client.post(USERS, json=_person(invitation_id=None, **choice))
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "invitation_pending"
+    assert detail["invitation_id"] == invited["id"]
+    assert crud_user.get_by_username(db_session, username="noor_h") is None
+    invitation = crud_user_invitation.get(db_session, id=UUID(invited["id"]))
+    assert invitation.status == models.UserInvitationStatus.PENDING
+
+
+def test_direct_creation_without_an_invitation_says_so(
+    client: TestClient, admin: models.User
+) -> None:
+    """Reviewing that none is pending does not get in the way."""
+    response = client.post(USERS, json=_person(invitation_id=None))
+    assert response.status_code == 201, response.text
 
 
 def test_direct_creation_needs_authority_over_the_invited_access(
