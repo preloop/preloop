@@ -12,11 +12,13 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Numeric,
     String,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -29,6 +31,9 @@ class ProviderSubscription(Base):
 
     __tablename__ = "provider_subscription"
     __table_args__ = (
+        CheckConstraint("price_amount >= 0", name="ck_provider_price_nonnegative"),
+        CheckConstraint("seats_purchased >= 1", name="ck_provider_purchased_positive"),
+        CheckConstraint("ended_on >= started_on", name="ck_provider_dates"),
         UniqueConstraint(
             "account_id",
             "provider",
@@ -95,6 +100,14 @@ class ProviderSubscriptionSeat(Base):
 
     __tablename__ = "provider_subscription_seat"
     __table_args__ = (
+        CheckConstraint("price_amount >= 0", name="ck_provider_seat_nonnegative"),
+        Index(
+            "uq_provider_manual_email",
+            "subscription_id",
+            text("lower(email)"),
+            unique=True,
+            postgresql_where=text("identity_source = 'manual'"),
+        ),
         UniqueConstraint("id", "account_id", name="uq_provider_seat_account"),
         UniqueConstraint(
             "subscription_id", "external_account_ref", name="uq_provider_seat_ref"

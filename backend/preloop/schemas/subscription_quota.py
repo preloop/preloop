@@ -1,12 +1,14 @@
 """Response schemas for the Subscriptions settings page."""
 
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any, Dict, List, Literal, Optional
 from uuid import UUID
 
 from pydantic import BaseModel, Field, computed_field
 
 from preloop.models import models
+from preloop.services.provider_plans import Price
 
 IDLE_AFTER_DAYS = 14
 WindowState = Literal["current", "recent", "stale", "reset"]
@@ -87,6 +89,8 @@ class ProviderSeatRead(BaseModel):
     email: str | None
     assigned_user: SubscriptionPerson | None
     identity_source: str
+    tier: str | None = None
+    price: Price | None = None
     windows: list[SubscriptionQuotaWindow] = Field(default_factory=list)
     login_ids: list[str] = Field(
         default_factory=list, description="Credential secret reference ids."
@@ -126,6 +130,16 @@ class ProviderSubscriptionRead(BaseModel):
     provider_label: str
     plan_label: str | None
     plan_source: str
+    plan_key: str | None = None
+    price: Price | None = None
+    monthly_cost: Decimal | None = None
+    monthly_cost_reason: str | None = None
+    catalog_date: date | None = None
+    seats_purchased: int | None = None
+    seats_seen: int = 0
+    started_on: date | None = None
+    ended_on: date | None = None
+    note: str | None = None
     origin: str
     unresolved_reason: str | None = None
     owner: SubscriptionPerson | None

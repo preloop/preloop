@@ -58,7 +58,14 @@ func TestMachineSeatPlan(t *testing.T) {
 				}
 				previous = &seatPreference{LocalIdentity: fingerprint, ComparisonScope: "original-login", Choice: tc.saved, ModelID: target.ID}
 			}
-			err := chooseSubscriptionSeat(api.NewClientWithToken(server.URL, ""), upstream, &target, previous, tc.flag, tc.answer != "", bufio.NewReader(strings.NewReader(tc.answer)), &out)
+			input := strings.NewReader(tc.answer)
+			if tc.matches {
+				input = strings.NewReader("2\n")
+			}
+			err := chooseSubscriptionSeat(api.NewClientWithToken(server.URL, ""), upstream, &target, previous, tc.flag, tc.answer != "" || tc.matches, bufio.NewReader(input), &out)
+			if tc.matches && (input.Len() != 2 || out.Len() != 0) {
+				t.Fatal("same identity prompted or consumed input")
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

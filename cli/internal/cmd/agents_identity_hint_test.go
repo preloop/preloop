@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"github.com/preloop/preloop/cli/internal/api"
 	"github.com/preloop/preloop/cli/internal/testenv"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -218,4 +220,79 @@ func useFixtureAccountReader(t *testing.T) {
 	previous := codexAccountReader
 	codexAccountReader = readCodexAccount
 	t.Cleanup(func() { codexAccountReader = previous })
+}
+
+// protects: full enrollment with missing or silent app-server and secret-free
+// output / fails_when: upload stalls, leaks or loses claims / no_claim: live OAuth.
+func TestCodexEnrollWithOptionalAccountReader(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("silent=%t", silent), func(t *testing.T) {
+			if silent && runtime.GOOS == "windows" {
+				t.Skip("POSIX fake app-server")
+			}
+			f := newCodexAPIKeyFixture(t)
+			stubAgentControlInstalled(t)
+			setStdinTerminal(t, true)
+			useFixtureAccountReader(t)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			t.Setenv("CODEX_HOME", filepath.Join(f.home.home, ".codex"))
+			claims := `{"email":"jane.doe@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"pro"}}`
+			if silent {
+				claims = `{"email":"jane.doe@example.com"}`
+				mustWriteRecoveryFile(t, filepath.Join(bin, "codex"), "#!/bin/sh\nexec /bin/sleep 15\n")
+				if err := os.Chmod(filepath.Join(bin, "codex"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := "fixture." + base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".signature"
+			access, refresh := "fixture-access-private", "fixture-refresh-private"
+			raw, _ := json.Marshal(map[string]any{"auth_mode": "chatgpt", "tokens": map[string]string{"access_token": access, "refresh_token": refresh, "id_token": id, "account_id": "billing-fixture"}})
+			mustWriteRecoveryFile(t, filepath.Join(f.home.home, ".codex", "auth.json"), string(raw))
+			var logs bytes.Buffer
+			old := log.Writer()
+			log.SetOutput(&logs)
+			defer log.SetOutput(old)
+			stderr, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			previous := os.Stderr
+			os.Stderr = stderr
+			defer func() { os.Stderr = previous; stderr.Close() }()
+			reads := 0
+			codexAccountReader = func() *credentialIdentityHint {
+				reads++
+				return readCodexAccount()
+			}
+			started := time.Now()
+			output, runErr := runOnboardFixture(t, f, managedEnrollmentOptions{NoSidecar: true}, "\n\ny\n")
+			elapsed := time.Since(started)
+			var hint map[string]any
+			for _, body := range f.rig.sent(http.MethodPost, "/ai-models") {
+				if value, ok := body["credential_identity_hint"].(map[string]any); ok {
+					hint = value
+				}
+			}
+			wire, _ := json.Marshal(hint)
+			captured := output + logs.String() + string(mustReadFile(t, stderr.Name())) + string(wire)
+			for _, value := range []string{access, refresh, id} {
+				if strings.Contains(captured, value) {
+					t.Fatal("credential escaped into hint or output")
+				}
+			}
+			if runErr != nil || !strings.Contains(output, "Onboarded Codex CLI") || len(f.rig.enrollments) == 0 {
+				t.Fatalf("enrollment failed (error %T, models %d, enrolled %d, hint %t)", runErr, len(f.rig.models), len(f.rig.enrollments), hint != nil)
+			}
+			if hint["source"] != "codex_token_claims" || hint["email"] != "jane.doe@example.com" || (!silent && hint["plan_label"] != "pro") {
+				t.Fatal("claims not sent")
+			}
+			if !silent && reads != 0 {
+				t.Fatal("complete claims triggered app-server")
+			}
+			if silent && (reads != 1 || elapsed < 2*time.Second || elapsed > 5*time.Second) {
+				t.Fatalf("silent app-server enrollment took %s", elapsed)
+			}
+		})
+	}
 }

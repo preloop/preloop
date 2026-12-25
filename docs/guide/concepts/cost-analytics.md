@@ -6,6 +6,20 @@ Preloop turns model gateway telemetry into explainable spend. The console **Cost
 
 ---
 
+## Subscription prices
+
+Use `GET /api/v1/account/subscriptions/plans` to see the dated list prices.
+With `manage_budgets`, add a plan through `POST /api/v1/account/subscriptions`
+or update a detected subscription with `PATCH /api/v1/account/subscriptions/{id}`.
+Enter the full annual or monthly amount in the subscription currency. An entered
+price survives catalog updates. Clear it with `price_amount: null` to use the
+USD list price when one applies. If several prices fit, choose one explicitly.
+
+For per-seat plans, add members under `/{id}/seats` and set their tier or an
+individual price. Purchased seats without an assignment still count. The monthly
+equivalent divides annual prices by twelve. Set `ended_on` to keep the record
+after cancellation.
+
 ## Canonical Ledger
 
 `ApiUsage` is the source of truth for model calls. Each record can include:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Annotated, Any, Dict, List, Optional
 from uuid import UUID
 
@@ -19,6 +20,7 @@ from preloop.models.crud import (
     crud_user,
     provider_seat_quota,
     provider_subscription,
+    provider_subscription_edits as edits,
     seat_directory,
     subscription_login_merge,
 )
@@ -40,6 +42,13 @@ from preloop.schemas.subscription_quota import (
     SubscriptionRead,
     WindowState,
 )
+from preloop.schemas.provider_subscription import (
+    SeatEdit,
+    SubscriptionCreate,
+    SubscriptionEdit,
+    SubscriptionChange,
+)
+from preloop.services import provider_plans as plans
 from preloop.services.subscription_quota import anthropic_window_label
 from preloop.utils.permissions import ensure_permission_in_oss, require_permission
 from preloop.utils.reporting_window import as_utc
@@ -76,10 +85,7 @@ _COPILOT_NOTE = (
     "never seen. Connect the Copilot usage import on the Cost page to see "
     "premium requests used per day."
 )
-_CURSOR_NOTE = (
-    "Cursor shows its monthly usage only in the editor and on its website, "
-    "and publishes no API for it, so Preloop cannot show it."
-)
+_CURSOR_NOTE = "Fee tracked when you add the subscription. Remaining usage is shown only in the editor and its dashboard. Cursor provides no API for this usage."
 
 
 def _person(user: Optional[models.User]) -> Optional[SubscriptionPerson]:
@@ -256,10 +262,13 @@ def _project(
     user_ids.update(
         UUID(user_id)
         for entry in entries
-        if (user_id := (entry["seat"].last_reading or {}).get("user_id"))
+        if entry["seat"] is not None
+        and (user_id := (entry["seat"].last_reading or {}).get("user_id"))
     )
     user_ids.update(entry["subscription"].owner_user_id for entry in entries)
-    user_ids.update(entry["seat"].assigned_user_id for entry in entries)
+    user_ids.update(
+        entry["seat"].assigned_user_id for entry in entries if entry["seat"] is not None
+    )
     if org_seats is None:
         org_seats = claude_org_seat.enrolled_seats(db, account.id)
     user_ids.update(seat["member_user_id"] for seat in org_seats)
@@ -274,6 +283,15 @@ def _project(
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
     model_names = {str(m.id): m.name for entry in entries for m in entry["models"]}
+    billing_seats: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
+    for entry in entries:
+        member = entry["seat"]
+        if member is not None:
+            billing_seats.setdefault(member.subscription_id, {})[member.id] = member
+    if seat_ids is not None and billing_seats:
+        billing_seats = provider_subscription.seats_for_billing(
+            db, account.id, list(billing_seats)
+        )
     for entry in entries:
         sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
         provider = "openai-codex" if sub.provider == "openai" else sub.provider
@@ -293,17 +311,34 @@ def _project(
                     last_seen_at=agent["last_seen_at"],
                 )
             )
-        sub_id, seat_id = str(sub.id), str(seat.id)
+        sub_id = str(sub.id)
         if sub_id not in groups:
             reason = None
-            if seat.identity_source == "none" and login is not None:
+            if login is not None and seat.identity_source == "none":
                 if login.identity_failures >= 7:
                     reason = "Identity lookup paused after seven attempts. Renew the login to try again."
                 elif login.identity_status == "failed":
                     reason = "The login identity could not be read. Preloop retries after a day."
                 else:
                     reason = "The login is waiting for its identity lookup."
+            members = list(billing_seats.get(sub.id, {}).values())
+            price = plans.resolve_price(sub)
+            monthly = plans.monthly_cost(sub, members)
             groups[sub_id] = ProviderSubscriptionRead(
+                price=price,
+                monthly_cost=monthly.quantize(Decimal("0.01"))
+                if monthly is not None
+                else None,
+                monthly_cost_reason=(price.reason or "needs_price")
+                if monthly is None
+                else None,
+                plan_key=sub.plan_key,
+                catalog_date=plans.CATALOG.as_of,
+                seats_seen=len(members),
+                seats_purchased=sub.seats_purchased,
+                started_on=sub.started_on,
+                ended_on=sub.ended_on,
+                note=sub.note,
                 id=sub_id,
                 provider=sub.provider,
                 provider_label=label,
@@ -313,10 +348,15 @@ def _project(
                 owner=users.get(str(sub.owner_user_id)),
                 unresolved_reason=reason,
             )
+        if seat is None:
+            continue
+        seat_id = str(seat.id)
         if seat_id not in seats:
             seats[seat_id] = ProviderSeatRead(
                 id=seat_id,
                 email=seat.email,
+                tier=seat.seat_tier,
+                price=plans.resolve_price(sub, seat),
                 assigned_user=users.get(str(seat.assigned_user_id)),
                 identity_source=seat.identity_source,
                 windows=[
@@ -511,3 +551,114 @@ def get_login_identity(
     return SubscriptionLoginIdentity(
         masked_email=masked, subscription_label=plan, matches_local=matches
     )
+
+
+@router.get("/plans")
+@require_permission("view_cost")
+def list_plans(
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> plans.Catalog:
+    """Return the dated catalog used for prefill and estimates."""
+    return plans.CATALOG
+
+
+def _write(
+    db: Session,
+    actor: models.User,
+    sub_id: UUID | None,
+    body: SubscriptionEdit | SeatEdit | None,
+    *,
+    seat_id: UUID | None = None,
+) -> SubscriptionChange:
+    """Map scoped edit errors to stable, credential-free HTTP failures."""
+    ensure_permission_in_oss(db, actor, "manage_budgets")
+    values = body.model_dump(exclude_unset=True) if body else {}
+    try:
+        if seat_id or isinstance(body, SeatEdit):
+            assert sub_id is not None
+            key = edits.edit_seat(
+                db, actor, sub_id, seat_id, values, delete=body is None
+            )
+        else:
+            key = edits.edit_subscription(
+                db, actor, sub_id, values, delete=body is None
+            )
+        return SubscriptionChange(id=key, subscription_id=sub_id or key)
+    except edits.EditConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("")
+@require_permission("manage_budgets")
+def create_subscription(
+    body: SubscriptionCreate,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Create a provider subscription in the caller's account."""
+    return _write(db, current_user, None, body)
+
+
+@router.patch("/{subscription_id}")
+@require_permission("manage_budgets")
+def update_subscription(
+    subscription_id: UUID,
+    body: SubscriptionEdit,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Update a provider subscription in the caller's account."""
+    return _write(db, current_user, subscription_id, body)
+
+
+@router.delete("/{subscription_id}")
+@require_permission("manage_budgets")
+def delete_subscription(
+    subscription_id: UUID,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Delete a provider subscription in the caller's account."""
+    return _write(db, current_user, subscription_id, None)
+
+
+@router.post("/{subscription_id}/seats")
+@require_permission("manage_budgets")
+def create_seat(
+    subscription_id: UUID,
+    body: SeatEdit,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Create a provider seat in the caller's account."""
+    return _write(db, current_user, subscription_id, body)
+
+
+@router.patch("/{subscription_id}/seats/{seat_id}")
+@require_permission("manage_budgets")
+def update_seat(
+    subscription_id: UUID,
+    seat_id: UUID,
+    body: SeatEdit,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Update a provider seat in the caller's account."""
+    return _write(db, current_user, subscription_id, body, seat_id=seat_id)
+
+
+@router.delete("/{subscription_id}/seats/{seat_id}")
+@require_permission("manage_budgets")
+def delete_seat(
+    subscription_id: UUID,
+    seat_id: UUID,
+    current_user: models.User = Depends(get_current_active_user),
+    db: Session = Depends(get_db_session),
+) -> SubscriptionChange:
+    """Delete a provider seat in the caller's account."""
+    return _write(db, current_user, subscription_id, None, seat_id=seat_id)

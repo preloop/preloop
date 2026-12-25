@@ -252,9 +252,9 @@ def test_window_freshness_and_sources(
     )
     for key, source, age, used, reset in [
         ("current", "gateway_headers", timedelta(minutes=15), 72, None),
-        ("recent", "provider_api", timedelta(days=1), 105, None),
+        ("recent", "provider_api", timedelta(days=1, minutes=-2), 105, None),
         ("stale", "device", timedelta(days=1, seconds=1), 80, now + timedelta(hours=1)),
-        ("reset", "derived", timedelta(), 65, now - timedelta(seconds=1)),
+        ("reset", "derived", timedelta(), 65, now + timedelta(minutes=1)),
     ]:
         quota.record(
             db_session, account, seat, [_window(key, used, reset)], source, now - age
@@ -268,6 +268,7 @@ def test_window_freshness_and_sources(
         "derived",
         now - timedelta(hours=1),
     )
+    now += timedelta(minutes=2)
     response = client.get("/api/v1/account/subscriptions")
     assert response.status_code == 200
     windows = response.json()["provider_subscriptions"][0]["seats"][0]["windows"]
