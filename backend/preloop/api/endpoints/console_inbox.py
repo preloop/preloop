@@ -17,7 +17,7 @@ from preloop.api.auth.approval_credentials import (
     key_has_decision_scope,
 )
 from preloop.api.auth.permissions import get_user_permissions
-from preloop.api.endpoints.console_navigation import reader_id
+from preloop.api.endpoints.console_navigation import operator_id, reader_id
 from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
