@@ -1,0 +1,546 @@
+import {
+  css,
+  html,
+  LitElement,
+  nothing,
+  unsafeCSS,
+  type PropertyValues,
+} from 'lit';
+import { customElement, property, state } from 'lit/decorators.js';
+import '@shoelace-style/shoelace/dist/components/button/button.js';
+import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
+import '@shoelace-style/shoelace/dist/components/textarea/textarea.js';
+import { answerWorkerQuestion, type WorkerAnswerReceipt } from '../api';
+import { pendingDecision, type InboxRow } from '../console-inbox-item';
+import { consoleHref } from '../console-route-aliases';
+import { hasPermission, type UserPermissions } from '../permissions';
+import consoleStyles from '../styles/console-styles.css?inline';
+import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import { pullRequestLink } from '../utils/pull-request-link';
+import type { InboxDecidedDetail } from './inbox-decision';
+import type { NoticeDismissDetail } from './inbox-notice';
+
+/** Longest answer the server takes. */
+const ANSWER_LIMIT = 2000;
+
+/** The recorded facts of one supervised worker, as the Inbox projects them. */
+export interface WorkerEvidence {
+  source: 'worker';
+  worker_state: 'needs_owner' | 'failed' | 'ended_without_outcome';
+  spawn_id: string;
+  worker: string;
+  task?: string | null;
+  session_id?: string | null;
+  parent_session_id?: string | null;
+  parent?: string | null;
+  running?: boolean;
+  outcome_id?: string | null;
+  question?: string | null;
+  summary?: string | null;
+  links?: string[];
+  exit_code?: number | null;
+  exit_signal?: number | null;
+  exited_at?: string | null;
+  /** The session an answer goes to. */
+  answer_to?: {
+    kind: 'worker' | 'parent';
+    session_id: string;
+    name?: string | null;
+  } | null;
+  can_answer?: boolean;
+  answer_blocked?: {
+    message?: string | null;
+    resume_command?: string | null;
+  };
+  /** How the answer reaches that session; decided by the server. */
+  answer_delivery?: {
+    mode: 'prompt' | 'note';
+    queued: boolean;
+    reason?: string | null;
+  };
+  undelivered_answer?: { state: string; text?: string | null };
+  /** Set in Decided. */
+  comment?: string | null;
+  answered_by?: string | null;
+  answer_state?: string | null;
+}
+
+/** Whether a row is a supervised worker rather than an approval or a notice. */
+export function isWorkerRow(row: InboxRow): boolean {
+  return row.evidence?.source === 'worker';
+}
+
+/** Session page that shows this worker's own result. */
+function workerHref(evidence: WorkerEvidence): string | null {
+  const session = evidence.session_id ?? evidence.parent_session_id;
+  return session
+    ? consoleHref(
+        `/console/runtime-sessions/${encodeURIComponent(session)}?spawn_id=${encodeURIComponent(evidence.spawn_id)}`
+      )
+    : null;
+}
+
+/** How an answer is read, said before it is sent and after. */
+function reading(mode: 'prompt' | 'note', queued: boolean): string {
+  if (mode === 'note') {
+    return 'It is a note, read at the next step of that session.';
+  }
+  return queued
+    ? 'It is queued there as the next prompt.'
+    : 'It starts a turn there.';
+}
+
+/**
+ * The reader of an answer. The worker goes by its alias, as in the title of
+ * the row: its session is often named after the task.
+ */
+function readerName(
+  evidence: WorkerEvidence,
+  target: WorkerEvidence['answer_to'] = evidence.answer_to
+): string {
+  return target?.kind === 'worker'
+    ? `worker ${evidence.worker}`
+    : target?.name || 'the session that started it';
+}
+
+function refusal(error: unknown): string {
+  const { status, message } = error as { status?: number; message?: string };
+  if (status === 404) return 'This worker is no longer available to you.';
+  if (status === 403) return 'You may not send text to sessions.';
+  if (status !== undefined && status < 500 && message) return message;
+  return 'Could not confirm that the answer was sent. Check the session before you send it again.';
+}
+
+/**
+ * A supervised worker in the Inbox and on Home: its question with a place to
+ * answer it, or its failure with the evidence and Mark as handled.
+ *
+ * The answer goes where the work can go on, which is not always the worker,
+ * so the row names the reader before and after sending.
+ */
+@customElement('inbox-worker')
+export class InboxWorker extends LitElement {
+  @property({ attribute: false }) row?: InboxRow;
+  /** The caller's permissions, `null` when access control is off. */
+  @property({ attribute: false }) permissions: UserPermissions = undefined;
+  /** On Home: one line, opened to answer. */
+  @property({ type: Boolean }) compact = false;
+
+  @state() private draft = '';
+  @state() private busy = false;
+  @state() private error = '';
+  @state() private opened = false;
+  /** The draft was written for an earlier question. */
+  @state() private outdated = false;
+  private asked?: string | null;
+
+  static styles = [
+    unsafeCSS(consoleStyles),
+    css`
+      :host {
+        display: block;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      p {
+        margin: 0 0 var(--sl-spacing-small);
+        font-size: var(--console-text-body);
+      }
+      .words {
+        white-space: pre-wrap;
+      }
+      .question {
+        color: var(--sl-color-neutral-900);
+      }
+      .note {
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      dl {
+        margin: 0 0 var(--sl-spacing-small);
+      }
+      .fact {
+        padding: var(--sl-spacing-x-small) 0;
+        border-bottom: 1px solid var(--console-hairline);
+      }
+      dt {
+        font-size: var(--console-text-body);
+        color: var(--sl-color-neutral-900);
+      }
+      dd {
+        margin: 2px 0 0;
+        font-size: var(--console-text-meta);
+        color: var(--console-meta-color);
+      }
+      sl-textarea {
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        align-items: center;
+      }
+      :host([compact]) p {
+        margin-bottom: var(--sl-spacing-x-small);
+      }
+      .command {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: var(--sl-spacing-small);
+        margin-bottom: var(--sl-spacing-small);
+        padding: var(--sl-spacing-x-small) var(--sl-spacing-small);
+        background: var(--console-page);
+        border-radius: var(--sl-border-radius-medium);
+      }
+      code {
+        font-family: var(--sl-font-mono);
+        font-size: var(--console-text-meta);
+        white-space: pre-wrap;
+      }
+      a {
+        color: var(--console-link-color);
+      }
+      [role='alert'] {
+        font-size: var(--console-text-meta);
+        color: var(--sl-color-danger-700);
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        sl-button {
+          --sl-input-height-small: 44px;
+        }
+        a {
+          display: inline-flex;
+          align-items: center;
+          min-height: 44px;
+        }
+      }
+    `,
+  ];
+
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (!changed.has('row')) return;
+    const asked = this.evidence?.outcome_id;
+    // A draft for one question must not go out as the answer to the next. It is
+    // kept, but Send waits until the person edits it for the new question.
+    if (this.asked && asked !== this.asked && this.draft.trim()) {
+      this.outdated = true;
+      this.error =
+        'The worker asked something else. Edit your answer for this question to send it.';
+    }
+    this.asked = asked;
+  }
+
+  private get evidence(): WorkerEvidence | undefined {
+    return this.row?.evidence as unknown as WorkerEvidence | undefined;
+  }
+
+  /** Focus the first thing to do. False when there is only text. */
+  focusDecision(options?: FocusOptions): boolean {
+    const target = this.renderRoot.querySelector<HTMLElement>(
+      'sl-textarea, sl-button, a'
+    );
+    target?.focus(options);
+    return Boolean(target);
+  }
+
+  private async open(): Promise<void> {
+    this.opened = true;
+    await this.updateComplete;
+    this.renderRoot.querySelector<HTMLElement>('sl-textarea, a')?.focus();
+  }
+
+  private async send(): Promise<void> {
+    const { row, evidence } = this;
+    const answer = this.draft.trim();
+    if (!row || !evidence?.outcome_id || !answer || this.busy || this.outdated)
+      return;
+    this.busy = true;
+    this.error = '';
+    const settle = pendingDecision();
+    let receipt: WorkerAnswerReceipt;
+    try {
+      receipt = await answerWorkerQuestion(
+        evidence.spawn_id,
+        evidence.outcome_id,
+        answer
+      );
+    } catch (error) {
+      settle(true);
+      this.error = refusal(error);
+      return;
+    } finally {
+      this.busy = false;
+    }
+    this.draft = '';
+    this.dispatchEvent(
+      new CustomEvent<InboxDecidedDetail>('inbox-decided', {
+        detail: {
+          id: row.id,
+          approved: true,
+          text:
+            `Answer sent to ${readerName(evidence, receipt.delivered_to)}.` +
+            ` ${reading(receipt.delivery, receipt.queued)}`,
+          href: consoleHref(
+            `/console/runtime-sessions/${encodeURIComponent(receipt.delivered_to.session_id)}`
+          ),
+          linkLabel: 'Open session',
+        },
+        bubbles: true,
+        composed: true,
+      })
+    );
+    settle(false);
+  }
+
+  private handled(): void {
+    if (!this.row) return;
+    this.dispatchEvent(
+      new CustomEvent<NoticeDismissDetail>('inbox-notice-dismiss', {
+        detail: { row: this.row, reason: 'fixed' },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+
+  /**
+   * Put the item away for the account. Also on a question: it may have been
+   * settled elsewhere, or nobody may be left to read an answer.
+   */
+  private handledButton(): unknown {
+    return !this.compact &&
+      this.row?.fingerprint &&
+      this.permissions !== undefined &&
+      hasPermission(this.permissions, 'manage_agents')
+      ? html`<sl-button
+          size="small"
+          data-handled
+          ?disabled=${this.busy}
+          @click=${() => this.handled()}
+          >Mark as handled</sl-button
+        >`
+      : nothing;
+  }
+
+  private links(evidence: WorkerEvidence): unknown {
+    const own = workerHref(evidence);
+    const parent = evidence.parent_session_id;
+    return html`${
+      own
+        ? html`<a href=${own} data-link="session"
+            >${evidence.session_id ? 'Open session' : 'Open parent session'}</a
+          >`
+        : nothing
+    }
+    ${
+      parent && evidence.session_id
+        ? html`<a
+            data-link="parent"
+            href=${consoleHref(`/console/runtime-sessions/${encodeURIComponent(parent)}`)}
+            >Open parent session</a
+          >`
+        : nothing
+    }
+    ${
+      this.compact
+        ? nothing
+        : html`<a
+            data-link="results"
+            href=${consoleHref(`/console/worker-results${parent ? `?parent=${encodeURIComponent(parent)}` : ''}`)}
+            >Worker results</a
+          >`
+    }`;
+  }
+
+  /** Where the answer will go, said before anything is typed. */
+  private destination(evidence: WorkerEvidence): string {
+    const name = readerName(evidence);
+    const way = evidence.answer_delivery;
+    const where =
+      evidence.answer_to?.kind === 'worker'
+        ? evidence.running
+          ? `Your answer goes to ${name}, which is still running.`
+          : `Your answer goes to ${name} and resumes it.`
+        : `This worker has ended. Your answer goes to ${name}, which can start it again.`;
+    return way ? `${where} ${reading(way.mode, way.queued)}` : where;
+  }
+
+  private renderAnswer(evidence: WorkerEvidence): unknown {
+    const lost = evidence.undelivered_answer;
+    const blocked = evidence.answer_blocked;
+    return html`${
+        lost
+          ? html`<p class="note" data-lost>
+              ${lost.state === 'expired' ? 'An earlier answer was not read in time.' : 'An earlier answer could not be delivered.'}
+              ${lost.text ? html`It said: ${lost.text}` : nothing}
+            </p>`
+          : nothing
+      }
+      ${
+        evidence.can_answer
+          ? html`<sl-textarea
+                size="small"
+                rows="2"
+                resize="auto"
+                label="Answer"
+                maxlength=${ANSWER_LIMIT}
+                help-text=${this.destination(evidence)}
+                .value=${this.draft}
+                ?disabled=${this.busy}
+                @sl-input=${(event: Event) => {
+                  this.draft = (event.target as HTMLTextAreaElement).value;
+                  if (this.outdated) this.error = '';
+                  this.outdated = false;
+                }}
+              ></sl-textarea>
+              ${this.error ? html`<p role="alert">${this.error}</p>` : nothing}`
+          : html`<p class="note" data-blocked>
+                ${
+                  blocked
+                    ? `No answer can reach ${readerName(evidence)}: ${blocked.message ?? 'the session has ended.'}`
+                    : evidence.answer_to
+                      ? 'You may read this question, but not send text to sessions.'
+                      : 'No session you can write to is left to read an answer.'
+                }
+              </p>
+              ${
+                blocked?.resume_command
+                  ? html`<div class="command">
+                      <code>${blocked.resume_command}</code>
+                      <sl-copy-button
+                        value=${blocked.resume_command}
+                        copy-label="Copy command"
+                      ></sl-copy-button>
+                    </div>`
+                  : nothing
+              }`
+      }
+      <div class="actions">
+        ${
+          evidence.can_answer
+            ? html`<sl-button
+                size="small"
+                variant="primary"
+                data-send
+                ?loading=${this.busy}
+                ?disabled=${this.busy || this.outdated || !this.draft.trim()}
+                @click=${() => void this.send()}
+                >Send answer</sl-button
+              >`
+            : nothing
+        }
+        ${this.handledButton()}${this.links(evidence)}
+      </div>`;
+  }
+
+  private renderQuestion(evidence: WorkerEvidence): unknown {
+    if (this.compact && !this.opened)
+      return html`<p>${this.row?.detail}</p>
+        <div class="actions">
+          <sl-button size="small" data-open @click=${() => void this.open()}
+            >${evidence.can_answer ? 'Answer' : 'Review'}</sl-button
+          >
+          ${this.links(evidence)}
+        </div>`;
+    return html`<p class="words question">${evidence.question}</p>
+      ${this.renderReport(evidence)}${this.renderAnswer(evidence)}`;
+  }
+
+  /** What the worker wrote besides its question, and the links it declared. */
+  private renderReport(evidence: WorkerEvidence): unknown {
+    const links = evidence.links ?? [];
+    return html`${
+      evidence.summary && evidence.summary !== evidence.question
+        ? html`<p class="words">${evidence.summary}</p>`
+        : nothing
+    }${links.length ? html`<p>${links.map((link) => html`${pullRequestLink(link)} `)}</p>` : nothing}`;
+  }
+
+  private renderAnswered(evidence: WorkerEvidence): unknown {
+    const at = this.row?.decided_at;
+    return html`<p class="words question">${evidence.question}</p>
+      <dl>
+        <div class="fact">
+          <dt>
+            ${evidence.answered_by ? `${evidence.answered_by} answered` : 'Answer'}
+          </dt>
+          <dd
+            class="words"
+            .textContent=${evidence.comment ?? 'The text is no longer stored.'}
+          ></dd>
+        </div>
+        <div class="fact">
+          <dt>Sent to</dt>
+          <dd>
+            ${evidence.answer_to ? readerName(evidence) : 'A session that no longer exists'}${
+              at
+                ? html` ·
+                    <time datetime=${at} title=${formatLocalDateTime(at)}
+                      >${formatRelativeTime(at)}</time
+                    >`
+                : nothing
+            }
+          </dd>
+        </div>
+      </dl>
+      <div class="actions">${this.links(evidence)}</div>`;
+  }
+
+  private renderFailure(evidence: WorkerEvidence): unknown {
+    if (this.compact)
+      return html`<p>${this.row?.detail}</p>
+        <div class="actions">${this.links(evidence)}</div>`;
+    const ended = evidence.exited_at;
+    const facts: Array<[string, unknown]> = [];
+    if (evidence.task) facts.push(['Task', evidence.task]);
+    if (evidence.parent) facts.push(['Started by', evidence.parent]);
+    if (evidence.exit_signal != null)
+      facts.push(['Exit signal', evidence.exit_signal]);
+    else if (evidence.exit_code != null)
+      facts.push(['Exit code', evidence.exit_code]);
+    if (ended)
+      facts.push([
+        'Ended',
+        html`<time datetime=${ended}
+          >${formatLocalDateTime(ended)} · ${formatRelativeTime(ended)}</time
+        >`,
+      ]);
+    const words =
+      evidence.summary ||
+      (evidence.worker_state === 'failed'
+        ? 'The worker stopped without saying why.'
+        : 'The worker ended without recording a result.');
+    // The worker's own line breaks are kept, so none may come from here.
+    return html`<p class="words" .textContent=${words}></p>
+      ${this.renderReport({ ...evidence, summary: null })}
+      <dl>
+        ${facts.map(
+          ([label, value]) =>
+            html`<div class="fact">
+              <dt>${label}</dt>
+              <dd>${value}</dd>
+            </div>`
+        )}
+      </dl>
+      <div class="actions">
+        ${this.handledButton()}${this.links(evidence)}
+      </div>`;
+  }
+
+  render(): unknown {
+    const { row, evidence } = this;
+    if (!row || !evidence) return nothing;
+    if (row.state === 'decided') return this.renderAnswered(evidence);
+    return row.kind === 'questions'
+      ? this.renderQuestion(evidence)
+      : this.renderFailure(evidence);
+  }
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'inbox-worker': InboxWorker;
+  }
+}

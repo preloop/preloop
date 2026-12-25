@@ -305,13 +305,14 @@ export class InboxSummary extends LitElement {
     if (!ends || !this.counts?.decided) return nothing;
     const { approved = 0, declined = 0, expired = 0, cancelled = 0 } = ends;
     const { pending = 0, did_not_run = 0, by_person = 0, auto = 0 } = ends;
+    const { worker_answers: answers = 0 } = ends;
     const count = (value: number) =>
       html`<strong title=${formatCountExact(value)}
         >${formatCount(value)}</strong
       >`;
     const other =
       this.counts.decided -
-      (approved + declined + expired + cancelled + pending);
+      (approved + declined + expired + cancelled + pending + answers);
     const facts = (
       [
         [approved, 'approved'],
@@ -319,6 +320,7 @@ export class InboxSummary extends LitElement {
         [expired, 'not answered'],
         [cancelled, 'cancelled'],
         [pending, 'waiting on others'],
+        [answers, answers === 1 ? 'worker answer' : 'worker answers'],
         [other, 'access and extension decisions'],
       ] as const
     )

@@ -1680,6 +1680,14 @@ async def mark_caller_stopped(
         **(request.rule_context or {}),
         "caller_stopped_at": datetime.now(timezone.utc).isoformat(),
     }
+    session_id = request.runtime_session_id
+    if session_id is not None:
+        from .runtime_session_turn_state import release_approval_wait
+
+        # Nothing waits for this decision any more, so the session must not
+        # keep reading "waiting for approval".
+        await db.flush()
+        await db.run_sync(lambda sync_db: release_approval_wait(sync_db, [session_id]))
     await db.commit()
     await db.refresh(request)
     return request

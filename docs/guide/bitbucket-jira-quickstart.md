@@ -72,24 +72,25 @@ in `jira_manual_webhook` from `GET /api/v1/trackers/{tracker_id}`.
 
 ## 4. Bind the Jira project to the Bitbucket repository
 
-Read `GET /api/v1/projects/{jira_project_id}`, then send
-`PUT /api/v1/projects/{jira_project_id}` with the following body. Include
-the existing keys under `settings`, since this request replaces that object.
-The repository path and tracker ID identify the synced Bitbucket repository.
+On the Jira tracker's page, open the pilot project's details (**…**), choose
+**Repository**, pick the Bitbucket repository and save. The flow editor offers the same choice
+for a Jira trigger with git clone turned on.
+
+**API.** Send `PUT /api/v1/projects/{jira_project_id}/repository-binding` with
+the body below. Other project settings stay as they are. The repository path
+and tracker ID identify the synced Bitbucket repository.
 [Repository binding guide](flows/jira-repository-binding.md)
 
 ```json
 {
-  "settings": {
-    "repository_bindings": [
-      {
-        "tracker_id": "<bitbucket_tracker_id>",
-        "repository": "example-workspace/pilot",
-        "base_branch": "main",
-        "default": true
-      }
-    ]
-  }
+  "repository_bindings": [
+    {
+      "tracker_id": "<bitbucket_tracker_id>",
+      "repository": "example-workspace/pilot",
+      "base_branch": "main",
+      "default": true
+    }
+  ]
 }
 ```
 
@@ -132,6 +133,7 @@ requests. If a legacy flow used `jira` or `bitbucket` as its source,
 ## 6. Configure verification, review policy and feedback
 
 Before enabling implementation, give it a repository verification profile.
+The new flow form asks for a first test or lint command.
 Keep verification mode set to `gate`. Start with the preset's profile,
 preserve its universal checks, and add path rules and runnable checks for
 your repository. For example, a rule with `path_globs: ["src/**"]` might run

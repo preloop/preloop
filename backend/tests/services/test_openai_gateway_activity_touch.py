@@ -90,7 +90,6 @@ def test_runtime_session_summary_refreshes_when_missing():
             "_generate_runtime_session_summary",
             return_value="Agent reviewed pricing changes",
         ),
-        patch.object(service, "_summary_model_refusal", return_value=None),
         patch(
             "preloop.services.openai_gateway.crud_runtime_session.record_summary_outcome",
         ) as record,
@@ -177,7 +176,7 @@ def test_runtime_session_summary_skips_recent_refresh():
             False,
             False,
             403,
-            "private-marker is not in this agent's allowed models",
+            "Model 'private-marker' is not in this agent's allowed models",
             "model_not_allowed",
             False,
         ),

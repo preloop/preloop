@@ -307,8 +307,8 @@ describe('ConsoleReadCache', () => {
     expect(cache.peek(key)).to.equal(undefined);
     held.resolve('late');
     expect(await refresh).to.equal('late');
-    // The read began before the change, so nobody may take it as current.
-    expect(cache.peek(key)?.value).to.equal('late');
+    // The read began before the change: it may show what is withheld now.
+    expect(cache.peek(key)).to.equal(undefined);
     expect(cache.fresh(key, 30_000)).to.equal(undefined);
     await cache.read(key, async () => 'new').refresh;
     expect(cache.fresh(key, 30_000)).to.equal('new');

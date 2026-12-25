@@ -10,13 +10,39 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import budget_notice, notification_preferences
-from preloop.models.crud.budget import crud_budget_policy
+from preloop.models.crud.budget import budget_basis, crud_budget_policy
 from preloop.models.crud.budget_configuration import validate_budget_subject
 from preloop.models.db.session import get_session_factory
+from preloop.models.models.access_values import BUDGET_BASIS_ESTIMATE
 from preloop.services.policy_notice_delivery import send_push_to_owners
 from preloop.utils import email
 
 logger = logging.getLogger(__name__)
+
+
+def _estimate_message(
+    db: Session, policy: models.BudgetPolicy, row: models.BudgetNotice
+) -> tuple[str, str]:
+    """Word a warning whose number is an estimate, never a bill."""
+    test = row.kind.startswith("test:")
+    title = "Estimated usage passed your warning"
+    period = models.BudgetPeriod(policy.period).value.replace("_", " ")
+    name = budget_notice.scope_name(db, policy)
+    lines = [
+        f"{name}, {period}: ${row.spent:,.2f} of estimated usage"
+        + (
+            f", warning at ${row.threshold or policy.soft_limit_usd:,.2f}."
+            if policy.soft_limit_usd is not None
+            else "."
+        ),
+        "Basis: estimate. This is what the usage would cost at API prices, "
+        "including usage a subscription covers. It is not a bill.",
+        "This budget only alerts. No request was blocked.",
+    ]
+    if test:
+        lines.insert(0, "This is a test. The warning was not reached.")
+        title = "Test: estimated usage warning"
+    return title, "\n".join(lines)
 
 
 def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
@@ -66,6 +92,8 @@ def _deliver(db: Session, row: models.BudgetNotice) -> tuple[str, str]:
         message += " The request was refused."
     if row.advance_impossible:
         message += " This call crossed both thresholds at once."
+    if budget_basis(policy.subject_type) == BUDGET_BASIS_ESTIMATE:
+        title, message = _estimate_message(db, policy, row)
     from preloop.config import settings
 
     path = f"/console/spend/budgets?policy={row.policy_id}"
@@ -128,6 +156,12 @@ def drain(
 def _tick() -> None:
     """Use a fresh worker session for every batch."""
     with get_session_factory()() as db:
+        try:
+            budget_notice.enqueue_estimate_crossings(db, now=datetime.now(UTC))
+        except SQLAlchemyError:
+            # Queued metered warnings still go out.
+            db.rollback()
+            logger.warning("Could not check budgets on estimated usage")
         drain(db)
 
 

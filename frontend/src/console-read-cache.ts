@@ -158,7 +158,9 @@ export class ConsoleReadCache {
 
   /**
    * Something changed elsewhere: forget the saved values, but let a read in
-   * flight finish. Use `invalidate` only for a change made here.
+   * flight finish. Its result goes to whoever waits for it and is not kept,
+   * because it may show what was withheld meanwhile. Use `invalidate` only for
+   * a change made here.
    */
   expire(...resources: string[]): void {
     for (const [key, entry] of this.entries)
@@ -173,8 +175,7 @@ export class ConsoleReadCache {
   /** A value read since the last `expire`, for a passive reader to reuse. */
   fresh<T>(query: ConsoleQuery, maxAge: number): T | undefined {
     const saved = this.peek<T>(query);
-    const entry = this.entries.get(this.key(query));
-    return saved && !entry?.outdated && Date.now() - saved.savedAt < maxAge
+    return saved && Date.now() - saved.savedAt < maxAge
       ? saved.value
       : undefined;
   }
@@ -322,7 +323,7 @@ export class ConsoleReadCache {
           return load(controller.signal);
         });
         controller.signal.throwIfAborted();
-        entry.saved = { value, savedAt: Date.now() };
+        if (!entry.outdated) entry.saved = { value, savedAt: Date.now() };
         return value;
       } catch (error) {
         controller.signal.throwIfAborted();

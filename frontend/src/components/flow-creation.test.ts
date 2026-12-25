@@ -49,6 +49,38 @@ const trackerPreset = {
   trigger_event_types: ['issue_opened'],
   schedule_config: null,
 };
+const implementation = {
+  ...preset,
+  id: 'implementation',
+  name: 'Implement tickets',
+  trigger_event_source: 'manual',
+  trigger_event_types: [],
+  schedule_config: null,
+  git_clone_config: {
+    enabled: true,
+    verification: {
+      mode: 'gate',
+      gate_budget_seconds: 3600,
+      profile: {
+        version: 'v1',
+        profile_id: 'generic-repository-default',
+        description: '',
+        strip_trailing_whitespace: false,
+        always: [],
+        rules: [],
+        unknown_default: [
+          {
+            id: 'repository-profile-required',
+            command: 'exit 1',
+            reason: 'Name the checks',
+            scope: 'unknown',
+            timeout_seconds: 900,
+          },
+        ],
+      },
+    },
+  },
+};
 const rows = [
   preset,
   reviewer,
@@ -188,6 +220,14 @@ describe('New flow', () => {
               filter_conditions: { gitlab_project_id: 456, labels: ['ready'] },
             },
           });
+        if (path.endsWith('/presets/implementation'))
+          return json(implementation);
+        if (path.endsWith('/creation/check-suggestion'))
+          return json({
+            repository: 'example/app',
+            command: 'npm ci && npm test',
+            detected_from: 'package-lock.json',
+          });
         if (path.includes('/presets/'))
           return json(rows.find((r) => path.endsWith('/' + r.id)));
         if (path.endsWith('/schedule/preview'))
@@ -298,6 +338,82 @@ describe('New flow', () => {
     );
     expect(q(list, 'button[data-id="weekly"]')).to.exist;
     expect(q(wizard, '.flow-steps')!.children).length(4);
+  });
+  describe('with the implementation preset', () => {
+    const verification = (draft: Record<string, any>) =>
+      draft.git_clone_config.verification;
+    const create = (wizard: Element) =>
+      q(wizard, '[data-primary]') as HTMLButtonElement;
+    async function undecided(): Promise<FlowCreation> {
+      // The server's rule: the placeholder needs a command or a choice.
+      preview = () => {
+        const policy = verification(drafts.at(-1)!);
+        const required =
+          !policy.docs_only &&
+          policy.profile.unknown_default[0].id ===
+            'repository-profile-required';
+        return json({
+          ...plan,
+          checks_required: required,
+          blockers: required ? ['Enter the test or lint command.'] : [],
+        });
+      };
+      const wizard = await start('?preset_id=implementation');
+      await editor(wizard);
+      await review(wizard);
+      await waitUntil(
+        () => (q(wizard, '[data-check-command]') as any)?.value !== ''
+      );
+      expect(create(wizard).disabled).to.be.true;
+      return wizard;
+    }
+    async function decide(wizard: Element): Promise<void> {
+      q(wizard, '[data-use-checks]').click();
+      await waitUntil(() => !create(wizard).disabled);
+    }
+
+    it('asks for a command, offers a detected one and saves it', async () => {
+      const wizard = await undecided();
+      const field = q(wizard, '[data-check-command]') as any;
+      expect(field.value).to.equal('npm ci && npm test');
+      expect(field.helpText).to.contain('package-lock.json in example/app');
+      await decide(wizard);
+
+      // An edited command is not saved until it is used.
+      input(q(wizard, '[data-check-command]'), 'npm run lint');
+      await waitUntil(() => create(wizard).disabled);
+      await decide(wizard);
+      create(wizard).click();
+      await waitUntil(() => writes.length === 1);
+      const saved = verification((writes[0] as any).flow);
+      expect(saved.profile.unknown_default).to.have.length(1);
+      expect(saved.profile.unknown_default[0]).to.include({
+        id: 'repository-checks',
+        command: 'npm run lint',
+      });
+    });
+
+    it('saves docs only as an explicit choice and keeps it after Back', async () => {
+      const wizard = await undecided();
+      input(q(wizard, '[data-checks] sl-radio-group'), 'docs', 'sl-change');
+      await waitUntil(() => !q(wizard, '[data-check-command]'));
+      expect(create(wizard).disabled).to.be.true;
+      await decide(wizard);
+      const back = [
+        ...wizard.shadowRoot!.querySelectorAll<HTMLElement>('sl-button'),
+      ].find((node) => node.textContent!.trim() === 'Back')!;
+      back.click();
+      await waitUntil(() => !q(wizard, 'what-this-allows'));
+      await review(wizard);
+      await waitUntil(() => !create(wizard).disabled);
+      create(wizard).click();
+      await waitUntil(() => writes.length === 1);
+      const saved = verification((writes[0] as any).flow);
+      expect(saved.docs_only).to.be.true;
+      expect(saved.profile.unknown_default[0].id).to.equal(
+        'repository-profile-required'
+      );
+    });
   });
   it('starts blank by keyboard, omits hidden inputs and saves paused without a model', async () => {
     const wizard = await start();

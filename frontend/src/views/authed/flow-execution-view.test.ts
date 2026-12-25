@@ -2110,6 +2110,35 @@ describe('FlowExecutionView', () => {
       ).to.equal('ERROR: wire_api = "chat" is no longer supported');
     });
 
+    it('links a run blocked by a missing profile to the form', async () => {
+      const element = await load('exec-1');
+      const link = async (run: Record<string, unknown>) => {
+        (element as any).execution = {
+          ...(element as any).execution,
+          flow_id: 'flow-1',
+          status: 'FAILED',
+          ...run,
+        };
+        await element.updateComplete;
+        return element
+          .shadowRoot!.querySelector('[data-testid="add-checks"]')
+          ?.getAttribute('href');
+      };
+      expect(
+        await link({
+          failure_category: 'verification_failed',
+          error_message:
+            'Verification refused: repository-profile-required: A repository verification profile is required for code changes.',
+        })
+      ).to.match(/\/flows\/flow-1\?tab=setup&verification=edit$/);
+      expect(
+        await link({
+          failure_category: 'verification_failed',
+          error_message: 'Verification refused: tests: 1 failed',
+        })
+      ).to.equal(undefined);
+    });
+
     it('shows the first error line under the strip and the full error in Output', async () => {
       const element = await load('exec-1');
       (element as any).execution = {

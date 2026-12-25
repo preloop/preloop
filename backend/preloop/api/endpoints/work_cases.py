@@ -46,8 +46,6 @@ from preloop.models import models
 from preloop.models.crud import (
     access_request,
     crud_account,
-    crud_api_key,
-    crud_api_usage,
     crud_approval_request,
     crud_work_case,
 )
@@ -73,7 +71,6 @@ from preloop.services.retention_policy import (
     resolve_retention,
 )
 from preloop.services import work_selection
-from preloop.services.runtime_session_summary import readable_refusal_reason
 from preloop.utils.permissions import (
     ensure_permission_in_oss,
     require_permission,
@@ -1126,15 +1123,22 @@ class SessionRuleRow(BaseModel):
     status: str
     did_not_run: bool = False
     awaiting_poll: bool = False
+    #: Still undecided, but the agent has gone and the call cannot run.
+    agent_gone: bool = False
     requested_at: Optional[datetime] = None
     href: str
 
 
 class SessionRules(BaseModel):
-    """Rules evaluated in the session: the held calls and how they ended."""
+    """Rules evaluated in the session: the held calls and how they ended.
+
+    ``pending`` counts the calls an agent waits for, ``agent_gone`` the
+    undecided calls whose agent has gone.
+    """
 
     total: int = 0
     pending: int = 0
+    agent_gone: int = 0
     approved: int = 0
     declined: int = 0
     other: int = 0
@@ -1231,40 +1235,6 @@ def _started_by(db: Session, user: User, runtime: Any) -> Optional[str]:
     except (ValueError, HTTPException):
         return None
     return str(execution_id)
-
-
-def _summary_failure_reason(
-    db: Session, user: User, runtime: Any, *, may_see_flow: bool
-) -> Optional[str]:
-    """Why the session has no summary, naming only a list the caller may see.
-
-    Args:
-        db: Database session.
-        user: The caller.
-        runtime: The runtime session, or None for a thread without one.
-        may_see_flow: Whether the caller may see the flow run of the session.
-
-    Returns:
-        The reason to show, or None.
-    """
-    reason = getattr(runtime, "summary_failure_reason", None)
-    own_key = False
-    if reason and "_by_key:" in reason:
-        key_id = crud_api_usage.latest_session_api_key_id(
-            db, account_id=runtime.account_id, runtime_session_id=runtime.id
-        )
-        # The limits of a key are open to the person who holds it, nobody else.
-        own_key = (
-            key_id is not None
-            and crud_api_key.get_by_id_and_user(
-                db,
-                key_id=key_id,
-                username=user.username,
-                account_id=str(user.account_id),
-            )
-            is not None
-        )
-    return readable_refusal_reason(reason, flow=may_see_flow, key=own_key)
 
 
 @router.get("/session/{session_id}", response_model=SessionCase)
@@ -1366,12 +1336,15 @@ def read_session_case(
     may_approvals = _may(db, current_user, "view_approvals")
     rules = SessionRules(
         total=sum(counts.values()),
-        pending=counts.get("pending", 0),
+        pending=counts.get("pending", 0) - held.agent_gone,
+        agent_gone=held.agent_gone,
         approved=counts.get("approved", 0),
         declined=counts.get("declined", 0) + counts.get("denied", 0),
         can_open=may_approvals,
     )
-    rules.other = rules.total - rules.pending - rules.approved - rules.declined
+    rules.other = (
+        rules.total - rules.pending - rules.agent_gone - rules.approved - rules.declined
+    )
     if may_approvals:
         states = crud_approval_request.call_states(db, held.rows)
         for item in held.rows:
@@ -1387,6 +1360,9 @@ def read_session_case(
                     status=str(item.status),
                     did_not_run=did_not_run,
                     awaiting_poll=awaiting_poll,
+                    agent_gone=item.status == "pending"
+                    and item.item_kind is None
+                    and bool(context.get("caller_stopped_at")),
                     requested_at=_aware(item.requested_at),
                     href=f"/console/approvals/{item.id}",
                 )
@@ -1406,9 +1382,7 @@ def read_session_case(
         ended_at=_aware(getattr(runtime, "ended_at", None)),
         stop_reason=getattr(conversation, "stop_reason", None),
         summary=(getattr(runtime, "summary", None) or None),
-        summary_failure_reason=_summary_failure_reason(
-            db, current_user, runtime, may_see_flow=run_status is not None
-        ),
+        summary_failure_reason=getattr(runtime, "summary_failure_reason", None),
         run_status=run_status,
         run_href=f"/console/runs/{run_id}" if run_status else None,
     )

@@ -23,6 +23,7 @@ import {
   resetConsolePreferencesForTest,
   setNewConsoleForTest,
 } from '../../utils/console-preferences';
+import { forgetAgentCopies } from '../../agent-page-api';
 import { invalidateApiCaches } from '../../api';
 import { resetSessionWindowsForTests } from '../../utils/session-window';
 import type { AgentDetailView } from './agent-detail-view';
@@ -451,6 +452,23 @@ describe('AgentDetailView in the new console', () => {
     await waitUntil(() => el.shadowRoot!.textContent!.includes('Failed'));
     expect($(el, 'h1[data-agent-heading]')).to.equal(null);
     expect(currentConsoleSession()!.cache.peek(query)).to.equal(undefined);
+  });
+
+  it('keeps nothing of a spend read under way when the copies are forgotten', async () => {
+    const el = await mount();
+    const cache = currentConsoleSession()!.cache;
+    const query = {
+      resource: 'agent-totals',
+      filters: { agent: 'agent-1', range: 'last-30' },
+    };
+    await waitUntil(() => cache.peek(query));
+    const held = Promise.withResolvers<object>();
+    const { refresh } = cache.read(query, () => held.promise);
+    forgetAgentCopies('agent-totals');
+    held.resolve({ aggregate: { estimated_cost: 4 } });
+    await refresh;
+    expect(cache.peek(query)).to.equal(undefined);
+    el.remove();
   });
 
   it('never keeps a withheld price', async () => {

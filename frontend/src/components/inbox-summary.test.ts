@@ -68,6 +68,17 @@ describe('inbox-summary', () => {
       ></inbox-summary>`
     );
 
+  it('names answers to workers apart from access decisions', async () => {
+    const words = text(
+      await decided({
+        decided: 4,
+        outcomes: { approved: 1, worker_answers: 2 },
+      })
+    );
+    expect(words).to.contain('2 worker answers');
+    expect(words).to.contain('1 access and extension decisions');
+  });
+
   it('states how the listed decisions ended, in the scope of the list', async () => {
     const element = await decided({
       decided: 46,

@@ -162,6 +162,9 @@ export function partitionApprovalRequests(
     }
   }
   waiting.sort((a, b) => {
+    // Nobody waits for these any more, so they follow the live requests.
+    const stopped = Number(isAbandoned(a)) - Number(isAbandoned(b));
+    if (stopped) return stopped;
     const aExpiry = a.expires_at
       ? parseUTCDate(a.expires_at).getTime()
       : Number.POSITIVE_INFINITY;
@@ -179,9 +182,9 @@ export function partitionApprovalRequests(
  * The call can no longer run, so no surface shows an expiry countdown for
  * it: the window no longer bounds anything the agent is waiting on (#2818).
  */
-export function callerStoppedWaiting(
-  request: Pick<ApprovalRequest, 'rule_context'>
-): boolean {
+export function callerStoppedWaiting(request: {
+  rule_context?: { caller_stopped_at?: unknown } | null;
+}): boolean {
   return !!request.rule_context?.caller_stopped_at;
 }
 
@@ -292,6 +295,40 @@ export function approvedButDidNotRun(
 }
 
 /**
+ * True for an undecided request that holds nothing up: its agent has gone and
+ * the call cannot run. A human item still owes its answer, which the agent
+ * collects later, so it is never one of these.
+ */
+export function isAbandoned(request: {
+  status?: string;
+  item_kind?: string | null;
+  rule_context?: { caller_stopped_at?: unknown } | null;
+}): boolean {
+  return (
+    (!request.status || request.status === 'pending') &&
+    !request.item_kind &&
+    callerStoppedWaiting(request)
+  );
+}
+
+/** The pending requests of a session that hold its agent up. */
+export function requestsHoldingAgentUp(
+  rows: readonly unknown[]
+): Array<{ id: string; status: string; requested_at?: string }> {
+  return (rows as Array<Partial<ApprovalRequest>>)
+    .filter((row) => !isAbandoned(row))
+    .map((row) => ({
+      id: String(row.id),
+      status: String(row.status ?? 'pending'),
+      requested_at:
+        typeof row.requested_at === 'string' ? row.requested_at : undefined,
+    }));
+}
+
+/** Status of a pending request whose agent has gone, wherever it is listed. */
+export const NO_LONGER_WAITING = 'Agent no longer waiting';
+
+/**
  * Shoelace badge variant for an approval status. One map, so a denied
  * request is red on Approvals, the detail page, Audit, in a session and on
  * a run's timeline. Pending is neutral (DESIGN.md, Chips): a request in
@@ -375,6 +412,7 @@ export function approvalStateLabel(
   request: LocalPromptFacts &
     Pick<ApprovalRequest, 'tool_name' | 'rule_context' | 'awaiting_poll'>
 ): string {
+  if (isAbandoned(request as ApprovalRequest)) return NO_LONGER_WAITING;
   return (
     approvedCallLabel({
       status: request.status,
@@ -388,7 +426,8 @@ export function approvalStateLabel(
 export function approvalStateVariant(
   request: Parameters<typeof approvalStateLabel>[0]
 ): ReturnType<typeof approvalStatusVariant> {
-  return approvalStateLabel(request) === approvalOutcomeLabel(request)
+  return request.status !== 'approved' ||
+    approvalStateLabel(request) === approvalOutcomeLabel(request)
     ? approvalStatusVariant(request.status)
     : 'warning';
 }

@@ -324,6 +324,9 @@ describe('console preferences', () => {
         ['a person who lost a permission', 'member', 'current', ['view_flows']],
       ] as const) {
         it('is never shown to ' + who, async () => {
+          // Read once: what is held in memory is checked as well.
+          await reload();
+          expect(getRememberedNavigation()).not.to.equal(null);
           allow(person, account, [...permissions]);
           await reload();
           expect(getRememberedNavigation()).to.equal(null);

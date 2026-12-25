@@ -1,4 +1,4 @@
-import type { AgentSummaryModel, SubjectGovernanceConfig } from '../types';
+import type { SubjectGovernanceConfig } from '../types';
 import {
   normalizeScopedToolRules,
   serializeScopedToolRules,
@@ -8,7 +8,6 @@ import {
 export interface GovernanceState {
   config: SubjectGovernanceConfig;
   revision?: string | null;
-  summary_model?: AgentSummaryModel | null;
 }
 
 /** The server refused a save because somebody else saved first. */
@@ -97,11 +96,17 @@ export function mergeGovernance(
       theirs.allowed_models ?? [],
       () => conflicts.push('the allowed models')
     ),
-    session_summary_models: pick(
-      base.session_summary_models ?? [],
-      mine.session_summary_models ?? [],
-      theirs.session_summary_models ?? [],
-      'the model for session summaries'
+    // Lifting a block and adding one are independent, model by model.
+    denied_models: combineModels(
+      base.denied_models ?? [],
+      mine.denied_models ?? [],
+      theirs.denied_models ?? []
+    ),
+    follow_new_releases: pick(
+      base.follow_new_releases ?? null,
+      mine.follow_new_releases ?? null,
+      theirs.follow_new_releases ?? null,
+      'whether newer releases are allowed'
     ),
     model_budgets: byName(
       base.model_budgets,
@@ -143,6 +148,18 @@ export function mergeGovernance(
   return { config, conflicts };
 }
 
+/** Keep both people's additions and removals. */
+function combineModels(
+  base: string[],
+  mine: string[],
+  theirs: string[]
+): string[] {
+  return [
+    ...theirs.filter((name) => !base.includes(name) || mine.includes(name)),
+    ...mine.filter((name) => !base.includes(name) && !theirs.includes(name)),
+  ];
+}
+
 /**
  * Keep one person's additions and the other's removals.
  *
@@ -158,10 +175,7 @@ function mergeModels(
   const set = (list: string[]) => [...new Set(list)].sort();
   if (same(set(base), set(mine)) || same(set(mine), set(theirs))) return theirs;
   if (same(set(base), set(theirs))) return mine;
-  const merged = [
-    ...theirs.filter((name) => !base.includes(name) || mine.includes(name)),
-    ...mine.filter((name) => !base.includes(name) && !theirs.includes(name)),
-  ];
+  const merged = combineModels(base, mine, theirs);
   if (!base.length || !mine.length || !theirs.length || !merged.length) {
     conflict();
     return theirs;

@@ -2012,7 +2012,7 @@ describe('Agents and connections directories', () => {
 
     for (const [state, label, action] of [
       ['disconnected', 'Not connected', 'Sign in'],
-      ['connecting', 'Sign-in in progress', 'Reconnect'],
+      ['connecting', 'Sign-in in progress', 'Start again'],
       ['reconnect_required', 'Needs sign-in', 'Reconnect'],
       ['expired', 'Status unavailable', ''],
     ])

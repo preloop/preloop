@@ -17,7 +17,7 @@ import { formatEstimate, retentionText } from '../work-case-api';
 import { formatRelativeTime } from '../utils/date';
 import { summaryRefusal } from '../utils/session-summary';
 import { agentText } from '../utils/agent-text';
-import { approvedCallLabel } from '../utils/approvals';
+import { approvedCallLabel, NO_LONGER_WAITING } from '../utils/approvals';
 import { agentMarkdownCss } from '../utils/markdown';
 import { readRunOutput } from '../utils/run-output';
 import './session-model-spend';
@@ -43,6 +43,10 @@ function heldChip(row: SessionCase['rules']['rows'][number]) {
   const notRun = approvedCallLabel(row);
   if (notRun)
     return html`<sl-badge pill variant="warning">${notRun}</sl-badge>`;
+  if (row.agent_gone)
+    return html`<sl-badge pill variant="neutral"
+      >${NO_LONGER_WAITING}</sl-badge
+    >`;
   const label = HELD_WORDS[status] ?? status;
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
@@ -74,6 +78,8 @@ export function rulesText(rules: SessionCase['rules']): string {
   if (rules.approved) parts.push(rules.approved.toLocaleString() + ' approved');
   if (rules.declined) parts.push(rules.declined.toLocaleString() + ' denied');
   if (rules.pending) parts.push(rules.pending.toLocaleString() + ' waiting');
+  if (rules.agent_gone)
+    parts.push(rules.agent_gone.toLocaleString() + ' no longer waiting');
   if (rules.other)
     parts.push(rules.other.toLocaleString() + ' not answered or cancelled');
   return parts.join(' · ');

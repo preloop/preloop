@@ -229,7 +229,9 @@ def _cause(status: int, error_class: str | None, receipts: list[Any]) -> str:
         return "provider_down" if status >= 500 else "refused"
     if error_class or not receipts:
         return "refused"
-    if all(is_model_not_allowed_detail(row.detail) for row in receipts):
+    if all(
+        row.denial_reason or is_model_not_allowed_detail(row.detail) for row in receipts
+    ):
         return "model_not_allowed"
     if all(row.budget_denied == "true" for row in receipts):
         return LIMIT_UNKNOWN
@@ -444,6 +446,7 @@ def receipts_of(db: Session, ids: set[UUID]) -> dict[UUID, Any]:
                 usage.runtime_principal_id,
                 usage.meta_data["error_detail"].astext.label("detail"),
                 usage.meta_data["budget_denied"].astext.label("budget_denied"),
+                usage.meta_data["denial_reason"].astext.label("denial_reason"),
             ).where(usage.id.in_(ids))
         )
     }

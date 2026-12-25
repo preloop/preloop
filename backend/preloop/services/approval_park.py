@@ -332,6 +332,15 @@ def answers_prompt_block(
     return "\n".join(lines)
 
 
+#: Told to a resumed agent whose parked workspace could not be restored.
+CHECKPOINT_MISSING_NOTE = (
+    "NOTE: no saved workspace from before the pause was available, so this run "
+    "has a fresh checkout. Work that was not pushed before the pause is gone: "
+    "check what is there and redo what is missing. The decision above still "
+    "applies."
+)
+
+
 def parked_on_host_profile(flow: Any, parked: Any) -> bool:
     """True when the parked run executed as a private-runner host profile.
 

@@ -27,6 +27,7 @@ from preloop.agents.docker_lifecycle import (
     INSTANCE_LABEL,
     ensure_agent_image,
     image_pull_timeout,
+    open_docker_client,
 )
 from preloop.services.upstream_identity import instance_id
 from preloop.agents.docker_workspace import own_workspace
@@ -100,7 +101,10 @@ from preloop.utils.repository_setup import (
     SETUP_FILENAME,
     encode_setup,
     repository_count,
+    repository_names,
     setup_archive,
+    setup_seed_env,
+    setup_seed_shell,
     setup_shell,
 )
 from preloop.utils.bitbucket import (
@@ -1315,6 +1319,9 @@ unset -v {K8S_INNER_SCRIPT_ENV} {K8S_INNER_SCRIPT_CHUNKS_ENV} {K8S_INNER_SCRIPT_
 if [ -n "${{PRELOOP_EVIDENCE_PUT_TOKEN:-}}" ]; then
     export PRELOOP_EVIDENCE_WRAPPER_OWNS_UPLOAD=1
 fi
+# Deleting the Job signals the whole process group. The child answers by saving
+# its final checkpoint; dying here first would end the container and lose it.
+trap ':' TERM
 bash "$_pl_inner"
 _preloop_rc=$?
 _preloop_emit_artifacts
@@ -1338,6 +1345,9 @@ except ImportError:
         "kubernetes_asyncio not available, Kubernetes execution will not be supported"
     )
 
+
+#: The pod's default termination grace (30 s) plus time for the last upload.
+KUBERNETES_STOP_GRACE_SECONDS = 35.0
 
 #: ``execution_context`` key carrying the seconds an agent runtime may live.
 #: The orchestrator writes it; the Kubernetes executor reads it for the Job's
@@ -1430,6 +1440,7 @@ class ContainerAgentExecutor(AgentExecutor):
         self._k8s_api_client: Optional[Any] = None  # Store ApiClient for proper cleanup
         self._k8s_batch_api: Optional[Any] = None
         self._k8s_core_api: Optional[Any] = None
+        self._k8s_authorization_api: Optional[Any] = None
         # Get agent namespace from environment or use default
         self.agent_namespace = os.getenv(
             "AGENT_EXECUTION_NAMESPACE", "agent-executions"
@@ -1576,7 +1587,7 @@ class ContainerAgentExecutor(AgentExecutor):
     async def _get_docker_client(self) -> aiodocker.Docker:
         """Get or create Docker client."""
         if self._docker_client is None:
-            self._docker_client = aiodocker.Docker()
+            self._docker_client = open_docker_client()
         return self._docker_client
 
     async def _init_kubernetes_clients(self):
@@ -1605,6 +1616,9 @@ class ContainerAgentExecutor(AgentExecutor):
             self._k8s_api_client = client.ApiClient(configuration=configuration)
             self._k8s_batch_api = client.BatchV1Api(self._k8s_api_client)
             self._k8s_core_api = client.CoreV1Api(self._k8s_api_client)
+            self._k8s_authorization_api = client.AuthorizationV1Api(
+                self._k8s_api_client
+            )
             self._k8s_initialized = True
 
     async def aclose(self) -> None:
@@ -1630,6 +1644,7 @@ class ContainerAgentExecutor(AgentExecutor):
             self._k8s_api_client = None
             self._k8s_batch_api = None
             self._k8s_core_api = None
+            self._k8s_authorization_api = None
             self._k8s_initialized = False
 
     async def start(self, execution_context: Dict[str, Any]) -> str:
@@ -2116,6 +2131,32 @@ class ContainerAgentExecutor(AgentExecutor):
         command = execution_context.get("_container_command")
         args = execution_context.get("_container_args")
 
+        encoded_setup = execution_context.get(SETUP_CONTEXT_KEY)
+        if (
+            encoded_setup
+            and args
+            and self._wrap_kubernetes_args_for_artifacts(args) is not None
+            and not await self._may_create_setup_secret()
+        ):
+            # Ordinary flows already receive their git credentials in the pod
+            # environment, so an execution identity without Secret access can
+            # still run a report. The seed shell drops the variables before
+            # the harness starts.
+            self.logger.warning(
+                "The execution identity cannot create Secrets in namespace %s; "
+                "delivering repository setup for %s repositories in the pod "
+                "environment. Grant `create` on `secrets` there to use a "
+                "mounted Secret.",
+                self.agent_namespace,
+                repository_count(execution_context),
+            )
+            env_vars.extend(
+                client.V1EnvVar(name=name, value=value)
+                for name, value in setup_seed_env(encoded_setup).items()
+            )
+            args = ["-c", setup_seed_shell() + args[1]]
+            encoded_setup = None
+
         # Wrap `bash -c <script>` invocations with the artifact-emission
         # epilogue so result.json / the evidence pack become retrievable from
         # the pod's log stream after completion (a finished pod's filesystem
@@ -2180,7 +2221,6 @@ class ContainerAgentExecutor(AgentExecutor):
             ),
         ]
 
-        encoded_setup = execution_context.get(SETUP_CONTEXT_KEY)
         # One Secret name per launch, so the agent manager only needs to create
         # Secrets; it never reads or replaces another object in the namespace.
         setup_secret_name = f"{job_name[:48]}-{uuid.uuid4().hex[:8]}-setup"
@@ -2346,11 +2386,61 @@ class ContainerAgentExecutor(AgentExecutor):
                     )
                 raise AgentStartError(
                     "Could not deliver repository setup for "
-                    f"{repository_count(execution_context)} repositories; "
-                    "check the runner's setup-file permissions and retry.",
+                    f"{repository_count(execution_context)} repositories "
+                    f"({repository_names(execution_context)}): file "
+                    f"{SETUP_FILENAME} was not stored as Secret "
+                    f"{setup_secret_name} in namespace {self.agent_namespace}: "
+                    f"{self._describe_setup_error(exc)}",
                     category=FAILURE_CATEGORY_RUNNER_ERROR,
                 ) from exc
         return name
+
+    async def _may_create_setup_secret(self) -> bool:
+        """Ask the cluster whether this identity may create the setup Secret.
+
+        A remote execution cluster has its own role, which the chart does not
+        manage. Asking first avoids creating a Job that can never start.
+
+        Returns:
+            False only when the cluster answers that it is not allowed. An
+            unanswered question keeps the Secret path, whose own error is
+            then reported.
+        """
+        if self._k8s_authorization_api is None:
+            return True
+        review = client.V1SelfSubjectAccessReview(
+            spec=client.V1SelfSubjectAccessReviewSpec(
+                resource_attributes=client.V1ResourceAttributes(
+                    namespace=self.agent_namespace, verb="create", resource="secrets"
+                )
+            )
+        )
+        try:
+            answer = (
+                await self._k8s_authorization_api.create_self_subject_access_review(
+                    body=review
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - the create reports the real error
+            self.logger.warning(
+                "Could not check Secret access for repository setup: %s",
+                type(exc).__name__,
+            )
+            return True
+        return answer.status.allowed is not False
+
+    @staticmethod
+    def _describe_setup_error(exc: Exception) -> str:
+        """The API server's own reason, without response headers."""
+        if not isinstance(exc, ApiException):
+            return f"{type(exc).__name__}: {str(exc)[:300]}"
+        message = ""
+        try:
+            message = str(json.loads(exc.body or "{}").get("message") or "")
+        except (AttributeError, TypeError, ValueError):
+            pass
+        detail = f"HTTP {exc.status} {exc.reason or ''}".strip()
+        return f"{detail}: {message[:300]}" if message else detail
 
     async def _deliver_repository_setup(
         self, name: str, encoded_setup: str, *, secret_name: str
@@ -4258,6 +4348,20 @@ class ContainerAgentExecutor(AgentExecutor):
                 f"Failed to stop container {session_reference}: {type(e).__name__}"
             )
             raise
+
+    @property
+    def park_checkpoint_grace_seconds(self) -> Optional[float]:
+        """How long after ``stop`` this run may still be saving its checkpoint.
+
+        Returns:
+            None when the control plane captures the workspace itself. Zero on
+            Docker, where ``stop`` returns after the container has exited. On
+            Kubernetes the delete call returns at once and the pod saves its
+            checkpoint inside its termination grace period.
+        """
+        if not self._direct_checkpoints:
+            return None
+        return KUBERNETES_STOP_GRACE_SECONDS if self.use_kubernetes else 0.0
 
     async def _stop_kubernetes_pod(self, job_name: str) -> None:
         """

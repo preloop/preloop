@@ -31,23 +31,6 @@ describe('Two people changing the same agent', () => {
     expect(merged.config.allowed_models).to.deep.equal(['a']);
     expect(merged.config.native_tool_approvals).to.equal('off');
   });
-  it('keeps the choice of a model for summaries beside another change', () => {
-    const chosen = { session_summary_models: ['small'] };
-    const kept = mergeGovernance(
-      config(),
-      config(chosen),
-      config({ allowed_models: ['a'] })
-    );
-    expect(kept.conflicts).to.deep.equal([]);
-    expect(kept.config.session_summary_models).to.deep.equal(['small']);
-    // Somebody took it back meanwhile: another change does not restore it.
-    const taken = mergeGovernance(
-      config(chosen),
-      config({ ...chosen, native_tool_approvals: 'off' }),
-      config()
-    );
-    expect(taken.config.session_summary_models).to.deep.equal([]);
-  });
   it('saves the choice for Claude Code’s own prompts beside another change', () => {
     const kept = mergeGovernance(
       config(),
@@ -64,6 +47,30 @@ describe('Two people changing the same agent', () => {
     );
     expect(both.conflicts).to.have.length(1);
     expect(both.config.claude_code_prompts).to.equal('ask');
+  });
+  it('keeps blocked models and the newer releases switch beside other changes', () => {
+    const { config: merged, conflicts } = mergeGovernance(
+      config({ denied_models: ['old'] }),
+      config({ denied_models: ['old', 'mine'], native_tool_approvals: 'off' }),
+      config({ denied_models: ['theirs'], follow_new_releases: false })
+    );
+    expect(conflicts).to.deep.equal([]);
+    expect(merged.denied_models).to.deep.equal(['theirs', 'mine']);
+    expect(merged.follow_new_releases).to.equal(false);
+    expect(merged.native_tool_approvals).to.equal('off');
+    const switched = mergeGovernance(
+      config(),
+      config({ follow_new_releases: false }),
+      config({ allowed_models: ['a'] })
+    );
+    expect(switched.config.follow_new_releases).to.equal(false);
+    const both = mergeGovernance(
+      config({ follow_new_releases: null }),
+      config({ follow_new_releases: true }),
+      config({ follow_new_releases: false })
+    );
+    expect(both.conflicts).to.have.length(1);
+    expect(both.config.follow_new_releases).to.equal(false);
   });
   it('keeps one person’s added model and the other’s removal', () => {
     const { config: merged, conflicts } = mergeGovernance(

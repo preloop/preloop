@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 import json
 import logging
 import time
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from sqlalchemy.orm import Session
 
@@ -26,6 +26,9 @@ from preloop.models.crud import (
     crud_user,
 )
 from preloop.models.crud.oauth_mcp_token import crud_oauth_mcp_access_token
+from preloop.models.models.managed_agent_ai_model_binding import (
+    AUTOREGISTER_CONFIG_KEY_PREFIX,
+)
 from preloop.services.claude_profile import SeatProfile
 from preloop.services.gateway_upstream_identity import GatewaySubjectRef
 from preloop.services.gateway_execution import (
@@ -33,6 +36,9 @@ from preloop.services.gateway_execution import (
     GatewayOAuthSnapshot,
     GatewayUserSnapshot,
 )
+
+if TYPE_CHECKING:
+    from preloop.services.model_allowlist import ModelScopePolicy
 
 logger = logging.getLogger(__name__)
 
@@ -491,38 +497,14 @@ def compute_authorized_model_ids(
     )
 
 
-#: Scope name of the owner's list when an agent is used through a share.
-SCOPE_SHARED_AGENT_OWNER = "shared_agent_owner"
-
-
-def collect_subject_model_allowlists(
+def collect_subject_model_policies(
     db: Session, auth_context: ModelGatewayAuthContext
-) -> list[tuple[list[str], bool]]:
-    """Return the lists of :func:`collect_scoped_model_allowlists` unnamed.
+) -> list[ModelScopePolicy]:
+    """Model rules of every governance scope of a request.
 
-    Args:
-        db: Active database session.
-        auth_context: Authenticated model gateway request context.
-
-    Returns:
-        Each non-empty allowlist and whether it follows Claude releases.
-    """
-    return [
-        (allowed, follow_claude)
-        for _, allowed, follow_claude in collect_scoped_model_allowlists(
-            db, auth_context
-        )
-    ]
-
-
-def collect_scoped_model_allowlists(
-    db: Session, auth_context: ModelGatewayAuthContext
-) -> list[tuple[str, list[str], bool]]:
-    """Non-empty ``allowed_models`` of every governance scope of a request.
-
-    Scopes, in order: the gateway subject on a trusted upstream request, then
-    the API key, flow and managed agent (``subject_scope_chain``), then the
-    owner's agent policy when the agent is consumed through a resource share.
+    Scopes, in order: the owner's agent policy when the agent is consumed
+    through a resource share, then the gateway subject on a trusted upstream
+    request, the API key, flow and managed agent (``subject_scope_chain``).
     A model must be permitted by all of them.
 
     Args:
@@ -530,18 +512,18 @@ def collect_scoped_model_allowlists(
         auth_context: Authenticated model gateway request context.
 
     Returns:
-        The subject type (or :data:`SCOPE_SHARED_AGENT_OWNER`), its non-empty
-        allowlist and whether it follows Claude releases.
-        Empty when no scope restricts (every model the principal is
-        authorized for is allowed).
+        One policy per scope that lists or blocks a model. A scope that only
+        blocks has an empty ``allowed`` and restricts nothing else.
     """
     from preloop.models.crud import crud_account
     from preloop.models.crud.resource_share import crud_resource_share
-    from preloop.services.model_allowlist import normalize_allowed_models
+    from preloop.services.model_allowlist import SCOPE_SHARING_OWNER
     from preloop.services.subject_governance import (
         SUBJECT_TYPE_MANAGED_AGENTS,
         build_subject_context_from_api_key,
+        follows_new_releases,
         get_subject_governance,
+        model_scope_policy,
         subject_scope_chain,
     )
 
@@ -553,71 +535,74 @@ def collect_scoped_model_allowlists(
     gateway_subject = getattr(auth_context, "gateway_subject", None)
     if gateway_subject is not None:
         subject_context["gateway_subject_id"] = str(gateway_subject.id)
-    allowlists: list[tuple[str, list[str], bool]] = []
+    agent_id = resolve_managed_agent_id_for_context(db, auth_context)
+    owner_config = crud_resource_share.shared_agent_governance(
+        db, account_id=auth_context.account_id, agent_id=agent_id
+    )
+    # A shared agent follows only when both accounts let it.
+    shared_follow = (
+        agent_follows_new_releases(db, auth_context, str(agent_id))
+        if owner_config
+        else None
+    )
+    policies: list[Optional[ModelScopePolicy]] = [
+        model_scope_policy(
+            SCOPE_SHARING_OWNER, owner_config, follow=shared_follow is True
+        )
+    ]
     account = crud_account.get(db, id=auth_context.account_id)
     if account is not None:
+        meta_data = account.meta_data or {}
         for subject_type, subject_id in subject_scope_chain(subject_context):
             config = get_subject_governance(
-                account.meta_data or {},
-                subject_type=subject_type,
-                subject_id=subject_id,
+                meta_data, subject_type=subject_type, subject_id=subject_id
             )
-            raw = config.get("allowed_models")
-            allowed = normalize_allowed_models(raw if isinstance(raw, list) else None)
-            if allowed:
-                allowlists.append(
-                    (
-                        subject_type,
-                        allowed,
-                        subject_type == SUBJECT_TYPE_MANAGED_AGENTS,
-                    )
-                )
-    owner_config = crud_resource_share.shared_agent_governance(
-        db,
-        account_id=auth_context.account_id,
-        agent_id=resolve_managed_agent_id_for_context(db, auth_context),
-    )
-    owner_allowed = normalize_allowed_models(owner_config.get("allowed_models"))
-    if owner_allowed:
-        allowlists.append((SCOPE_SHARED_AGENT_OWNER, owner_allowed, False))
-    return allowlists
+            follow = follows_new_releases(
+                meta_data, subject_type=subject_type, config=config
+            )
+            if shared_follow is not None and (
+                subject_type == SUBJECT_TYPE_MANAGED_AGENTS
+            ):
+                follow = shared_follow
+            policies.append(model_scope_policy(subject_type, config, follow=follow))
+    return [policy for policy in policies if policy is not None]
 
 
-def agent_allows_session_summary(
-    db: Session, auth_context: ModelGatewayAuthContext, model_id: Any
+def agent_follows_new_releases(
+    db: Session, auth_context: ModelGatewayAuthContext, agent_id: str
 ) -> bool:
-    """Say whether the calling agent's list lets a model write its summaries.
+    """Whether first use may add a release to an agent's configured models.
 
     Args:
         db: Active database session.
-        auth_context: Context of the request the summary follows.
-        model_id: Id of the model that would write the summary.
+        auth_context: Authenticated model gateway request context.
+        agent_id: The requesting managed agent.
 
     Returns:
-        True when "Allow for session summaries only" is set for this model.
+        False when the agent, the account default or the account that shared
+        the agent switched newer releases off.
     """
     from preloop.models.crud import crud_account
+    from preloop.models.crud.resource_share import crud_resource_share
     from preloop.services.subject_governance import (
         SUBJECT_TYPE_MANAGED_AGENTS,
-        allows_session_summary,
-        build_subject_context_from_api_key,
+        follows_new_releases,
         get_subject_governance,
     )
 
-    if not auth_context.api_key:
-        return False
-    agent_id = build_subject_context_from_api_key(auth_context.api_key)[
-        "managed_agent_id"
-    ]
     account = crud_account.get(db, id=auth_context.account_id)
-    if not agent_id or account is None:
-        return False
+    meta_data = (account.meta_data or {}) if account is not None else {}
     config = get_subject_governance(
-        account.meta_data or {},
-        subject_type=SUBJECT_TYPE_MANAGED_AGENTS,
-        subject_id=agent_id,
+        meta_data, subject_type=SUBJECT_TYPE_MANAGED_AGENTS, subject_id=agent_id
     )
-    return allows_session_summary(config, model_id)
+    if not follows_new_releases(
+        meta_data, subject_type=SUBJECT_TYPE_MANAGED_AGENTS, config=config
+    ):
+        return False
+    owner_config = crud_resource_share.shared_agent_governance(
+        db, account_id=auth_context.account_id, agent_id=agent_id
+    )
+    return owner_config.get("follow_new_releases") is not False
 
 
 def configured_agent_model_ids(
@@ -720,6 +705,20 @@ def _principal_authorized_model_ids(
     )
     configured_ids = configured_agent_model_ids(bindings, account_models)
     authorized |= configured_ids & bound_ids
-    if configured_ids and not collect_subject_model_allowlists(db, auth_context):
+    # A binding the gateway added to date a release's first use does not turn an
+    # agent that never had configured models into one restricted to them.
+    onboarded = any(
+        not str(binding.config_key or "").startswith(AUTOREGISTER_CONFIG_KEY_PREFIX)
+        for binding in bindings
+    )
+    if (
+        configured_ids
+        and onboarded
+        # A scope that only blocks models is not a list and opens nothing.
+        and not any(
+            policy.allowed
+            for policy in collect_subject_model_policies(db, auth_context)
+        )
+    ):
         authorized &= configured_ids
     return frozenset(authorized)

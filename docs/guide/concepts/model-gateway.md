@@ -253,12 +253,12 @@ Before dispatching upstream, Preloop evaluates:
 
 Soft limits can annotate responses; hard limits deny the call before it reaches the provider.
 
-The account's default model writes session summaries, and an agent's list applies to that call too. If the list does not name the default model, the agent's sessions get no summary and say why. To get them without letting the agent use the model, open the agent, choose **Cost** and, under **Available models**, check **Allow ... for session summaries only**. It is off by default, needs the same permission as the model list, and is recorded in the audit log. It covers that one model: after a change of the default model you choose again. The lists of an API key, a flow or the owner of a shared agent still apply. **Models** names the agents that do not allow the default model.
-
 Open-source Preloop includes account, flow, API-key and managed-agent budgets with soft and hard limits, plus spend summaries and budget-health alerts.
 
 !!! cloud "Cloud and Enterprise"
     Per-user and per-team budgets, soft and hard limit notifications, and negotiated price overrides come from the RBAC and billing plugins. See [Enterprise Billing & FinOps](../integrations/enterprise-billing.md).
+
+A budget on [estimated usage](cost-analytics.md#alert-on-estimated-usage) only alerts. The gateway never evaluates it before a request.
 
 ---
 
@@ -271,7 +271,7 @@ Every gateway router (`/openai/v1`, `/anthropic/v1`, `/gemini/v1beta`) uses one 
 | Budget hard limit (account, flow, user, team, API key, gateway subject, per-model, per-execution ceiling, trial or free hosted-model allowance, pricing required for enforcement) | `429` | `billing_error` | `insufficient_quota` / `insufficient_quota` | `RESOURCE_EXHAUSTED` | `retry-after: <seconds>`, `x-should-retry: false` |
 | Rate limit (Preloop or upstream) | `429` | `rate_limit_error` | `rate_limit_error` / upstream value | `RESOURCE_EXHAUSTED` | `retry-after` when known; never `x-should-retry: false` |
 | Policy denial (kill switch, model authorization, content policy) | `403` | `permission_error` | `permission_error` | `PERMISSION_DENIED` | none |
-| Model allowlist denial (`allowed_models`) | `403` (`400` on `/anthropic/v1`) | `invalid_request_error` | `permission_error` / `model_not_allowed` | `PERMISSION_DENIED` | none |
+| Model rule denial (`allowed_models`, `denied_models`) | `403` (`400` on `/anthropic/v1`) | `invalid_request_error` | `permission_error` / `model_not_allowed` | `PERMISSION_DENIED` | none |
 | Hosted credit exhausted (Cloud and Enterprise hosted billing) | `402` | unchanged | unchanged | unchanged | unchanged |
 
 Details for a budget denial:
@@ -285,7 +285,9 @@ Details for a budget denial:
 
 Requests from a trusted upstream (the Claude apps gateway) that carry a developer identity also get `429` for policy denials, because the apps gateway fails over to its next upstream on `403`.
 
-**Why an allowlist denial is `400` on `/anthropic/v1`.** Claude Code treats a `403` from a custom `ANTHROPIC_BASE_URL` as an authentication failure: it prints `Failed to authenticate` (API key) or `Please run /login` (subscription login) in front of the message, although the login is valid. A `404` is replaced by Claude Code's own "There's an issue with the selected model" text and the allowlist is not shown. A `400` is printed as `API Error: 400 Model '...' is not in this agent's allowed models (...)`, so the Anthropic router answers an allowlist denial with `400` `invalid_request_error`. Claude Code does not retry a `400`. Usage and audit rows still record the denial as `403` with audit `error_type` `model_not_allowed`, and the OpenAI and Gemini routers keep `403`.
+**Why an allowlist denial is `400` on `/anthropic/v1`.** Claude Code treats a `403` from a custom `ANTHROPIC_BASE_URL` as an authentication failure: it prints `Failed to authenticate` (API key) or `Please run /login` (subscription login) in front of the message, although the login is valid. A `404` is replaced by Claude Code's own "There's an issue with the selected model" text and the allowlist is not shown. A `400` is printed as `API Error: 400 Model '...' is not in this agent's allowed models. Allowed now: ...`, so the Anthropic router answers an allowlist denial with `400` `invalid_request_error`. Claude Code does not retry a `400`. Usage and audit rows still record the denial as `403` with audit `error_type` `model_not_allowed`, and the OpenAI and Gemini routers keep `403`.
+
+A refusal says why and what works instead. The OpenAI router also returns both as fields: `error.reason` (`not_listed`, `blocked`, `held_by_block`, `follow_off` or `prerelease`) and `error.allowed_models`. See [New model releases and blocked models](subject-scoped-governance.md#new-model-releases-and-blocked-models).
 
 !!! warning "Migrating from `403` budget denials"
     Before this change a budget hard limit returned `403` (`permission_error`), the same status as a policy denial. Integrations that match `403` to detect an exhausted budget must match `429` with `billing_error` (Anthropic), `insufficient_quota` (OpenAI) or `RESOURCE_EXHAUSTED` (Gemini) instead. To tell a Preloop budget denial from an upstream rate limit, check `x-should-retry: false`, `error.preloop_code` on the OpenAI router, or the `Model gateway budget exceeded` message prefix.

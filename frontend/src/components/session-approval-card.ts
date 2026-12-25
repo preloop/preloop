@@ -16,6 +16,7 @@ import {
   normalizeApprovalRequest,
   approvalStateLabel,
   approvalStateVariant,
+  isAbandoned,
 } from '../utils/approvals';
 import './approval-request-content';
 import { withoutApprovalMetadata } from '../utils/approval-identity';
@@ -370,10 +371,11 @@ export class SessionApprovalCard extends LitElement {
             ><code>${command}</code></pre>`
           : html`<p>${r.summary || ''}</p>`
       }
+      ${isAbandoned(r) && r.execution_notice ? html`<p>${r.execution_notice}</p>` : nothing}
       ${r.status === 'pending' && r.timeout_approval_notice ? html`<p>${r.timeout_approval_notice}</p>` : nothing}
       <div>
         Requested
-        ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
+        ${parseUTCDate(r.requested_at).toLocaleString()}${r.expires_at && !isAbandoned(r) ? ` · Expires ${parseUTCDate(r.expires_at).toLocaleString()}` : ''}
       </div>
       ${r.external_url ? html`<p>The decision is made on the external service. <a href=${r.external_url} rel="noopener noreferrer" referrerpolicy="no-referrer">Decide on external service</a></p>` : nothing}
       <approval-rule-context-block

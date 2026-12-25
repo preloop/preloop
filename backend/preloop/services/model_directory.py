@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud.api_usage import zero_cost
-from preloop.schemas.ai_model import AIModelAliasFailure, SummaryRefusals
+from preloop.schemas.ai_model import AIModelAliasFailure
 from preloop.schemas.ai_model_pricing import AIModelPricingResponse
 from preloop.schemas.resource_share import SharedResourceRead
 from preloop.services.ai_model_pricing import provider_label
@@ -91,8 +91,6 @@ class DirectoryPage(BaseModel):
     next_cursor: str | None
     usage_available: bool
     cost_withheld: bool
-    # First page of models only: whose summaries the default model may not write.
-    summary_refusals: SummaryRefusals | None = None
 
 
 class DirectoryCount(BaseModel):

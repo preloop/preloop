@@ -264,6 +264,7 @@ const EVENT_TYPE_OPTIONS = [
   { value: 'runtime_session_created', label: 'Sessions started' },
   { value: 'runtime_session_updated', label: 'Sessions updated' },
   { value: 'runtime_session_ended', label: 'Sessions ended' },
+  { value: 'pull_request_opened', label: 'Pull requests opened' },
   { value: 'config:tool_configuration', label: 'Tool enabled or disabled' },
   { value: 'config:tool_rule', label: 'Rule changes' },
   { value: 'config:approval_workflow', label: 'Approval route changes' },
@@ -2920,6 +2921,8 @@ export class AuditView extends AuthedElement {
         return `Allowed by rule: ${this._policyToolName(event)}`;
       case 'approval_notification_sent':
         return this._getSubEventLabel(event);
+      case 'pull_request_opened':
+        return `Pull request opened: ${event.resource_id || 'unknown'}`;
       case 'authentication':
         return `Login: ${event.details?.username || 'unknown'}`;
       case 'configuration_change': {
