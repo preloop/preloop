@@ -362,6 +362,8 @@ def test_wrapped_route_admits_every_member_in_core(
                 "changes_requests_block": True,
                 "unresolved_tasks_block": True,
             }
+        elif "repository-binding" in path:
+            payload = {"repository_bindings": []}
     elif module is trackers:
         resource_id = ops.tracker.id
         payload = {

@@ -53,15 +53,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console: end a session, or stop its runner, from the **Live** page.
 - Inbox: `A` approves and `D` denies the selected request. Decided requests
   can be listed for all time.
+- Flow editors can inspect and edit publication checks and file patterns
+  under **Publication policy** in the console or with `preloop flow verification`.
+  Both editors detect changes made since the profile was opened.
 - Choose the code repository of a Jira project in the flow editor or on the
   tracker's page. `PUT /api/v1/projects/{id}/repository-binding` changes only
   the binding and keeps the project's other settings.
 - Creating a flow from an implementation preset asks for the repository's test
   or lint command, with a suggestion, or for **Docs only for now**. A run
   blocked because no checks are set links to the form.
-- Flow editors can inspect and edit publication checks and file patterns
-  under **Publication policy** in the console or with `preloop flow verification`.
-  Both editors detect changes made since the profile was opened.
 
 ### Changed
 
