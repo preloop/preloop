@@ -415,6 +415,20 @@ async def test_first_of_two_votes_keeps_the_request_open(
     assert "Waiting for other approvers" in attachment["text"]
 
 
+def test_other_members_names_are_literal_text() -> None:
+    """Another approver's display name cannot format, link or mention."""
+    request = models.ApprovalRequest(
+        id=uuid4(), account_id=uuid4(), tool_name="sample_tool", tool_args={}
+    )
+    _, attachment, _ = mattermost_approvals.approval_card(
+        request, recipients="Also asked: @all [Sam](https://x.example) **B**"
+    )
+    text = json.dumps(attachment, ensure_ascii=False)
+    assert "Also asked" in text
+    for active in ("@all", "[Sam](", " **B**"):
+        assert active not in text
+
+
 @pytest.mark.parametrize(
     ("url", "supported"),
     [

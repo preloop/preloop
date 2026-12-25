@@ -177,14 +177,15 @@ def approval_card(
             if isinstance(notice, str)
             else f"{deadline}. If nobody answers, the call is refused.",
         )
+    if recipients:
+        # Display names belong to other members, so they are text as well.
+        field("Recipients", _literal(recipients, 300))
     link = console_url(f"/console/approval/{request.id}")
     attachment: dict[str, Any] = {
         "fallback": headline.replace("@", "@\u200b"),
         "color": _COLORS["pending"],
         "fields": fields,
     }
-    if recipients:
-        attachment["footer"] = shorten(recipients, 300)
     return (
         f"**{_literal(headline, 300)}** · [Open in Preloop]({link})",
         attachment,

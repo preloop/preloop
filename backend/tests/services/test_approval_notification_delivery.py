@@ -123,10 +123,9 @@ def test_android_approval_is_built_by_the_app(minutes: int | None) -> None:
     assert message.android.priority == "high"
     assert message.data["title"] and message.data["body"]
     ttl = message.android.ttl
-    if minutes is None:
+    if minutes is None or minutes < 0:
+        # Nobody is told about an expired request, so a past deadline is frozen.
         assert ttl is None
-    elif minutes < 0:
-        assert ttl == timedelta(0)
     else:
         assert timedelta(minutes=4) < ttl <= timedelta(minutes=5)
 
@@ -139,20 +138,31 @@ def test_other_android_messages_are_still_drawn_by_the_system() -> None:
 
 
 @pytest.mark.asyncio
-async def test_android_proxy_sends_data_only() -> None:
-    """Self-hosted servers reach the same app code through the push proxy."""
+@pytest.mark.parametrize(
+    ("data", "app_renders"),
+    [
+        ({"request_kind": "approval"}, True),
+        ({"request_kind": "question"}, True),
+        ({"type": "policy_notice"}, False),
+        ({"type": "talk_turn_finished"}, False),
+    ],
+)
+async def test_android_proxy_leaves_other_alerts_to_the_system(
+    data: dict[str, Any], app_renders: bool
+) -> None:
+    """Only requests need the app; direct FCM draws the same line."""
     send = AsyncMock(return_value={"success": True})
     with patch("preloop.services.push_proxy.send_push_via_proxy", send):
         await _send_android_push_transport(
             token=ANDROID_TOKEN,
             title="Release agent",
             body="Pay 25 EUR",
-            data={"request_kind": "approval"},
+            data=data,
             priority="high",
             fcm_available=False,
             use_proxy=True,
         )
-    assert send.await_args.kwargs["data_only"] is True
+    assert send.await_args.kwargs.get("data_only", False) is app_renders
 
 
 @pytest.mark.parametrize(
@@ -312,6 +322,31 @@ async def test_escalation_checks_the_request_before_sending(
         result = await s.service._send_escalation_notifications(s.request, s.workflow)
     loop.run_in_executor.assert_not_awaited()
     assert result["reason"] == "resolved"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("activated", "awaiting"),
+    [(timedelta(minutes=-10), True), (timedelta(0), False), (None, False)],
+)
+async def test_tools_halt_keeps_an_overdue_request_open(
+    stored: SimpleNamespace, activated: timedelta | None, awaiting: bool
+) -> None:
+    """A halt that began before the deadline froze it; a later one did not."""
+    s = stored
+    s.settle(expires_at=datetime.utcnow() - timedelta(minutes=5))
+    if activated is not None:
+        s.f.db.add(
+            models.AccountHalt(
+                account_id=s.f.account.id,
+                scope="tools",
+                is_active=True,
+                activated_at=datetime.now(UTC) + activated,
+            )
+        )
+        s.f.db.commit()
+    assert await s.service._still_awaiting_decision(s.request.id) is awaiting
+    assert service_module._push_expiration(datetime(2026, 1, 1)) == {}
 
 
 @pytest.mark.asyncio

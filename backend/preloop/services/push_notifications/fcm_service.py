@@ -347,7 +347,8 @@ def _time_to_live(expires_at: Optional[str]) -> Optional[timedelta]:
 
     Returns:
         The remaining time within FCM's four-week limit, or None to keep the
-        provider default.
+        provider default. That includes a deadline in the past: a tools halt
+        holds such a request open.
     """
     try:
         deadline = datetime.fromisoformat(expires_at or "")
@@ -356,7 +357,9 @@ def _time_to_live(expires_at: Optional[str]) -> Optional[timedelta]:
     if deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=UTC)
     remaining = deadline - datetime.now(UTC)
-    return max(timedelta(0), min(remaining, timedelta(days=28)))
+    if remaining <= timedelta(0):
+        return None
+    return min(remaining, timedelta(days=28))
 
 
 def _send_fcm_sync(

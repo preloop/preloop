@@ -565,6 +565,9 @@ def _push_expiration(expires_at: Optional[datetime]) -> Dict[str, int]:
     if not isinstance(expires_at, datetime):
         return {}
     deadline = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+    if deadline <= datetime.now(UTC):
+        # A tools halt holds the request open past its deadline.
+        return {}
     return {"expiration": int(deadline.timestamp())}
 
 
@@ -598,6 +601,7 @@ async def _send_android_push_transport(
     from preloop.services.push_proxy import send_push_via_proxy
 
     is_question = data.get("request_kind") == "question"
+    app_renders = is_question or data.get("request_kind") == "approval"
     options = data.get("question_options")
     if is_question and isinstance(options, list) and len(options) > 3:
         # Android notifications support three actions. APNs can offer four
@@ -620,8 +624,9 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
-            # The app must build the notification to offer its actions.
-            data_only=True,
+            # The app has to build a request's notification to offer its
+            # actions. Android draws the other alerts itself.
+            **({"data_only": True} if app_renders else {}),
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
