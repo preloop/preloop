@@ -46,7 +46,7 @@ decide on less than the tool receives.
 
 - `preloop/utils/reserved_arguments.py` holds the only list. Run
   `python scripts/generate_reserved_arguments.py` after changing it; the console
-  imports the generated copy and a test fails when the two differ.
+  and the CLI use generated copies and a test fails when one differs.
 - A call with a listed name, or any other top-level `_preloop_*` name, is
   refused before it runs. It is not renamed or cleaned, because a hook's harness
   runs the original input whatever Preloop stores. The message names the

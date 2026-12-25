@@ -30,9 +30,9 @@ from preloop.utils.reserved_arguments import (
     reserved_argument_error,
 )
 
-CONSOLE_LIST = (
-    Path(__file__).resolve().parents[3] / "frontend/src/generated/reserved-arguments.ts"
-)
+ROOT = Path(__file__).resolve().parents[3]
+CONSOLE_LIST = ROOT / "frontend/src/generated/reserved-arguments.ts"
+CLI_LIST = ROOT / "cli/internal/cmd/reserved_arguments_generated.go"
 
 
 def _service() -> ApprovalService:
@@ -73,6 +73,11 @@ class TestList:
         """The console's copy is generated from this list and must not drift."""
         body = CONSOLE_LIST.read_text().split("= [", 1)[1]
         assert re.findall(r"'([^']+)'", body) == list(RESERVED_ARGUMENTS)
+
+    def test_the_cli_uses_the_same_list(self) -> None:
+        """The CLI's copy is generated from this list and must not drift."""
+        body = CLI_LIST.read_text().split("map[string]bool{", 1)[1]
+        assert re.findall(r'"([^"]+)":', body) == list(RESERVED_ARGUMENTS)
 
     def test_a_new_preloop_name_is_refused_before_it_is_listed(self) -> None:
         assert is_reserved_argument("_preloop_added_later")
