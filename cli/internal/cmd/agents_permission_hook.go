@@ -100,18 +100,22 @@ const permissionCheckPath = api.RESTPrefix + "/agents/permission-check"
 // permissionCheckRequest is the request body for permissionCheckPath. Only
 // tool_name is required by the backend; everything else is optional context.
 type permissionCheckRequest struct {
-	ToolOrigin      string                 `json:"tool_origin,omitempty"`
-	HookEventName   string                 `json:"hook_event_name,omitempty"`
-	Source          string                 `json:"source"`
-	ToolName        string                 `json:"tool_name"`
-	ToolInput       map[string]interface{} `json:"tool_input,omitempty"`
-	SessionID       string                 `json:"session_id,omitempty"`
-	Model           string                 `json:"model,omitempty"`
-	Cwd             string                 `json:"cwd,omitempty"`
-	Repository      *repositoryIdentity    `json:"repository,omitempty"`
-	AgentReasoning  string                 `json:"agent_reasoning,omitempty"`
-	ClientDecision  string                 `json:"client_decision,omitempty"`
-	EvaluationPhase string                 `json:"evaluation_phase,omitempty"`
+	ToolOrigin    string                 `json:"tool_origin,omitempty"`
+	HookEventName string                 `json:"hook_event_name,omitempty"`
+	Source        string                 `json:"source"`
+	ToolName      string                 `json:"tool_name"`
+	ToolInput     map[string]interface{} `json:"tool_input,omitempty"`
+	SessionID     string                 `json:"session_id,omitempty"`
+	Model         string                 `json:"model,omitempty"`
+	Cwd           string                 `json:"cwd,omitempty"`
+	Repository    *repositoryIdentity    `json:"repository,omitempty"`
+	// GitBranch is the branch checked out in Cwd, sent only with a git push so
+	// a push that names no branch can be linked to its pull request. It is not
+	// part of Repository, which older servers accept with fixed keys only.
+	GitBranch       string `json:"git_branch,omitempty"`
+	AgentReasoning  string `json:"agent_reasoning,omitempty"`
+	ClientDecision  string `json:"client_decision,omitempty"`
+	EvaluationPhase string `json:"evaluation_phase,omitempty"`
 	// FlowExecutionID names the persistent flow execution this session runs
 	// for (PRELOOP_FLOW_EXECUTION_ID, set by the Agent Control sidecar). The
 	// backend applies that flow's approval policy to this session only.
@@ -1058,6 +1062,8 @@ func buildPermissionRequest(
 			req.ToolInput = coerceToolInput(event["tool_input"])
 		}
 	}
+
+	req.GitBranch = pushedGitBranch(req)
 
 	req.AgentReasoning = firstNonEmptyString(
 		stringField(req.ToolInput, "description"),

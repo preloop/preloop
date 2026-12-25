@@ -1038,7 +1038,14 @@ export interface FleetCodeEvent {
   pr?: string | null;
   url?: string | null;
   work_id?: string | null;
-  source?: 'builtin' | 'cli' | 'github_mcp' | 'gitlab_mcp' | 'webhook';
+  source?:
+    | 'builtin'
+    | 'cli'
+    | 'github_mcp'
+    | 'gitlab_mcp'
+    | 'bitbucket_mcp'
+    | 'atlassian_mcp'
+    | 'webhook';
 }
 
 /**

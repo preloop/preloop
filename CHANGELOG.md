@@ -101,6 +101,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscription seats and Cursor. It only alerts and never refuses a request.
   The console, the email and the API name the amount as an estimate. Metered
   budgets are unchanged. Counting starts with the upgrade.
+- Spend by pull request includes interactive sessions that pushed the pull
+  request's branch, also when the pull request was opened in the web page of
+  GitHub, GitLab or Bitbucket Cloud. Calls to Bitbucket and Atlassian MCP tools
+  count too. Needs an updated CLI on the agent's machine and a small database
+  migration.
 - The account milestone table gets a `first_call_failed` row when the very first
   model call of an account through the gateway fails. It holds the status code
   and the error class, no content, so an operator can count accounts that never

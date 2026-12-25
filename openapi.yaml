@@ -60944,6 +60944,13 @@ components:
             Stored as the '_preloop_repository' marker inside tool_args, next to '_preloop_source',
             so approvals and the session timeline can label which repository the call
             ran in.
+        git_branch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Git Branch
+          description: Branch checked out in the hook's cwd, sent with a git push
+            so a push that names no branch can be linked to its pull request.
         agent_reasoning:
           anyOf:
           - type: string
@@ -81688,6 +81695,8 @@ components:
             - cli
             - github_mcp
             - gitlab_mcp
+            - bitbucket_mcp
+            - atlassian_mcp
             - webhook
           - type: 'null'
           title: Source

@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "20270307_timeout_choice"
-down_revision = "20270307_notification_switches"
+down_revision = "20270306_pushed_branch"
 branch_labels = None
 depends_on = None
 

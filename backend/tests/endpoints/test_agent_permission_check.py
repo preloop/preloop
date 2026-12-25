@@ -1588,3 +1588,38 @@ def test_an_answer_without_a_person_is_named_for_the_hook(
     assert "prompt_answered_by" not in data
     assert data["native_hook_released"] is True
     assert data["reason_code"] == "claude_code_prompts_old_cli"
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_git_push_queues_its_branch(
+    client: TestClient, db_session: Session, decision: str
+) -> None:
+    """An allowed push waits for its pull request; a refused one does not."""
+    from preloop.models import models
+
+    token = _issue_opencode_runtime_token(client)
+    with patch(
+        "preloop.api.endpoints.agent_permission.request_agent_permission",
+        AsyncMock(return_value=(decision, "Rule", None, False)),
+    ):
+        response = _post_permission_check(
+            client,
+            token,
+            {
+                "source": "opencode",
+                "tool_name": "Bash",
+                "tool_input": {"command": "git push"},
+                "git_branch": "feature/APP-12-cart",
+                "repository": {"remote": "bitbucket.org/example-team/storefront"},
+            },
+        )
+    assert response.status_code == 200, response.text
+    rows = db_session.query(models.PushedBranch).all()
+    if decision == "deny":
+        assert rows == []
+        return
+    assert [(r.host, r.repo, r.branch) for r in rows] == [
+        ("bitbucket.org", "example-team/storefront", "feature/APP-12-cart")
+    ]
+    activity = db_session.get(models.RuntimeSessionActivity, rows[0].activity_id)
+    assert activity is not None and "work_ref" not in (activity.metadata_ or {})
