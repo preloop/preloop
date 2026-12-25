@@ -165,7 +165,12 @@ def test_a_phone_reads_what_its_owner_reads(
         assert phone.status_code == console.status_code, (path, phone.text)
         if phone.status_code == 200:
             assert phone.headers["cache-control"] == "private, no-store"
-        assert steady(phone.json()) == steady(console.json()), path
+        body, expected = steady(phone.json()), steady(console.json())
+        if path == CONSOLE + "/inbox/count":
+            # The one addition, because these three stay in the console.
+            assert expected.pop("web_only") is None
+            assert set(body.pop("web_only").values()) == {0}
+        assert body == expected, path
 
 
 def test_home_does_not_ask_a_phone_for_the_new_console(

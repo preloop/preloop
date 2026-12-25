@@ -88647,6 +88647,13 @@ components:
           type: object
           title: Outcomes
           default: {}
+        web_only:
+          anyOf:
+          - $ref: '#/components/schemas/InboxWebOnly'
+          - type: 'null'
+          description: 'Only for a paired phone: decisions its owner can make in the
+            web console and not here. In no other number, and never filtered. `decisions`
+            plus these is the number on the console''s Inbox.'
       type: object
       required:
       - scope
@@ -88700,6 +88707,24 @@ components:
       - next_cursor
       title: InboxPage
       description: One page of routed items in tab order.
+    InboxWebOnly:
+      properties:
+        access:
+          type: integer
+          title: Access
+        server_requests:
+          type: integer
+          title: Server Requests
+        rule_reviews:
+          type: integer
+          title: Rule Reviews
+      type: object
+      required:
+      - access
+      - server_requests
+      - rule_reviews
+      title: InboxWebOnly
+      description: How many decisions wait in the web console and not on a phone.
     InheritedSet:
       properties:
         source:

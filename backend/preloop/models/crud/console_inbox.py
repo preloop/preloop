@@ -25,7 +25,13 @@ from sqlalchemy.orm import Query, Session
 from preloop.utils.approval_origin import recorded_tool_source
 from preloop.models import models
 from preloop.models.crud.approval_workflow import workflow_label
-from preloop.models.crud import budget_notice, owner_consent, price_gap, server_request
+from preloop.models.crud import (
+    budget_notice,
+    owner_consent,
+    policy_proposal,
+    price_gap,
+    server_request,
+)
 from preloop.models.crud.approval_request import crud_approval_request
 from preloop.models.crud.attention_dismissal import crud_attention_dismissal
 from preloop.models.crud.budget import (
@@ -1766,13 +1772,24 @@ def _linked_price_gap(
 
 
 def can_read_access_requests(
-    db: Session, user: models.User, access: InboxAccess, state: str
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    state: str,
+    *,
+    in_console: bool = False,
 ) -> bool:
-    """Use the same personal and routed request scopes for Inbox and pins."""
+    """Use the same personal and routed request scopes for Inbox and pins.
+
+    ``in_console`` asks for the person instead of their API key. Only
+    :func:`web_only_counts` sets it, because the rows stay in the console.
+    """
     from preloop.models.crud import tool_sets
     from preloop.services.member_scope import can_view_others_work
 
-    if not user.is_active or vars(user).get("_auth_api_key") is not None:
+    if not user.is_active or (
+        vars(user).get("_auth_api_key") is not None and not in_console
+    ):
         return False
     return state == DECIDED or (
         state == WAITING
@@ -1790,11 +1807,13 @@ def _access_query(
     state: str,
     search: str | None,
     since: datetime | None,
+    *,
+    in_console: bool = False,
 ) -> Any:
     """Read the current outbox event under today's reviewer authority."""
     from preloop.services import builtin_conversation as agent
 
-    if not can_read_access_requests(db, user, access, state):
+    if not can_read_access_requests(db, user, access, state, in_console=in_console):
         return None
     r, n, u = models.AccessRequest, models.AccessNotice, models.User
     person = models.Person
@@ -1813,7 +1832,7 @@ def _access_query(
     )
     if (
         not agent.instance_enabled()
-        or not agent.personal(user)
+        or not (in_console or agent.personal(user))
         or not agent.new_console(db, user)
     ):
         query = query.filter(r.agent_access.is_(False))
@@ -2503,6 +2522,49 @@ def read_counts(
         "tools": tools,
         "outcomes": outcomes,
         "by_kind": by_kind,
+    }
+
+
+def web_only_counts(
+    db: Session,
+    user: models.User,
+    access: InboxAccess,
+    *,
+    connect_servers: bool,
+    review_rules: bool,
+) -> dict[str, int]:
+    """Count what waits for this person in the web console only.
+
+    An API key gets no access request, server request or rule review, so that
+    no agent can read or settle one in a person's name. A paired phone still
+    has to say how many wait. These are numbers alone: no name, title or id is
+    returned, and no search is applied, because a search could be used to
+    guess the names.
+
+    Args:
+        db: Active session.
+        user: The owner of the pairing key.
+        access: The owner's rights per source.
+        connect_servers: Whether the owner may answer server requests.
+        review_rules: Whether the owner may review rule proposals.
+
+    Returns:
+        ``access``, ``server_requests`` and ``rule_reviews``. A source the
+        person may not see in the console counts as zero.
+    """
+    query = _access_query(db, user, access, WAITING, None, None, in_console=True)
+    return {
+        "access": 0
+        if query is None
+        else int(
+            query.with_entities(func.count(models.AccessRequest.id)).scalar() or 0
+        ),
+        "server_requests": len(server_request.waiting(db, user.account_id))
+        if user.is_active and connect_servers
+        else 0,
+        "rule_reviews": policy_proposal.count_waiting(db, user.account_id)
+        if user.is_active and review_rules
+        else 0,
     }
 
 

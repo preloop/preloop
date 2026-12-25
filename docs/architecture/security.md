@@ -215,9 +215,10 @@ scope, and never on behalf of an operator. The reads are `GET /console/inbox`,
 `/console/inbox/count`, `/console/inbox/dismissed`, `/console/plan` and the
 briefing sections `usage`, `activity`, `delivery`, `compliance`, `gateway`,
 `inventory` and `inventory/page`, which do not ask a phone for the new console.
-Access requests, server requests and rule reviews stay out of all of them. The
-routes depend on `reader_id` in `console_navigation.py`; a route that writes must
-use `operator_id`.
+Access requests, server requests and rule reviews stay out of all of them; the
+count alone says how many of each wait in the console (`web_only`), so a phone
+and the console show the same number. The routes depend on `reader_id` in
+`console_navigation.py`; a route that writes must use `operator_id`.
 
 Human administrators provision a restricted CI identity through eleven
 authenticated `/api/v1/ci-identities` routes: capabilities, preview, list,
