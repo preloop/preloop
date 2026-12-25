@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,35 @@ func gatewayAdmitsClaudeRelease(ctx context.Context, base, token, model string) 
 	return res.StatusCode == http.StatusOK && json.NewDecoder(res.Body).Decode(&count) == nil && count.InputTokens != nil
 }
 
+// claudePinnedRelease parses a concrete native Claude pin. Selectors and
+// previews are not pins that move.
+func claudePinnedRelease(pin string) *modelRelease {
+	release := parseModelReleaseEntry(pin)
+	if release == nil || release.Group != "anthropic" || release.Prerelease {
+		return nil
+	}
+	return release
+}
+
+// newestClaudeReleaseInLiveList returns the newest live release of the
+// pinned family that supersedes the pin, or "".
+func newestClaudeReleaseInLiveList(pinned *modelRelease, live claudeLiveModelList) string {
+	if !live.Obtained {
+		return ""
+	}
+	newest, best := pinned, ""
+	for _, id := range live.IDs {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "anthropic/")
+		candidate := parseModelRelease("anthropic", id)
+		if candidate.supersedes(newest) ||
+			(best != "" && candidate.sameFamily(newest) && candidate.Plain && !newest.Plain &&
+				slices.Equal(candidate.Version, newest.Version)) {
+			newest, best = candidate, "anthropic/"+id
+		}
+	}
+	return best
+}
+
 // advanceClaudePins only touches concrete releases still owned by enrollment.
 // Selectors already follow Claude Code. Never replace a local override or
 // turn a failed discovery into a downgrade.
@@ -47,16 +77,12 @@ func advanceClaudePins(doc, managed map[string]interface{}, live claudeLiveModel
 	changed := false
 	advance := func(current, original map[string]interface{}, key string) {
 		old := lookupString(current, key)
-		match := claudeRelease.FindStringSubmatch(old)
-		if match == nil || old != lookupString(original, key) {
+		release := claudePinnedRelease(old)
+		if release == nil || old != lookupString(original, key) {
 			return
 		}
-		family, ok := claudeFamilyForSelector(match[1])
-		if !ok {
-			return
-		}
-		next := newestFamilyAliasInLiveList(family, live)
-		if !newerClaudeRelease(old, next) {
+		next := newestClaudeReleaseInLiveList(release, live)
+		if next == "" {
 			return
 		}
 		if !strings.HasPrefix(old, "anthropic/") {
@@ -122,11 +148,11 @@ func syncClaudeReleasePins(ctx context.Context, agent AgentConfig, state *localE
 	if !strings.HasSuffix(base, "/anthropic") {
 		return
 	}
-	pinned := claudeRelease.MatchString(lookupString(managed, "model")) ||
-		claudeRelease.MatchString(lookupString(env, "ANTHROPIC_MODEL")) ||
-		claudeRelease.MatchString(lookupString(env, "ANTHROPIC_CUSTOM_MODEL_OPTION"))
+	pinned := claudePinnedRelease(lookupString(managed, "model")) != nil ||
+		claudePinnedRelease(lookupString(env, "ANTHROPIC_MODEL")) != nil ||
+		claudePinnedRelease(lookupString(env, "ANTHROPIC_CUSTOM_MODEL_OPTION")) != nil
 	for _, family := range claudeModelFamilies {
-		pinned = pinned || claudeRelease.MatchString(lookupString(env, family.envKey))
+		pinned = pinned || claudePinnedRelease(lookupString(env, family.envKey)) != nil
 	}
 	if !pinned {
 		return

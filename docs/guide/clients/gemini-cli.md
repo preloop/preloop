@@ -67,6 +67,14 @@ You should see `preloop` listed with available tools.
 
 ---
 
+### Newer models
+
+An agent allowed `google/gemini-3-pro` may also use newer `gemini-*-pro`
+releases, but not previews. Run `preloop agents refresh "Gemini CLI"` to move
+the model that onboarding wrote to the newest one in your account that the
+agent may use. A model you chose yourself stays. See
+[New model releases and blocked models](../concepts/subject-scoped-governance.md#new-model-releases-and-blocked-models).
+
 ## Usage
 
 ### Basic Usage
