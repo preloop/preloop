@@ -360,6 +360,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New console, adding an agent: **Treat as read** lists the tools a server does
   not mark, so you can let the ones you know run without approval. If a
   server marks a chosen tool differently meanwhile, the choice is dropped by name.
+- New console: going back to **Classic** asks only when you have work that would
+  stop, and says what ends. Classic pages load their list after the switch.
+- New console: **Map** opens from **Agents**, and the name of a discovered agent
+  opens its details.
+- Approving an extension names the version and the devices behind each content.
+- New console: review flows are named by repository, and a review that could not
+  be posted says why.
+- The built-in agent tells members that it is for owners and admins.
+- Inbox: a flow's failures leave once a later run of the same schedule, manual
+  flow or retry succeeds.
+- New console on a phone: a session's header shrinks while you read or write,
+  with **Details** to open it. A running run has one **Stop**.
 - Self-hosted servers that push through the hosted push proxy: iPhone and iPad
   notifications now carry their action buttons and are grouped by subject, and
   an Android phone that Google reports as gone is removed. The last part needs a

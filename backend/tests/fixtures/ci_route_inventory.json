@@ -280,6 +280,7 @@
   "GET /api/v1/console/map/kinds/{kind}": "deny",
   "GET /api/v1/console/map/nodes/{node}": "deny",
   "GET /api/v1/console/me": "deny",
+  "GET /api/v1/console/me/agent-work": "deny",
   "GET /api/v1/console/navigation": "deny",
   "GET /api/v1/console/outcomes": "deny",
   "GET /api/v1/console/plan": "deny",

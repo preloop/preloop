@@ -5706,6 +5706,7 @@ class TestReviewPublicationGate:
         log = orch.execution_log
         assert log.status == "FAILED"
         assert log.error_message == "review_publication_incomplete: no_receipt"
+        assert log.failure_category == "review_not_posted"
         assert log.result["review_publication"] == {
             "status": "not_published",
             "reason": "no_receipt",

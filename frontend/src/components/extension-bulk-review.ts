@@ -27,6 +27,7 @@ import {
 } from './extension-evidence';
 import { invalidateVersionConstraints } from '../extension-inventory-api';
 import './extension-summary';
+import { ExtensionContentFacts } from '../utils/extension-content-facts';
 import { when } from '../views/authed/agent-collection';
 
 type Choice =
@@ -224,6 +225,12 @@ export class ExtensionBulkReview extends LitElement {
           (r) => this.available(r).length === 0 || this.available(r).length > 50
         ))
     );
+  }
+  /** Version and devices of each hash of the extension on screen. */
+  private readonly facts = new ExtensionContentFacts(this);
+  protected willUpdate(): void {
+    const shown = this.reviews[this.index];
+    this.facts.show(shown?.hashes.length ? shown : undefined);
   }
   connectedCallback(): void {
     super.connectedCallback();
@@ -514,7 +521,11 @@ export class ExtensionBulkReview extends LitElement {
         >${decisionLabel(r)} · Revision ${r.revision}
         ${r.approval?.version_constraint} ${r.approval?.note}</small
       >
-      <extension-files .review=${r} .manage=${this.manager}></extension-files>
+      <extension-files
+        .review=${r}
+        .manage=${this.manager}
+        .contents=${this.facts.contents}
+      ></extension-files>
       <div class="line">
         <div>Reported loads <small>${loads(r)}</small></div>
       </div>
@@ -622,7 +633,21 @@ export class ExtensionBulkReview extends LitElement {
             </details>`
           : nothing
       }
-      ${remove || this.choice === 'Pin' ? (remove ? pins(r) : this.available(r)).map((h) => html`<label class="hash-choice"><input type="radio" name="pin" .checked=${this.pin === h} @change=${() => this.pickPin(h)} /><code>${h}</code></label>`) : nothing}
+      ${
+        remove || this.choice === 'Pin'
+          ? (remove ? pins(r) : this.available(r)).map(
+              (h) =>
+                html`<label class="hash-choice"
+                  ><input
+                    type="radio"
+                    name="pin"
+                    .checked=${this.pin === h}
+                    @change=${() => this.pickPin(h)}
+                  /><span>${this.facts.of(h)}<code>${h}</code></span></label
+                >`
+            )
+          : nothing
+      }
       ${(this.choice === 'Approve' || this.choice === 'Pin') && this.eligible.some((s) => pins(s).length) ? html`<sl-checkbox .checked=${this.retain} @sl-change=${(e: Event) => (this.retain = (e.target as HTMLInputElement).checked)}>Keep earlier pins too</sl-checkbox>` : nothing}
       ${this.partial ? html`<sl-checkbox .checked=${this.acknowledge} @sl-change=${(e: Event) => (this.acknowledge = (e.target as HTMLInputElement).checked)}>I accept the listed hashes even where text is missing or unverified.</sl-checkbox>` : nothing}
       ${this.choice ? html`<sl-textarea rows="2" maxlength="512" label=${this.choice === 'Any version' ? 'Reason for trusting all future versions (required)' : 'Reason (optional)'} .value=${this.note} @sl-input=${(e: Event) => (this.note = (e.target as HTMLInputElement).value)}></sl-textarea>` : nothing}`;
@@ -649,7 +674,7 @@ export class ExtensionBulkReview extends LitElement {
         ${r.devices.length === 1 ? 'machine' : 'machines'}.
       </p>
       ${pins(r).length ? html`<small>Earlier pins</small>${pins(r).map((h) => html`<code>${h}</code>`)}` : nothing}
-      ${exact ? html`<small>Accepted after save</small>${after.map((h) => html`<code>${h}</code>`)}` : nothing}
+      ${exact ? html`<small>Accepted after save</small>${after.map((h) => html`<div>${r === this.reviews[this.index] ? this.facts.of(h) : nothing}<code>${h}</code></div>`)}` : nothing}
       <small
         >${r.runtime ? 'Supported calls are checked when the runtime rule applies.' : 'Cannot tell yet · Check use with the owner.'}
         No provider access is granted. Other rules still apply.</small

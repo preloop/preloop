@@ -519,6 +519,25 @@ class DiscoveredExtensionSummary(BaseModel):
     )
 
 
+class CurrentContent(BaseModel):
+    """One content an Approve would pin, in terms a person can check."""
+
+    content_hash: str
+    versions: list[str]
+    device_count: int
+    device: str | None = Field(
+        description="Short device identifier when exactly one device reports it"
+    )
+    last_seen_at: datetime
+
+
+class CurrentContentList(BaseModel):
+    """What an Approve would pin right now."""
+
+    content_hashes: list[str]
+    contents: list[CurrentContent]
+
+
 class ContentHashBucket(BaseModel):
     """Devices reporting one content hash, or the null bucket with its status."""
 

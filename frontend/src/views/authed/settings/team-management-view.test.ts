@@ -2,6 +2,10 @@ import { html, fixture, expect, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
 
 import { invalidateApiCaches } from '../../../api';
+import {
+  resetConsolePreferencesForTest,
+  setNewConsoleForTest,
+} from '../../../utils/console-preferences';
 import { resetConfirmDialogForTests } from '../../../components/confirm-dialog';
 import { answerConfirmDialog } from '../../../utils/test-confirm-dialog';
 import './team-management-view';
@@ -103,6 +107,26 @@ describe('TeamManagementView', () => {
     localStorage.clear();
     invalidateApiCaches();
     resetConfirmDialogForTests();
+  });
+
+  it('reads the Classic list when a person switches back on this page', async () => {
+    setNewConsoleForTest(true);
+    try {
+      fetchStub = createFetchStub({ teams: [sampleTeam] });
+      const element = (await fixture(
+        html`<team-management-view></team-management-view>`
+      )) as TeamManagementView;
+      await element.updateComplete;
+      setNewConsoleForTest(false);
+      await waitUntil(
+        () => (element as any).teams?.length === 1,
+        'the list was not read'
+      );
+      await element.updateComplete;
+      expect(element.shadowRoot!.querySelector('sl-spinner')).to.equal(null);
+    } finally {
+      resetConsolePreferencesForTest();
+    }
   });
 
   it('shows the not-available message when feature is disabled', async () => {

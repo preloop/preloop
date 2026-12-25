@@ -169,7 +169,24 @@ def test_current_hashes_endpoint(client: TestClient) -> None:
     report_hashes(client, H2, H1, None)
     response = client.get(APPROVAL + "/current-hashes")
     assert response.status_code == 200
-    assert response.json() == {"content_hashes": [H1, H2]}
+    assert response.json()["content_hashes"] == [H1, H2]
+
+
+def test_current_contents_name_version_and_device(client: TestClient) -> None:
+    """protects=the pin dialog says what each hash is;
+    fails_when=a hash has no version, count or device; no_claim=none.
+    """
+    report_hashes(client, H1, H2, H2)
+    contents = {
+        item["content_hash"]: item
+        for item in client.get(APPROVAL + "/current-hashes").json()["contents"]
+    }
+    assert set(contents) == {H1, H2}
+    assert contents[H1]["device_count"] == 1
+    assert len(contents[H1]["device"]) == 12
+    assert contents[H2]["device_count"] == 2 and contents[H2]["device"] is None
+    assert contents[H1]["versions"] == contents[H2]["versions"] == ["1.4.0"]
+    assert contents[H1]["last_seen_at"]
 
 
 def test_export_reports_scope_only_when_asked(client: TestClient) -> None:

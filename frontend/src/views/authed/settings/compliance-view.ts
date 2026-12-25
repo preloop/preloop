@@ -1072,6 +1072,7 @@ export class ComplianceView extends LitElement {
     const choice = await this.deps.askApprove({
       name: item.name,
       kind: row.extension_kind,
+      extension: row,
       hashes: await this.deps.currentHashes(row),
       pinOnly: true,
       title: `Pin current content of ${item.name}`,
@@ -1111,6 +1112,7 @@ export class ComplianceView extends LitElement {
       const choice = await this.deps.askApprove({
         name: items[0].name,
         kind: single.extension_kind,
+        extension: single as ExtensionKey,
         hashes: await this.deps.currentHashes(single as ExtensionKey),
         hasPins:
           single.approval_state === 'approved' &&

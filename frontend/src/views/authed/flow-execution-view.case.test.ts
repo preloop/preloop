@@ -1328,6 +1328,22 @@ describe('FlowExecutionView in the new console', () => {
     );
   });
 
+  it('offers one way to stop a run, in the header', async () => {
+    stubFetch(
+      execution({ status: 'RUNNING', end_time: null }),
+      runCase({ status: 'RUNNING', can_stop: true, can_retry: false })
+    );
+    const { view } = await mount();
+    const menu = view.shadowRoot!.querySelector(
+      '.case-more resource-actions'
+    ) as HTMLElement & { actions: { id: string }[] };
+    expect(text(view.shadowRoot!.querySelector('[slot=actions]'))).to.include(
+      'Stop'
+    );
+    expect(menu.actions.map((a) => a.id)).to.include('view-flow');
+    expect(menu.actions.map((a) => a.id)).not.to.include('cancel');
+  });
+
   it('keeps Stop out of the menu when the selected case denies it', async () => {
     stubFetch(
       execution({ status: 'RUNNING', end_time: null }),

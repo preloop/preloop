@@ -5070,8 +5070,7 @@ paths:
       tags:
       - Agent discovery
       summary: Current Hashes
-      description: List the content hashes an Approve would pin right now, for the
-        dialog.
+      description: List what an Approve would pin right now, for the dialog.
       operationId: current_hashes_api_v1_agents_extension_approvals__agent_kind___extension_kind___extension_id__current_hashes_get
       security:
       - bearerAuth: []
@@ -5109,13 +5108,7 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                additionalProperties:
-                  type: array
-                  items:
-                    type: string
-                title: Response Current Hashes Api V1 Agents Extension Approvals  Agent
-                  Kind   Extension Kind   Extension Id  Current Hashes Get
+                $ref: '#/components/schemas/CurrentContentList'
         '422':
           description: Validation Error
           content:
@@ -26204,6 +26197,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      security:
+      - bearerAuth: []
+      x-restricted-ci: deny
+  /api/v1/console/me/agent-work:
+    get:
+      tags:
+      - Console
+      summary: Read Agent Work
+      description: Say what switching to Classic would end, in all of the person's
+        accounts.
+      operationId: read_agent_work_api_v1_console_me_agent_work_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsoleAgentWork'
         '401':
           description: Invalid or expired credential
         '403':
@@ -73216,6 +73233,20 @@ components:
           title: Default Flow Id
       type: object
       title: ConnectionUpdate
+    ConsoleAgentWork:
+      properties:
+        conversations:
+          type: integer
+          title: Conversations
+        changes:
+          type: integer
+          title: Changes
+      type: object
+      required:
+      - conversations
+      - changes
+      title: ConsoleAgentWork
+      description: The person's own built-in agent work that a switch to Classic ends.
     ConsoleMapOut:
       properties:
         scope:
@@ -75277,6 +75308,56 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrentContent:
+      properties:
+        content_hash:
+          type: string
+          title: Content Hash
+        versions:
+          items:
+            type: string
+          type: array
+          title: Versions
+        device_count:
+          type: integer
+          title: Device Count
+        device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Device
+          description: Short device identifier when exactly one device reports it
+        last_seen_at:
+          type: string
+          format: date-time
+          title: Last Seen At
+      type: object
+      required:
+      - content_hash
+      - versions
+      - device_count
+      - device
+      - last_seen_at
+      title: CurrentContent
+      description: One content an Approve would pin, in terms a person can check.
+    CurrentContentList:
+      properties:
+        content_hashes:
+          items:
+            type: string
+          type: array
+          title: Content Hashes
+        contents:
+          items:
+            $ref: '#/components/schemas/CurrentContent'
+          type: array
+          title: Contents
+      type: object
+      required:
+      - content_hashes
+      - contents
+      title: CurrentContentList
+      description: What an Approve would pin right now.
     CustomCommands:
       properties:
         enabled:
@@ -83664,7 +83745,8 @@ components:
             the flow result schema), result_selection_failed (the agent''s answer
             arrived but Preloop could not select the result from it), review_binding_mismatch
             (a read-only review result names another revision than the admitted one),
-            review_degenerate (a review has no usable narrative), review_not_inspected
+            review_degenerate (a review has no usable narrative), review_not_posted
+            (the review ran but was not found on the pull request), review_not_inspected
             (no command read the bound change), setup_failed, repository_access (git
             refused the repository credential), verification_failed, verification_blocked,
             tool_error, agent_error, model_stream_idle (timed out while the model

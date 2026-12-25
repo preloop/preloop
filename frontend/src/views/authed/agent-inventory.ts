@@ -32,7 +32,11 @@ import {
 import { formatCount } from '../../utils/count-format';
 import { agentCostFacts, costLabel } from '../../utils/cost-label';
 import { subscriptionEstimate } from '../../utils/subscription-estimate';
-import { primeDirectory, request } from '../../components/tool-directory';
+import {
+  primeDirectory,
+  request,
+  type ToolDirectoryList,
+} from '../../components/tool-directory';
 import type { ConsoleSession } from '../../console-session';
 import { hasPermission } from '../../permissions';
 import { agentKindLabel } from '../../utils/agent-kinds';
@@ -602,6 +606,13 @@ export class AgentInventory extends AgentCollection<AgentRow> {
       id: r.id,
       name: r.name,
       href,
+      // A discovered agent has no page: its name opens the report in place.
+      activate: a
+        ? undefined
+        : () =>
+            this.renderRoot
+              .querySelector<ToolDirectoryList>('tool-directory-list')
+              ?.toggleDetails(r.id),
       busy,
       warm: a
         ? () => {

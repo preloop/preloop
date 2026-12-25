@@ -32,6 +32,8 @@ from preloop.schemas.agent_discovery import AGENT_KIND_PATTERN, HEX_SHA256_PATTE
 from preloop.schemas.discovered_extension import (
     IDENTIFIER_PATTERN,
     BulkExtensionApproval,
+    CurrentContent,
+    CurrentContentList,
     DeviceExtensionCountList,
     DiscoveredExtensionList,
     EffectiveState,
@@ -573,8 +575,8 @@ def current_hashes(
     extension_id: str = Path(pattern=IDENTIFIER_PATTERN),
     current_user: models.User = Depends(get_current_active_user),
     db: Session = Depends(get_db_session),
-) -> dict[str, list[str]]:
-    """List the content hashes an Approve would pin right now, for the dialog."""
+) -> CurrentContentList:
+    """List what an Approve would pin right now, for the dialog."""
     ensure_permission_in_oss(db, current_user, "view_agents")
     if len(extension_id.encode()) > 128:
         raise HTTPException(
@@ -586,9 +588,16 @@ def current_hashes(
         extension_kind=extension_kind,
         extension_id=extension_id,
     )
-    return {
-        "content_hashes": crud_extension_approval.current_hashes(db, approval=probe)
-    }
+    hashes = crud_extension_approval.current_hashes(db, approval=probe)
+    return CurrentContentList(
+        content_hashes=hashes,
+        contents=[
+            CurrentContent(**content)
+            for content in crud_extension_approval.current_contents(
+                db, approval=probe, hashes=hashes
+            )
+        ],
+    )
 
 
 @router.post("/agents/extension-approvals/bulk")

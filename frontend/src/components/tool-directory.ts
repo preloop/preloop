@@ -605,6 +605,8 @@ export class ToolDirectoryList extends ConsoleWindowedList {
           white-space: normal;
           line-height: calc(var(--hit) / 2);
           min-height: var(--hit);
+          /* Padding would show the top of a third line below the clamp. */
+          padding-block: 0;
           align-content: center;
         }
       }
