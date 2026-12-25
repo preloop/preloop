@@ -51,7 +51,11 @@ import {
   NOT_RUN_YET,
   NOT_RUN_YET_LABEL,
 } from '../utils/approvals';
-import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
+import {
+  formatLocalDateTime,
+  formatRelativeTime,
+  parseUtc,
+} from '../utils/date';
 import { shortValue } from '../utils/rule-page-draft';
 import type { Inspection } from '../utils/argument-language';
 import './approval-request-content';
@@ -214,7 +218,12 @@ export function decidedBy(
           ? 'Dismissed'
           : 'Denied'
         : '';
-  if (status === 'expired') return 'Nobody answered in time';
+  // A vote may be there without a decision: one more was needed, or it came
+  // after the deadline. Then somebody did answer.
+  if (status === 'expired')
+    return evidence.votes?.length
+      ? 'Expired without a final decision'
+      : 'Nobody answered in time';
   if (status === 'cancelled') return 'Cancelled before anyone decided';
   if (!word) return '';
   if (auto === 'timeout') return 'Approved at the deadline, nobody answered';
@@ -409,6 +418,23 @@ const voteLine = (votes: Vote[]): string =>
         `${voter(v).replace(/^./, (c) => c.toUpperCase())} ${v.approved ? 'approved' : 'denied'}`
     )
     .join(', ');
+
+/**
+ * Votes on a call that expired, each with its recorded time. A vote is called
+ * late only when both its time and the deadline are known.
+ */
+function expiredVoteLine(votes: Vote[], deadline: string | null): string {
+  const end = parseUtc(deadline);
+  return votes
+    .map((vote) => {
+      const at = parseUtc(vote.at);
+      if (!vote.at || at === null)
+        return `${voteLine([vote])}, time not recorded`;
+      const late = end !== null && at > end ? ', after the deadline' : '';
+      return `${voteLine([vote])} at ${formatLocalDateTime(vote.at)}${late}`;
+    })
+    .join(' · ');
+}
 
 /** The rule that held the call, by the name people gave it. */
 function heldBy(evidence: ApprovalEvidence): string {
@@ -1204,7 +1230,10 @@ export class InboxDecision extends LitElement {
     const required = evidence.approvals_required ?? 1;
     if (!votes.length && required <= 1) return nothing;
     const yes = votes.filter((v) => v.approved).length;
-    const named = voteLine(votes);
+    const named =
+      evidence.status === 'expired'
+        ? expiredVoteLine(votes, this.row?.deadline ?? null)
+        : voteLine(votes);
     const remaining = Math.max(0, required - yes);
     return html`<div class="fact">
       <dt>Votes</dt>

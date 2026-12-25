@@ -682,6 +682,42 @@ describe('inbox-decision', () => {
       ).to.equal('');
     });
 
+    it('keeps a vote apart from an expiry, and its time only when recorded', async () => {
+      const votes = async (vote: Record<string, unknown>) => {
+        const entry = row(
+          {
+            status: 'expired',
+            approvals_required: 2,
+            votes: [{ mine: true, approved: false, ...vote }],
+          },
+          { state: 'decided', deadline: '2026-01-05T10:00:00' }
+        );
+        expect(decidedLine(entry)).to.match(
+          /^Expired without a final decision/
+        );
+        const el = await fixture<InboxDecision>(
+          html`<inbox-decision open .row=${entry}></inbox-decision>`
+        );
+        const fact = [...el.shadowRoot!.querySelectorAll('.fact')].find((f) =>
+          f.textContent!.includes('Votes')
+        )!;
+        return fact
+          .querySelector('dd')!
+          .textContent!.replace(/\s+/g, ' ')
+          .trim();
+      };
+      expect(await votes({})).to.equal('You denied, time not recorded');
+      expect(await votes({ at: '2026-01-05 09:00:00' })).to.match(
+        /^You denied at .*2026/
+      );
+      expect(await votes({ at: '2026-01-05T09:00:00Z' })).not.to.contain(
+        'deadline'
+      );
+      expect(await votes({ at: '2026-01-05T10:00:01Z' })).to.contain(
+        ', after the deadline'
+      );
+    });
+
     it('gives the reason of a denial, cut to one line', () => {
       const line = (comment: string, status = 'declined') =>
         decidedLine(
