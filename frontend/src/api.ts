@@ -7068,6 +7068,8 @@ export interface ExecutionTreeNode {
   start_time: string;
   end_time?: string | null;
   failure_category?: string | null;
+  /** The category, or the exact limit that stopped the run. */
+  failure_cause?: string | null;
   /** Which row this one hangs under; null only on a lineage root. */
   parent_execution_id?: string | null;
   delegation_depth?: number;

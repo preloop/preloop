@@ -47,7 +47,7 @@ import {
 } from '../../controllers/follow-latest';
 import { formatUsd } from '../../utils/money';
 import { errorHeadline } from '../../utils/attention';
-import { plainFailure } from '../../utils/failure-category';
+import { plainFailure, runCause } from '../../utils/failure-category';
 import { verdictChip } from '../../utils/delivery-report';
 import { isSafeSubjectUrl } from '../../utils/execution-subject';
 import { isUuid } from '../../utils/records-format';
@@ -189,7 +189,7 @@ import '@shoelace-style/shoelace/dist/components/details/details.js';
 import '@shoelace-style/shoelace/dist/components/copy-button/copy-button.js';
 import '@shoelace-style/shoelace/dist/components/tooltip/tooltip.js';
 import '../../components/run-repair';
-import type { RunLimit } from '../../utils/run-limit';
+import { limitCauseLine, type RunLimit } from '../../utils/run-limit';
 import {
   BILLING_NOT_RECORDED,
   billingAttribution,
@@ -270,6 +270,7 @@ interface FlowExecution {
    * on servers that do not derive it yet.
    */
   failure_category?: string | null;
+  failure_cause?: string | null;
   /**
    * The captured result.json checked against the flow result schema (#868).
    * Null when the flow sets no schema.
@@ -2748,6 +2749,7 @@ export class FlowExecutionView extends LitElement {
           'error_message',
           'end_time',
           'failure_category',
+          'failure_cause',
           'result_schema_validation',
           'agent_session_reference',
           'runner',
@@ -3742,6 +3744,8 @@ export class FlowExecutionView extends LitElement {
       return '';
     }
     const category = execution.failure_category || '';
+    const limited = limitCauseLine(execution.stop_limit);
+    if (limited) return limited;
     const message = execution.error_message;
     // The controller's timeout diagnosis includes the call and what to change.
     if (
@@ -5767,7 +5771,7 @@ ${execution.resolved_input_prompt}</pre>
             ? html`<div class="strip-item">
                 <span class="strip-label">Failure</span>
                 <span class="strip-value" data-testid="strip-failure-category"
-                  >${renderFailureCategoryChip(execution.failure_category, {
+                  >${renderFailureCategoryChip(runCause(execution), {
                     retryDoubtful: this.hasClientErrorGatewayEvent(),
                   })}</span
                 >
@@ -7021,7 +7025,10 @@ ${execution.resolved_input_prompt}</pre>
    */
   private renderRunOutcome(execution: FlowExecution, errorLine: string) {
     const message =
-      automaticStopReason(execution) || isWaitingForRunnerOwner(execution)
+      automaticStopReason(execution) ||
+      isWaitingForRunnerOwner(execution) ||
+      // The step names the limit; the refusal's own words stay under Output.
+      limitCauseLine(execution.stop_limit)
         ? ''
         : (execution.error_message ?? '').trim();
     // The step already opens with the error's first line.
