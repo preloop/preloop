@@ -32653,7 +32653,12 @@ paths:
       - Budget
       - Budget
       summary: Get Budget Policies
-      description: Retrieve budget policies for the account, optionally filtered.
+      description: 'Retrieve budget policies for the account, optionally filtered.
+
+
+        Only metered budgets are listed unless ``basis`` asks for more, so a
+
+        client that adds amounts up never mixes spend with an estimate.'
       operationId: get_budget_policies_api_v1_budget_policies_get
       security:
       - bearerAuth: []
@@ -32674,6 +32679,17 @@ paths:
           - type: string
           - type: 'null'
           title: Subject Id
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       responses:
         '200':
           description: Successful Response
@@ -32750,6 +32766,17 @@ paths:
           - type: string
           - type: 'null'
           title: Model Alias
+      - name: basis
+        in: query
+        required: false
+        schema:
+          enum:
+          - metered
+          - api_equivalent_estimate
+          - all
+          type: string
+          default: metered
+          title: Basis
       - name: cursor
         in: query
         required: false
@@ -67538,6 +67565,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67683,6 +67721,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67763,6 +67812,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -67824,6 +67884,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string
@@ -67950,9 +68019,17 @@ components:
         token:
           type: string
           title: Token
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
         current:
           type: number
           title: Current
+          description: Amount so far this period, on the budget's basis. An ESTIMATE
+            when the basis is 'api_equivalent_estimate'.
         reset:
           anyOf:
           - type: string
@@ -67994,6 +68071,7 @@ components:
       type: object
       required:
       - token
+      - basis
       - current
       - reset
       - other_limits
@@ -68026,6 +68104,17 @@ components:
           description: Model alias to restrict. None for all models.
         period:
           $ref: '#/components/schemas/BudgetPeriod'
+        basis:
+          type: string
+          enum:
+          - metered
+          - api_equivalent_estimate
+          title: Basis
+          description: 'What the budget counts. ''metered'' is recorded spend. ''api_equivalent_estimate''
+            is an ESTIMATE of what all usage, including subscription usage, would
+            cost at API prices. It is not a bill, applies to a user or a team, and
+            can only alert: a hard limit is refused.'
+          default: metered
         hard_limit_usd:
           anyOf:
           - type: number
@@ -68087,6 +68176,15 @@ components:
           - type: number
           - type: 'null'
           title: Current Spend Usd
+          description: Metered spend in the current period. Null for a budget whose
+            basis is 'api_equivalent_estimate'.
+        current_estimate_usd:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Current Estimate Usd
+          description: 'ESTIMATE, not a bill: usage in the current period at API prices.
+            Set only when the basis is ''api_equivalent_estimate''.'
         period_start:
           anyOf:
           - type: string

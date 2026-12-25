@@ -131,6 +131,39 @@ Denied calls never reach the provider.
 !!! cloud "Cloud and Enterprise"
     Per-user and per-team budgets and soft and hard limit notifications need the RBAC plugin.
 
+### Alert on estimated usage
+
+Subscription seats and Cursor have no metered spend, so a metered budget never
+reaches its warning for them. A budget on a person or a team can count
+**Estimated usage** instead: all usage at API prices.
+
+| Counted | Amount |
+|---------|--------|
+| Metered gateway calls | Their recorded cost |
+| Calls on a subscription | What the same call costs at API prices |
+| Cursor usage, from the hooks or an import | Cursor's own charge, or the tokens at API prices when there is no charge |
+
+The amount is an estimate, not a bill. The console, the email and the API
+(`basis: "api_equivalent_estimate"`, `current_estimate_usd`) all say so, and it
+is never added to metered spend.
+
+- **It only alerts.** It has no hard limit and never refuses a request. To stop
+  spend, set a metered budget as well: both can exist for the same person.
+- **One alert per period.** Each recipient gets one message when the estimate
+  passes the soft limit, usually within seconds, through the same notification
+  route as other budgets.
+- **A team counts its current members.** When somebody joins or leaves, their
+  usage in the running period moves with them.
+- **Cursor usage is counted once.** On a day (UTC) when the Cursor hooks reported
+  usage, an import adds nothing for that agent. It adds the other days.
+- **Usage without a known price is not counted**, so the real figure can be
+  higher. Usage from before the upgrade that added this budget is not counted
+  either: the first period can be too low.
+- **Other pushed usage is not counted**, for example Codex sessions sent by a
+  hook. Route that agent through the gateway to count it.
+
+It needs the same plan as other per-user and per-team budgets.
+
 ---
 
 ## Related
