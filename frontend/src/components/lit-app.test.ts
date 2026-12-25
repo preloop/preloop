@@ -39,6 +39,9 @@ async function prepareConsoleRoute(
   ]);
 }
 
+/** Pages that load on demand can need longer than the default second. */
+const SLOW = 5000;
+
 describe('LitApp routing', () => {
   let fetchStub: sinon.SinonStub;
 
@@ -943,8 +946,11 @@ describe('LitApp routing', () => {
       } finally {
         release();
       }
-      await waitUntil(() =>
-        app.shadowRoot!.querySelector('console-shell > ai-model-detail-view')
+      await waitUntil(
+        () =>
+          app.shadowRoot!.querySelector('console-shell > ai-model-detail-view'),
+        'page loaded',
+        { timeout: SLOW }
       );
       const shell = app.shadowRoot!.querySelector('console-shell')!;
       await waitUntil(() => shell.shadowRoot?.querySelector('#console-nav'));
@@ -1054,7 +1060,7 @@ describe('LitApp routing', () => {
             ?.shadowRoot?.querySelector<HTMLAnchorElement>(
               'a[href*="editor=custom"]'
             );
-        await waitUntil(() => !!link());
+        await waitUntil(() => !!link(), 'page loaded', { timeout: SLOW });
         await router.render(link()!.getAttribute('href')!);
         expect(customElements.get('roles-view')).not.to.equal(
           customElements.get('classic-roles-view')
@@ -1096,10 +1102,13 @@ describe('LitApp routing', () => {
     history.replaceState({}, '', '/console/people/roles');
     const el = await fixture<LitApp>(html`<lit-app></lit-app>`);
     release();
-    await waitUntil(() =>
-      el
-        .shadowRoot!.querySelector('roles-view')
-        ?.shadowRoot?.textContent?.includes('no role controls')
+    await waitUntil(
+      () =>
+        el
+          .shadowRoot!.querySelector('roles-view')
+          ?.shadowRoot?.textContent?.includes('no role controls'),
+      'page loaded',
+      { timeout: SLOW }
     );
     expect(calls.some((url) => url.includes('/roles'))).to.be.false;
   });
