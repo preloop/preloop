@@ -723,6 +723,26 @@ describe('spend-console', () => {
     expect(last.searchParams.get('offset')).to.equal('100');
   });
 
+  it('draws the period select of the chart like the Group by select', async () => {
+    const element = await mount();
+    const look = (label: string) =>
+      getComputedStyle(
+        element.shadowRoot!.querySelector(`[aria-label="${label}"]`)!
+      );
+    const period = look('Period');
+    const by = look('Group by');
+    expect(period.appearance).to.equal('none');
+    for (const property of [
+      'height',
+      'fontSize',
+      'borderTopColor',
+      'borderTopLeftRadius',
+      'backgroundImage',
+    ] as const) {
+      expect(period[property], property).to.equal(by[property]);
+    }
+  });
+
   const WEEK = 'start_date=2026-03-02T00:00:00Z&end_date=2026-03-09T00:00:00Z';
 
   it('reads the exact dates a link names, in every region', async () => {
