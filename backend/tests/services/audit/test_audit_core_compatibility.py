@@ -198,6 +198,7 @@ def test_overview_reads_exceptions_in_one_any_match_on_a_new_core(
         "upstream_error",
         "deny",
         "budget_denied",
+        "model_not_allowed",
     ]
     assert any_match[0]["limit"] == 12
 
@@ -324,12 +325,13 @@ def test_legacy_exceptions_cap_the_sum_when_the_core_counts_to_a_limit(
     assert result.events_total_capped is False
     assert result.exceptions.total == 10_000
     assert result.exceptions.total_capped is True
-    assert [call["count_limit"] for call in asked] == [10_000] * 4
+    assert [call["count_limit"] for call in asked] == [10_000] * 5
     assert [call.get("outcome_filter") for call in asked] == [
         None,
         ["failed"],
         ["deny"],
         ["budget_denied"],
+        ["model_not_allowed"],
     ]
     assert all("outcome_match" not in call for call in asked)
 

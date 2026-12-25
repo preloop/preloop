@@ -2678,25 +2678,6 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
         query = query.group_by(*model_key).order_by(func.count(ApiUsage.id).desc())
         if limit is not None:
             query = query.limit(limit)
-        # The main aggregate stays on the customer totals indexes. Whose call
-        # failed is in the metadata, so only the failed rows are read for it.
-        failures: dict[Any, Any] = {}
-        if include_failures:
-            failures = {
-                (row.ai_model_id, row.model_alias, row.provider_name): row
-                for row in base_query.with_entities(
-                    *model_key,
-                    func.count(ApiUsage.id).label("failed"),
-                    failed_since_column.label("failed_since"),
-                    # The newest failure, which is what the console fingerprints an
-                    # "attention" item with: one more failure after a dismissal
-                    # changes this value and brings the item back.
-                    func.max(ApiUsage.timestamp).label("last_at"),
-                )
-                .filter(failed_condition)
-                .group_by(*model_key)
-            }
-        no_failures = SimpleNamespace(failed=0, failed_since=0, last_at=None)
         if include_zero_priced_count:
             # The main aggregate stays on the customer totals indexes, which
             # do not carry cost_source. The zero-priced rows come from their
@@ -2740,6 +2721,25 @@ class CRUDApiUsage(CRUDBase[ApiUsage]):
                 literal_column("0").label("zero_priced_request_count"),
                 literal_column("NULL").label("zero_priced_last_at"),
             ).all()
+        # The main aggregate stays on the customer totals indexes. Whose call
+        # failed is in the metadata, so only the failed rows are read for it.
+        failures: dict[Any, Any] = {}
+        if include_failures:
+            failures = {
+                (row.ai_model_id, row.model_alias, row.provider_name): row
+                for row in base_query.with_entities(
+                    *model_key,
+                    func.count(ApiUsage.id).label("failed"),
+                    failed_since_column.label("failed_since"),
+                    # The newest failure, which is what the console fingerprints an
+                    # "attention" item with: one more failure after a dismissal
+                    # changes this value and brings the item back.
+                    func.max(ApiUsage.timestamp).label("last_at"),
+                )
+                .filter(failed_condition)
+                .group_by(*model_key)
+            }
+        no_failures = SimpleNamespace(failed=0, failed_since=0, last_at=None)
         return [
             {
                 "ai_model_id": str(row.ai_model_id) if row.ai_model_id else None,
