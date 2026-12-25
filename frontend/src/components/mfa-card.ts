@@ -6,6 +6,7 @@ import '@shoelace-style/shoelace/dist/components/input/input.js';
 import '@shoelace-style/shoelace/dist/components/checkbox/checkbox.js';
 import { getFeatures } from '../api';
 import { confirmDialog } from './confirm-dialog';
+import './read-failed';
 import {
   BROWSER_SIGN_IN_SENTENCE,
   mfaMessage,
@@ -28,6 +29,7 @@ export class MfaCard extends LitElement {
   @state() private enrollmentAvailable = true;
   @state() private remaining = 0;
   @state() private loaded = false;
+  @state() private failed = false;
   /** This session is not a browser sign-in: show one sentence, no controls. */
   @state() private browserOnly = false;
   @state() private secret = '';
@@ -101,9 +103,10 @@ export class MfaCard extends LitElement {
       if (this.needsSetup) this.recovery = true;
       this.remaining = data.recovery_codes_remaining;
       this.loaded = true;
+      this.failed = false;
     } catch (error) {
       if (needsBrowserSignIn(error)) this.browserOnly = true;
-      else this.message = mfaMessage(error);
+      else this.failed = true;
     }
   }
 
@@ -225,16 +228,27 @@ export class MfaCard extends LitElement {
     ></sl-input>`;
   }
 
+  private renderUnloaded(): unknown {
+    if (!this.failed) return html`<p>Loading authenticator settings…</p>`;
+    return html`<read-failed
+      message="Your authenticator settings could not be loaded."
+      .retry=${() => this.load()}
+      .focusAfter=${() => this.renderRoot.querySelector<HTMLElement>('#mfa-title')}
+    ></read-failed>`;
+  }
+
   render() {
     return html`<section class="card" aria-labelledby="mfa-title">
-      <div class="card-header"><h3 id="mfa-title">Authenticator app</h3></div>
+      <div class="card-header">
+        <h3 id="mfa-title" tabindex="-1">Authenticator app</h3>
+      </div>
       <div class="card-body">
         ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
         ${
           this.browserOnly
             ? html`<p class="browser-only">${BROWSER_SIGN_IN_SENTENCE}</p>`
             : !this.loaded
-              ? html`<p>Loading authenticator settings…</p>`
+              ? this.renderUnloaded()
               : this.codes.length
                 ? html`
                     <p>

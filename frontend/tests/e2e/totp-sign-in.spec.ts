@@ -10,6 +10,7 @@ import {
   type APIResponse,
   type BrowserContext,
   type Page,
+  type Request,
   type Response,
   type TestInfo,
 } from '@playwright/test';
@@ -101,18 +102,76 @@ function code(secret: string, fresh = true, invalid = false): string {
   return driver('totp', { secret, time, invalid });
 }
 
+/** Anything a person could read as a control or a heading, in any shadow root. */
+const SOMETHING =
+  'sl-input:visible, sl-button:visible, button:visible, a:visible, h1:visible';
+
+interface Failure {
+  type: string;
+  path: string;
+  reason: string;
+}
+
+const failures = new WeakMap<Page, Failure[]>();
+
+/**
+ * Print every failed request of a page, so a failed run names its cause.
+ * Only the path: queries carry sign-in and mail tokens.
+ */
+function watchRequests(page: Page): void {
+  if (failures.has(page)) return;
+  const list: Failure[] = [];
+  failures.set(page, list);
+  page.on('requestfailed', (request: Request) => {
+    const reason = request.failure()?.errorText ?? 'failed';
+    // The browser aborts what a page still loads when it is left.
+    if (reason === 'net::ERR_ABORTED') return;
+    const failure = {
+      type: request.resourceType(),
+      path: new URL(request.url()).pathname,
+      reason,
+    };
+    list.push(failure);
+    console.log(`request failed: ${failure.type} ${failure.path} ${reason}`);
+  });
+}
+
 /**
  * Navigate, retrying once when Chromium aborts because the host's network
- * interfaces changed (container bridges come and go on shared CI runners).
- * Any other navigation failure is the test's to report.
+ * interfaces changed (container bridges come and go on shared CI runners),
+ * or when a module request failed and the page therefore did not open: it is
+ * empty, or the console says "This page did not load".
+ * Any other failure, and any other empty page, is the test's to report.
  */
-async function open(page: Page, url: string): Promise<void> {
+async function open(page: Page, url: string, wait = 15_000): Promise<void> {
+  watchRequests(page);
+  const list = failures.get(page)!;
+  const before = list.length;
   try {
     await page.goto(url);
   } catch (error) {
     if (!String(error).includes('net::ERR_NETWORK_CHANGED')) throw error;
     await page.goto(url);
+    return;
   }
+  const lost = () =>
+    list.slice(before).some((failure) => failure.type === 'script');
+  const something = page.locator(SOMETHING).first();
+  const refused = page.getByRole('heading', { name: 'This page did not load' });
+  const opened = async () =>
+    (await something.isVisible()) && !(await refused.isVisible());
+  for (const end = Date.now() + wait; Date.now() < end && !lost();) {
+    if (await opened()) return;
+    await page.waitForTimeout(100);
+  }
+  if (!lost()) return;
+  // A page can do without some modules: give it a moment to show itself.
+  await page.waitForTimeout(2_000);
+  if (await opened()) return;
+  console.log(
+    `page did not open, trying once more: ${new URL(url, page.url()).pathname}`
+  );
+  await page.goto(url);
 }
 
 /** Read a token without ever using an assertion that would print its value. */
@@ -215,9 +274,7 @@ async function register(page: Page): Promise<User> {
 
 /** Use the console's actual sign-out control. */
 async function signOut(page: Page): Promise<void> {
-  await page
-    .getByRole('button', { name: /^(User Menu|Person menu)$/ })
-    .click();
+  await page.getByRole('button', { name: /^(User Menu|Person menu)$/ }).click();
   // auth-change can briefly route to /login before the awaited server logout
   // finishes and assigns /. Wait for that final document navigation.
   await Promise.all([
@@ -413,11 +470,69 @@ async function cliLogin(page: Page, user: User, secret: string): Promise<void> {
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 
+test.describe('opening a page', () => {
+  test.skip(!directory, 'Requires the isolated totp_server clock and outbox');
+
+  /** Count documents, and break one module of the page a number of times. */
+  async function breakModule(page: Page, module: string, times: number) {
+    const seen = { documents: 0, broken: 0 };
+    page.on('request', (request) => {
+      if (request.isNavigationRequest()) seen.documents += 1;
+    });
+    await page.route(
+      (url) => url.pathname === module,
+      async (route) => {
+        if (seen.broken >= times) return route.continue();
+        seen.broken += 1;
+        await route.abort('failed');
+      }
+    );
+    return seen;
+  }
+
+  // protects=one lost module request does not end the run; fails_when=the
+  // page is not opened again; no_claim=why a runner loses a request.
+  for (const [what, module] of [
+    ['an empty page', '/src/main.ts'],
+    ['a page that did not load', '/src/views/public/register-view.ts'],
+  ])
+    test(`opens ${what} again after one failed module`, async ({ page }) => {
+      const seen = await breakModule(page, module, 1);
+      await open(page, '/register');
+      await expect(page.locator('sl-input[name="username"]')).toBeVisible();
+      expect(seen).toEqual({ documents: 2, broken: 1 });
+    });
+
+  test('tries once only', async ({ page }) => {
+    const seen = await breakModule(page, '/src/main.ts', 99);
+    await open(page, '/register');
+    await expect(page.locator('sl-input[name="username"]')).toHaveCount(0);
+    expect(seen).toEqual({ documents: 2, broken: 2 });
+  });
+
+  test('leaves a page that is empty for another reason to the test', async ({
+    page,
+  }) => {
+    let documents = 0;
+    await page.route('**/register', (route) => {
+      documents += 1;
+      return route.fulfill({
+        contentType: 'text/html',
+        body: '<!doctype html><title>Empty</title><script type="module">throw new Error("x")</script>',
+      });
+    });
+    await open(page, '/register', 1_500);
+    expect(documents).toBe(1);
+    await expect(page.locator('sl-input')).toHaveCount(0);
+  });
+});
+
 test.describe('local TOTP sign-in', () => {
   test.describe.configure({ mode: 'serial' });
   test.skip(!directory, 'Requires the isolated totp_server clock and outbox');
 
-  test.beforeEach(async ({ context, baseURL }) => {
+  test.beforeEach(async ({ context, page, baseURL }) => {
+    watchRequests(page);
     // Keep the ten-failure scenario away from an incidental hour boundary.
     // The clock remains monotonic across tests, including next-hour recovery.
     const now = Number(readFileSync(join(directory!, 'clock'), 'utf8'));
@@ -718,7 +833,9 @@ test.describe('local TOTP sign-in', () => {
     await followMail(page, user, 'reset-password');
     user.password = 'Synthetic-reset-password-43!';
     for (const name of ['password', 'confirmPassword'] as const) {
-      const field = page.locator(`reset-password-view sl-input[name="${name}"]`);
+      const field = page.locator(
+        `reset-password-view sl-input[name="${name}"]`
+      );
       await field.locator('input').fill(user.password);
       await expect
         .poll(() =>

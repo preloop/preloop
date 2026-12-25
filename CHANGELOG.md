@@ -169,6 +169,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Settings, **Security**: when passkeys, the passkey requirement, CLI logins,
+  the authenticator app or the account sign-in policy cannot be loaded, the page
+  says so and offers **Try again**. Before, one failed request hid the card until
+  the page was opened again.
 - Approval pushes are sent for immediate delivery. Ordinary requests used the
   power-saving priority, so a sleeping phone could hold them back. On Android the
   app now builds the notification, which lets it offer Approve and Decline.

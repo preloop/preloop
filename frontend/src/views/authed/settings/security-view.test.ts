@@ -232,17 +232,6 @@ describe('SecurityView', () => {
     expect(navigate).to.have.been.calledWith('/');
   });
 
-  it('hides the CLI logins card when the list cannot be loaded', async () => {
-    fetchStub = createFetchStub();
-    const element = (await fixture(
-      html`<security-view></security-view>`
-    )) as SecurityView;
-    await element.updateComplete;
-
-    expect(element.shadowRoot?.querySelector('[data-testid="cli-sessions"]')).to
-      .not.exist;
-  });
-
   it('lists CLI logins and revokes one', async () => {
     fetchStub = createFetchStub({ withCliSessions: true });
     const element = (await fixture(
@@ -544,5 +533,207 @@ describe('SecurityView passkey-only switch', () => {
     } finally {
       resetConsolePreferencesForTest();
     }
+  });
+});
+
+describe('SecurityView after a failed read', () => {
+  const answers: Record<string, unknown> = {
+    '/features': {
+      features: {
+        passkeys: true,
+        mfa_totp: true,
+        strong_sign_in_policy: true,
+      },
+    },
+    '/auth/webauthn/credentials': [
+      { id: 'p1', name: 'Laptop', created_at: '2026-11-01T10:00:00Z' },
+    ],
+    '/auth/webauthn/passkey-only': { enabled: false, passkey_count: 1 },
+    '/auth/sessions/cli': [],
+    '/auth/mfa/status': { totp_enabled: false, recovery_codes_remaining: 0 },
+    '/auth/users/me': { id: 'u1', account_id: 'a1' },
+    '/sign-in-policy': {
+      policy: 'off',
+      step_up_window_minutes: 0,
+      members_total: 1,
+      members_pending_total: 0,
+      members_offset: 0,
+      members_limit: 50,
+      members_with_factor: 0,
+      members_with_totp: 0,
+      members_sso: 0,
+      members_pending: [],
+      members: [],
+    },
+  };
+  /** Paths that fail, with how: no connection, or a status. */
+  let broken: Record<string, 'offline' | number>;
+
+  beforeEach(() => {
+    broken = {};
+    invalidateApiCaches();
+    localStorage.setItem('accessToken', 'test-access-token');
+    localStorage.setItem('refreshToken', 'test-refresh-token');
+    sinon.stub(window, 'fetch').callsFake(async (input) => {
+      const path = String(input).split('?')[0];
+      const known = Object.keys(answers).find((name) => path.endsWith(name));
+      if (!known) return Response.json({ detail: 'not here' }, { status: 404 });
+      const how = broken[known];
+      // Long enough to see the page wait for the answer.
+      if (how) await new Promise((done) => setTimeout(done, 120));
+      if (how === 'offline') throw new TypeError('Failed to fetch');
+      if (how) return Response.json({ detail: 'x' }, { status: how });
+      return Response.json(answers[known]);
+    });
+  });
+  afterEach(() => {
+    sinon.restore();
+    localStorage.clear();
+    invalidateApiCaches();
+  });
+
+  /** Every text on the page, through the cards' own shadow roots. */
+  function text(root: ShadowRoot): string {
+    return [
+      root.textContent ?? '',
+      ...[...root.querySelectorAll('*')].map((el) =>
+        el.shadowRoot ? text(el.shadowRoot) : ''
+      ),
+    ]
+      .join(' ')
+      .replace(/\s+/g, ' ');
+  }
+  function notices(root: ShadowRoot): HTMLElement[] {
+    return [...root.querySelectorAll<HTMLElement>('*')].flatMap((el) => [
+      ...(el.localName === 'read-failed' ? [el] : []),
+      ...(el.shadowRoot ? notices(el.shadowRoot) : []),
+    ]);
+  }
+  const all = (element: SecurityView) => text(element.shadowRoot!);
+  async function render(): Promise<SecurityView> {
+    return (await fixture(
+      html`<security-view></security-view>`
+    )) as SecurityView;
+  }
+  const button = (notice: HTMLElement) =>
+    notice.shadowRoot!.querySelector<HTMLElement>('sl-button')!;
+  function focused(): Element | null {
+    let active = document.activeElement;
+    while (active?.shadowRoot?.activeElement)
+      active = active.shadowRoot.activeElement;
+    return active;
+  }
+
+  for (const [path, said, loaded] of [
+    ['/features', 'Your passkeys could not be loaded.', 'Add passkey'],
+    [
+      '/auth/webauthn/credentials',
+      'Your passkeys could not be loaded.',
+      'Add passkey',
+    ],
+    [
+      '/auth/webauthn/passkey-only',
+      'Whether a passkey is required to sign in could not be loaded.',
+      'Require a passkey to sign in',
+    ],
+    [
+      '/auth/sessions/cli',
+      'Your CLI logins could not be loaded.',
+      'No active CLI logins.',
+    ],
+    [
+      '/auth/mfa/status',
+      'Your authenticator settings could not be loaded.',
+      'Set up authenticator app',
+    ],
+    [
+      '/sign-in-policy',
+      'The account sign-in policy could not be loaded.',
+      'Save policy',
+    ],
+  ] as const) {
+    for (const how of ['offline', 500] as const)
+      it(`says so and loads again: ${path} ${how}`, async () => {
+        broken[path] = how;
+        const element = await render();
+        await waitUntil(() => all(element).includes(said));
+        expect(all(element)).not.to.contain(loaded);
+
+        const notice = () =>
+          notices(element.shadowRoot!).find(
+            (el) => (el as any).message === said
+          )!;
+        // Still failing: the notice and the focus stay where they are.
+        button(notice()).focus();
+        const before = focused();
+        button(notice()).click();
+        await waitUntil(() => all(element).includes('Trying again…'));
+        await waitUntil(() => all(element).includes(said));
+        await new Promise((done) => setTimeout(done, 60));
+        expect(focused()).to.equal(before);
+
+        delete broken[path];
+        button(notice()).click();
+        await waitUntil(() => all(element).includes(loaded));
+        await waitUntil(() => focused()?.localName === 'h3');
+        expect(all(element)).not.to.contain(said);
+      });
+  }
+
+  it('leaves out what the server does not offer', async () => {
+    Object.assign(broken, {
+      '/auth/webauthn/credentials': 404,
+      '/auth/sessions/cli': 404,
+      '/sign-in-policy': 403,
+    });
+    const element = await render();
+    await waitUntil(() => all(element).includes('Set up authenticator app'));
+    await new Promise((done) => setTimeout(done, 60));
+    expect(notices(element.shadowRoot!)).to.have.length(0);
+    for (const card of ['Passkeys', 'CLI logins', 'Account sign-in policy'])
+      expect(all(element), card).not.to.contain(card);
+  });
+
+  it('leaves out passkeys that are switched off, also after a failure', async () => {
+    broken['/features'] = 'offline';
+    const element = await render();
+    await waitUntil(() => all(element).includes('Your passkeys could not'));
+    const features = answers['/features'];
+    try {
+      answers['/features'] = { features: { passkeys: false } };
+      delete broken['/features'];
+      button(
+        element.shadowRoot!.querySelector<HTMLElement>(
+          '[data-testid="passkeys-failed"] read-failed'
+        )!
+      ).click();
+      await waitUntil(
+        () =>
+          !element.shadowRoot!.querySelector('[data-testid="passkeys-failed"]')
+      );
+      expect(element.shadowRoot!.querySelector('#passkeys')).to.equal(null);
+    } finally {
+      answers['/features'] = features;
+    }
+  });
+
+  it('leaves the focus alone when the person moved it during a retry', async () => {
+    broken['/auth/sessions/cli'] = 'offline';
+    const element = await render();
+    await waitUntil(() => all(element).includes('Your CLI logins could not'));
+    const notice = notices(element.shadowRoot!).find((el) =>
+      (el as any).message.includes('CLI')
+    )!;
+    button(notice).focus();
+    delete broken['/auth/sessions/cli'];
+    button(notice).click();
+    const other = element.shadowRoot!.querySelector<HTMLElement>(
+      '[data-testid="sign-out-everywhere"]'
+    )!;
+    other.focus();
+    const chosen = focused();
+    await waitUntil(() => all(element).includes('No active CLI logins.'));
+    await new Promise((done) => setTimeout(done, 60));
+    expect(focused()).to.equal(chosen);
   });
 });

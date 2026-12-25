@@ -5633,7 +5633,7 @@ export interface CliSession {
 export async function listCliSessions(): Promise<CliSession[]> {
   const response = await fetchWithAuth(REST_API_PREFIX + '/auth/sessions/cli');
   if (!response.ok) {
-    throw new Error('Failed to load CLI sessions');
+    throw new ApiError('Failed to load CLI sessions', response.status);
   }
   return response.json();
 }
