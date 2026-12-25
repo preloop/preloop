@@ -326,7 +326,11 @@ sl-badge.chip::part(base) {
    Solid pills survive in exactly two places, and both opt in with .solid:
    the count badge in a section header and the danger pill on a failed run.
    The ink is the -800 step, not -700: on a 16% tint -700 measures 4.4:1 for
-   amber and green in the light theme, and 12px text needs 4.5. */
+   amber and green in the light theme, and 12px text needs 4.5.
+   A pill needs no class to be a tint: `sl-badge[pill]` is enough, so a page
+   that forgets `.chip` cannot paint a column of solid pills. That default
+   sits in :where(), below any rule a component writes for its own pill. */
+sl-badge:where([pill]:not(.solid, .tag-chip, .chip-tag))::part(base),
 sl-badge.chip:not(.solid)::part(base),
 sl-badge.status-chip:not(.solid)::part(base) {
     background-color: color-mix(
@@ -338,6 +342,7 @@ sl-badge.status-chip:not(.solid)::part(base) {
     border-width: 0;
 }
 
+sl-badge:where([pill][variant='primary']:not(.solid, .tag-chip, .chip-tag))::part(base),
 sl-badge.chip[variant='primary']:not(.solid)::part(base),
 sl-badge.status-chip[variant='primary']:not(.solid)::part(base) {
     background-color: color-mix(
@@ -348,6 +353,7 @@ sl-badge.status-chip[variant='primary']:not(.solid)::part(base) {
     color: var(--sl-color-primary-800);
 }
 
+sl-badge:where([pill][variant='success']:not(.solid, .tag-chip, .chip-tag))::part(base),
 sl-badge.chip[variant='success']:not(.solid)::part(base),
 sl-badge.status-chip[variant='success']:not(.solid)::part(base) {
     background-color: color-mix(
@@ -358,6 +364,7 @@ sl-badge.status-chip[variant='success']:not(.solid)::part(base) {
     color: var(--sl-color-success-800);
 }
 
+sl-badge:where([pill][variant='warning']:not(.solid, .tag-chip, .chip-tag))::part(base),
 sl-badge.chip[variant='warning']:not(.solid)::part(base),
 sl-badge.status-chip[variant='warning']:not(.solid)::part(base) {
     background-color: color-mix(
@@ -368,6 +375,7 @@ sl-badge.status-chip[variant='warning']:not(.solid)::part(base) {
     color: var(--sl-color-warning-800);
 }
 
+sl-badge:where([pill][variant='danger']:not(.solid, .tag-chip, .chip-tag))::part(base),
 sl-badge.chip[variant='danger']:not(.solid)::part(base),
 sl-badge.status-chip[variant='danger']:not(.solid)::part(base) {
     background-color: color-mix(
