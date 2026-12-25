@@ -1,8 +1,13 @@
-import { LitElement, html, css } from 'lit';
+import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, property, state } from 'lit/decorators.js';
 import { getBrandConfig, hasBrandConfig, isSaaS } from '../brand-config';
 import { getFeatures } from '../api';
 import './logo-component';
+
+interface FooterLink {
+  href: string;
+  label: string;
+}
 
 @customElement('app-footer')
 export class AppFooter extends LitElement {
@@ -30,6 +35,7 @@ export class AppFooter extends LitElement {
     css`
       :host {
         display: block;
+        font-family: var(--marketing-font-sans, 'Inter', sans-serif);
         color: rgb(161, 161, 170);
         padding: 0 0 48px 0;
         flex-shrink: 0;
@@ -45,16 +51,26 @@ export class AppFooter extends LitElement {
         padding: 0 16px;
       }
 
+      /* The brand on top, then one labelled column per kind of link.
+         Every column is left-aligned on the same baseline: thirteen links
+         in one unlabelled, right-aligned list could not be scanned. */
       .footer-main {
         display: flex;
-        justify-content: space-between;
+        flex-direction: column;
         align-items: flex-start;
+        gap: 32px;
+      }
+
+      .footer-groups {
+        display: flex;
         flex-wrap: wrap;
-        gap: 24px;
+        align-items: flex-start;
+        gap: 32px 56px;
       }
 
       .footer-nav {
-        text-align: right;
+        text-align: left;
+        min-width: 7.5rem;
       }
 
       .footer-nav ul {
@@ -76,15 +92,21 @@ export class AppFooter extends LitElement {
       }
 
       .footer-nav-heading {
-        margin: 0 0 10px;
-        font-size: 0.9rem;
+        margin: 0 0 14px;
+        font-size: 0.75rem;
         font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
         color: rgb(212, 212, 216);
       }
 
       .footer-compare ul {
         columns: 2;
-        column-gap: 24px;
+        column-gap: 40px;
+      }
+
+      .footer-compare li {
+        break-inside: avoid;
       }
 
       .footer-nav a:hover {
@@ -134,8 +156,19 @@ export class AppFooter extends LitElement {
       }
 
       @media (max-width: 768px) {
-        .footer-nav {
-          margin-left: auto;
+        .footer-groups {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 32px 24px;
+          width: 100%;
+        }
+
+        .footer-compare {
+          grid-column: 1 / -1;
+        }
+
+        .footer-compare ul {
+          column-gap: 24px;
         }
       }
     `,
@@ -152,6 +185,23 @@ export class AppFooter extends LitElement {
     return (getBrandConfig().legal_disclaimer || '').trim();
   }
 
+  /** One labelled column of links. A group with no links is not drawn. */
+  private _renderGroup(
+    heading: string,
+    links: FooterLink[],
+    extraClass = ''
+  ): TemplateResult | typeof nothing {
+    if (links.length === 0) return nothing;
+    return html`<nav class="footer-nav ${extraClass}" aria-label=${heading}>
+      <p class="footer-nav-heading">${heading}</p>
+      <ul>
+        ${links.map(
+          (link) => html`<li><a href=${link.href}>${link.label}</a></li>`
+        )}
+      </ul>
+    </nav>`;
+  }
+
   render() {
     const config = getBrandConfig();
     const company = config.company;
@@ -166,6 +216,30 @@ export class AppFooter extends LitElement {
     const hasAboutPage = (config.static_markdown_pages ?? []).some(
       (page) => page.path === '/about'
     );
+    const saas = isSaaS();
+    const productLinks: FooterLink[] = [
+      { href: 'https://docs.preloop.ai', label: 'Docs' },
+      ...(saas ? [{ href: '/pricing', label: 'Pricing' }] : []),
+      { href: '/whatis-mcp', label: 'What is MCP?' },
+    ];
+    const companyLinks: FooterLink[] = [
+      ...(saas && hasAboutPage ? [{ href: '/about', label: 'About' }] : []),
+      ...(saas ? [{ href: '/blog', label: 'Blog' }] : []),
+      { href: '/privacy', label: 'Privacy Policy' },
+      { href: '/terms', label: 'Terms of Service' },
+    ];
+    const accountLinks: FooterLink[] = [
+      ...(this._registrationEnabled
+        ? [
+            {
+              href: '/register',
+              label: config.header_signup_label || 'Register',
+            },
+          ]
+        : []),
+      { href: '/login', label: 'Sign in' },
+    ];
+    const regulationLinks: FooterLink[] = saas ? regulationPages : [];
 
     return html`
       <div class="footer-container">
@@ -189,57 +263,13 @@ export class AppFooter extends LitElement {
                 : ''
             }
           </div>
-          <nav class="footer-nav">
-            <ul>
-              ${
-                this._registrationEnabled
-                  ? html`<li>
-                      <a href="/register"
-                        >${getBrandConfig().header_signup_label || 'Register'}</a
-                      >
-                    </li>`
-                  : ''
-              }
-              <li><a href="/login">Sign in</a></li>
-              <li><a href="/privacy">Privacy Policy</a></li>
-              <li><a href="/terms">Terms of Service</a></li>
-              <li><a href="/whatis-mcp">What is MCP?</a></li>
-              <li><a href="https://docs.preloop.ai">Docs</a></li>
-              ${
-                isSaaS()
-                  ? html` <li><a href="/pricing">Pricing</a></li>
-                      <li><a href="/blog">Blog</a></li>
-                      ${
-                        hasAboutPage
-                          ? html`<li><a href="/about">About</a></li>`
-                          : ''
-                      }
-                      ${regulationPages.map(
-                        (page) =>
-                          html`<li>
-                            <a href="${page.href}">${page.label}</a>
-                          </li>`
-                      )}`
-                  : ''
-              }
-            </ul>
-          </nav>
-          ${
-            comparePages.length > 0
-              ? html`<nav
-                  class="footer-nav footer-compare"
-                  aria-label="Compare"
-                >
-                  <p class="footer-nav-heading">Compare</p>
-                  <ul>
-                    ${comparePages.map(
-                      (page) =>
-                        html`<li><a href="${page.href}">${page.label}</a></li>`
-                    )}
-                  </ul>
-                </nav>`
-              : ''
-          }
+          <div class="footer-groups">
+            ${this._renderGroup('Product', productLinks)}
+            ${this._renderGroup('Company', companyLinks)}
+            ${this._renderGroup('Account', accountLinks)}
+            ${this._renderGroup('Regulations', regulationLinks)}
+            ${this._renderGroup('Compare', comparePages, 'footer-compare')}
+          </div>
         </div>
         <div class="divider"></div>
         ${

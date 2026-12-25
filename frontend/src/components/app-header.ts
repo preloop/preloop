@@ -44,6 +44,7 @@ export class AppHeader extends LitElement {
     :host {
       display: block;
       position: relative;
+      font-family: var(--marketing-font-sans, 'Inter', sans-serif);
     }
     .header-container {
       display: flex;
