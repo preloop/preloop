@@ -3927,6 +3927,15 @@ describe('AgentDetailView', () => {
       '#agent-approval-workflow-select'
     ) as any;
     expect(select.disabled).to.be.false;
+    // A rule that requires approval asks a person on this route in "auto" too.
+    for (const claude_code_prompts of ['rules', 'auto']) {
+      (element as any).governance = {
+        ...(element as any).governance,
+        claude_code_prompts,
+      };
+      await element.updateComplete;
+      expect(select.disabled, claude_code_prompts).to.be.false;
+    }
     (element as any).governance = {
       ...(element as any).governance,
       claude_code_prompts: 'terminal',

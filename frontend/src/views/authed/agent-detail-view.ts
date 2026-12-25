@@ -4251,7 +4251,7 @@ export class AgentDetailView extends LitElement {
     return (
       this.effectiveNativeToolApprovals() !== 'off' ||
       (this.isClaudeCode() &&
-        ['ask', 'rules'].includes(this.effectiveClaudeCodePrompts().value))
+        this.effectiveClaudeCodePrompts().value !== 'terminal')
     );
   }
 

@@ -135,10 +135,10 @@ export class ApprovalReadiness extends LitElement {
       </p>`;
     const data = this.data;
     if (!data) return html`<p role="status">Checking approval readiness…</p>`;
-    // Rules leave some prompts to a person, so the route still matters.
+    // A rule can still send a prompt to a person, so the route matters.
     const prompts =
       this.claudePrompts &&
-      ['ask', 'rules'].includes(data.claude_code_prompts ?? '');
+      ['ask', 'rules', 'auto'].includes(data.claude_code_prompts ?? '');
     if (data.enforced === false && !this.workflowPreview && !prompts)
       return nothing;
     if (
