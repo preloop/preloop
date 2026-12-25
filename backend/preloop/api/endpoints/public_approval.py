@@ -44,6 +44,7 @@ from preloop.services.question_schema import (
     question_form,
 )
 from preloop.services import approval_rule_context as rule
+from preloop.utils.approval_origin import shown_tool_name
 from preloop.utils.redaction import REDACTED_STRING
 
 logger = logging.getLogger(__name__)
@@ -212,7 +213,9 @@ def _to_public_request(
     review = policy_review(approval_request)
     args = approval_request.tool_args
     args = args if isinstance(args, dict) else {}
-    is_question = review is None and is_question_tool(approval_request.tool_name)
+    is_question = review is None and is_question_tool(
+        approval_request.tool_name, args, approval_request.rule_context
+    )
     # Only questions need form fields. Ordinary tools can also have arguments
     # named "items", "options" or "question".
     question_args = args if is_question else {}
@@ -223,11 +226,13 @@ def _to_public_request(
             "rule_name": review.rule,
             "explanation": review.reason,
         }
-    schema, items = question_form(question_args)
+    schema, items = question_form(approval_request) if is_question else (None, [])
     options = question_args.get("options")
     return ApprovalRequestPublic(
         id=str(approval_request.id),
-        tool_name=approval_request.tool_name,
+        tool_name=shown_tool_name(
+            approval_request.tool_name, args, approval_request.rule_context
+        ),
         tool_args={},
         rule_draft_eligible=not is_question and _rule_draft_eligible(approval_request),
         agent_reasoning=None if review else approval_request.agent_reasoning,
@@ -502,7 +507,7 @@ async def _decide_with_token(
                 # answer with no author and can fail closed on it.
                 try:
                     answer, summary = prepare_answer(
-                        approval_request.tool_args, decision.answer, author=None
+                        approval_request, decision.answer, author=None
                     )
                 except AnswerValidationError as invalid:
                     raise HTTPException(

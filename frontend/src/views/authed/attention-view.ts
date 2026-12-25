@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
@@ -1506,7 +1507,7 @@ export class AttentionView extends AuthedElement {
                         selected_option: option,
                       })}
                   >
-                    ${option}
+                    ${visibleText(option)}
                     ${
                       option === human.defaultOption
                         ? html`<span class="suggested-label">suggested</span>`
@@ -1541,7 +1542,9 @@ export class AttentionView extends AuthedElement {
       context.source ? `From: ${context.source}` : '',
     ].filter(Boolean);
     return parts.length > 0
-      ? html`<span class="row-detail human-context">${parts.join(' · ')}</span>`
+      ? html`<span class="row-detail human-context"
+          >${visibleLine(parts.join(' · '))}</span
+        >`
       : nothing;
   }
 
@@ -1554,7 +1557,7 @@ export class AttentionView extends AuthedElement {
     if (!brief) return nothing;
     return html`<div class="agent-brief">
       <span class="agent-brief-label">Agent's plan (written by the agent)</span>
-      <span class="agent-brief-text">${brief}</span>
+      <span class="agent-brief-text">${visibleText(brief)}</span>
     </div>`;
   }
 
@@ -1583,8 +1586,8 @@ export class AttentionView extends AuthedElement {
     return html`<span class="default-note"
       >${
         human.dueAt
-          ? ` · ${human.defaultOption} applies ${formatLocalDateTime(human.dueAt)}`
-          : ` · ${human.defaultOption} suggested`
+          ? ` · ${visibleLine(human.defaultOption)} applies ${formatLocalDateTime(human.dueAt)}`
+          : ` · ${visibleLine(human.defaultOption)} suggested`
       }</span
     >`;
   }
@@ -1605,11 +1608,13 @@ export class AttentionView extends AuthedElement {
           <span class="row-spacer"></span>
           <span class="severity-dot ${item.severity}" aria-hidden="true"></span>
           <div class="row-body">
-            <a class="row-title" href=${item.href}>${item.title}</a>
+            <a class="row-title" href=${item.href}
+              >${visibleLine(item.title)}</a
+            >
             <span
               class="row-detail"
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
-              >${item.detail}${this.renderExpiry(item)}${this.renderDueChip(
+              >${visibleLine(item.detail)}${this.renderExpiry(item)}${this.renderDueChip(
                 human.dueAt
               )}${this.renderDefaultNote(human)}</span
             >
@@ -1659,10 +1664,10 @@ export class AttentionView extends AuthedElement {
           <span class="severity-dot low" aria-hidden="true"></span>
           <div class="row-body">
             <a class="row-title" href=${`/console/approval/${row.id}`}
-              >${row.question}</a
+              >${visibleLine(row.question)}</a
             >
             <span class="row-detail answered-answer"
-              ><strong>${row.answer || 'Answered'}</strong> ·
+              ><strong>${visibleLine(row.answer || 'Answered')}</strong> ·
               <span class="answer-provenance">${row.provenance}</span></span
             >
             ${this.renderHumanContext(row)} ${this.renderAgentBrief(row.brief)}
@@ -1840,7 +1845,7 @@ export class AttentionView extends AuthedElement {
       title: 'Deny this request?',
       message: `${approval.toolName} will not run.`,
       detail: approval.requester
-        ? `${approval.requester} is told no and continues without it.`
+        ? `${visibleLine(approval.requester)} is told no and continues without it.`
         : 'The agent is told no and continues without it.',
       confirmLabel: 'Deny',
       variant: 'danger',
@@ -2639,11 +2644,13 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
           }
           <span class="severity-dot ${item.severity}" aria-hidden="true"></span>
           <div class="row-body">
-            <a class="row-title" href=${item.href}>${item.title}</a>
+            <a class="row-title" href=${item.href}
+              >${visibleLine(item.title)}</a
+            >
             <span
               class="row-detail"
               title=${item.at ? formatLocalDateTime(item.at) : nothing}
-              >${item.detail}${firstSeen ? html` · First seen <time datetime=${firstSeen} title=${firstSeen}>${formatRelativeTime(firstSeen)}</time>` : nothing}${this.renderExpiry(item)}</span
+              >${visibleLine(item.detail)}${firstSeen ? html` · First seen <time datetime=${firstSeen} title=${firstSeen}>${formatRelativeTime(firstSeen)}</time>` : nothing}${this.renderExpiry(item)}</span
             >
             ${
               // Deciding here means deciding without opening the request, so
@@ -2835,7 +2842,9 @@ ${JSON.stringify(item.evidence?.fleetFinding?.evidence, null, 2)}</pre>`;
                 ({ item, dismissal }) => html`
                   <div class="dismissed-row">
                     <div class="row-body">
-                      <a class="row-title" href=${item.href}>${item.title}</a>
+                      <a class="row-title" href=${item.href}
+                        >${visibleLine(item.title)}</a
+                      >
                       <span class="row-detail">
                         ${
                           DISMISS_REASON_LABELS[dismissal.reason] ||

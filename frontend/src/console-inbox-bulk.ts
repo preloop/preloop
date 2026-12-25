@@ -6,6 +6,7 @@
  * request) and an undecided extension. Anything that needs a reason, an
  * answer or a version choice is decided one at a time.
  */
+import { visibleLine } from './utils/visible-text';
 import { decideApprovalsBatch } from './api';
 import { hasDecisionFacts, type InboxRow } from './console-inbox-item';
 import type { Selection } from './components/extension-evidence';
@@ -98,7 +99,7 @@ export function bulkName(row: InboxRow): string {
     const e = row.evidence as DiscoveryLike;
     return e.name || e.extension_id || row.title;
   }
-  return (row.evidence as ApprovalLike).tool || row.title;
+  return visibleLine((row.evidence as ApprovalLike).tool || row.title);
 }
 
 export interface BulkOutcome {

@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { linkify } from '../utils/linkify';
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
@@ -551,7 +552,21 @@ export class AnswerForm extends LitElement {
   }
 
   private labelFor(name: string, field: QuestionField): string {
-    return field.title || name.replace(/_/g, ' ');
+    return visibleLine(field.title || name.replace(/_/g, ' '));
+  }
+
+  /**
+   * The help under a text field. The agent may have filled the field in, and an
+   * input draws its value raw, so a value that hides characters is repeated
+   * here with them written out. The value itself is sent as it stands.
+   */
+  private helpFor(value: string, help = ''): string {
+    const shown = visibleText(value);
+    const hidden =
+      shown === value.replace(/\r\n/g, '\n')
+        ? ''
+        : `Contains hidden characters: ${shown}`;
+    return [visibleText(help), hidden].filter(Boolean).join(' · ');
   }
 
   private errorFor(path: string): string | null {
@@ -601,7 +616,7 @@ export class AnswerForm extends LitElement {
       </span>
       ${
         field.description
-          ? html`<p class="field-help">${field.description}</p>`
+          ? html`<p class="field-help">${visibleText(field.description)}</p>`
           : nothing
       }
     `;
@@ -650,7 +665,7 @@ export class AnswerForm extends LitElement {
         </sl-switch>
         ${
           field.description
-            ? html`<p class="field-help">${field.description}</p>`
+            ? html`<p class="field-help">${visibleText(field.description)}</p>`
             : nothing
         }
         ${this.renderError(name)}
@@ -667,7 +682,7 @@ export class AnswerForm extends LitElement {
             <sl-radio-group
               class="field-radios"
               label=${this.labelFor(name, field)}
-              help-text=${field.description ?? ''}
+              help-text=${visibleText(field.description ?? '')}
               value=${current}
               @sl-change=${(e: Event) =>
                 this.setField(name, (e.target as HTMLInputElement).value)}
@@ -675,7 +690,7 @@ export class AnswerForm extends LitElement {
               ${choices.map(
                 (choice) => html`
                   <sl-radio value=${choice} ?disabled=${this.disabled}
-                    >${choice}</sl-radio
+                    >${visibleLine(choice)}</sl-radio
                   >
                 `
               )}
@@ -685,7 +700,7 @@ export class AnswerForm extends LitElement {
             <sl-select
               class="field-select"
               label=${this.labelFor(name, field)}
-              help-text=${field.description ?? ''}
+              help-text=${visibleText(field.description ?? '')}
               value=${current}
               ?disabled=${this.disabled}
               @sl-change=${(e: Event) =>
@@ -693,7 +708,9 @@ export class AnswerForm extends LitElement {
             >
               ${choices.map(
                 (choice) =>
-                  html`<sl-option value=${choice}>${choice}</sl-option>`
+                  html`<sl-option value=${choice}
+                    >${visibleLine(choice)}</sl-option
+                  >`
               )}
             </sl-select>
           `;
@@ -736,7 +753,7 @@ export class AnswerForm extends LitElement {
           class="field-input"
           data-key=${key}
           label=${label}
-          help-text=${help ?? ''}
+          help-text=${this.helpFor(asText, help)}
           rows="2"
           resize="auto"
           .value=${asText}
@@ -762,7 +779,7 @@ export class AnswerForm extends LitElement {
         data-key=${key}
         type=${type}
         label=${label}
-        help-text=${help ?? ''}
+        help-text=${this.helpFor(asText, help)}
         .value=${asText}
         ?disabled=${this.disabled}
         min=${field.minimum ?? nothing}
@@ -790,7 +807,9 @@ export class AnswerForm extends LitElement {
           <legend class="field-label">${this.labelFor(name, field)}</legend>
           ${
             field.description
-              ? html`<p class="field-help">${field.description}</p>`
+              ? html`<p class="field-help">
+                  ${visibleText(field.description)}
+                </p>`
               : nothing
           }
           ${Object.entries(field.properties ?? {}).map(([key, spec]) => {
@@ -854,7 +873,7 @@ export class AnswerForm extends LitElement {
         <sl-input
           class="field-input"
           label=${this.labelFor(name, field)}
-          help-text=${field.description ?? 'Separate entries with a comma'}
+          help-text=${this.helpFor(current, field.description ?? 'Separate entries with a comma')}
           .value=${current}
           ?disabled=${this.disabled}
           @sl-input=${(e: Event) => {
@@ -893,7 +912,7 @@ export class AnswerForm extends LitElement {
                 href=${item.href}
                 target="_blank"
                 rel="noopener noreferrer"
-                >${label}</a
+                >${visibleText(label)}</a
               >`
             : linkify(label)
         }
@@ -924,14 +943,14 @@ export class AnswerForm extends LitElement {
                         pill
                         class="chip severity-chip"
                         variant=${this.severityVariant(item.severity)}
-                        >${item.severity}</sl-badge
+                        >${visibleLine(item.severity)}</sl-badge
                       >`
                     : nothing
                 }
                 ${(item.badges ?? []).map(
                   (badge) =>
                     html`<sl-badge pill class="chip" variant="neutral"
-                      >${badge}</sl-badge
+                      >${visibleLine(badge)}</sl-badge
                     >`
                 )}
               </div>
@@ -944,7 +963,7 @@ export class AnswerForm extends LitElement {
   /** "lead_file" reads as "Lead file". */
   private fieldLabel(key: string): string {
     const words = key.replace(/[_-]+/g, ' ').trim();
-    return words.charAt(0).toUpperCase() + words.slice(1);
+    return visibleLine(words.charAt(0).toUpperCase() + words.slice(1));
   }
 
   private severityVariant(

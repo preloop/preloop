@@ -1,5 +1,6 @@
 import type { FleetMapEdge, FleetMapGraph } from '../fleet-map-api';
 import { parseUTCDate } from './date';
+import { visibleLine } from './visible-text';
 
 /**
  * Activity window and live traffic for the Fleet Map.
@@ -174,7 +175,7 @@ const count = (value: unknown): number | null =>
     : null;
 
 const clip = (value: unknown, max = 60): string =>
-  text(value).replace(/\s+/g, ' ').trim().slice(0, max);
+  visibleLine(text(value).replace(/\s+/g, ' ').trim().slice(0, max));
 
 const text = (value: unknown): string =>
   typeof value === 'string' ? value : '';

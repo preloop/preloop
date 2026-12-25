@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import { callLabel } from '../utils/tool-label';
 import { consoleHref } from '../console-route-aliases';
 import type { ApprovalRequest } from '../types';
@@ -51,7 +52,7 @@ export function approvalQuestion(request: ApprovalRequest): string {
   } else if (summary?.['pii.found']) {
     reason = ' with content flagged by a sensitive data rule';
   }
-  return `${requester} wants to ${action}${reason}. Allow it?`;
+  return visibleLine(`${requester} wants to ${action}${reason}. Allow it?`);
 }
 
 /**

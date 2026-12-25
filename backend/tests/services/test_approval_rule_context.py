@@ -577,7 +577,7 @@ async def test_create_approval_request_defaults_to_no_snapshot():
         account_id=str(uuid.uuid4()),
         tool_configuration_id=uuid.uuid4(),
         approval_workflow_id=uuid.uuid4(),
-        tool_name="request_approval",
+        tool_name="example_deploy",
         tool_args={"operation": "deploy"},
     )
 

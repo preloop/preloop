@@ -23,6 +23,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
+from preloop.utils.approval_origin import ASKING_TOOLS, is_own_tool
+
 #: A rule row in ``tool_access_rules`` matched the call.
 SOURCE_TOOL_ACCESS_RULE = "tool_access_rule"
 
@@ -129,14 +131,22 @@ _BOOLEAN_LITERALS = frozenset({"true", "false"})
 
 
 def keeps_original_call(tool_name: str, context: Optional[Dict[str, Any]]) -> bool:
-    """Identify policy holds whose original content only the caller retains."""
+    """Identify policy holds whose original content only the caller retains.
+
+    Args:
+        tool_name: The held tool.
+        context: Its rule context, with the ``tool_source`` when known.
+
+    Returns:
+        True when the stored request cannot be replayed.
+    """
     if not context:
         return False
     source = context.get("source")
     return source == SOURCE_MODEL_IO_RULE or (
         source == SOURCE_SENSITIVE_DATA_RULE
         and context.get("target") in {"tool.args", "tool.result"}
-        and tool_name not in {"ask_user", "request_approval"}
+        and not (tool_name in ASKING_TOOLS and is_own_tool(None, context))
     )
 
 

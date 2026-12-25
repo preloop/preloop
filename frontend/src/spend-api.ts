@@ -126,6 +126,7 @@ export interface SpendDates {
 }
 
 export interface SpendPoint {
+  subscription_fees?: number | null;
   date: string;
   amount: number | null;
   cumulative: number | null;
@@ -134,6 +135,8 @@ export interface SpendPoint {
 }
 
 export interface SpendSeries {
+  subscription_fees?: import('./types').SubscriptionFees | null;
+  total_cost?: number | null;
   window: SpendWindow;
   points: SpendPoint[];
   total: number;

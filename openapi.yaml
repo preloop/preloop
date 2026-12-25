@@ -33985,6 +33985,13 @@ paths:
           default: day
           title: Granularity
         description: Bucket size; buckets start on UTC boundaries.
+      - name: include_subscription_fees
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Include Subscription Fees
       - name: runtime_principal_id
         in: query
         required: false
@@ -62898,6 +62905,7 @@ components:
           - type: number
             exclusiveMinimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,19}0*$)\d{0,10}\.\d{0,8}0*$)
           - type: 'null'
           title: Daily Usd
         tools:
@@ -64661,6 +64669,14 @@ components:
           - type: string
           - type: 'null'
           title: Tool Source
+        called_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Called Name
+          description: The tool's own name, when tool_name is written differently.
+            An agent or MCP tool that is itself named ask_user is sent as agent/ask_user
+            or mcp/ask_user, so that no client takes the call for a question.
         approval_workflow_id:
           anyOf: &id010
           - type: string
@@ -65032,7 +65048,9 @@ components:
 
             applies. Present on questions AND on approvals whose decision needs
 
-            structured input (request_approval also accepts input_schema).'
+            structured input (request_approval also accepts input_schema). Never
+
+            on a call of another tool, whose input_schema is its own argument.'
           readOnly: true
         has_answer_form:
           type: boolean
@@ -67921,7 +67939,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -67939,7 +67956,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: 'OpenRouter Activity -> Explore daily export (columns: date__day,
@@ -67975,7 +67991,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to compare
@@ -67987,7 +68002,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: Cursor dashboard Usage CSV export
@@ -68070,7 +68084,6 @@ components:
         file:
           anyOf:
           - type: string
-            format: binary
             contentMediaType: application/octet-stream
           - type: 'null'
           title: File
@@ -68102,7 +68115,6 @@ components:
       properties:
         audio:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: Audio
         ai_model_id:
@@ -68119,7 +68131,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68130,7 +68141,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
       type: object
@@ -68141,7 +68151,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to apply
@@ -68176,7 +68185,6 @@ components:
       properties:
         file:
           type: string
-          format: binary
           contentMediaType: application/octet-stream
           title: File
           description: YAML or JSON policy file to validate
@@ -74990,9 +74998,11 @@ components:
       properties:
         measured:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Measured
         reserved:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           title: Reserved
         requests:
           type: integer
@@ -75356,6 +75366,10 @@ components:
           type: string
           title: Currency
           default: USD
+        counted_under_subscription_fees:
+          type: boolean
+          title: Counted Under Subscription Fees
+          default: false
         monthly_seat_estimate:
           anyOf:
           - type: number
@@ -75639,6 +75653,14 @@ components:
           anyOf:
           - $ref: '#/components/schemas/SubscriptionUsageSummary'
           - type: 'null'
+        subscription_fees:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionFees'
+          - type: 'null'
+        total_cost:
+          type: number
+          title: Total Cost
+          default: 0
         has_imported_usage:
           anyOf:
           - type: boolean
@@ -75722,6 +75744,49 @@ components:
       - estimated_cost
       title: CostAttribution
       description: One disjoint bucket of gateway spending.
+    CostBucket:
+      properties:
+        date:
+          type: string
+          title: Date
+        request_count:
+          type: integer
+          title: Request Count
+          default: 0
+        estimated_cost:
+          type: number
+          title: Estimated Cost
+          default: 0.0
+        total_tokens:
+          type: integer
+          title: Total Tokens
+          default: 0
+        input_tokens:
+          type: integer
+          title: Input Tokens
+          default: 0
+        output_tokens:
+          type: integer
+          title: Output Tokens
+          default: 0
+        cache_read_tokens:
+          type: integer
+          title: Cache Read Tokens
+          default: 0
+        cache_write_tokens:
+          type: integer
+          title: Cache Write Tokens
+          default: 0
+        subscription_fees:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Subscription Fees
+      type: object
+      required:
+      - date
+      title: CostBucket
+      description: Preserve the metered-only shape unless fees were requested.
     CostComparison:
       properties:
         period_start:
@@ -75873,7 +75938,7 @@ components:
           title: Granularity
         buckets:
           items:
-            $ref: '#/components/schemas/GatewayUsageByDay'
+            $ref: '#/components/schemas/CostBucket'
           type: array
           title: Buckets
       type: object
@@ -75992,6 +76057,20 @@ components:
       - expr
       title: CronSchedule
       description: 'Advanced schedule form: a raw 5-field crontab expression.'
+    CurrencyFee:
+      properties:
+        currency:
+          type: string
+          title: Currency
+        amount:
+          type: number
+          title: Amount
+      type: object
+      required:
+      - currency
+      - amount
+      title: CurrencyFee
+      description: A subtotal kept outside the USD headline.
     CurrentContent:
       properties:
         content_hash:
@@ -79592,24 +79671,20 @@ components:
           title: End
         q:
           type: string
-          maxLength: 500
           title: Q
           default: ''
         group_id:
           anyOf:
           - type: string
-            maxLength: 500
             minLength: 1
           - type: 'null'
           title: Group Id
         actor:
           type: string
-          maxLength: 500
           title: Actor
           default: ''
         agent:
           type: string
-          maxLength: 500
           title: Agent
           default: ''
         user_id:
@@ -79648,30 +79723,25 @@ components:
           default: false
         decision:
           type: string
-          maxLength: 500
           title: Decision
           default: ''
         decider:
           type: string
-          maxLength: 500
           title: Decider
           default: ''
         tool_name:
           type: string
-          maxLength: 500
           title: Tool Name
           default: ''
         tool:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 100
           title: Tool
         outcome:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 20
           title: Outcome
@@ -79685,7 +79755,6 @@ components:
         event_type:
           items:
             type: string
-            maxLength: 500
           type: array
           maxItems: 50
           title: Event Type
@@ -94689,6 +94758,27 @@ components:
       - member_rule
       title: MemberEdit
       description: Request a restriction for the signed-in member only.
+    MemberFee:
+      properties:
+        user_id:
+          type: string
+          format: uuid
+          title: User Id
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        amount:
+          type: number
+          title: Amount
+      type: object
+      required:
+      - user_id
+      - name
+      - amount
+      title: MemberFee
+      description: Fees assigned to an account member, even without gateway traffic.
     MemberMachineCredential:
       properties:
         api_key_id:
@@ -97249,6 +97339,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -97265,6 +97356,7 @@ components:
       properties:
         amount:
           type: string
+          pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           title: Amount
         currency:
           type: string
@@ -98101,6 +98193,7 @@ components:
         prices:
           additionalProperties:
             type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           propertyNames:
             enum:
             - monthly
@@ -98111,6 +98204,7 @@ components:
           additionalProperties:
             items:
               type: string
+              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             type: array
           propertyNames:
             enum:
@@ -98122,6 +98216,7 @@ components:
           additionalProperties:
             additionalProperties:
               type: string
+              pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
             propertyNames:
               enum:
               - monthly
@@ -98175,6 +98270,43 @@ components:
       - action
       title: PlanDecision
       description: Apply and consent are distinct human actions on one immutable digest.
+    PlanFee:
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+          title: Subscription Id
+        provider:
+          type: string
+          title: Provider
+        plan_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Plan Label
+        amount:
+          type: number
+          title: Amount
+        currency:
+          type: string
+          title: Currency
+        price_source:
+          type: string
+          title: Price Source
+        seats:
+          type: integer
+          title: Seats
+      type: object
+      required:
+      - subscription_id
+      - provider
+      - plan_label
+      - amount
+      - currency
+      - price_source
+      - seats
+      title: PlanFee
+      description: Subtotal for one priced subscription in its original currency.
     PlatformReview:
       properties:
         enabled:
@@ -99961,6 +100093,7 @@ components:
         amount:
           anyOf:
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Amount
         basis:
@@ -101131,6 +101264,7 @@ components:
         monthly_cost:
           anyOf:
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Monthly Cost
         monthly_cost_reason:
@@ -110397,6 +110531,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
       additionalProperties: false
@@ -114885,6 +115020,11 @@ components:
           - type: number
           - type: 'null'
           title: Amount
+        subscription_fees:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Subscription Fees
         cumulative:
           anyOf:
           - type: number
@@ -114947,6 +115087,15 @@ components:
             $ref: '#/components/schemas/SpendPoint'
           type: array
           title: Points
+        subscription_fees:
+          anyOf:
+          - $ref: '#/components/schemas/SubscriptionFees'
+          - type: 'null'
+        total_cost:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Total Cost
         total:
           type: number
           title: Total
@@ -115943,6 +116092,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -116038,6 +116188,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*(?:\d{0,10}|(?=[\d.]{1,13}0*$)\d{0,10}\.\d{0,2}0*$)
           - type: 'null'
           title: Price Amount
         price_basis:
@@ -116094,6 +116245,54 @@ components:
       type: object
       title: SubscriptionEdit
       description: Omitted fields are left unchanged. Null clears an optional field.
+    SubscriptionFees:
+      properties:
+        total:
+          type: number
+          title: Total
+        currency:
+          type: string
+          const: USD
+          title: Currency
+          default: USD
+        basis:
+          type: string
+          const: plan_price_accrued_daily
+          title: Basis
+          default: plan_price_accrued_daily
+        other_currencies:
+          items:
+            $ref: '#/components/schemas/CurrencyFee'
+          type: array
+          title: Other Currencies
+        by_subscription:
+          items:
+            $ref: '#/components/schemas/PlanFee'
+          type: array
+          title: By Subscription
+        by_user:
+          items:
+            $ref: '#/components/schemas/MemberFee'
+          type: array
+          title: By User
+        unassigned:
+          type: number
+          title: Unassigned
+        unpriced:
+          items:
+            $ref: '#/components/schemas/Unpriced'
+          type: array
+          title: Unpriced
+      type: object
+      required:
+      - total
+      - other_currencies
+      - by_subscription
+      - by_user
+      - unassigned
+      - unpriced
+      title: SubscriptionFees
+      description: Daily plan fees. Imported charges and token estimates are excluded.
     SubscriptionHandbackDelivery:
       properties:
         delivery_key:
@@ -119744,6 +119943,22 @@ components:
       - inverse
       title: UndoReview
       description: What the person reviews before confirming an Undo.
+    Unpriced:
+      properties:
+        subscription_id:
+          type: string
+          format: uuid
+          title: Subscription Id
+        reason:
+          type: string
+          title: Reason
+      type: object
+      required:
+      - subscription_id
+      - reason
+      title: Unpriced
+      description: One affected subscription, irrespective of how many seats lack
+        prices.
     UnpricedModelUsage:
       properties:
         model:
@@ -120042,6 +120257,7 @@ components:
           - type: number
             minimum: 0.0
           - type: string
+            pattern: ^(?!^[-+.]*$)[+-]?0*\d*\.?\d*$
           - type: 'null'
           title: Charged Cost
           description: Amount the source vendor charged, in USD. The billing truth;
