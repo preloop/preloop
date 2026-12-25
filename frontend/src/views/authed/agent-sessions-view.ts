@@ -248,10 +248,16 @@ export class AgentSessionsView extends LitElement {
               ? html`<p class="meta" role="alert">${this.error}</p>`
               : this.items.length === 0
                 ? html`<div class="empty-state">
-                    <p>No conversations yet.</p>
+                    <p>No conversations to continue yet.</p>
                     <p class="meta">
                       Open an agent and press Talk to start one. Conversations
                       from the phone apps show up here too.
+                    </p>
+                    <p class="meta">
+                      Sessions that agents started themselves are under
+                      <a href=${consoleHref('/console/runtime-sessions')}
+                        >All sessions</a
+                      >.
                     </p>
                   </div>`
                 : html`<ul class="list">

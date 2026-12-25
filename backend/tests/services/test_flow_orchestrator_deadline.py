@@ -413,6 +413,22 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
             "Raise timeout_seconds on the flow if the work genuinely needs longer.",
         ),
         (638.0, 502, None, False, True, None, None),
+        *(
+            (
+                seconds,
+                status,
+                None,
+                session,
+                False,
+                "timeout",
+                "Raise timeout_seconds on the flow if the work genuinely needs longer.",
+            )
+            for seconds, status, session in (
+                (30.0, 502, False),
+                (30.0, 502, True),
+                (638.0, 200, False),
+            )
+        ),
     ],
     ids=[
         "stall-and-502",
@@ -420,6 +436,9 @@ async def test_slow_status_calls_spend_the_budget(db_session, flow, clock):
         "duration-only",
         "timeout-with-client-cancellation",
         "success",
+        "recovered-502",
+        "recovered-502-via-session",
+        "recovered-long-call",
     ],
 )
 async def test_deadline_uses_its_own_model_calls_for_failure_advice(
@@ -436,6 +455,7 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
     succeeds: bool,
     expected_category: str | None,
     expected_advice: str | None,
+    request: pytest.FixtureRequest,
 ) -> None:
     """Persist the diagnosis and expose it on the execution detail API."""
     agent_config = (
@@ -447,6 +467,7 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
         flow_in=FlowUpdate(timeout_seconds=1800, agent_config=agent_config),
         account_id=flow.account_id,
     )
+    recovers = "recovered" in request.node.callspec.id
     unrelated = crud_flow_execution.create(
         db_session, FlowExecutionCreate(flow_id=flow.id, status="SUCCEEDED")
     )
@@ -484,7 +505,10 @@ async def test_deadline_uses_its_own_model_calls_for_failure_advice(
         calls: list[tuple[float, int, bool]] = [
             (seconds, 200, False) for seconds in ordinary + slower
         ]
-        calls.extend([(duration, status_code, False), (92.0, 200, True)])
+        failing = [(duration, status_code, False)]
+        retry = [(92.0, 200, True)]
+        # Only a call that nothing recovered from can explain the deadline.
+        calls.extend(failing + retry if recovers else retry + failing)
         cancelled_duration = 701.0 if expected_category == "timeout" else 64.0
         calls.append((cancelled_duration, 200 if succeeds else 499, False))
         assert len(calls) == 39

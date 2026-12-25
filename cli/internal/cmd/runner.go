@@ -553,7 +553,7 @@ func writeJobOutcome(conn *websocket.Conn, outcome leasedJobOutcome) error {
 	if outcome.hostExec {
 		message["completion_protocol"] = hostExecCompletionProtocol
 		message["host_exec_profile"] = outcome.profile
-		if outcome.status == "SUCCEEDED" && outcome.agentResult != nil {
+		if outcome.agentResult != nil {
 			message["agent_result"] = outcome.agentResult
 		}
 	} else {
@@ -2213,24 +2213,48 @@ func windowsRunnerServiceState() string {
 	return strings.Join(append([]string{first}, windowsRunnerContextLines(name, def)...), "\n")
 }
 
+// runnerSystemdControl starts, stops or restarts the user unit. The error
+// carries what systemctl printed: an exit status alone does not say why.
+func runnerSystemdControl(action string) error {
+	err := runSidecarServiceManager("systemctl", "--user", action, "preloop-runner.service")
+	if err != nil && systemdUserSessionMissing(err.Error()) {
+		return fmt.Errorf("%w\nThis login has no systemd user session. That is usual after su or sudo -u, in containers and on some servers. Sign in as this user directly (for example over ssh) and retry", err)
+	}
+	return err
+}
+
+// systemdUserSessionMissing recognises systemctl's answers without a user bus.
+func systemdUserSessionMissing(output string) bool {
+	for _, sign := range []string{
+		"Failed to connect to bus",
+		"Failed to connect to user scope bus",
+		"XDG_RUNTIME_DIR",
+		"System has not been booted with systemd",
+	} {
+		if strings.Contains(output, sign) {
+			return true
+		}
+	}
+	return false
+}
+
 func runnerServiceControl(action string) error {
 	switch runtime.GOOS {
 	case "darwin":
 		path := launchdPlistPath()
 		switch action {
 		case "start":
-			return exec.Command("launchctl", "load", path).Run()
+			return runSidecarServiceManager("launchctl", "load", path)
 		case "stop":
-			return exec.Command("launchctl", "unload", path).Run()
+			return runSidecarServiceManager("launchctl", "unload", path)
 		case "restart":
-			_ = exec.Command("launchctl", "unload", path).Run()
-			return exec.Command("launchctl", "load", path).Run()
+			_ = runSidecarServiceManager("launchctl", "unload", path)
+			return runSidecarServiceManager("launchctl", "load", path)
 		}
 	case "linux":
-		unit := "preloop-runner.service"
 		switch action {
 		case "start", "stop", "restart":
-			return exec.Command("systemctl", "--user", action, unit).Run()
+			return runnerSystemdControl(action)
 		}
 	case "windows":
 		name, _, _ := findWindowsRunnerTask()

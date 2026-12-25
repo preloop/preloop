@@ -74,6 +74,7 @@ describe('Reviewed console rules', () => {
   let fail = false;
   let empty = false;
   let sharedRows = 0;
+  let made = 0;
   let rows: unknown[];
   let native: unknown;
   let denied: boolean;
@@ -112,7 +113,7 @@ describe('Reviewed console rules', () => {
     denied = false;
     writes = [];
     fail = empty = hold = false;
-    sharedRows = 0;
+    sharedRows = made = 0;
     canSave = canPropose = true;
     gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -146,7 +147,7 @@ describe('Reviewed console rules', () => {
                   : [tool];
         return Response.json(
           p.has('count')
-            ? { matched: 1, total: 1 }
+            ? { matched: 1, total: 1, generated: made }
             : { items: choices, nextCursor: null }
         );
       }
@@ -159,6 +160,7 @@ describe('Reviewed console rules', () => {
             matched: empty ? 0 : 96,
             total: 96,
             ...(sharedRows ? { rows: sharedRows } : {}),
+            ...(p.get('defaults') === 'false' ? { defaults: made } : {}),
           });
         if (p.has('copies_of'))
           return Response.json({
@@ -356,6 +358,91 @@ describe('Reviewed console rules', () => {
       expect(root.querySelector('main')!.scrollWidth).to.be.at.most(width);
       expect(root.querySelectorAll('[variant=primary]')).to.have.length(1);
     });
+  it('says what a call really gets, not only what the rule says', async () => {
+    const rule = { ...items[0], source: 'agent', tool_source: 'agent' };
+    const cases: [object, string, string][] = [
+      [{ action: 'require_approval', effect: 'held' }, 'Held', ''],
+      [
+        { effect: 'none', effect_reason: 'native_route', tool_default: true },
+        'No effectroute only',
+        'does not hold a native tool',
+      ],
+      [
+        { effect: 'refused', effect_reason: 'tool_off', action: 'allow' },
+        'Refusedtool is off',
+        'every call is refused',
+      ],
+      [
+        { effect: 'held', effect_reason: 'tool_route', is_enabled: false },
+        "Heldby the tool's route",
+        'own approval route holds',
+      ],
+      [{ effect: 'none', is_enabled: false }, 'No effectrefused when on', ''],
+      // An older server says nothing about the effect.
+      [{ action: 'allow' }, 'Allowed', ''],
+    ];
+    rows = cases.map(([values], i) => ({ ...rule, ...values, id: 'r' + i }));
+    const root = await mount();
+    const list = root.querySelector<ToolDirectoryList>('tool-directory-list')!;
+    await waitUntil(() => list.rows.length === rows.length);
+    await list.updateComplete;
+    const cells = list.shadowRoot!.querySelectorAll('tr.data td:nth-child(4)');
+    cases.forEach(([, text, title], i) => {
+      expect(cells[i].textContent!.replace('Outcome · ', '').trim()).to.equal(
+        text
+      );
+      if (title)
+        expect(
+          cells[i].querySelector('[title]')!.getAttribute('title')
+        ).to.contain(title);
+    });
+    expect(
+      list.shadowRoot!.querySelector('tr.data:nth-child(2) td:nth-child(2)')!
+        .textContent
+    ).to.contain('Tool on');
+  });
+
+  for (const [kind, key, own, all] of [
+    ['rules', 'defaults', 'false', '39 tools have an approval route'],
+    ['workflows', 'generated', '', '39 routes made by Preloop'],
+  ])
+    it(
+      'counts what nobody wrote in one line and opens it: ' + kind,
+      async () => {
+        made = 39;
+        const root = await mount(kind);
+        await waitUntil(() => !!root.querySelector('.made'));
+        const line = (): HTMLElement =>
+          root.querySelector<HTMLElement>('.made')!;
+        expect(line().textContent).to.contain(all);
+        const last = (): URL =>
+          requests.filter((url) => url.searchParams.has(key) || !own).at(-1)!;
+        expect(last().searchParams.get(key) ?? '').to.equal(own);
+        line().querySelector('button')!.click();
+        await waitUntil(() =>
+          requests.some((url) => url.searchParams.get(key) === 'true')
+        );
+        await waitUntil(() => line().textContent!.includes('Back to your'));
+        expect(location.search).to.contain('made=1');
+        requests = [];
+        line().querySelector('button')!.click();
+        await waitUntil(() => line()?.textContent?.includes('Show'));
+        expect(location.search).not.to.contain('made');
+        expect(requests.every((url) => url.searchParams.get(key) !== 'true')).to
+          .be.true;
+      }
+    );
+
+  it('shows everything about a tool that was asked for by name', async () => {
+    history.replaceState(null, '', '/console/rules?tool=lookup');
+    await mount();
+    await waitUntil(() =>
+      requests.some((url) => url.pathname.endsWith('/index'))
+    );
+    for (const url of requests.filter((u) => u.pathname.endsWith('/index')))
+      expect(url.searchParams.get('defaults') || '').to.equal('');
+  });
+
   it('links only visible held workflows, including inherited and legacy results', async () => {
     const held = {
       ...items[0],

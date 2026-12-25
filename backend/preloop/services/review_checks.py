@@ -709,6 +709,28 @@ def _quoted_estimate(
     )
 
 
+def _approved_connection(tracker: models.Tracker) -> list[Any]:
+    """What identifies the connection and sign-in a person approved.
+
+    The row also carries bookkeeping (validation time, ignored deliveries,
+    poll status) that background work rewrites, so its ``updated_at`` moves
+    without anyone changing the connection. A provider grant refreshes its own
+    token; only a credential a person replaces is a different sign-in.
+    """
+    secret = tracker.credentials_secret
+    rotates_itself = tracker.auth_type == "managed_oauth"
+    return [
+        tracker.id,
+        tracker.tracker_type,
+        tracker.url,
+        tracker.auth_type,
+        tracker.is_active,
+        tracker.oauth_installation_id,
+        tracker.credentials_secret_id,
+        secret.version if secret is not None and not rotates_itself else None,
+    ]
+
+
 def setup_plan(
     db: Session,
     user: models.User,
@@ -717,9 +739,14 @@ def setup_plan(
     preset: models.Flow,
     events: list[str],
     model: models.AIModel,
-    quote: Any,
+    quote: AIModelPricingResponse,
 ) -> dict[str, Any]:
-    """Bind the reviewer, sign-in, trigger, model price and evaluated policy to one scope."""
+    """Bind the reviewer, sign-in, trigger, model price and evaluated policy to one scope.
+
+    The digest covers only what the person approved. Quote provenance and row
+    timestamps stay out: a native tariff records when it was read, so
+    including it would refuse every confirmation.
+    """
     from preloop.models.crud import review_scope
 
     hook = review_scope.hook(db, tracker.id, project.id)
@@ -733,16 +760,18 @@ def setup_plan(
         "plan_digest": digest(
             user.id,
             owner,
-            tracker.id,
-            tracker.updated_at,
+            _approved_connection(tracker),
             project.id,
             repository_name(project),
             preset.id,
             preset.config_revision,
             events,
             model.id,
-            model.updated_at,
-            quote.model_dump(),
+            model.provider_name,
+            model.model_identifier,
+            model.api_endpoint,
+            quote.price.model_dump(),
+            quote.currency,
             rows,
             denied,
         ),

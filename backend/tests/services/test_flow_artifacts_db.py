@@ -88,6 +88,27 @@ def test_cleanup_respects_lease_and_reports_expiry(db_session, scope) -> None:
     assert row.availability == "expired"
 
 
+def test_checkpoint_stamp_moves_with_every_capture(db_session, scope) -> None:
+    """A park sees a new capture, also when the workspace did not change."""
+    where = {key: scope[key] for key in ("account_id", "execution_id")}
+    assert crud.checkpoint_stamp(db_session, **where) is None
+    body = archive_with("workspace/source")
+    put_artifact(db_session, **scope, kind="workspace", archive=body)
+    first = crud.checkpoint_stamp(db_session, **where)
+    assert first is not None
+    put_artifact(
+        db_session, **scope, kind="evidence", archive=archive_with("evidence/log")
+    )
+    assert crud.checkpoint_stamp(db_session, **where) == first
+    assert crud.checkpoint_stamp(db_session, **{**where, "account_id": uuid4()}) is None
+    row = crud.latest(db_session, **scope, kind="workspace")
+    assert crud.restorable(row, now=datetime.now(UTC)) is True
+    later = datetime.now(UTC) + timedelta(days=365)
+    assert crud.restorable(row, now=later) is False
+    row.legal_hold = True
+    assert crud.restorable(row, now=later) is True
+
+
 def test_interrupted_or_invalid_upload_does_not_replace_latest(
     db_session, scope
 ) -> None:

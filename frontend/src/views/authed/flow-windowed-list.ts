@@ -191,7 +191,6 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         text-align: right;
         font-variant-numeric: tabular-nums;
       }
-      .name a,
       .name .sub,
       .trigger,
       .last-run,
@@ -203,6 +202,7 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
       .name a {
         display: block;
         line-height: 1.4;
+        padding-block: 0;
       }
       .last-run {
         display: flex;
@@ -295,9 +295,6 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
       :host([cards]:not([phone])) td.trigger {
         display: none;
       }
-      :host([cards]) .name a {
-        white-space: normal;
-      }
       @media (max-width: 767px), (pointer: coarse) {
         .name a,
         .last-run,
@@ -332,9 +329,6 @@ export class FlowWindowedList extends ConsoleWindowedList<FlowListRow> {
         }
         .name {
           grid-area: 1/2;
-        }
-        .name a {
-          white-space: normal;
         }
         .sub {
           display: none;

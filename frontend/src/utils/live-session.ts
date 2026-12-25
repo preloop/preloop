@@ -1,3 +1,4 @@
+import { isAbandoned } from './approvals';
 import { parseUtc } from './date';
 import type { FlowGatewayEvent, RuntimeSessionActivityItem } from '../types';
 import { lastFinishReason } from './session-live';
@@ -527,7 +528,9 @@ export function deriveLiveSessionState(
   const events = input.events ?? [];
   const activity = input.activity ?? [];
   const pending = (input.pendingApprovals ?? []).filter(
-    (request) => (request.status || '').toLowerCase() === 'pending'
+    (request) =>
+      (request.status || '').toLowerCase() === 'pending' &&
+      !isAbandoned(request)
   );
 
   const observedTimes = [

@@ -23,6 +23,7 @@ import { PermissionError, permissionErrorFromResponse } from './permissions';
 import { ATTENTION_SUMMARY_STORAGE_KEY } from './utils/attention-summary';
 import { historyUnavailableError } from './utils/history-window';
 import { rememberSessionEnd } from './services/session-end-notice';
+import { memberLimitMessage } from './services/plan-limit';
 import type {
   ApprovalBypass,
   ApprovalBypassMode,
@@ -34,6 +35,7 @@ import type {
   SearchIssuesResponse,
   ApiKey,
   Project,
+  RepositoryBinding,
   Organization,
   Issue,
   IssueListItem,
@@ -5295,18 +5297,22 @@ export class ApiError extends Error {
   readonly code?: string;
   /** The refusal body as sent, for the few callers that need a field. */
   readonly detail?: Record<string, unknown>;
+  /** False when no Preloop answer came back, such as a proxy's error page. */
+  readonly answered: boolean;
 
   constructor(
     message: string,
     status: number,
     code?: string,
-    detail?: Record<string, unknown>
+    detail?: Record<string, unknown>,
+    answered = true
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.detail = detail;
+    this.answered = answered;
   }
 }
 
@@ -5324,9 +5330,11 @@ export async function post(url: string, body: any) {
     let errorMessage = `HTTP error! status: ${response.status}`;
     let code: string | undefined;
     let detail: Record<string, unknown> | undefined;
+    let answered = false;
     try {
       const errorData = await response.json();
       if (errorData.detail) {
+        answered = true;
         errorMessage = extractErrorMessage(errorData, errorMessage);
         if (errorData.detail && typeof errorData.detail === 'object') {
           detail = errorData.detail as Record<string, unknown>;
@@ -5338,7 +5346,7 @@ export async function post(url: string, body: any) {
     } catch (e) {
       // If JSON parsing fails, use the default error message
     }
-    throw new ApiError(errorMessage, response.status, code, detail);
+    throw new ApiError(errorMessage, response.status, code, detail, answered);
   }
   return response.json();
 }
@@ -6891,6 +6899,28 @@ export async function getFlowRepositoryProject(id: string): Promise<Project> {
     REST_API_PREFIX + '/projects/' + encodeURIComponent(id)
   );
   if (!response.ok) throw new Error('Failed to fetch repository project');
+  return response.json();
+}
+
+/** Change only a project's repository binding. Other settings stay as saved. */
+export async function saveRepositoryBinding(
+  projectId: string,
+  repositoryBindings: RepositoryBinding[]
+): Promise<Project> {
+  const response = await fetchWithAuth(
+    `${REST_API_PREFIX}/projects/${encodeURIComponent(projectId)}/repository-binding`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ repository_bindings: repositoryBindings }),
+    }
+  );
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(
+      trackerErrorDetail(body, 'Could not save the repository. Try again.')
+    );
+  }
   return response.json();
 }
 
@@ -9592,11 +9622,14 @@ export function normalizePolicyRollback(
 }
 
 // Approval Routes API
+/** The routes people made, without the ones made for one owner question. */
+export const APPROVAL_ROUTES_PATH = '/approval-routes?include_generated=false';
+
 export async function getApprovalWorkflows(
   cache?: RequestCache,
   signal?: AbortSignal
 ): Promise<any[]> {
-  const response = await fetchWithAuth(REST_API_PREFIX + '/approval-routes', {
+  const response = await fetchWithAuth(REST_API_PREFIX + APPROVAL_ROUTES_PATH, {
     cache,
     signal,
   });
@@ -10072,7 +10105,13 @@ export async function createUser(
   });
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(extractErrorMessage(errorData, 'Failed to create user'));
+    const limit =
+      response.status === 402 && memberLimitMessage(errorData?.detail);
+    throw new ApiError(
+      limit || extractErrorMessage(errorData, 'Failed to create user'),
+      response.status,
+      errorData?.detail?.code
+    );
   }
   return response.json();
 }
@@ -10586,7 +10625,13 @@ export async function getFeatures(): Promise<FeaturesResponse> {
       const response =
         overview ?? (await fetchPublic(REST_API_PREFIX + '/features'));
       if (!response.ok) {
-        throw new ApiError('Failed to fetch features', response.status);
+        throw new ApiError(
+          'Failed to fetch features',
+          response.status,
+          undefined,
+          undefined,
+          false
+        );
       }
       const data = (await response.json()) as FeaturesResponse;
       if (epoch === featuresEpoch) {

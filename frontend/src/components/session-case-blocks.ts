@@ -10,9 +10,11 @@
 import { css, html, LitElement, nothing, unsafeCSS } from 'lit';
 import { customElement, property } from 'lit/decorators.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
+import { costLabel } from '../utils/cost-label';
 import consoleStyles from '../styles/console-styles.css?inline';
 import type { SessionCase } from '../session-reader-api';
 import { formatEstimate, retentionText } from '../work-case-api';
+import { NO_LONGER_WAITING } from '../utils/approvals';
 import { formatRelativeTime } from '../utils/date';
 import './session-model-spend';
 
@@ -32,7 +34,11 @@ const HELD_WORDS: Record<string, string> = {
 };
 
 /** Held-call chip; literal variants keep the chip palette reviewable. */
-function heldChip(status: string) {
+function heldChip(status: string, agentGone = false) {
+  if (agentGone)
+    return html`<sl-badge pill variant="neutral"
+      >${NO_LONGER_WAITING}</sl-badge
+    >`;
   const label = HELD_WORDS[status] ?? status;
   if (status === 'approved')
     return html`<sl-badge pill variant="success">${label}</sl-badge>`;
@@ -63,6 +69,8 @@ export function rulesText(rules: SessionCase['rules']): string {
   if (rules.approved) parts.push(rules.approved.toLocaleString() + ' approved');
   if (rules.declined) parts.push(rules.declined.toLocaleString() + ' declined');
   if (rules.pending) parts.push(rules.pending.toLocaleString() + ' waiting');
+  if (rules.agent_gone)
+    parts.push(rules.agent_gone.toLocaleString() + ' no longer waiting');
   if (rules.other)
     parts.push(rules.other.toLocaleString() + ' expired or cancelled');
   return parts.join(' · ');
@@ -74,15 +82,27 @@ export function costText(cost: SessionCase['cost']): string {
   if (!cost.metered) return 'Not metered: no model requests were recorded.';
   const requests = plural(cost.requests, 'model request', 'model requests');
   if (cost.currency === 'MIXED') return requests + ' · Multiple currencies';
-  if (
-    cost.estimated_cost == null ||
-    !Number.isFinite(cost.estimated_cost) ||
-    !cost.currency ||
-    cost.unpriced_requests == null
-  )
+  // List prices are in USD, and covered use has no currency of its own.
+  const covered = !!cost.subscription?.request_count;
+  const currency = cost.currency || (covered ? 'USD' : null);
+  if (!currency || (cost.unpriced_requests == null && !covered))
     return requests + ' · No price is known for them.';
-  const amount = 'Est. ' + formatEstimate(cost.estimated_cost, cost.currency);
-  return amount + ' · ' + requests;
+  const format = (value: number): string => formatEstimate(value, currency);
+  const label = costLabel(
+    {
+      amount: cost.estimated_cost,
+      requests: cost.requests,
+      unpriced: cost.unpriced_requests,
+      covered: cost.subscription,
+    },
+    format,
+    format
+  );
+  if (label.kind === 'unknown')
+    return requests + ' · No price is known for them.';
+  return [label.text + (label.note ? ', ' + label.note : ''), requests].join(
+    ' · '
+  );
 }
 
 @customElement('session-case-blocks')
@@ -240,7 +260,7 @@ export class SessionCaseBlocks extends LitElement {
                         <a href=${row.href}
                           >${row.tool_name}${row.rule_name ? ' · ' + row.rule_name : ''}</a
                         >
-                        ${heldChip(row.status)}
+                        ${heldChip(row.status, row.agent_gone)}
                       </li>`
                   )}
                 </ul>`

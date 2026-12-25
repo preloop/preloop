@@ -135,6 +135,8 @@ export class UsageCard extends LitElement {
   @property({ type: Object })
   priorSummary: AccountGatewayUsageSummaryResponse | null = null;
   @property({ type: Array }) policies: BudgetPolicy[] = [];
+  /** False while the budgets are unread: an empty list then says nothing. */
+  @property({ attribute: false }) policiesRead = true;
   @property({ type: Boolean }) loading = false;
   /**
    * A range change is in flight and the data on hand belongs to the range
@@ -1208,7 +1210,9 @@ export class UsageCard extends LitElement {
     );
 
     if (globals.length === 0 && legacyLimit <= 0 && scoped.length === 0) {
-      return html`<div class="muted">No budget set.</div>`;
+      return html`<div class="muted">
+        ${this.policiesRead ? 'No budget set.' : 'Budgets could not be read.'}
+      </div>`;
     }
 
     const rows = globals.map((policy, index) =>

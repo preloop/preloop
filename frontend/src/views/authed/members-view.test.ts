@@ -764,7 +764,7 @@ describe('members-view', () => {
           });
         if (path.includes('/teams'))
           return Response.json({ teams: [{ id: 'one', name: 'Support' }] });
-        if (path.includes('/approval-routes'))
+        if (path.includes('/approval-routes?include_generated=false'))
           return Response.json([{ id: 'wf', name: 'Review' }]);
         if (path.endsWith('/tool-sets/mine'))
           return Response.json({ can_manage: true });
@@ -1006,7 +1006,7 @@ describe('members-view', () => {
       '/users',
       '/teams',
       '/invitations',
-      '/approval-routes',
+      '/approval-routes?include_generated=false',
       '/tool-sets',
     ];
     const invitePath = '/console/people/invitations?dialog=invite';

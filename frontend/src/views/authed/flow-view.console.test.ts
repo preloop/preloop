@@ -10,6 +10,7 @@ import sinon from 'sinon';
 import { FlowView } from './flow-view';
 import {
   ApiError,
+  currentUserProfile,
   getUserProfile,
   invalidateApiCaches,
   invalidateUserProfileCache,
@@ -1546,6 +1547,38 @@ describe('FlowView in the new console', () => {
     }
   });
 
+  it('reads an older page again when live updates return while the flow still loads', async () => {
+    startLive();
+    try {
+      let rows = RUNS;
+      let answer!: () => void;
+      const flow = new Promise<void>((resolve) => (answer = resolve));
+      fetch = stubApi({
+        runs: () => ({ rows, total: 1412 }),
+        flow: async () => {
+          await flow;
+          return json(FLOW);
+        },
+      });
+      const el = await mount('?page=2');
+      // The cases do not wait for the flow.
+      await waitUntil(() => el['cases']?.length === 2);
+      rows = [{ ...RUNS[0], status: 'CANCELLED' }, RUNS[1]] as typeof RUNS;
+      dropLive();
+      returnLive();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      answer();
+      await waitUntil(() => el['flowReady'], 'flow ready');
+      el['runActivity']['refresh']();
+      await waitUntil(
+        () => el['cases']![0].status === 'CANCELLED',
+        'missed update'
+      );
+    } finally {
+      endLive();
+    }
+  });
+
   it('distinguishes runs with matching prefixes and keeps source links separate', async () => {
     const rows = [
       { ...RUNS[0], id: '00000000-0000-4000-8000-000000000001' },
@@ -2255,6 +2288,57 @@ describe('FlowView flow editors', () => {
     ).to.equal('"4"');
   });
 
+  it('saves on the first press after the profile expired', async () => {
+    setNewConsoleForTest(false);
+    const go = sinon.stub(Router, 'go');
+    const save = sinon.stub().returns(json({ ...FLOW, revision: 5 }));
+    fetch = stubApi({ flow: { ...FLOW, account_id: 'a' }, save });
+    try {
+      const view = await mount('?edit=true');
+      const form = await classicForm(view);
+      change(form, '[data-field=name]', 'Pending change');
+      const now = Date.now();
+      sinon.stub(Date, 'now').returns(now + 46_000);
+      expect(currentUserProfile()).null;
+      q(form, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => go.called);
+      expect(save.callCount).to.equal(1);
+      expect(text(form.shadowRoot!)).not.to.contain('Nothing was sent');
+    } finally {
+      (Date.now as sinon.SinonStub).restore?.();
+      go.restore();
+    }
+  });
+
+  it('continues and saves on the first press after the profile expired', async () => {
+    setNewConsoleForTest(true);
+    const save = sinon.stub().returns(json({ ...FLOW, revision: 5 }));
+    const preview = sinon.stub().callsFake(() => json(REVIEW));
+    fetch = stubApi({ flow: { ...FLOW, account_id: 'a' }, save, preview });
+    const start = Date.now();
+    let clock: sinon.SinonStub | undefined;
+    try {
+      const view = await mount('?edit=true');
+      const form = await classicForm(view);
+      change(form, '[data-field=name]', 'Pending change');
+      clock = sinon.stub(Date, 'now').returns(start + 46_000);
+      expect(currentUserProfile()).null;
+      q(form, 'sl-button[type=submit]')!.click();
+      await waitUntil(() => preview.callCount === 1);
+      const button = () =>
+        q(view, '[data-testid=edit-save]') as HTMLElement & {
+          disabled: boolean;
+        };
+      await waitUntil(() => button() && !button().disabled);
+      clock.returns(start + 120_000);
+      expect(currentUserProfile()).null;
+      button().click();
+      await waitUntil(() => save.callCount === 1);
+    } finally {
+      clock?.restore();
+    }
+  });
+
   it('ignores a late Classic save after the profile changes person', async () => {
     setNewConsoleForTest(false);
     const go = sinon.stub(Router, 'go');
@@ -2787,7 +2871,7 @@ describe('FlowView flow editors', () => {
     ).to.contain('Nothing changed');
   });
 
-  it('keeps unsent fields and waits for another Continue after renewal', async () => {
+  it('keeps the fields and continues once after renewal', async () => {
     let release!: () => void;
     const preview = sinon.stub().returns(json(REVIEW));
     const api: Api = { preview };
@@ -2802,13 +2886,11 @@ describe('FlowView flow editors', () => {
     submit.click();
     await nextFrame();
     release();
-    await renewed;
-    await nextFrame();
     expect(preview.callCount).to.equal(0);
+    await renewed;
+    await waitUntil(() => el['editReview']);
     expect(form.isConnected && form.isDirty).true;
     expect(form.flow.name).to.equal('Pending edit');
-    submit.click();
-    await waitUntil(() => el['editReview']);
     expect(preview.callCount).to.equal(1);
   });
 

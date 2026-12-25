@@ -98,7 +98,10 @@ def failing_report_flows(
     """Report flows to flag: two or more consecutive failed scheduled runs."""
     return [
         DeliveryReportFailingFlow(
-            **entry, reason=failure_reason(entry["latest_failure_category"])
+            **entry,
+            reason=failure_reason(
+                entry["latest_failure_category"], entry["latest_error_message"]
+            ),
         )
         for entry in crud_flow_execution.report_scheduled_failure_streaks(
             db, account_id=account_id

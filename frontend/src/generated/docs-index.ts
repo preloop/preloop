@@ -3252,6 +3252,8 @@ export const DOCS_PAGES: readonly DocsPage[] = [
     headings: [
       'Turn on SSO (Preloop Enterprise)',
       'Configure a connection in the console',
+      'Session length',
+      'Directory sync',
       'Sign-in page',
       'SCIM provisioning',
       'Related',
@@ -3282,6 +3284,7 @@ export const DOCS_PAGES: readonly DocsPage[] = [
       'Unattended installs',
       '2. Connect the CLI to your instance',
       'Email (SMTP)',
+      'Run flows',
       'Manage the stack',
       'Next steps',
     ],

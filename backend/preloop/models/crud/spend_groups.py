@@ -188,7 +188,7 @@ def spend_groups(
     Returns:
         One dict per group with usage in the selected window: ``key`` (None
         for unassigned), ``label``, ``amount`` (priced sum), ``requests``,
-        ``unpriced``, ``free``, ``actual``, ``prior_amount``,
+        ``unpriced``, ``free``, ``covered``, ``actual``, ``prior_amount``,
         ``prior_requests`` and ``prior_unpriced``.
     """
     usage = models.ApiUsage
@@ -213,8 +213,17 @@ def spend_groups(
         func.count(usage.id).filter(current).label("requests"),
         func.count(usage.id).filter(and_(current, unpriced)).label("unpriced"),
         func.count(usage.id)
-        .filter(and_(current, usage.estimated_cost == 0))
+        .filter(
+            and_(
+                current,
+                usage.estimated_cost == 0,
+                usage.cost_source.is_distinct_from("subscription"),
+            )
+        )
         .label("free"),
+        func.count(usage.id)
+        .filter(and_(current, usage.cost_source == "subscription"))
+        .label("covered"),
         func.count(usage.id)
         .filter(and_(current, usage.cost_source.in_(ACTUAL_COST_SOURCES)))
         .label("actual"),
@@ -239,6 +248,7 @@ def spend_groups(
             "requests": int(row.requests or 0),
             "unpriced": int(row.unpriced or 0),
             "free": int(row.free or 0),
+            "covered": int(row.covered or 0),
             "actual": int(row.actual or 0),
             "prior_amount": (
                 float(row.prior_amount) if row.prior_amount is not None else None
@@ -408,18 +418,25 @@ def daily_spend(
         end: Exclusive window end.
 
     Returns:
-        ``{"YYYY-MM-DD": {"amount": float, "requests": int, "unpriced": int}}``
-        for days with usage.
+        ``{"YYYY-MM-DD": {...}}`` for days with usage: ``amount``,
+        ``requests``, ``unpriced``, ``tokens``, and the requests and tokens a
+        subscription covers.
     """
     usage = models.ApiUsage
     day = func.date_trunc("day", usage.timestamp)
     unpriced = unpriced_execution_condition()
+    covered = usage.cost_source == "subscription"
     rows = (
         db.query(
             day.label("day"),
             func.coalesce(func.sum(usage.estimated_cost), 0.0).label("amount"),
             func.count(usage.id).label("requests"),
             func.count(usage.id).filter(unpriced).label("unpriced"),
+            func.coalesce(func.sum(usage.total_tokens), 0).label("tokens"),
+            func.count(usage.id).filter(covered).label("subscription_requests"),
+            func.coalesce(func.sum(usage.total_tokens).filter(covered), 0).label(
+                "subscription_tokens"
+            ),
         )
         .filter(
             gateway_action_condition(),
@@ -436,6 +453,9 @@ def daily_spend(
             "amount": float(row.amount or 0.0),
             "requests": int(row.requests or 0),
             "unpriced": int(row.unpriced or 0),
+            "tokens": int(row.tokens),
+            "subscription_requests": int(row.subscription_requests),
+            "subscription_tokens": int(row.subscription_tokens),
         }
         for row in rows
     }

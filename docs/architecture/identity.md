@@ -216,7 +216,7 @@ role policy and token issuance remain in the enterprise SSO plugin.
 
 ## SSO grant provenance
 
-`crud.sso_group_grants` reconciles complete OIDC, SAML and SCIM snapshots without
+`crud.sso_group_grants` reconciles complete OIDC, SAML, SCIM and directory snapshots without
 committing. Each connection/source claim references a physical role or team
 assignment. Existing assignments default to `manually_granted=true`; only rows
 created by the mapper are eligible for automatic removal after their final claim
@@ -225,6 +225,13 @@ deletion revokes its claims before cascading configuration, retaining assignment
 claimed by other sources. Account hierarchy `access_grant_id` stays independent.
 The CRUD boundary validates tenant references and rejects owner authority;
 protocol adapters and role selection remain in the enterprise plugin.
+
+`crud.sso_directory` stores what a scheduled directory read needs, one
+`sso_directory_sync` row per connection and one `sso_directory_member` row per
+connection and membership. A pass takes a lease with a single `UPDATE`; the
+returned `lease_expires_at` fences every later write, so a pass that lost its
+lease stores nothing. The core neither reads a directory nor changes access from
+these rows. The stored preview is for display and holds at most 200 rows.
 
 ## Session authentication assurance
 

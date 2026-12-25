@@ -1,6 +1,6 @@
 import { consoleHref } from '../console-route-aliases';
 import { REST_API_PREFIX } from '../api-path';
-import { renderTrackerStatus } from '../utils/tracker-status';
+import { renderTrackerStatus, WEBHOOKS_REMOVED } from '../utils/tracker-status';
 import { tableScrollStyles } from '../styles/table-scroll';
 import { LitElement, html, css, nothing, unsafeCSS } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
@@ -754,7 +754,7 @@ export class TrackerList extends LitElement {
         @sl-hide=${this._cancelDelete}
       >
         Are you sure you want to delete the tracker
-        "${this.trackerPendingDelete?.name}"?
+        "${this.trackerPendingDelete?.name}"? ${WEBHOOKS_REMOVED}
         <sl-button slot="footer" @click=${this._cancelDelete}>Cancel</sl-button>
         <sl-button slot="footer" variant="danger" @click=${this._confirmDelete}
           >Delete</sl-button

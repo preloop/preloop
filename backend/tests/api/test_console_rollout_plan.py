@@ -308,6 +308,7 @@ def test_reports_without_schedule_or_tracker(
     tracker(db_session, test_user)
     second = team_step(db_session, test_user, "reports")
     assert (second.state, second.evidence) == ("todo", "Not scheduled.")
+    assert second.href == "/console/reports/delivery"
     assert second.facts["cost_per_pull_request"] is None
 
 
@@ -316,7 +317,8 @@ def test_reports_flow_schedule_waits_fails_and_posts(
 ) -> None:
     """Acceptance 19: waiting, a failed latest report, then a posted one."""
     row = report_flow(db_session, test_user)
-    assert team_step(db_session, test_user, "reports").state == "waiting"
+    waiting = team_step(db_session, test_user, "reports")
+    assert (waiting.state, waiting.href) == ("waiting", "/console/reports/delivery")
     report_run(db_session, row, status="SUCCEEDED", result={"summary": {}}, days_ago=14)
     failed = report_run(db_session, row, status="FAILED", result=None, days_ago=7)
     needs = team_step(db_session, test_user, "reports")

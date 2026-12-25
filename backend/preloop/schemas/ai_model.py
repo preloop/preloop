@@ -1234,6 +1234,13 @@ class AIModelGatewayUsageSummaryResponse(BaseModel):
     )
     token_usage: GatewayTokenUsage
     estimated_cost: float | None = None
+    zero_cost: Literal["covered", "unclear"] | None = Field(
+        None,
+        description=(
+            "What a zero in these amounts stands for: use a subscription "
+            "covered, or too many requests to check. Null for a real zero."
+        ),
+    )
     cost_withheld: bool = False
     unpriced_request_count: int = 0
     requests_by_day: List[AIModelUsageDay] = Field(default_factory=list)

@@ -35,15 +35,14 @@ Verify the complete approval flow works: call tool → receive notification → 
 
 If you haven't already:
 
-1. Go to **Tools** > **Add MCP server**
-2. Configure:
+1. Go to **Tools** > **Add MCP server** and choose **Custom server**
+2. Fill in:
    ```
    Server Name: Example MCP Server
    Server URL: https://example-mcp.preloop.ai/mcp
-   Authentication Type: None
+   How to connect: None
    ```
-3. Click **Add**
-4. Click **Scan for tools**
+3. Click **Add**. Preloop reads the server's tools right away.
 
 **Step 2: Preloop the `pay` Tool**
 

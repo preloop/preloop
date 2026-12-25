@@ -93,6 +93,16 @@ export interface ShippedChange {
   cost_usd?: number | null;
 }
 
+/** Which Jira projects in the report have completion verdicts switched on. */
+export interface JiraVerdicts {
+  enabled?: string[];
+  not_enabled?: string[];
+  /** Closed tickets of the enabled projects, and how many have a verdict. */
+  closed?: number;
+  audited?: number;
+  docs_url?: string;
+}
+
 export interface ClosedIssue {
   ref: string;
   title?: string | null;
@@ -196,6 +206,7 @@ export interface DeliveryReportDocument {
   summary?: ReportSummary;
   shipped?: ShippedChange[];
   closed_issues?: ClosedIssue[];
+  jira_verdicts?: JiraVerdicts | null;
   open_past_window?: OpenItem[];
   follow_ups?: FollowUp[];
   reopen_requests?: ReopenRequest[];

@@ -81,6 +81,7 @@ import {
   ConnectionState,
   unifiedWebSocketManager,
 } from '../services/unified-websocket-manager';
+import { requestsHoldingAgentUp } from '../utils/approvals';
 import {
   isHistoryUnavailable,
   requestHistoryUpgrade,
@@ -1606,12 +1607,7 @@ export class PreloopSessionObserver extends LitElement {
       });
       this.loadedApprovals = {
         ...this.loadedApprovals,
-        [sessionId]: (rows as Array<Record<string, unknown>>).map((row) => ({
-          id: String(row.id),
-          status: String(row.status ?? 'pending'),
-          requested_at:
-            typeof row.requested_at === 'string' ? row.requested_at : undefined,
-        })),
+        [sessionId]: requestsHoldingAgentUp(rows),
       };
     } catch (error) {
       // Deliberately not surfaced: an approvals read that fails must not
