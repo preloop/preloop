@@ -310,7 +310,7 @@ export class InboxSummary extends LitElement {
       [
         [approved, 'approved'],
         [declined, 'denied'],
-        [expired, 'timed out'],
+        [expired, 'not answered'],
         [cancelled, 'cancelled'],
         [pending, 'waiting on others'],
         [other, 'access and extension decisions'],

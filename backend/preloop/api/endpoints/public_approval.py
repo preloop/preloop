@@ -29,6 +29,11 @@ from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.schemas.external_approval import ExternalApprovalResult
 from preloop.models.schemas.approval_request import ApprovalEventPublic
 from preloop.services.approval_service import ApprovalService
+from preloop.services.approval_window import (
+    ASKED_LOCALLY_ON_EXPIRY,
+    asked_locally_on_expiry,
+)
+from preloop.services.local_prompt_run import LOCAL_RUN, local_run
 from preloop.services.question_schema import (
     AnswerValidationError,
     prepare_answer,
@@ -158,10 +163,18 @@ def _rule_draft_eligible(request: models.ApprovalRequest) -> bool:
 
 
 def _public_rule_context(approval_request: models.ApprovalRequest) -> Optional[dict]:
-    """Return only the runner flow snapshot of an approval's rule context."""
+    """Return the runner flow and terminal outcome, but nothing of the rule."""
     context = getattr(approval_request, "rule_context", None)
-    runner_flow = context.get("runner_flow") if isinstance(context, dict) else None
-    return {"runner_flow": runner_flow} if isinstance(runner_flow, dict) else None
+    if not isinstance(context, dict):
+        return None
+    public: dict = {}
+    if isinstance(context.get("runner_flow"), dict):
+        public["runner_flow"] = context["runner_flow"]
+    if asked_locally_on_expiry(context):
+        public[ASKED_LOCALLY_ON_EXPIRY] = True
+        if run := local_run(context):
+            public[LOCAL_RUN] = {"at": run["at"].isoformat(), "status": run["status"]}
+    return public or None
 
 
 def _text_or_none(value: object) -> Optional[str]:

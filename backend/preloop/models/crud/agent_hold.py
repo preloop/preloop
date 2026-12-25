@@ -115,6 +115,25 @@ def conversation_decisions(
     )
 
 
+def denied(db: Session, hold: models.AgentHold) -> bool:
+    """Whether the person refused this request, rather than it being closed."""
+    if hold.status != "cancelled":
+        return False
+    log = models.AuditLog
+    return bool(
+        db.scalar(
+            select(log.id)
+            .where(
+                log.account_id == hold.account_id,
+                log.user_id == hold.user_id,
+                log.action == "agent.deny",
+                log.resource_id == str(hold.request_id),
+            )
+            .limit(1)
+        )
+    )
+
+
 def committed_receipts(db: Session, hold: models.AgentHold) -> list[dict[str, str]]:
     """Match every committed object to its exact scoped, successful audit receipt."""
     db.refresh(hold)

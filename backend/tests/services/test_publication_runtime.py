@@ -19,7 +19,12 @@ async def test_docker_removal_uses_labels_created_by_real_start(
 ) -> None:
     execution = str(uuid4())
     executor = ContainerAgentExecutor("codex", {}, "example/harness:stable")
-    container = SimpleNamespace(id="a" * 64, start=AsyncMock(), delete=AsyncMock())
+    container = SimpleNamespace(
+        id="a" * 64,
+        start=AsyncMock(),
+        delete=AsyncMock(),
+        show=AsyncMock(return_value={"Config": {"User": "root"}}),
+    )
     docker = SimpleNamespace(images=SimpleNamespace(inspect=AsyncMock()))
     captured = {}
 

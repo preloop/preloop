@@ -119,4 +119,22 @@ describe('AppFooter Compare block', () => {
     });
     expect(el.shadowRoot?.querySelector('nav.footer-compare')).to.equal(null);
   });
+
+  it('labels the signup link like the header button when the brand sets one', async () => {
+    const brand = window as unknown as {
+      BRAND_CONFIG: Record<string, unknown>;
+    };
+    fetchStub = stubFetch();
+    for (const [extra, label] of [
+      [{}, 'Register'],
+      [{ header_signup_label: 'Start free' }, 'Start free'],
+    ] as const) {
+      brand.BRAND_CONFIG = { ...BRAND_CONFIG, ...extra };
+      const el = (await fixture(html`<app-footer></app-footer>`)) as AppFooter;
+      await el.updateComplete;
+      expect(
+        el.shadowRoot?.querySelector('a[href="/register"]')?.textContent?.trim()
+      ).to.equal(label);
+    }
+  });
 });
