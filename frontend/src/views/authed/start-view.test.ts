@@ -1,3 +1,4 @@
+import { takePendingAsk } from '../../components/agent-ask';
 import {
   aTimeout,
   expect,
@@ -300,6 +301,30 @@ describe('Start: What should Preloop do first?', () => {
     });
     return cache;
   };
+
+  it('offers setup help as an editable draft only while starting', async () => {
+    const cache = newSession();
+    setConsoleSession({
+      enabled: true,
+      agentOffered: true,
+      cache,
+      permissions: ['view_ai_models'],
+    });
+    try {
+      const view = await mount();
+      const selector = '[data-testid=agent-setup-help]';
+      root(view).querySelector<HTMLElement>(selector)!.click();
+      const ask = takePendingAsk('account');
+      expect(ask?.text).to.contain('get started');
+      expect(ask?.fresh).to.be.true;
+      expect(sent.some((c) => c.method === 'POST')).to.be.false;
+      Reflect.set(view, 'outcomes', outcomes({ landing: 'briefing' }));
+      await view.updateComplete;
+      expect(root(view).querySelector(selector)).to.equal(null);
+    } finally {
+      setConsoleSession(null);
+    }
+  });
 
   for (const recognition of [true, false]) {
     it(`offers no dictation with browser recognition ${recognition ? 'present' : 'absent'} and recording available`, async () => {

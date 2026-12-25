@@ -18,6 +18,7 @@ import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import '@shoelace-style/shoelace/dist/components/skeleton/skeleton.js';
 import '@shoelace-style/shoelace/dist/components/badge/badge.js';
 import { getAgentManualSetup, type AgentManualSetupResponse } from '../api';
+import { agentSetupHelp } from './agent-setup-help';
 import type { ConsoleSession } from '../console-session';
 import { pressConsoleLink } from '../console-transition';
 import {
@@ -1365,6 +1366,13 @@ export class OnboardAgents extends LitElement {
       ${this.error && !blocked ? html`<p role="alert">${this.error} <sl-button size="small" @click=${this.refresh}>Retry</sl-button></p>` : nothing}
       ${this.message ? html`<p role="status">${this.message}</p>` : nothing}
       ${body}
+      ${
+        !blocked && !this.busy
+          ? agentSetupHelp(
+              `Help me onboard agents. I’m on step ${step} of 4, ${STEPS[step - 1]}${source ? ' (' + SOURCES[source][0] + ')' : ''}. What should I do here?`
+            )
+          : nothing
+      }
       <div slot="footer" class="foot">
         ${
           step > 1 && step < 4 && !blocked

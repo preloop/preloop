@@ -1,3 +1,4 @@
+import { takePendingAsk } from './agent-ask';
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import { setViewport } from '@web/test-runner-commands';
 import sinon from 'sinon';
@@ -204,6 +205,20 @@ describe('Onboard agents (new console)', () => {
     );
   const lastGo = (): URL =>
     new URL(go.lastCall.args[0] as string, location.origin);
+
+  it('offers an unsent draft about the current step without copying setup data', async () => {
+    session.agentOffered = true;
+    api = mockApi({ routes: routes() });
+    const root = await mount(
+      '/console/agents?dialog=onboard&source=cli&step=2'
+    );
+    root.querySelector<HTMLElement>('[data-testid=agent-setup-help]')!.click();
+    const ask = takePendingAsk('account');
+    expect(ask?.fresh).to.be.true;
+    expect(ask?.text).to.include('step 2 of 4, Coverage');
+    expect(ask?.dialog).to.equal(root.querySelector('sl-dialog'));
+    expect(go.called).to.be.false;
+  });
 
   it('starts on Source with the rail, three sources and no preselection', async () => {
     api = mockApi({ routes: routes() });

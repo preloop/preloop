@@ -1012,9 +1012,15 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 run.park_request_id.is_(None),
             )
         )
-        return (
-            self._private_execution(db, query).with_entities(run.id).first() is not None
-        )
+        # The panel has already authorized this owner and the exact host.
+        # Return only a failure bit, even for an owner without session history.
+        subject = db.info.get("artifact_reader")
+        if isinstance(subject, dict) and (
+            str(thread.owner_user_id) != subject.get("user_id")
+            or str(thread.account_id) != subject.get("account_id")
+        ):
+            return False
+        return query.with_entities(run.id).first() is not None
 
     def conversation_page_executions(
         self, db: Session, rows: list[models.FlowConversation]

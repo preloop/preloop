@@ -53,7 +53,7 @@ def resume_checkpoint(db: Session, row: models.FlowConversation) -> dict[str, An
     """Require both artifacts and an explicit native identity; never start cold."""
     from preloop.services.flow_artifacts import artifact_reference
 
-    prior = crud_flow_execution.get(db, id=row.execution_id, account_id=row.account_id)
+    prior = crud.current_execution(db, row)
     if not prior:
         raise ValueError(EXPIRED_NOTICE)
     session = _native_session(row, prior)
@@ -144,9 +144,7 @@ def reconcile(db: Session, row: models.FlowConversation) -> None:
     """Recover visible terminal state even after a worker or browser disconnect."""
     if not _needs_execution(row):
         return
-    execution = crud_flow_execution.get(
-        db, id=row.execution_id, account_id=row.account_id
-    )
+    execution = crud.current_execution(db, row)
     if execution and (changes := _transition(db, row, execution)):
         crud.save(db, row, **changes)
 
@@ -263,9 +261,7 @@ def budget_notice(
 
     if row.execution_id is None:
         return None
-    execution = crud_flow_execution.get(
-        db, id=row.execution_id, account_id=row.account_id
-    )
+    execution = crud.current_execution(db, row)
     if execution is None:
         return "The previous execution is unavailable. Start a new conversation."
     violation = evaluate_execution_limits(

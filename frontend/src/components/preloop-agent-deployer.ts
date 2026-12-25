@@ -1,3 +1,4 @@
+import { agentSetupHelp } from './agent-setup-help';
 import { cliInstallCommand } from '../utils/cli-install';
 import { REST_API_PREFIX } from '../api-path';
 import { randomUuid } from '../utils/random-uuid';
@@ -507,6 +508,7 @@ export class PreloopAgentDeployer extends LitElement {
         </div>
         <h3 class="wizard-title">${title}</h3>
         ${copy ? html`<p class="wizard-copy">${copy}</p>` : nothing}
+        ${agentSetupHelp(`Help me deploy an agent in Preloop. I’m on step ${index}, “${title}”. What should I do here?`)}
       </div>
     `;
   }

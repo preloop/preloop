@@ -32,6 +32,12 @@
   preview_plan_access_api_v1_agent_plans__plan_id__preview_post
 - H GET /api/v1/agent/eligibility
   agent_eligibility_api_v1_agent_eligibility_get
+- H POST /api/v1/agent/conversations
+  start_agent_conversation_api_v1_agent_conversations_post
+- H POST /api/v1/agent/conversations/{conversation_id}/messages
+  send_agent_message_api_v1_agent_conversations__conversation_id__messages_post
+- H POST /api/v1/agent/conversations/{conversation_id}/end
+  end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
 - H GET /api/v1/agent/conversations/{conversation_id}/events
   conversation_events_api_v1_agent_conversations__conversation_id__events_get
 - H POST /api/v1/agent/changes/{change_id}/undo/preview

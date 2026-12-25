@@ -5,6 +5,10 @@
  * has mounted waits here until the panel takes it. Nothing here sends.
  */
 
+import type SlDialog from '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
+
+export type AgentStatus = 'idle' | 'working' | 'unread' | 'decision';
+
 /** Open the panel from anywhere, with an editable draft. Never sends. */
 export const ASK_EVENT = 'preloop-agent-ask';
 
@@ -13,6 +17,8 @@ export const PENDING_ASK_MS = 15_000;
 
 export interface AskDetail {
   text?: string;
+  trigger?: HTMLElement;
+  dialog?: SlDialog;
   source?: 'typed' | 'voice';
   /**
    * Start a new conversation for these words. The current thread is left

@@ -129,7 +129,12 @@ def provision(db: Session, policy: models.AgentSettings, model_id: UUID) -> mode
 
 
 def store(
-    db: Session, policy: models.AgentSettings, user_id: UUID, action: str
+    db: Session,
+    policy: models.AgentSettings,
+    user_id: UUID,
+    action: str,
+    *,
+    commit: bool = True,
 ) -> None:
     """Commit a reviewed policy and its redacted receipt together."""
     from .audit_log import crud_audit_log
@@ -154,7 +159,10 @@ def store(
         },
         commit=False,
     )
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
 
 
 def by_execution(

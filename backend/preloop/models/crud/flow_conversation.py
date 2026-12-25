@@ -24,6 +24,39 @@ def _matching_execution() -> ColumnElement[bool]:
     )
 
 
+def current_execution(
+    db: Session, row: models.FlowConversation
+) -> models.FlowExecution | None:
+    """Load lifecycle state only for an already authorized conversation.
+
+    A panel owner need not be a session reader. Resolve the persisted binding
+    directly instead of granting access to the execution detail endpoint.
+    """
+    thread, run, flow = models.FlowConversation, models.FlowExecution, models.Flow
+    query = (
+        select(run)
+        .join(thread, thread.execution_id == run.id)
+        .join(flow, flow.id == run.flow_id)
+        .where(
+            thread.id == row.id,
+            thread.owner_user_id == row.owner_user_id,
+            thread.account_id == row.account_id,
+            flow.account_id == row.account_id,
+            thread.flow_id == flow.id,
+            run.id == row.execution_id,
+            run.flow_id == row.flow_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    subject = db.info.get("artifact_reader")
+    if isinstance(subject, dict) and (
+        str(row.owner_user_id) != subject.get("user_id")
+        or str(row.account_id) != subject.get("account_id")
+    ):
+        query = query.where(flow.builtin_agent.is_(False))
+    return db.scalar(query)
+
+
 def ordinary_conversation() -> ColumnElement[bool]:
     """Exclude personal threads from shared navigation witnesses."""
     flow, thread = models.Flow, models.FlowConversation

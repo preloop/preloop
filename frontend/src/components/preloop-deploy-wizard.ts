@@ -1,4 +1,5 @@
 import { getConsoleAuthIdentity } from '../utils/console-auth-identity';
+import { agentSetupHelp } from './agent-setup-help';
 import { currentConsoleSession } from '../console-session';
 import { consoleHref } from '../console-route-aliases';
 import {
@@ -1574,6 +1575,7 @@ export class PreloopDeployWizard extends LitElement {
             : html`<h3 class="wizard-title">${title}</h3>`
         }
         <p class="wizard-copy">${copy}</p>
+        ${agentSetupHelp(`Help me set up an agent in Preloop. I’m on step ${index}, “${title}”. What should I do here?`)}
       </div>
     `;
   }

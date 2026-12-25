@@ -154,7 +154,11 @@ import {
 } from '../../utils/console-nav-choice';
 import { getConsoleReaderIdentity } from '../../utils/console-auth-identity';
 import { pageTitle } from '../../utils/page-title';
-import { clearPendingAsk } from '../../components/agent-ask';
+import {
+  askPreloopAgent,
+  clearPendingAsk,
+  type AgentStatus,
+} from '../../components/agent-ask';
 import {
   SUGGESTION_OPEN_EVENT,
   clearDraft,
@@ -295,6 +299,7 @@ export class ConsoleShell extends LitElement {
 
   @state()
   private _featuresLoaded = false;
+  private _featuresUnavailable = false;
   @state() private _fleetAllowed = false;
 
   @state()
@@ -322,6 +327,7 @@ export class ConsoleShell extends LitElement {
   private _isSuperuser = false;
   /** Opaque membership and permission revision for the open launchers. */
   @state() private _scope = '';
+  @state() private _agentStatus: AgentStatus = 'idle';
   @state() private _catalogue?: ActionCatalogue;
   private readonly _actions = new ActionCatalogueStore();
   @state() private _actionCache?: ConsoleReadCache;
@@ -615,6 +621,51 @@ export class ConsoleShell extends LitElement {
       }
       .frame-new .main-view .main-content {
         scroll-padding: 18px;
+      }
+      .agent-indicator {
+        display: inline-flex;
+        flex: none;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-width: 36px;
+        min-height: 36px;
+        padding: 0 8px;
+        border: 0;
+        border-radius: var(--sl-border-radius-medium);
+        background: transparent;
+        font: inherit;
+        font-size: var(--console-text-body);
+        color: var(--console-body-color);
+        cursor: pointer;
+      }
+      .agent-indicator sl-icon {
+        font-size: 18px;
+      }
+      .agent-indicator:hover {
+        background: var(--console-hover-tint);
+      }
+      .agent-indicator:focus-visible {
+        outline: 2px solid var(--console-link-color);
+        outline-offset: 2px;
+      }
+      .agent-indicator[data-status='unread'] {
+        color: var(--console-link-color);
+        font-weight: 600;
+      }
+      .agent-indicator[data-status='decision'] {
+        color: var(--sl-color-warning-800);
+      }
+      @media (max-width: 1000px) {
+        .agent-indicator span {
+          display: none;
+        }
+      }
+      @media (max-width: 767px), (pointer: coarse) {
+        .agent-indicator {
+          min-width: 44px;
+          min-height: 44px;
+        }
       }
       /* Account and scope with a single membership: the name, as text. */
       .frame-account {
@@ -1343,6 +1394,7 @@ export class ConsoleShell extends LitElement {
     this._membership = membership;
     if (changed) this.replaceChildren();
     this._applyProfile(profile);
+    this._featuresUnavailable = !features?.features;
     this.features = features?.features ?? {};
     this.serverVersion = features?.server_version ?? '';
     this._accountName = accountName;
@@ -1424,6 +1476,7 @@ export class ConsoleShell extends LitElement {
         : new ConsoleReadCache(scope);
     setConsoleSession({
       enabled: this._newFrame,
+      agentOffered: this._agentOffered(),
       permissions: this._permissions ?? null,
       waiting:
         this._newFrame && session?.cache === cache
@@ -3835,7 +3888,36 @@ export class ConsoleShell extends LitElement {
   private _agentUnavailableReason(): string {
     if (!this._newFrame || this._windowMode || !this._featuresLoaded) return '';
     if (this._agentOffered()) return '';
+    if (this._featuresUnavailable)
+      return 'Could not check whether the Preloop agent is available.';
     return 'The Preloop agent is not turned on for this Preloop instance.';
+  }
+
+  private _renderAgentIndicator(): TemplateResult | typeof nothing {
+    if (!this._agentOffered()) return nothing;
+    const [icon, label] = {
+      idle: ['chat-dots', 'Chat'],
+      working: ['hourglass-split', 'Working'],
+      unread: ['chat-fill', 'New reply'],
+      decision: ['chat-square-text-fill', 'Decision needed'],
+    }[this._agentStatus];
+    const title = `Preloop agent · ${label}`;
+    return html`<button
+      type="button"
+      slot="agent"
+      class="agent-indicator"
+      data-testid="agent-indicator"
+      data-status=${this._agentStatus}
+      title=${title}
+      aria-label=${title}
+      @click=${(event: MouseEvent) =>
+        askPreloopAgent({
+          scope: this._scope,
+          trigger: event.currentTarget as HTMLElement,
+        })}
+    >
+      <sl-icon name=${icon} aria-hidden="true"></sl-icon><span>${label}</span>
+    </button>`;
   }
 
   private _renderAgentPanel(): TemplateResult | typeof nothing {
@@ -3843,6 +3925,9 @@ export class ConsoleShell extends LitElement {
     void import('../../components/preloop-agent-panel');
     return html`<preloop-agent-panel
       scope=${this._scope}
+      @agent-status=${(event: CustomEvent<AgentStatus>) => {
+        this._agentStatus = event.detail;
+      }}
       account=${currentConsoleSession()?.cache.scope.account ?? ''}
     ></preloop-agent-panel>`;
   }
@@ -4007,6 +4092,7 @@ export class ConsoleShell extends LitElement {
         @refresh-actions=${this._refreshFindActions}
         scope=${this._scope}
       ></console-find-dialog>
+      ${this._renderAgentIndicator()}
       <console-add-menu
         slot="add"
         .pending=${

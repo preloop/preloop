@@ -1032,10 +1032,28 @@ executions bound to the conversation. See the [API and lifecycle guide](../guide
 The built-in agent uses a server-marked OpenCode flow. It starts disabled.
 The operator enables `PRELOOP_AGENT` and sets `PRELOOP_AGENT_ROLLOUT` to
 `internal` (the default, superusers), `opt-in` (administrators in the comma-separated
-`PRELOOP_AGENT_ACCOUNTS` list), or `admins`. Account enablement and the person's
-new-console choice are separate checks. The account needs one visible, priced
-default language model on the gateway, hosted checkpoint storage, and a positive
-daily USD cap. `PRELOOP_AGENT_DAILY_USD` can supply the initial cap.
+`PRELOOP_AGENT_ACCOUNTS` list), `admins`, or `all` (every active member of an
+active account). Unknown values admit nobody. Only the New console offers
+chat. The account needs one visible, priced default language model on the
+gateway, direct upload for hosted checkpoints, and a positive daily USD cap.
+
+Set `PRELOOP_AGENT_DEFAULT_ON=true` to enable accounts without a settings row.
+The first Send creates the policy and private flow under the account lock,
+using `PRELOOP_AGENT_DAILY_USD` as the initial per-person cap. Reading eligibility
+creates neither. An explicit account setting always wins, including an admin's
+decision to turn the agent off. Without this option, admins enable the agent
+in account settings.
+
+In the `all` rollout, the panel authorizes the person's own conversation on
+that bound host independently of ordinary flow and session permissions.
+The worker rechecks the owner and execution binding. Session history keeps
+its separate read checks, and tools still run with the person's own access.
+Account settings and rules still require an eligible administrator.
+
+The panel sends the displayed model ID with each turn. If the account changes
+its default, the person reviews the new payer before starting a new conversation.
+In `all` mode, the first Send on that default rebinds the shared host and ends
+conversations on the old model so they cannot resume under a different payer.
 
 The account's own default model always wins, even when the person cannot see
 it. Only when the account has no default of its own, and the deployment provides
@@ -1050,9 +1068,9 @@ gateway's metered reservation decides each request (402 when neither the allowan
 nor any prepaid credit can cover it, 429 while it is held by calls in progress).
 Eligibility reports `model_source` (`built_in` or `own`) so the panel can say
 before a send whether a turn uses the built-in model or the account's own
-provider. The panel names the account allowance only after the hosted catalog
-returns a known balance for that model; a deployment default alone is not proof
-of a metered balance.
+provider. The panel identifies the payer even when the hosted catalog cannot
+verify the current balance. It offers model selection to people who can change
+the default and directs other members to an account administrator.
 
 Each turn binds the authenticated owner, thread, worker attempt and permitted
 effects before retrieval. The broker keeps the owner's encrypted session outside

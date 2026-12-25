@@ -38852,6 +38852,50 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/conversations:
+    post:
+      tags:
+      - Flow conversations
+      summary: Start Agent Conversation
+      description: Start a private conversation without accepting a client-selected
+        flow.
+      operationId: start_agent_conversation_api_v1_agent_conversations_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flows/{flow_id}/conversations:
     post:
       tags:
@@ -39000,6 +39044,56 @@ paths:
         '503':
           description: Credential verification unavailable
       x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/messages:
+    post:
+      tags:
+      - Flow conversations
+      summary: Send Agent Message
+      description: Continue only this signed-in person's private agent conversation.
+      operationId: send_agent_message_api_v1_agent_conversations__conversation_id__messages_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
   /api/v1/flow-conversations/{conversation_id}/messages:
     post:
       tags:
@@ -39031,6 +39125,50 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/ConversationSend'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          description: Invalid or expired credential
+        '403':
+          description: Operation or resource denied for restricted CI credentials
+        '503':
+          description: Credential verification unavailable
+      x-restricted-ci: deny
+  /api/v1/agent/conversations/{conversation_id}/end:
+    post:
+      tags:
+      - Flow conversations
+      summary: End Agent Conversation
+      description: End the owner's private thread, even after reaching the daily limit.
+      operationId: end_agent_conversation_api_v1_agent_conversations__conversation_id__end_post
+      security:
+      - bearerAuth: []
+      parameters:
+      - name: conversation_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          title: Conversation Id
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          type: string
+          default: ''
+          title: Authorization
       responses:
         '200':
           description: Successful Response
@@ -61857,6 +61995,36 @@ components:
       - inherits_native_mode
       title: AgentSavedAccess
       description: The granted access displayed beside the saved configuration.
+    AgentSend:
+      properties:
+        message:
+          type: string
+          maxLength: 65536
+          minLength: 1
+          title: Message
+        input_source:
+          type: string
+          enum:
+          - typed
+          - voice
+          title: Input Source
+          default: typed
+        request_id:
+          type: string
+          format: uuid
+          title: Request Id
+        model_id:
+          type: string
+          format: uuid
+          title: Model Id
+      additionalProperties: false
+      type: object
+      required:
+      - message
+      - request_id
+      - model_id
+      title: AgentSend
+      description: Pin Send to the default whose payer the panel displayed.
     AgentServiceSignIn:
       properties:
         server_id:

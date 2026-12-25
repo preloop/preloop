@@ -25,6 +25,8 @@ import {
 } from './preloop-agent-panel';
 import './preloop-agent-panel';
 import { clearPendingAsk } from './agent-ask';
+import { agentSetupHelp } from './agent-setup-help';
+import '@shoelace-style/shoelace/dist/components/dialog/dialog.js';
 import type { AgentApproval } from './agent-approval';
 import { applyReviewedUndo, type AgentReceipt } from './agent-receipt';
 import { AgentDictation } from './agent-dictation';
@@ -51,8 +53,10 @@ function access(overrides: Record<string, unknown> = {}) {
     enabled: true,
     can_manage: false,
     can_models: true,
+    can_choose_model: true,
     can_audit: true,
     flow_id: FLOW,
+    model_id: 'm1',
     model: 'Example model',
     daily_usd: 5,
     remaining_usd: 4.96,
@@ -195,8 +199,7 @@ describe('Preloop agent panel', () => {
       if (url.endsWith('/auth/users/me'))
         return json({ full_name: 'Example member', username: 'member' });
       if (url.endsWith('/events')) return json(snapshot);
-      if (url.endsWith(`/flows/${FLOW}/conversations`))
-        return json({ id: THREAD });
+      if (url.endsWith('/agent/conversations')) return json({ id: THREAD });
       if (url.endsWith('/messages')) return json({ id: THREAD });
       if (url.includes('/agent/holds/') && method === 'GET')
         return json(card());
@@ -272,6 +275,9 @@ describe('Preloop agent panel', () => {
       );
       const line = q<HTMLElement>(el, '[data-testid="agent-payer"]')!;
       expect(line.textContent).to.contain('paid from the account allowance');
+      expect(
+        q(el, '[data-testid=agent-model-choice] a[href="/console/models"]')
+      ).to.exist;
       expect(el.shadowRoot!.textContent).to.contain('$4.96 left today');
       const box = q<HTMLTextAreaElement>(el, 'textarea')!;
       box.value = 'Summarize review blockers';
@@ -302,8 +308,17 @@ describe('Preloop agent panel', () => {
       // The payer caveat is unchanged.
       expect(
         q<HTMLElement>(el, '[data-testid="agent-payer"]')!.textContent
-      ).to.contain('The allowance looks used up');
+      ).to.contain('The allowance is used up');
       expect(writes()).to.have.length(0);
+    });
+
+    it('tells a model viewer who can change a spent allowance default', async () => {
+      state = access({ model_source: 'built_in', can_choose_model: false });
+      route = hostedRoute(0);
+      const el = await opened();
+      await waitUntil(() => !!q(el, '[data-testid=agent-model-choice]'));
+      expect(el.shadowRoot!.textContent).to.contain('Ask an account admin');
+      expect(q(el, 'a[href="/console/models"]')).to.equal(null);
     });
 
     it('tells holds apart from a spent allowance', async () => {
@@ -382,7 +397,7 @@ describe('Preloop agent panel', () => {
         [429, 'held for now'],
       ] as const) {
         route = (call) =>
-          call.url.endsWith(`/flows/${FLOW}/conversations`)
+          call.url.endsWith('/agent/conversations')
             ? refuse('limit USD 10; spent USD 10; provider openai', status)
             : null;
         const el = await opened('Summarize review blockers');
@@ -440,6 +455,119 @@ describe('Preloop agent panel', () => {
     expect(text).to.contain('4.96 left today');
   });
 
+  it('returns to the same setup step when Escape closes an edited draft', async () => {
+    currentConsoleSession()!.agentOffered = true;
+    const el = await mount();
+    const dialog = await fixture<HTMLElementTagNameMap['sl-dialog']>(html`
+      <sl-dialog label="Set up" open>
+        <input value="Unsaved choice" />
+        ${agentSetupHelp('Help with step two')}
+      </sl-dialog>
+    `);
+    const help = dialog.querySelector<HTMLElement>(
+      '[data-testid=agent-setup-help]'
+    )!;
+    help.click();
+    await waitUntil(() => !!q(el, 'textarea'));
+    expect(dialog.style.display).to.equal('none');
+    const field = q<HTMLTextAreaElement>(el, 'textarea')!;
+    expect(field.value).to.equal('Help with step two');
+    field.value = 'Edited question';
+    field.dispatchEvent(new Event('input'));
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        composed: true,
+        cancelable: true,
+      })
+    );
+    await el.updateComplete;
+    expect(el.open).to.be.false;
+    expect(el.draft).to.equal('Edited question');
+    expect(dialog.open).to.be.true;
+    expect(dialog.style.display).to.equal('');
+    expect(dialog.querySelector('input')!.value).to.equal('Unsaved choice');
+    expect(writes()).to.deep.equal([]);
+  });
+
+  it('reports work, a hidden reply, and decisions without exposing any text', async () => {
+    const el = await opened('Help me get started');
+    const statuses: string[] = [];
+    el.addEventListener('agent-status', (e) =>
+      statuses.push((e as CustomEvent).detail)
+    );
+    snapshot = events({ pending_turn: true, state: 'working', messages: [] });
+    await el.send();
+    await el.updateComplete;
+    expect(statuses.at(-1)).to.equal('working');
+    el.close();
+    snapshot = events({ revision: 'r2' });
+    await waitUntil(
+      () => statuses.at(-1) === 'unread',
+      'closed panel polls until a reply',
+      { timeout: 5000 }
+    );
+    await el.show();
+    await el.updateComplete;
+    expect(statuses.at(-1)).to.equal('idle');
+    snapshot = events({
+      revision: 'r3',
+      holds: [
+        {
+          request_id: HOLD,
+          status: 'held',
+          expires_at: '2099-01-01',
+          audit_ids: [],
+        },
+      ],
+    });
+    await el.refresh();
+    await el.updateComplete;
+    el.close();
+    expect(statuses.at(-1)).to.equal('decision');
+    el.scope = 'other';
+    await el.updateComplete;
+    expect(statuses.at(-1)).to.equal('idle');
+  });
+
+  it('keeps following a second turn after a failed event read while closed', async () => {
+    const el = await opened('First turn');
+    await el.send();
+    el.draft = 'Next turn';
+    const statuses: string[] = [];
+    el.addEventListener('agent-status', (event) =>
+      statuses.push((event as CustomEvent).detail)
+    );
+    route = (call) => (call.url.endsWith('/events') ? json({}, 502) : null);
+    await el.send();
+    el.close();
+    await el.updateComplete;
+    expect(statuses.at(-1)).to.equal('working');
+    route = () => null;
+    snapshot = events({
+      revision: 'r2',
+      turns: 2,
+      messages: [
+        ...snapshot.messages,
+        { ...snapshot.messages[0], turn: 2, id: 'm2', answer: 'Done' },
+      ],
+    });
+    await waitUntil(() => statuses.at(-1) === 'unread', 'second reply', {
+      timeout: 5000,
+    });
+    expect(writes()).to.have.length(2);
+  });
+
+  it('sends without a pre-existing host and shows no session link to a non-reader', async () => {
+    state = access({ flow_id: null, can_sessions: false });
+    const el = await opened('Help me set up');
+    await el.send();
+    expect(writes()[0].url).to.contain('/agent/conversations');
+    expect(q(el, '[data-testid=agent-open-window]')).to.equal(null);
+    expect(q(el, '[data-testid=agent-open-live]')).to.equal(null);
+  });
+
   it('Enter sends one turn as the person; Shift+Enter adds a line', async () => {
     const el = await opened('Pause Review');
     const field = q<HTMLTextAreaElement>(el, 'textarea')!;
@@ -451,11 +579,11 @@ describe('Preloop agent panel', () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
     await waitUntil(() => el.events !== null, 'snapshot loads');
     const [start] = writes();
-    expect(start.url).to.contain(`/flows/${FLOW}/conversations`);
+    expect(start.url).to.contain('/agent/conversations');
     expect(start.body).to.include({
       message: 'Pause Review',
       input_source: 'typed',
-      origin: 'console',
+      model_id: 'm1',
     });
     expect(el.draft).to.equal('');
     await el.updateComplete;
@@ -484,6 +612,30 @@ describe('Preloop agent panel', () => {
     );
   });
 
+  it('preserves a draft for review before switching to a new payer', async () => {
+    const el = await opened('First turn');
+    await el.send();
+    el.draft = 'Next turn';
+    state = access({
+      model_changed: true,
+      model_id: 'm2',
+      model_source: 'own',
+    });
+    await el.show();
+    await waitUntil(() => !!q(el, '[data-testid=agent-new-conversation]'));
+    await el.send();
+    expect(writes()).to.have.length(1);
+    q<HTMLElement>(el, '[data-testid=agent-new-conversation]')!.click();
+    await el.updateComplete;
+    expect(el.draft).to.equal('Next turn');
+    expect(q(el, '[data-testid=agent-payer]')!.textContent).to.contain(
+      'billed by its provider'
+    );
+    await el.send();
+    expect(writes()[1].body).to.include({ model_id: 'm2' });
+    expect(writes()[1].url).to.contain('/agent/conversations');
+  });
+
   it('a lost race keeps the draft and the retry reuses the request id', async () => {
     let first = true;
     route = (call) => {
@@ -508,12 +660,23 @@ describe('Preloop agent panel', () => {
     const el = await opened('Set a budget');
     const text = el.shadowRoot!.textContent!;
     expect(text).to.contain(
-      'Add a model to describe an outcome in your own words.'
+      'Choose a compatible default model to start a conversation.'
     );
     expect(q<HTMLAnchorElement>(el, 'a[href="/console/models"]')).to.exist;
     expect(q(el, 'textarea')).to.equal(null);
     expect(calls.some((c) => c.url.includes('conversations'))).to.be.false;
     expect(writes()).to.deep.equal([]);
+  });
+
+  it('directs a read-only model viewer to an admin when a default is missing', async () => {
+    state = access({
+      available: false,
+      reason: 'no_model',
+      can_choose_model: false,
+    });
+    const el = await opened();
+    expect(el.shadowRoot!.textContent).to.contain('Ask an account admin');
+    expect(q(el, 'a[href="/console/models"]')).to.equal(null);
   });
 
   it('switch off: a member is told who can turn it on, with no settings link', async () => {
@@ -1638,17 +1801,18 @@ describe('who pays for a turn', () => {
     expect(payerCopy(access({ model_source: null }), 'open')).to.equal(null);
   });
 
-  it('claims an allowance only from a verified catalog and leaves room for prepaid credit', () => {
-    // A deployment default alone does not prove a metered allowance.
+  it('names the payer before the balance loads and leaves room for prepaid credit', () => {
+    // A deployment default says who pays, but not how much remains.
     const unverified = payerCopy(
       access({ model_source: 'built_in' }),
       'unknown'
     )!;
     expect(unverified).to.contain('built-in model');
-    expect(unverified).not.to.match(/allowance|paid|billed|credit/i);
+    expect(unverified).to.contain('account allowance');
+    expect(unverified).not.to.match(/remaining|spent|held|used up/i);
     // After the allowance, prepaid credit may still pay: never promise refusal.
     const spent = payerCopy(access({ model_source: 'built_in' }), 'spent')!;
-    expect(spent).to.contain('prepaid credit');
+    expect(spent).to.contain('Prepaid credit');
     expect(spent).not.to.contain('so Send may be refused');
     // A built-in model shadowed by an own alias is routed elsewhere.
     const shadowed = catalog(0, 0);
@@ -1684,8 +1848,7 @@ describe('Preloop agent panel: Ask from Find and Start', () => {
       if (url.endsWith('/auth/users/me'))
         return json({ full_name: 'Example member', username: 'member' });
       if (url.endsWith('/events')) return json(events());
-      if (url.endsWith(`/flows/${FLOW}/conversations`))
-        return json({ id: THREAD });
+      if (url.endsWith('/agent/conversations')) return json({ id: THREAD });
       return json({});
     });
   });

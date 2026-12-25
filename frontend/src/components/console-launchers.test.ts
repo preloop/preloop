@@ -1580,6 +1580,7 @@ describe('console-add-menu', () => {
 describe('launchers in the console shell', () => {
   let fetchStub: sinon.SinonStub;
   let features: Record<string, boolean>;
+  let grants: string[] | null = null;
 
   beforeEach(async () => {
     const { resetConsolePreferencesForTest } =
@@ -1601,6 +1602,7 @@ describe('launchers in the console shell', () => {
       social: { twitter: '', linkedin: '', instagram: '' },
     };
     invalidateApiCaches();
+    grants = null;
     features = { policies_console: true };
     localStorage.setItem('accessToken', 'test-access-token');
     fetchStub = sinon.stub(window, 'fetch');
@@ -1615,7 +1617,7 @@ describe('launchers in the console shell', () => {
               username: 'test',
               email: 'test@example.com',
               email_verified: true,
-              permissions: null,
+              permissions: grants,
             }
           : url.startsWith('/api/v1/flows/executions') ||
               url.startsWith('/api/v1/approval-requests') ||
@@ -1658,6 +1660,17 @@ describe('launchers in the console shell', () => {
   const findIn = (el: HTMLElement) =>
     el.shadowRoot!.querySelector('console-find-dialog');
 
+  it('does not claim the agent is off when feature discovery fails', async () => {
+    window.history.replaceState({}, '', '/console/start');
+    fetchStub
+      .withArgs(sinon.match(/\/api\/v1\/features$/))
+      .resolves(new Response('', { status: 502 }));
+    const el = await mount(true);
+    const find = findIn(el)! as unknown as { askUnavailable: string };
+    await waitUntil(() => find.askUnavailable !== '', 'reason shown');
+    expect(find.askUnavailable).to.include('Could not check');
+  });
+
   it('says why Ask is missing when the agent flag is off in the new frame', async () => {
     const el = await mount(true);
     const find = findIn(el)! as unknown as {
@@ -1677,7 +1690,8 @@ describe('launchers in the console shell', () => {
     ).to.deep.equal([]);
   });
 
-  it('offers Ask, not a reason, when the agent flag is on', async () => {
+  it('offers Find and keyboard chat to members without flow permissions', async () => {
+    grants = ['view_ai_models', 'view_policies'];
     features = { policies_console: true, preloop_agent: true };
     const el = await mount(true);
     const find = findIn(el)! as unknown as {
@@ -1686,6 +1700,35 @@ describe('launchers in the console shell', () => {
     };
     await waitUntil(() => find.ask, 'Ask offered');
     expect(find.askUnavailable).to.equal('');
+    const button = el.shadowRoot!.querySelector<HTMLButtonElement>(
+      '[data-testid=agent-indicator]'
+    )!;
+    expect(button.getAttribute('aria-label')).to.include('Preloop agent');
+    // The shell loads the panel lazily. Let it publish its initial idle state
+    // before exercising subsequent changes.
+    await customElements.whenDefined('preloop-agent-panel');
+    const panel = el.shadowRoot!.querySelector('preloop-agent-panel')!;
+    await panel.updateComplete;
+    button.focus();
+    expect(el.shadowRoot!.activeElement).to.equal(button);
+    for (const [width, status] of [
+      [390, 'working'],
+      [820, 'decision'],
+      [1280, 'unread'],
+      [1440, 'idle'],
+    ] as const) {
+      await setViewport({ width, height: 800 });
+      panel.dispatchEvent(new CustomEvent('agent-status', { detail: status }));
+      await waitUntil(() => button.dataset.status === status, status);
+      const box = button.getBoundingClientRect();
+      expect(box.width).to.be.at.least(width === 390 ? 44 : 36);
+      expect(box.left).to.be.at.least(0);
+      expect(box.right).to.be.at.most(width);
+    }
+    button.click();
+    await waitUntil(() => panel.open, 'panel opened');
+    panel.close();
+    expect(el.shadowRoot!.activeElement).to.equal(button);
   });
 
   it('keeps the old frame without Ask or a reason', async () => {
@@ -1696,6 +1739,14 @@ describe('launchers in the console shell', () => {
       askUnavailable: string;
     } | null;
     expect(find?.ask ?? false).to.equal(false);
+    expect(
+      el.shadowRoot!.querySelector(
+        'preloop-agent-panel, [data-testid=agent-indicator]'
+      )
+    ).to.equal(null);
+    expect(
+      fetchStub.getCalls().some((c) => String(c.args[0]).includes('/agent/'))
+    ).to.be.false;
     expect(find?.askUnavailable ?? '').to.equal('');
   });
 

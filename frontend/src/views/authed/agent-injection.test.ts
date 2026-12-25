@@ -1,5 +1,6 @@
 import { expect, fixture, html, nextFrame, waitUntil } from '@open-wc/testing';
 import sinon from 'sinon';
+import { takePendingAsk } from '../../components/agent-ask';
 import { navOwner } from '../../components/console-navigation';
 import { invalidateApiCaches } from '../../api';
 import { ConsoleReadCache } from '../../console-read-cache';
@@ -20,6 +21,7 @@ function eligibility() {
     can_manage: true,
     can_rules: true,
     can_models: true,
+    can_choose_model: true,
     can_pause: true,
     can_invite: true,
     hosted: true,
@@ -118,6 +120,13 @@ describe('Hosted agent owner controls', () => {
     resetConsolePreferencesForTest();
     localStorage.clear();
     invalidateApiCaches();
+  });
+  it('opens the panel for the first Send before the host exists', async () => {
+    const root = await mount();
+    await waitUntil(() => !!root.querySelector('[data-ask]'));
+    root.querySelector<HTMLElement>('[data-ask]')!.click();
+    expect(takePendingAsk('own')?.fresh).to.equal(true);
+    expect(writes).to.have.length(0);
   });
   it('places private conversations under Sessions', () => {
     expect(navOwner('/console/agent')).to.equal('sessions');

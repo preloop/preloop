@@ -57,6 +57,7 @@ async def authorize_dispatched_run(execution_id: uuid.UUID | str) -> None:
         return
 
     def _check() -> None:
+        from preloop.services import builtin_conversation as agent
         from preloop.models.crud import crud_flow_execution
         from preloop.models.db.session import get_engine
         from sqlalchemy.orm import Session
@@ -65,7 +66,10 @@ async def authorize_dispatched_run(execution_id: uuid.UUID | str) -> None:
         try:
             execution = crud_flow_execution.get(db, id=execution_id)
             flow = execution.flow if execution is not None else None
-            if flow is None:
+            if flow is None or execution is None:
+                return
+            if getattr(flow, "builtin_agent", False) is True and agent.everyone():
+                agent.authorize_dispatch(db, flow, execution)
                 return
             decision = authorize(
                 AuthorizationContext(

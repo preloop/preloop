@@ -281,6 +281,37 @@ def test_own_alias_shadows_the_built_in_default(
     assert agent.default_model(rig.db, rig.user) == (None, "incompatible")
 
 
+def test_first_send_after_choosing_an_own_default(
+    rig: Fixture,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing the payer requires a reviewed new Send and retires stale turns."""
+    monkeypatch.setenv("PRELOOP_AGENT_ROLLOUT", "all")
+    monkeypatch.setenv("PRELOOP_AGENT_DEFAULT_ON", "true")
+    monkeypatch.setenv("PRELOOP_AGENT_DAILY_USD", "1")
+    hosted(monkeypatch, meter=Meter())
+    no_own_default(rig)
+    model = built_in(rig.db)
+    path = "/api/v1/agent/conversations"
+    body = dict(request_id=str(uuid4()), model_id=str(model.id), message="Help me")
+    first = rig.client.post(path, json=body)
+    assert first.status_code == 200
+    rig.model.is_default = True
+    rig.db.flush()
+    assert rig.state()["model_source"] == "own"
+    assert rig.state()["model_changed"]
+    body["request_id"] = str(uuid4())
+    assert rig.client.post(path, json=body).status_code == 409
+    body["model_id"] = str(rig.model.id)
+    previous = f"{path}/{first.json()['id']}/messages"
+    assert rig.client.post(previous, json=body).status_code == 409
+    fresh = rig.client.post(path, json=body)
+    assert fresh.status_code == 200
+    assert not rig.state()["model_changed"]
+    flow = crud_flow.get(rig.db, id=UUID(first.json()["flow_id"]), include_builtin=True)
+    assert flow and flow.ai_model_id == rig.model.id
+
+
 def test_who_pays_is_stated_without_a_balance(
     rig: Fixture,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
