@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import delete
@@ -209,3 +211,48 @@ def test_repaired_chains_are_costed(
     (row,) = world.report().issues
     assert (row.run_count, row.estimated_cost) == (3, 7.0)
     assert row.cost_coverage == "complete"
+
+
+def test_a_parked_run_refused_by_a_person_is_costed_as_failed(world: World) -> None:
+    """The cost recorded at the pause must not keep the paused status."""
+    from preloop.services import native_flow_park
+
+    first, parked = make_chain(world.db, world.triage, 2, details=world.issue_details())
+    request_id = uuid4()
+    parked.status = "WAITING_FOR_HUMAN"
+    parked.park_request_id = request_id
+    world.db.commit()
+    for row in (first, parked):
+        issue_cost_rollup.record_execution_finished_safely(world.db, row.id)
+    request = SimpleNamespace(
+        id=request_id,
+        account_id=world.account.id,
+        status="declined",
+        tool_name="Bash",
+        tool_args={"command": "make deploy"},
+    )
+    assert native_flow_park.fail_closed(world.db, parked, request)
+    assert {world.fact(row).status for row in (first, parked)} == {"FAILED"}
+    (row,) = world.report().issues
+    assert (row.run_count, row.failed_run_count) == (2, 2)
+
+
+def test_scheduled_rebuild_refreshes_a_run_that_ended_while_parked(
+    world: World,
+) -> None:
+    (parked,) = make_chain(world.db, world.triage, 1, details=world.issue_details())
+    parked.status = "WAITING_FOR_HUMAN"
+    world.db.commit()
+    issue_cost_rollup.record_execution_finished_safely(world.db, parked.id)
+    parked.status = "STOPPED"
+    world.db.commit()
+    window = {"start": START - timedelta(days=1), "end": START + timedelta(days=1)}
+    assert crud_issue_cost.accounts_with_unrecorded_executions(
+        world.db, **window, terminal_statuses=["STOPPED"], limit=5
+    ) == [world.account.id]
+    for expected in ((1, 1, 0), (0, 0, 0)):
+        assert (
+            issue_cost_rollup.rebuild(world.db, account_id=world.account.id, **window)
+            == expected
+        )
+    assert world.fact(parked).status == "STOPPED"

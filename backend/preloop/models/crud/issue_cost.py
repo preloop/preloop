@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql import Select, sqltypes
 
 from preloop.models import models
+from preloop.models.crud.flow_execution import CRUDFlowExecution
 from preloop.models.crud.report_visibility import ordinary_flow_ids
 from preloop.models.models.issue_cost import (
     PULL_REQUEST_ORIGINS,
@@ -86,6 +87,15 @@ def _unrecorded_neighbours(run: type[models.FlowExecution]) -> list[Select[Any]]
             other.id == run.resume_execution_id,
         )
     ]
+
+
+def _lacks_final_fact(execution_id: Any) -> ColumnElement[bool]:
+    """Whether an ended execution has no fact, or one from while it was parked."""
+    fact = models.IssueCostExecution
+    return ~exists().where(
+        fact.execution_id == execution_id,
+        fact.status.not_in(sorted(CRUDFlowExecution.PARKED_EXECUTION_STATUSES)),
+    )
 
 
 class CRUDIssueCost:
@@ -1190,8 +1200,9 @@ class CRUDIssueCost:
         terminal_statuses: Iterable[str],
         limit: int,
     ) -> list[models.FlowExecution]:
-        """Finished executions of the period that have no fact yet.
+        """Finished executions of the period that have no final fact yet.
 
+        A fact written while the run was parked is not final.
         Used by the rebuild endpoint to pick up history and runs that ended
         on a path that does not reach the orchestrator's terminal hook.
         """
@@ -1205,9 +1216,7 @@ class CRUDIssueCost:
                     execution.status.in_(tuple(terminal_statuses)),
                     execution.start_time >= start.replace(tzinfo=None),
                     execution.start_time < end.replace(tzinfo=None),
-                    ~exists().where(
-                        models.IssueCostExecution.execution_id == execution.id
-                    ),
+                    _lacks_final_fact(execution.id),
                 )
                 .order_by(execution.start_time.asc())
                 .limit(limit)
@@ -1223,7 +1232,7 @@ class CRUDIssueCost:
         terminal_statuses: Iterable[str],
         limit: int,
     ) -> list[uuid.UUID]:
-        """Accounts that have a finished execution in the window with no fact.
+        """Accounts with a finished execution in the window and no final fact.
 
         Drives the scheduled rebuild, so a pass only visits accounts with
         work instead of every account on the instance.
@@ -1247,7 +1256,7 @@ class CRUDIssueCost:
                 execution.status.in_(tuple(terminal_statuses)),
                 execution.start_time >= _naive_utc(start),
                 execution.start_time < _naive_utc(end),
-                ~exists().where(models.IssueCostExecution.execution_id == execution.id),
+                _lacks_final_fact(execution.id),
             )
             .group_by(models.Flow.account_id)
             .order_by(models.Flow.account_id)

@@ -26,6 +26,7 @@ from preloop.services.dynamic_fastmcp import _hash_arguments
 from preloop.services.dynamic_mcp_server import UserContext
 from preloop.services.fleet_work_refs import classify_tool_call
 from preloop.services.initialize_mcp import initialize_mcp_with_tools
+from preloop.services.sensitive_data.reference import POLICY_HELD_ARGS_KEY
 from tests.park_chain import make_flow
 from tests.services.test_parked_approval_replay import _caller
 
@@ -404,6 +405,21 @@ async def test_verdict_posted_without_approval_is_not_posted_twice(
         review.policy = allow
         result = await review.call("update_pull_request", REWORDED)
     assert result.is_error and "already did this" in _text(result)
+    review.sent.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_an_approval_without_stored_arguments_does_not_hide_the_others(
+    review: Review,
+) -> None:
+    """A policy can keep the arguments of a held call out of the database."""
+    await review.approve_and_resume(VERDICT)
+    await review.approve_and_resume({POLICY_HELD_ARGS_KEY: True})
+    assert json.dumps(VERDICT["review_body"]) not in review.prompt()
+    assert "git rev-parse HEAD" in review.prompt()
+    result = await review.call("update_pull_request", REWORDED)
+    assert not result.is_error, _text(result)
+    assert review.asked == []
     review.sent.assert_awaited_once()
 
 

@@ -10,6 +10,7 @@ nothing is posted twice.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
@@ -18,6 +19,8 @@ from uuid import UUID
 from sqlalchemy.orm import Session
 
 from preloop.services.fleet_work_refs import classify_tool_call
+
+logger = logging.getLogger(__name__)
 
 #: Actions that leave something for people to read on a tracker.
 POSTING_ACTIONS = ("commented", "opened", "issue_opened", "reviewed")
@@ -223,7 +226,13 @@ def describe(post: PostedCall) -> str:
     return " ".join(parts)
 
 
-def _approved_call(request: Any) -> ApprovedCall:
+def _approved_call(request: Any) -> Optional[ApprovedCall]:
+    """One approved request, or None when its arguments cannot be read.
+
+    A policy can keep the arguments of a held call out of the database. Such
+    a call can be neither compared nor run again here, and it must not hide
+    the other work of the chain.
+    """
     from preloop.services.question_schema import replay_arguments
     from preloop.services.sensitive_data.reference import tool_args_for_replay
 
@@ -237,7 +246,11 @@ def _approved_call(request: Any) -> ApprovedCall:
         state = "failed"
     configuration = request.tool_configuration
     proxied = getattr(configuration, "tool_source", None) == "mcp"
-    arguments = tool_args_for_replay(request.tool_args or {})
+    try:
+        arguments = tool_args_for_replay(request.tool_args or {})
+    except RuntimeError:
+        logger.info("Approval %s has no arguments to compare", request.id)
+        return None
     if not proxied:
         arguments = replay_arguments(request.tool_name, arguments)
     return ApprovedCall(
@@ -287,7 +300,9 @@ def load_runs(
         actions=POSTING_ACTIONS,
     )
     return EarlierWork(
-        approvals=tuple(_approved_call(request) for request in approvals),
+        approvals=tuple(
+            call for call in map(_approved_call, approvals) if call is not None
+        ),
         posts=tuple(_posted_call(row) for row in posts),
     )
 

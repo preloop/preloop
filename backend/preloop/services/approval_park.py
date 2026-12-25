@@ -261,14 +261,19 @@ def continuation_lead(details: Any) -> Optional[str]:
     return COLD_CONTINUATION_LEAD
 
 
-def _handover_lines(answer: Dict[str, Any], earlier: Optional[EarlierWork]) -> str:
+def _handover_lines(
+    answer: Dict[str, Any], earlier: Optional[EarlierWork], resume_mode: str
+) -> str:
     """What a run without its session must know about the work before it."""
-    lines = [
-        "The agent session could not be restored, so you do not remember the "
-        "work before the pause. Do not start the task over. Look at the "
-        "workspace and at what is already on the tracker, then do only what is "
-        "missing. Do not ask this question again."
-    ]
+    lines = []
+    if resume_mode == RESUME_NATIVE:
+        # The other modes end the block with their own advice on the workspace.
+        lines.append(
+            "The agent session could not be restored, so you do not remember the "
+            "work before the pause. Do not start the task over. Look at the "
+            "workspace and at what is already on the tracker, then do only what is "
+            "missing. Do not ask this question again."
+        )
     if earlier is not None and earlier.posts:
         lines.append(
             "Already posted before the pause (recorded by Preloop). Do not post "
@@ -371,9 +376,9 @@ def answers_prompt_block(
             "approved call and returns its result."
         )
     lines = [header, ""]
-    if session_lost and resume_mode == RESUME_NATIVE:
+    if session_lost or resume_mode != RESUME_NATIVE:
         # Before the human's own words, which can be long and are cut last.
-        lines.extend([_handover_lines(answer, earlier), ""])
+        lines.extend([_handover_lines(answer, earlier, resume_mode), ""])
     if answer.get("question"):
         lines.append(f"Question asked: {answer['question']}")
     if answer.get("selected_option"):
@@ -399,7 +404,7 @@ def answers_prompt_block(
         lines.append(
             "\nThis executor cannot restore a parked session, so this is a "
             "fresh run of the same task with a fresh checkout: earlier work "
-            "that was not pushed is gone. Redo the task, use this decision "
+            "that was not pushed is gone. Redo what is missing, use this decision "
             "where you needed it, and do not ask this question again."
         )
     elif resume_mode != RESUME_NATIVE:
@@ -614,7 +619,7 @@ def build_resume_details(
         list(park_chain.get("history", [])) if isinstance(park_chain, dict) else []
     )
     history.append({k: answer[k] for k in ("request_id", "status", "answered_at")})
-    session_lost = not restart_fresh and "cli_session" not in resume
+    session_lost = restart_fresh or "cli_session" not in resume
     details[ANSWERS_KEY] = {
         "resumed_from_execution_id": str(parked.id),
         "consumed_seconds": _chain_compute_seconds(parked),
