@@ -270,9 +270,11 @@ def send_push_to_owners(
             transport (APNs, FCM and the push proxy). Email stays full length
             because it does not go through this helper.
         data: Custom payload data.
-        thread_id: Optional APNs thread id that groups related pushes.
+        thread_id: Optional APNs thread id that groups related pushes, also
+            through the push proxy.
         category: Optional notification category, set as the APNs
-            ``category`` and as ``data.category`` for FCM.
+            ``category`` (also through the push proxy) and as
+            ``data.category`` for every transport.
         subtitle: Optional line between title and body. Truncated like the
             body. Android gets it as ``data.subtitle``.
         preference: The switch for this kind of push. Owners who turned it
@@ -357,6 +359,8 @@ def send_push_to_owners(
                         data=data,
                         priority="normal",
                         apns_environment=apns_env,
+                        category=category,
+                        thread_id=thread_id,
                         **extra,
                     )
                     ok = bool(result.get("success"))
