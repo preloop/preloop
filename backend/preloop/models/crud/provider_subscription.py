@@ -7,7 +7,7 @@ from itertools import groupby
 from uuid import UUID
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
-from sqlalchemy.orm import Session, aliased, defer, load_only
+from sqlalchemy.orm import Session, aliased, defer
 
 from preloop.models import models
 from preloop.services.provider_plans import PLANS, match_label
@@ -813,19 +813,6 @@ def finish_identity(
     db.flush()
 
 
-def seats_for_billing(
-    db: Session, account_id: UUID, ids: list[UUID]
-) -> dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]]:
-    """Include off-page seats when pricing subscriptions on a filtered page."""
-    seat = models.ProviderSubscriptionSeat
-    result: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
-    for member in db.scalars(
-        select(seat).where(seat.account_id == account_id, seat.subscription_id.in_(ids))
-    ):
-        result.setdefault(member.subscription_id, {})[member.id] = member
-    return result
-
-
 def fees_for_range(
     db: Session, account_id: UUID, start: datetime, end: datetime
 ) -> list[FeeLine]:
@@ -900,25 +887,30 @@ def covers_copilot_organization(
 
 
 def directory_billing(
-    db: Session, account_id: UUID
-) -> dict[models.ProviderSubscription, list[models.ProviderSubscriptionSeat]]:
-    """Read the minimal account-wide billing inputs for a paginated directory."""
+    db: Session, account_id: UUID, ids: list[UUID] | None = None
+) -> dict[
+    models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
+]:
+    """Group seats by pricing inputs in SQL, optionally for just the visible plans."""
     sub, seat = models.ProviderSubscription, models.ProviderSubscriptionSeat
     result: dict[
-        models.ProviderSubscription, list[models.ProviderSubscriptionSeat]
+        models.ProviderSubscription, list[tuple[models.ProviderSubscriptionSeat, int]]
     ] = {}
-    for plan, member in db.execute(
-        select(sub, seat)
+    query = (
+        select(sub, seat.seat_tier, seat.price_amount, func.count(seat.id))
         .select_from(sub)
         .outerjoin(
             seat, and_(seat.account_id == account_id, seat.subscription_id == sub.id)
         )
-        .options(load_only(seat.id, seat.seat_tier, seat.price_amount))
         .where(sub.account_id == account_id)
-    ):
-        members = result.setdefault(plan, [])
-        if member is not None:
-            members.append(member)
+        .group_by(sub.id, seat.seat_tier, seat.price_amount)
+    )
+    if ids is not None:
+        query = query.where(sub.id.in_(ids))
+    for plan, tier, amount, count in db.execute(query):
+        groups = result.setdefault(plan, [])
+        if count:
+            groups.append((seat(seat_tier=tier, price_amount=amount), count))
     return result
 
 

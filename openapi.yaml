@@ -22344,6 +22344,13 @@ paths:
             format: uuid
           - type: 'null'
           title: Cursor
+      - name: include_overview
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: true
+          title: Include Overview
       responses:
         '200':
           description: Successful Response

@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import UUID
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
@@ -138,3 +139,94 @@ def test_period_order(client: TestClient) -> None:
         ]
         assert group["provider"] == provider
         query["cursor"] = group["seats"][0]["id"]
+
+
+def test_period_boundary_with_device(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=cursor order / fails_when=scheduled row appears twice / no_claim=cost."""
+    from tests.endpoints.test_provider_subscription_list import (
+        _org_connection,
+        _org_device,
+    )
+
+    connection = _org_connection(db_session, test_user)
+    _org_device(db_session, connection, "a", "seat@example.com")
+    db_session.flush()
+    for extra in ({}, {"started_on": "2099-01-01"}, {"ended_on": "2025-01-01"}):
+        assert client.post(
+            URL, json={"provider": "cursor", "plan_key": "cursor_pro", **extra}
+        ).is_success
+    groups = client.get(URL + "/seats?limit=3").json()["provider_subscriptions"]
+    assert [g["origin"] for g in groups] == ["manual", "claude_org", "manual"]
+    cursor = groups[-1]["seats"][-1]["id"]
+    (last,) = client.get(URL + "/seats", params={"cursor": cursor, "limit": 3}).json()[
+        "provider_subscriptions"
+    ]
+    assert last["ended_on"] == "2025-01-01"
+
+
+def test_directory_search_cost(
+    client: TestClient, db_session: Session, test_user: models.User
+) -> None:
+    """protects=bounded reads / fails_when=search hydrates all seats / no_claim=latency."""
+    from sqlalchemy import event
+
+    # A long directory with a large team, one seat visible on each page.
+    account = test_user.account_id
+    plans = [
+        models.ProviderSubscription(
+            account_id=account,
+            provider="cursor",
+            plan_key="cursor_pro",
+            origin="manual",
+        )
+        for _ in range(40)
+    ]
+    team = models.ProviderSubscription(
+        account_id=account,
+        provider="openai",
+        plan_key="chatgpt_business",
+        origin="manual",
+        price_basis="per_seat",
+        seats_purchased=40,
+    )
+    db_session.add_all([team, *plans])
+    db_session.flush()
+    db_session.add_all(
+        models.ProviderSubscriptionSeat(
+            account_id=account,
+            subscription_id=plan.id,
+            identity_source="manual",
+            email=f"seat{index}@example.com",
+        )
+        for index, plan in enumerate([*plans, *([team] * 40)])
+    )
+    db_session.flush()
+    db_session.expunge_all()
+    loaded: list[UUID] = []
+
+    def record(session: Session, instance: object) -> None:
+        if isinstance(
+            instance, (models.ProviderSubscriptionSeat, models.ProviderSubscription)
+        ):
+            loaded.append(instance.id)
+
+    event.listen(db_session, "loaded_as_persistent", record)
+    try:
+        first = client.get(URL + "/seats?limit=1").json()
+        assert first["overview"]["seats"] == 80
+        assert first["overview"]["active"] == 41
+        assert Decimal(first["overview"]["monthly"]["USD"]) == 40 * (20 + 25)
+        assert len(loaded) <= 42
+        loaded.clear()
+        db_session.expunge_all()
+        result = client.get(
+            URL + "/seats",
+            params={"include_overview": False, "limit": 1, "q": "cursor"},
+        )
+    finally:
+        event.remove(db_session, "loaded_as_persistent", record)
+    assert result.is_success
+    assert len(result.json()["provider_subscriptions"]) == 1
+    assert len(loaded) <= 3

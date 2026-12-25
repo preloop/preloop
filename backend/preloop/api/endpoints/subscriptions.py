@@ -230,9 +230,10 @@ def page_seats(
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=50),
     cursor: UUID | None = None,
+    include_overview: bool = True,
 ) -> SubscriptionListResponse:
     """Load quota and login details for only the requested seats."""
-    ids, devices = seat_directory.page(
+    ids, devices, positions = seat_directory.page(
         db,
         account.id,
         q,
@@ -241,15 +242,21 @@ def page_seats(
         limit=limit,
         cursor=cursor,
     )
-    return _project(
+    result = _project(
         account,
         db,
         current_user,
         seat_ids=ids,
         org_seats=devices,
-        first=not offset and not cursor,
+        first=include_overview and not offset and not cursor,
         search=q,
     )
+    # The pager takes its next cursor from the last rendered seat. Restore
+    # directory order after the separate enrollment projection.
+    result.provider_subscriptions.sort(
+        key=lambda g: positions.get(g.id, len(positions))
+    )
+    return result
 
 
 def _project(
@@ -273,8 +280,9 @@ def _project(
         position = {key: i for i, key in enumerate(seat_ids)}
         entries.sort(key=lambda entry: position[entry["seat"].id])
     inventory = None
-    if first and seat_ids is not None:
-        inventory = provider_subscription.directory_billing(db, account.id)
+    if seat_ids is not None:
+        ids = None if first else list({entry["subscription"].id for entry in entries})
+        inventory = provider_subscription.directory_billing(db, account.id, ids)
         # A team can be purchased before any named seats exist. Include these
         # cards on the first page without consuming a seat cursor.
         for plan, members in inventory.items():
@@ -322,19 +330,17 @@ def _project(
     rows: List[SubscriptionRead] = []
     counts: Dict[str, int] = {"anthropic": 0, "openai-codex": 0}
     model_names = {str(m.id): m.name for entry in entries for m in entry["models"]}
-    billing_seats: dict[UUID, dict[UUID, models.ProviderSubscriptionSeat]] = {}
-    for entry in entries:
-        member = entry["seat"]
-        if member is not None:
-            billing_seats.setdefault(member.subscription_id, {})[member.id] = member
-    if inventory is not None:
-        billing_seats = {
-            sub.id: {m.id: m for m in members} for sub, members in inventory.items()
-        }
-    elif seat_ids is not None and billing_seats:
-        billing_seats = provider_subscription.seats_for_billing(
-            db, account.id, list(billing_seats)
-        )
+    if inventory is None:
+        # The Classic list already has its seats. Count each one once even
+        # when several credentials point to the same seat.
+        inventory = {}
+        counted: set[UUID] = set()
+        for entry in entries:
+            members = inventory.setdefault(entry["subscription"], [])
+            member = entry["seat"]
+            if member is not None and member.id not in counted:
+                members.append((member, 1))
+                counted.add(member.id)
     for entry in entries:
         sub, seat, login = entry["subscription"], entry["seat"], entry["login"]
         provider = "openai-codex" if sub.provider == "openai" else sub.provider
@@ -364,9 +370,9 @@ def _project(
                     reason = "The login identity could not be read. Preloop retries after a day."
                 else:
                     reason = "The login is waiting for its identity lookup."
-            members = list(billing_seats.get(sub.id, {}).values())
+            members = inventory[sub]
             price = plans.resolve_price(sub)
-            monthly = plans.monthly_cost(sub, members)
+            monthly = plans.grouped_monthly_cost(sub, members)
             groups[sub_id] = ProviderSubscriptionRead(
                 price=price,
                 monthly_cost=monthly.quantize(Decimal("0.01"))
@@ -377,7 +383,7 @@ def _project(
                 else None,
                 plan_key=sub.plan_key,
                 catalog_date=plans.CATALOG.as_of,
-                seats_seen=len(members),
+                seats_seen=sum(n for _, n in members),
                 seats_purchased=sub.seats_purchased,
                 started_on=sub.started_on,
                 ended_on=sub.ended_on,
@@ -507,29 +513,21 @@ def _project(
     if first:
         overview = SubscriptionOverview()
         today = now.date()
-        complete = (
-            inventory
-            if inventory is not None
-            else {
-                sub: list(billing_seats.get(sub.id, {}).values())
-                for sub in {entry["subscription"] for entry in entries}
-            }
-        )
-        for item, members in complete.items():
+        for item, members in inventory.items():
             if (item.ended_on and item.ended_on < today) or (
                 item.started_on and item.started_on > today
             ):
                 continue
             overview.active += 1
-            overview.seats += len(members)
-            cost = plans.monthly_cost(item, members)
+            overview.seats += sum(n for _, n in members)
+            cost = plans.grouped_monthly_cost(item, members)
             if cost is None:
                 overview.unpriced += 1
             else:
                 overview.monthly[item.currency] = overview.monthly.get(
                     item.currency, Decimal(0)
                 ) + cost.quantize(Decimal("0.01"))
-        if not complete and not groups and not search:
+        if not inventory and not groups and not search:
             hint = provider_subscription.parent_overview(db, account, current_user)
             if hint and user_holds_permission(db, hint[0], "view_cost"):
                 overview.parent = ParentHint(name=hint[1], count=hint[2])

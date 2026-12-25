@@ -147,7 +147,7 @@ def page(
     offset: int,
     limit: int,
     cursor: UUID | None,
-) -> tuple[list[UUID], list[dict[str, Any]]]:
+) -> tuple[list[UUID], list[dict[str, Any]], dict[str, int]]:
     """Return bounded projection inputs in provider, subscription and seat order."""
     rows, matches = _search(account_id, search, labels)
     keys = (
@@ -165,7 +165,10 @@ def page(
         query = query.offset(offset)
     ids: list[UUID] = []
     devices: list[dict[str, Any]] = []
+    positions: dict[str, int] = {}
     for row in db.execute(query.order_by(*keys).limit(limit)).mappings():
+        group_id = ("claude-org:" if row["enrolled"] else "") + str(row["group_id"])
+        positions.setdefault(group_id, len(positions))
         if row["enrolled"]:
             devices.append(
                 {
@@ -180,4 +183,4 @@ def page(
             )
         else:
             ids.append(row["id"])
-    return ids, devices
+    return ids, devices, positions

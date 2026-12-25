@@ -215,6 +215,7 @@ export class SubscriptionsView extends LitElement {
   private generation = 0;
   private release?: () => void;
   @state() private search = '';
+  private searchTimer?: number;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -234,6 +235,7 @@ export class SubscriptionsView extends LitElement {
   }
 
   private clear = (): void => {
+    window.clearTimeout(this.searchTimer);
     this.generation++;
     this.release?.();
     this.pager?.disconnect();
@@ -255,6 +257,7 @@ export class SubscriptionsView extends LitElement {
   }
 
   private async load(): Promise<void> {
+    window.clearTimeout(this.searchTimer);
     const generation = this.generation;
     const session = await consoleSessionReady();
     if (!this.isConnected || generation !== this.generation) return;
@@ -271,7 +274,12 @@ export class SubscriptionsView extends LitElement {
           resource: 'seats',
           path: '/account/subscriptions/seats',
           countPath: '/account/subscriptions/seats/count',
-          filters: { q: this.search.trim() },
+          filters: {
+            q: this.search.trim(),
+            ...(this.search.trim() && this.overview
+              ? { include_overview: 'false' }
+              : {}),
+          },
           changed: () => this.requestUpdate(),
           missing: this.clear,
           project: (data) => {
@@ -994,7 +1002,15 @@ export class SubscriptionsView extends LitElement {
     return {
       overview: this.overview,
       subscriptions: rows.flatMap((row) => row.logins),
-      provider_subscriptions: [...this.vacant, ...grouped.values()],
+      provider_subscriptions: [
+        ...this.vacant.filter((plan) =>
+          [plan.provider, plan.provider_label, plan.plan_label]
+            .join(' ')
+            .toLowerCase()
+            .includes(this.search.trim().toLowerCase())
+        ),
+        ...grouped.values(),
+      ],
       providers: this.providers ?? [],
     };
   }
@@ -1022,7 +1038,8 @@ export class SubscriptionsView extends LitElement {
           @input=${(event: Event) => {
             this.search = (event.target as HTMLInputElement).value;
             this.opened = '';
-            void this.load();
+            window.clearTimeout(this.searchTimer);
+            this.searchTimer = window.setTimeout(() => void this.load(), 200);
           }}
         />
         ${pinControl('subscriptions', {})}

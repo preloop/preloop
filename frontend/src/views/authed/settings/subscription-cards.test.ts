@@ -166,9 +166,12 @@ describe('Subscription cards in both frames', () => {
                     ? ['manage_budgets', 'manage_agents']
                     : [],
                 }
-              : url.includes('/count')
-                ? { matched: 6, total: 6 }
-                : body
+              : url.includes('/seats?') &&
+                  url.includes('include_overview=false')
+                ? { ...body, overview: null }
+                : url.includes('/count')
+                  ? { matched: 6, total: 6 }
+                  : body
       );
     });
   });
@@ -216,6 +219,37 @@ describe('Subscription cards in both frames', () => {
     form.querySelector<HTMLElement>('[data-save]')!.click();
     await waitUntil(() => writes.length > 0);
   }
+
+  it('protects search cost / fails_when typing reloads the full inventory / no_claim server timing', async () => {
+    body.provider_subscriptions.push({
+      ...body.provider_subscriptions[0],
+      id: 'vacant',
+      seats: [],
+      plan_label: 'Team purchase',
+    });
+    const root = await mount();
+    expect(cards(root)).to.have.length(6);
+    fetch.resetHistory();
+    body.provider_subscriptions = [];
+    const input = root.querySelector<HTMLInputElement>('input[type=search]')!;
+    for (const value of ['T', 'Te', 'Team']) {
+      input.value = value;
+      input.dispatchEvent(new Event('input'));
+      await new Promise((resolve) => window.setTimeout(resolve, 5));
+    }
+    await waitUntil(() => cards(root).length === 1);
+    const pages = fetch
+      .getCalls()
+      .map((call) => String(call.args[0]))
+      .filter((url) => url.includes('/seats?'));
+    expect(pages).to.have.length(1);
+    expect(pages[0]).to.include('q=Team').and.include('include_overview=false');
+    expect(text(cards(root)[0])).to.include('Team purchase');
+    expect(text(root)).to.include('5 subscriptions');
+    input.value = 'missing';
+    input.dispatchEvent(new Event('input'));
+    await waitUntil(() => text(root).includes('No matching seats'));
+  });
 
   for (const frame of ['New', 'Classic']) {
     it(
