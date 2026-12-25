@@ -595,6 +595,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: `gateway.databaseUrlSecret` lets the gateway Deployment read
   `DATABASE_URL` from its own Secret. Migration and init jobs keep
   `database.urlFromSecret`.
+- Storage and console settings for a Google Workspace directory sync on a
+  single sign-on connection: schedule, preview, member states and the
+  `directory` grant source. The sync itself runs in Preloop Enterprise; the
+  settings stay hidden on a server without it. The single sign-on tab also
+  sets the session length (`session_max_age_seconds`).
 
 ### Security
 

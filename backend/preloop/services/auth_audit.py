@@ -11,6 +11,10 @@ from sqlalchemy.orm import Session
 
 from preloop.models import models
 from preloop.models.crud import crud_audit_log, crud_person
+from preloop.models.models.enterprise_sso import (
+    SSO_DIRECTORY_MEMBER_STATES,
+    SSO_DIRECTORY_MODES,
+)
 from preloop.services.audit.service import AuditActionType
 
 logger = logging.getLogger(__name__)
@@ -44,6 +48,33 @@ _SAFE_FIELDS = frozenset(
         "passkey_count",
     }
 )
+# Directory sync rows say how much changed, never who or which group. These
+# keys therefore accept integers, booleans or a known code and nothing else.
+_DIRECTORY_COUNT_FIELDS = frozenset(
+    {
+        "users_read_count",
+        "groups_read_count",
+        "governed_count",
+        "active_count",
+        "unmatched_count",
+        "offboard_count",
+        "restore_count",
+        "role_change_count",
+        "group_missing_count",
+        "owner_skipped_count",
+        "seat_refused_count",
+        "consecutive_failures",
+        "duration_ms",
+        "interval_seconds",
+        "stale_after_seconds",
+    }
+)
+_DIRECTORY_FLAG_FIELDS = frozenset({"credential_changed", "require_mapped_group"})
+_DIRECTORY_CODE_FIELDS = {
+    "mode": frozenset(SSO_DIRECTORY_MODES),
+    "directory_state": frozenset(SSO_DIRECTORY_MEMBER_STATES),
+    "hold_reason": frozenset({"mass_offboard"}),
+}
 
 
 # Application logs accept known codes only; the audit payload is unchanged.
@@ -98,6 +129,13 @@ _SSO_CHANGE_FIELDS = frozenset(
         "default_role",
         "jit_enabled",
         "attribute_mapping",
+        "mode",
+        "customer_id",
+        "service_account_key",
+        "delegated_subject",
+        "interval_seconds",
+        "stale_after_seconds",
+        "require_mapped_group",
     }
 )
 _MAX_AUDIT_OWNER_IDS = 100
@@ -160,6 +198,15 @@ def sanitize_auth_payload(details: Mapping[str, Any] | None) -> dict[str, Any]:
                 value = _identity_url(value, issuer=key == "oidc_issuer")
             if value is not None:
                 clean[key] = value[: _SSO_IDENTIFIER_LIMITS[key]]
+        elif key in _DIRECTORY_COUNT_FIELDS:
+            if isinstance(value, int) and not isinstance(value, bool):
+                clean[key] = value
+        elif key in _DIRECTORY_FLAG_FIELDS:
+            if isinstance(value, bool):
+                clean[key] = value
+        elif key in _DIRECTORY_CODE_FIELDS:
+            if isinstance(value, str) and value in _DIRECTORY_CODE_FIELDS[key]:
+                clean[key] = value
         elif key in _SAFE_FIELDS and isinstance(value, (str, UUID, int, bool)):
             clean[key] = (
                 str(value)[: 12 if key in {"prefix", "scim_token_prefix"} else 128]
