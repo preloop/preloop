@@ -310,7 +310,7 @@ async def test_push_excerpts_only_reach_decision_capable_devices(
         assert message["platform"] == platform
         assert "Review sensitive text" in message["body"]
         assert REASON in message["body"]
-        assert message["priority"] == ("high" if escalated else "normal")
+        assert message["priority"] == "high"
         title = "Escalated Approval" if escalated else "New Approval Request"
         assert message["title"] == f"{title} · Example agent"
         assert message["data"]["request_path"] == f"/console/approval/{request_row.id}"

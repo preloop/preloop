@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +119,9 @@ type permissionCheckRequest struct {
 	// ApprovalRequestID is the id the hook proposes for an approval this call
 	// creates, so it can expire that approval when its own deadline passes.
 	ApprovalRequestID string `json:"approval_request_id,omitempty"`
+	// AcceptsPromptAnswers says this CLI reads prompt_answered_by, so a setting
+	// may answer Claude Code's own prompt without a person.
+	AcceptsPromptAnswers bool `json:"accepts_prompt_answers,omitempty"`
 	// ExtensionContentHash is the inventory hash of the skill, command or
 	// subagent a Claude Code call invokes, resolved on this device. With
 	// runtime denial on, Preloop denies an approved definition whose hash was
@@ -153,6 +157,9 @@ type permissionCheckResponse struct {
 	// ReasonCode marks an answer that is a setup problem rather than a rule or
 	// a person's decision, for example approval_unavailable.
 	ReasonCode string `json:"reason_code,omitempty"`
+	// PromptAnsweredBy says what the account's setting let answer Claude Code's
+	// own prompt instead of a person; empty for every other decision.
+	PromptAnsweredBy string `json:"prompt_answered_by,omitempty"`
 }
 
 // approvalOutcome is the Preloop decision, separate from the native tool result.
@@ -181,7 +188,10 @@ type hookDecision struct {
 	// back to the model, empty on the (overwhelmingly common) turn with no
 	// pending note. See agents_permission_hook_notes.go for the per-harness
 	// field it lands in.
-	OperatorNote    string
+	OperatorNote string
+	// OutcomeNote is the outcome of a held approval, for the one agent that
+	// asked. Unlike an operator note it never goes to the rest of the session.
+	OutcomeNote     string
 	ApprovalOutcome *approvalOutcome
 	// SystemMessage is shown to the terminal user (not the model): who
 	// decided a Preloop approval the call waited on.
@@ -338,15 +348,15 @@ func runAgentsPermissionHook(cmd *cobra.Command, args []string) error {
 			if err != nil {
 				return err
 			}
-			block := "Preloop approval outcome:\n" + string(data)
+			block := approvalOutcomeHeading + ":\n" + string(data)
 			switch {
 			case (source == permissionSourceCodexCLI || claudePrompt) && event == "PermissionRequest" && decision.Behavior == "deny":
 				// The host reads PermissionRequest's message only on a denial.
 				decision.Reason += "\n\n" + block
 			case source == permissionSourceClaudeCode, source == permissionSourceCodexCLI, source == permissionSourceCursor:
-				// Non-carrying events use the existing session spool. The
-				// next carrying PreToolUse hands the decision to the model.
-				decision.OperatorNote = strings.TrimSpace(decision.OperatorNote + "\n\n" + block)
+				// Non-carrying events use the session spool. The next carrying
+				// PreToolUse of the same agent hands the decision to the model.
+				decision.OutcomeNote = block
 			}
 		}
 		if routeErr == nil {
@@ -1147,6 +1157,41 @@ func permissionTransportError(err error) error {
 	return original
 }
 
+// permissionCheckBusyRetries is how many times a check is sent again after the
+// server answered 503 with Retry-After. Without such an answer nothing is
+// retried, and after the last one the 503 is handled as before.
+const permissionCheckBusyRetries = 2
+
+// permissionCheckBusyWaitCap bounds the wait the server may ask for.
+const permissionCheckBusyWaitCap = 5 * time.Second
+
+// permissionCheckBusyWaitUnit is the unit of Retry-After; tests shorten it.
+var permissionCheckBusyWaitUnit = time.Second
+
+// permissionCheckBusyWait reports whether the server declared itself briefly
+// unable to decide, and how long to wait before asking again. Only a 503 that
+// carries Retry-After counts: the server sends it when it could not get to the
+// decision, never with a decision. Any other status, a 503 from a proxy
+// included, keeps its meaning.
+func permissionCheckBusyWait(resp *http.Response) (time.Duration, bool) {
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		return 0, false
+	}
+	header := strings.TrimSpace(resp.Header.Get("Retry-After"))
+	if header == "" {
+		return 0, false
+	}
+	seconds, err := strconv.Atoi(header)
+	if err != nil || seconds < 1 {
+		seconds = 1
+	}
+	wait := time.Duration(seconds) * permissionCheckBusyWaitUnit
+	if limit := permissionCheckBusyWaitCap; wait > limit {
+		wait = limit
+	}
+	return wait, true
+}
+
 // callPermissionCheck POSTs the request to the permission-check endpoint with a
 // long timeout (the endpoint blocks for human approval). A dedicated client is
 // used because the shared api.Client enforces a short 30s timeout.
@@ -1183,6 +1228,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 	}
 	endpoint := strings.TrimRight(baseURL, "/") + permissionCheckPath
 	var resp *http.Response
+	busyRetries := 0
 	for attempt := 1; ; attempt++ {
 		var phase permissionAttempt
 		trace := phase.trace(func() func() { return startApprovalWaitNotice(baseURL, req, time.Until(deadline)) })
@@ -1202,7 +1248,16 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		if err != nil {
 			return permissionCheckResponse{}, fmt.Errorf("request failed: %w", err)
 		}
-		break
+		wait, busy := permissionCheckBusyWait(resp)
+		if !busy || busyRetries >= permissionCheckBusyRetries || time.Until(deadline) <= wait {
+			break
+		}
+		// The server answered that it could not look just now and when to ask
+		// again. Asking again is still its decision; giving up here would
+		// turn a pause of seconds into a denied tool call.
+		busyRetries++
+		_ = resp.Body.Close()
+		time.Sleep(wait)
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
@@ -1234,6 +1289,7 @@ func callPermissionCheckWithTLS(baseURL, token string, req permissionCheckReques
 		"review_url":           &decoded.ReviewURL,
 		"approval_outcome":     &decoded.ApprovalOutcome,
 		"reason_code":          &decoded.ReasonCode,
+		"prompt_answered_by":   &decoded.PromptAnsweredBy,
 	}
 	for name, destination := range destinations {
 		raw, present := fields[name]

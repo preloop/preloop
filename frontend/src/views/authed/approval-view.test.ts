@@ -1934,6 +1934,43 @@ describe('ApprovalView', () => {
       expect(context.textContent).not.to.contain('escalated this call');
     });
 
+    it("links one of Claude Code's own prompts to its setting", async () => {
+      const open = async (rule_context: object | null, extra = {}) => {
+        fetchStub?.restore?.();
+        fetchStub = createFetchStub({
+          request: pendingRequest({
+            managed_agent_id: 'agent-1',
+            rule_context: rule_context as any,
+            ...extra,
+          }),
+          history: [],
+        });
+        const element = await fixture<ApprovalView>(
+          html`<approval-view .requestId=${'req-1'}></approval-view>`
+        );
+        await waitUntil(() => !(element as any).loading);
+        (element as any).permissions = null;
+        (element as any).permissionsLoaded = true;
+        await element.updateComplete;
+        return element.shadowRoot!.querySelector('[data-prompt-setting]');
+      };
+      const prompt = {
+        source: 'agent_permission_hook',
+        asked_locally_on_expiry: true,
+      };
+      expect((await open(prompt))!.getAttribute('href')).to.contain(
+        '/console/agents/agent-1?tab=tools#claude-code-prompts'
+      );
+      expect(
+        await open(prompt, {
+          status: 'approved',
+          auto_approved_reason: 'claude_code_prompts_auto',
+        }),
+        'an automatic answer is where people look for the setting'
+      ).to.exist;
+      expect(await open({ source: 'agent_permission_hook' })).to.not.exist;
+    });
+
     it('names the standing native setting without a bypass id', async () => {
       fetchStub = createFetchStub({
         request: pendingRequest({

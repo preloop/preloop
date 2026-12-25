@@ -38,6 +38,7 @@ from preloop.models.schemas.approval_request import (
 )
 from preloop.models.crud import crud_work_case
 from preloop.models.crud.approval_request import (
+    awaiting_decision_async,
     crud_approval_request,
     get_approval_request_async,
     get_approval_request_for_update_async,
@@ -559,6 +560,17 @@ async def _send_delayed_approval_email(
         )
 
 
+def _push_expiration(expires_at: Optional[datetime]) -> Dict[str, int]:
+    """Tell APNs when to stop trying, so a phone back online gets live requests."""
+    if not isinstance(expires_at, datetime):
+        return {}
+    deadline = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+    if deadline <= datetime.now(UTC):
+        # A tools halt holds the request open past its deadline.
+        return {}
+    return {"expiration": int(deadline.timestamp())}
+
+
 async def _send_android_push_transport(
     *,
     token: str,
@@ -589,6 +601,7 @@ async def _send_android_push_transport(
     from preloop.services.push_proxy import send_push_via_proxy
 
     is_question = data.get("request_kind") == "question"
+    app_renders = is_question or data.get("request_kind") == "approval"
     options = data.get("question_options")
     if is_question and isinstance(options, list) and len(options) > 3:
         # Android notifications support three actions. APNs can offer four
@@ -611,7 +624,9 @@ async def _send_android_push_transport(
             body=body,
             data=data,
             priority=priority,
-            **({"data_only": True} if is_question else {}),
+            # The app has to build a request's notification to offer its
+            # actions. Android draws the other alerts itself.
+            **({"data_only": True} if app_renders else {}),
         )
     return {"success": False, "error": "no_push_transport_configured"}
 
@@ -657,6 +672,28 @@ class ApprovalService:
         """Return the checkout before calling providers or waiting on other workers."""
         if isinstance(self.db, (AsyncSession, SyncApprovalSession)):
             await self.db.run_sync(end_read_transaction)
+
+    async def _still_awaiting_decision(self, request_id: uuid.UUID) -> bool:
+        """Check right before a send that a decision has not landed meanwhile.
+
+        A failed check does not hold the notification back: a late message is
+        a nuisance, a missing one leaves the agent blocked.
+        """
+        if not isinstance(self.db, (AsyncSession, SyncApprovalSession)):
+            return True
+        try:
+            due = await awaiting_decision_async(self.db, request_id)
+            await self._end_read_transaction()
+        except Exception as exc:
+            logger.warning(
+                "Could not recheck approval %s before notifying: %s",
+                request_id,
+                type(exc).__name__,
+            )
+            return True
+        if not due:
+            logger.info("Not notifying about %s: no longer pending", request_id)
+        return due
 
     async def _enqueue_approval_webhook(
         self, approval_request: ApprovalRequest, event_type: str
@@ -2668,7 +2705,11 @@ class ApprovalService:
             else f"[BYPASS] {reason}",
             **(
                 {"audit_details": {"auto_approved_reason": reason_code}}
-                if reason_code == AutoApprovedReason.TIMEOUT
+                if reason_code
+                in (
+                    AutoApprovedReason.TIMEOUT,
+                    AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO,
+                )
                 else {}
             ),
         )
@@ -2995,19 +3036,15 @@ class ApprovalService:
                     escape_chat_markdown(line).replace("@", "@\u200b") for line in lines
                 )
                 message = {
-                    "text": f"{message_text}\n[Review this request]({review_url})",
+                    "text": message_text,
                     "attachments": [
                         {
-                            "color": "#f2c744",
+                            # An incoming webhook carries no identity, so this
+                            # opens the request. Mattermost has no link buttons.
+                            "color": "#F2A93B",
                             "fallback": headline.replace("@", "@\u200b"),
-                            "actions": [
-                                {
-                                    "type": "button",
-                                    "text": "Review",
-                                    "url": review_url,
-                                    "style": "primary",
-                                }
-                            ],
+                            "title": "Review this request",
+                            "title_link": review_url,
                         }
                     ],
                 }
@@ -3343,6 +3380,12 @@ class ApprovalService:
         await self._end_read_transaction()
         if isinstance(inspection, dict):
             summary = inspection_question(tool_name, inspection)
+        elif standing_bypass_reason == AutoApprovedReason.CLAUDE_CODE_PROMPTS_AUTO:
+            # Claude Code waits for this answer and nobody is asked, so the
+            # record does not wait for a model to phrase the question.
+            summary = fallback_approval_summary(
+                tool_name, approval_request.tool_args or {}
+            )
         else:
             summary = fallback_approval_summary(
                 tool_name, approval_request.tool_args or {}
@@ -3494,11 +3537,19 @@ class ApprovalService:
                 f"decision={ai_result.decision}, confidence={ai_result.confidence:.2f}"
             )
 
-            from preloop.services.approval_window import asked_locally_on_expiry
+            from preloop.services.approval_window import (
+                AI_REVIEW_MAY_APPROVE,
+                asked_locally_on_expiry,
+            )
 
             # A question the program also asks its own user is for a person.
-            # The AI review is kept as advice and never decides it.
-            person_only = asked_locally_on_expiry(rule_context)
+            # The AI review is kept as advice. It decides only where a setting
+            # lets it approve, and even then it cannot refuse.
+            person_only = asked_locally_on_expiry(rule_context) and not (
+                ai_result.decision == "approve"
+                and (rule_context or {}).get(AI_REVIEW_MAY_APPROVE) is True
+                and ai_result.confidence >= approval_workflow.ai_confidence_threshold
+            )
             fallback = (
                 "escalate" if person_only else approval_workflow.ai_fallback_behavior
             )
@@ -3963,6 +4014,13 @@ class ApprovalService:
         )
         for channel in workflow_channels:
             if channel in ["slack", "mattermost", "teams", "webhook"]:
+                # A chat post cannot be taken back. A generic webhook still
+                # gets its created event, as receivers pair it with the outcome.
+                if channel != "webhook" and not await self._still_awaiting_decision(
+                    approval_request.id
+                ):
+                    results[channel] = {"success": True, "sent": 0, "skipped": True}
+                    continue
                 try:
                     result = await self.post_webhook_notification(
                         approval_request, approval_workflow
@@ -4412,8 +4470,13 @@ class ApprovalService:
         skipped_count = 0
         not_configured = False
 
-        for user_id in approver_user_ids:
+        for position, user_id in enumerate(approver_user_ids):
             try:
+                # SMTP takes long enough for a decision to land between two
+                # recipients, so check again before each message.
+                if not await self._still_awaiting_decision(approval_request.id):
+                    skipped_count += len(approver_user_ids) - position
+                    break
                 # Check if user has email notifications disabled (already fetched)
                 if user_id in email_disabled_users:
                     logger.debug(
@@ -4736,6 +4799,14 @@ class ApprovalService:
             )
             return {"success": True, "sent": 0, "failed": 0, "no_devices": True}
 
+        if not await self._still_awaiting_decision(approval_request.id):
+            return {
+                "success": True,
+                "sent": 0,
+                "failed": 0,
+                "skipped": len(ios_tokens) + len(android_tokens),
+            }
+
         # Derive priority safely - ApprovalRequest doesn't have a priority field
         # Default to "medium" for normal requests
         priority_str = (
@@ -4775,6 +4846,10 @@ class ApprovalService:
             ),
         )
 
+        from preloop.services.chat_approval_context import values_withheld
+
+        content_withheld = values_withheld(approval_request)
+
         @cache
         def push_payload(
             caller: str | None, with_content: bool, native: bool
@@ -4783,6 +4858,9 @@ class ApprovalService:
             recipient_review = policy_review(approval_request, caller=caller)
             return NotificationPayloadBuilder.new_approval_request(
                 **payload_kwargs,
+                review_required=content_withheld
+                if not recipient_review
+                else excerpt is None or not with_content,
                 agent_name=caller,
                 summary=recipient_review.question
                 if recipient_review
@@ -4794,8 +4872,13 @@ class ApprovalService:
 
         default_caller = notification_caller(approval_request.managed_agent_name)
 
-        apns_priority = 10 if priority_str in ["urgent", "high"] else 5
-        fcm_priority = "high" if priority_str in ["urgent", "high"] else "normal"
+        # An agent is blocked until somebody answers, so every request is sent
+        # for immediate delivery. APNs priority 5 and FCM "normal" let the
+        # device hold an alert back to save power; both still report success.
+        # ``priority_str`` only sets how loud the notification is.
+        apns_priority = 10
+        fcm_priority = "high"
+        expiration = _push_expiration(approval_request.expires_at)
 
         sent_count = 0
         failed_count = 0
@@ -4889,6 +4972,7 @@ class ApprovalService:
                         device_token=token,
                         payload=device_payload,
                         priority=apns_priority,
+                        **expiration,
                     )
 
                     if success:
@@ -4946,7 +5030,7 @@ class ApprovalService:
                         title=alert["title"],
                         body=alert["body"],
                         data=device_payload["data"],
-                        priority="high" if apns_priority == 10 else "normal",
+                        priority="high",
                         apns_environment=apns_env,
                         category=device_payload["aps"].get("category"),
                     )
@@ -5488,6 +5572,9 @@ class ApprovalService:
             logger.info("Sent %d escalation emails", emails_sent)
             return escalation_user_ids, ios_tokens_list, android_tokens_list
 
+        if not await self._still_awaiting_decision(approval_request.id):
+            return {"success": True, "skipped": True, "reason": "resolved"}
+
         # Run sync operations in thread pool
         escalation_user_ids, ios_tokens, android_tokens = await loop.run_in_executor(
             _sync_db_executor, _get_escalation_users_and_send_emails
@@ -5511,6 +5598,7 @@ class ApprovalService:
             }
 
         # Build escalation notification payload (redact tool_args for display)
+        from preloop.services.chat_approval_context import values_withheld
         from preloop.services.external_approval import external_url
         from preloop.utils.redaction import redact_dict
 
@@ -5523,6 +5611,7 @@ class ApprovalService:
             tool_args=redact_dict(approval_request.tool_args or {}),
             summary=approval_request.summary,
             rule_context=approval_request.rule_context,
+            review_required=values_withheld(approval_request),
             external_url=external_url(approval_request),
             account_id=str(approval_request.account_id),
             runtime_session_id=(
@@ -5558,6 +5647,7 @@ class ApprovalService:
                         device_token=token,
                         payload=payload,
                         priority=10,  # High priority
+                        **_push_expiration(approval_request.expires_at),
                     )
                     if success:
                         sent_count += 1

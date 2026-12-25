@@ -186,6 +186,19 @@ describe('approvalStatusLabel', () => {
   });
 });
 
+describe('approvalDecisionCause', () => {
+  it("names the setting that answers Claude Code's own prompts", () => {
+    const cause = approvalDecisionCause({
+      status: 'approved',
+      auto_approved_reason: 'claude_code_prompts_auto',
+    } as never);
+    expect(cause.label).to.equal('Approved automatically');
+    expect(cause.description).to.equal(
+      "Auto-approved by the setting for Claude Code's own prompts. No person reviewed this call."
+    );
+  });
+});
+
 describe('approvalOutcomeLabel', () => {
   const run = { at: '2026-01-01T00:00:00Z', status: 'executed' as const };
   it('claims no timeout where Claude Code also asked in its terminal', () => {

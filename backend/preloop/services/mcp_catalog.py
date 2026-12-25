@@ -334,6 +334,27 @@ def action_phrase(
 # ----------------------------------------------------------------------
 
 
+def is_starter_allow(condition: Optional[str], description: Optional[str]) -> bool:
+    """Whether an allow rule reads exactly as a catalog server offers it.
+
+    An edited rule no longer matches, so it counts as the account's own.
+
+    Args:
+        condition: The rule's condition, ``None`` for every call.
+        description: The rule's description.
+
+    Returns:
+        True for an unedited starter rule that allows.
+    """
+    return any(
+        rule.action == "allow"
+        and rule.label == description
+        and server.starter_condition(rule) == (condition or None)
+        for server in load_catalog().servers
+        for rule in server.starter_rules
+    )
+
+
 class StarterRuleResult(BaseModel):
     """What applying one starter rule did."""
 
