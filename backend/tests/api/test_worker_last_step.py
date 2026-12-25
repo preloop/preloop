@@ -139,7 +139,7 @@ def test_the_last_step_pairs_a_call_with_its_result(
     step = last_step(client, spawn)
     assert step["tool"] == "Bash"
     assert "make docs" in step["input"]
-    assert "exit 2" in step["output"]
+    assert step["output"] == "exit 2"
     # The gate records the same call a moment later, under its short name.
     crud_runtime_session_activity.log_tool_call(
         db_session,
@@ -339,6 +339,23 @@ def test_secrets_do_not_come_through(
         assert len(part) <= 500
         for secret in ("sk-exam", "abcdef0123", "opensesame", "MIIexample"):
             assert secret not in part
+
+
+def test_a_secret_inside_a_text_block_does_not_come_through(
+    db_session: Session, client: TestClient, add: Callable[..., Worker]
+) -> None:
+    """Unpacking the blocks of a result keeps both kinds of redaction."""
+    spawn, _ = add("failed")
+    capture(db_session, spawn, calls=[("a", "Bash", {"command": "env"})], ago=20)
+    blocks = [{"type": "text", "text": '{"password": "hunter-example", "ok": 1}'}]
+    capture(db_session, spawn, results=[("a", blocks)], ago=10)
+    assert "hunter-example" not in last_step(client, spawn)["output"]
+    other, _ = add("failed")
+    capture(db_session, other, calls=[("b", "Bash", {"command": "env"})], ago=20)
+    blocks = [{"type": "text", "text": f"key {SECRET}"}, {"type": "text", "text": "x"}]
+    capture(db_session, other, results=[("b", blocks)], ago=10)
+    output = last_step(client, other)["output"]
+    assert SECRET not in output and output.endswith("x")
 
 
 def test_long_parts_are_cut_and_withheld_content_is_null(

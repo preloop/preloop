@@ -70,6 +70,16 @@ class _Call:
     output: Any = None
 
 
+def _parsed(value: Any) -> Any:
+    """Read text that holds a JSON object or list. Other values stay as is."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            return json.loads(value)
+        except (ValueError, RecursionError):
+            pass
+    return value
+
+
 def _shown(value: Any) -> str | None:
     """Redact a recorded value as the server does for tool text, then cut it.
 
@@ -77,11 +87,7 @@ def _shown(value: Any) -> str | None:
     """
     from preloop.services.model_gateway_events import redact_sensitive_text
 
-    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
-        try:
-            value = json.loads(value)
-        except (ValueError, RecursionError):
-            pass
+    value = _parsed(value)
     if isinstance(value, (dict, list)):
         value = json.dumps(redact(value), ensure_ascii=False, default=str)
     if not isinstance(value, str) or value.strip() in WITHHELD:
@@ -137,7 +143,12 @@ def _captured(rows: Iterable[tuple[datetime, Any]]) -> list[_Call]:
         ]
         for entry in entries:
             if entry.get("kind") == "result" and entry.get("call_id"):
-                results.setdefault(entry["call_id"], _text(entry))
+                # The capture stores a list of content blocks as JSON text.
+                found = _parsed(_text(entry))
+                results.setdefault(
+                    entry["call_id"],
+                    _content(found) if isinstance(found, list) else found,
+                )
         # A request repeats older calls. Only the answer holds a new one.
         asked = [
             entry
