@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import { disclose } from '../console-motion';
 import { auditHref } from '../utils/audit-link';
 import { REST_API_PREFIX } from '../api-path';
@@ -659,7 +660,9 @@ export function feedEventFromAuditGroup(
       };
     }
     case 'tool_call': {
-      const tool = String(event.resource_id || details.tool_name || 'a tool');
+      const tool = visibleLine(
+        String(event.resource_id || details.tool_name || 'a tool')
+      );
       // A busy hour is a wall of "update_pull_request ran", so every tool
       // line leads with who called it: the agent when the audit knows it,
       // the flow run or session principal otherwise. The row then opens on
@@ -865,7 +868,9 @@ export function feedEventFromAuditGroup(
     case 'approval_approved':
     case 'approval_denied':
     case 'approval_expired': {
-      const tool = String(details.tool_name || event.resource_id || 'a tool');
+      const tool = visibleLine(
+        String(details.tool_name || event.resource_id || 'a tool')
+      );
       const requestId = details.approval_request_id || event.resource_id;
       const href = requestId
         ? `/console/approval/${requestId}`
@@ -1126,7 +1131,7 @@ export function feedEventFromRealtime(
 
   if (topic === 'approvals') {
     const requestId = String(message.approval_request_id || '');
-    const tool = message.tool_name || 'a tool';
+    const tool = visibleLine(message.tool_name || 'a tool');
     const agent = message.managed_agent_name
       ? ` (${message.managed_agent_name})`
       : '';

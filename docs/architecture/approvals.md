@@ -73,7 +73,12 @@ reads them as one name and would show one of the two values. This covers
 canonical equivalence only: no client folds case or compatibility forms.
 
 Older requests are not rewritten. Characters that hide or reverse text are
-written out (`\u{202E}`) in the title, subtitle and body of every push.
+written out (`\u{202E}`) in the title, subtitle and body of every push, and
+wherever the console draws a text of a call. The list is `HIDDEN_RANGES` in
+`preloop.utils.visible_text`; run `python scripts/generate_hidden_characters.py`
+after changing it. The console applies the rule only where it draws
+(`frontend/src/utils/visible-text.ts`): the API, answers, copied text and rules
+keep the text as it came.
 
 ## Check native approval readiness
 

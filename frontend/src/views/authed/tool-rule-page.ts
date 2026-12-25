@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { setBuiltinPrefix, toolLabel } from '../../utils/tool-label';
@@ -2440,12 +2441,12 @@ export class ToolRulePage extends LitElement {
     return html`<div class="argument">
       <input
         type="checkbox"
-        aria-label=${'Match ' + field}
+        aria-label=${'Match ' + visibleLine(field)}
         .checked=${selected}
         @change=${() => this.patch({ fields: toggle(d.fields, field) })}
       />
       <div>
-        <b>${field}</b>
+        <b>${visibleLine(field)}</b>
         ${
           language !== 'text'
             ? html`<approval-code
@@ -2454,11 +2455,13 @@ export class ToolRulePage extends LitElement {
               ></approval-code>`
             : long
               ? html`<details>
-                  <summary>${shortValue(literal, 96)} Full value</summary>
+                  <summary>
+                    ${shortValue(visibleText(literal), 96)} Full value
+                  </summary>
                   <pre tabindex="0">
-${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
+${visibleText(typeof value === 'string' ? value : JSON.stringify(value, null, 2))}</pre>
                 </details>`
-              : html`<pre>${literal}</pre>`
+              : html`<pre>${visibleText(literal)}</pre>`
         }
         ${
           long && selected && typeof value === 'string'
@@ -2524,7 +2527,7 @@ ${typeof value === 'string' ? value : JSON.stringify(value, null, 2)}</pre>
           }}
         >
           <option value="">Choose a call</option>
-          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(JSON.stringify(call.arguments), 48)}</option>`)}
+          ${calls.map((call, i) => html`<option value=${call.event_id || ''} ?selected=${call === this.call}>${call === this.pinned ? (this.params.has('from_activity') ? 'Activity call' : 'Approval call') : i + 1 + ' · ' + (call.called_at ? new Date(call.called_at).toLocaleString() : 'Recorded call') + ' · ' + shortValue(visibleLine(JSON.stringify(call.arguments)), 48)}</option>`)}
         </select></label
       >
       ${

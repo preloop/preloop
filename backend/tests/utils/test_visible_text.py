@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import runpy
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,6 +17,15 @@ from preloop.services.push_notifications.notification_payloads import (
 from preloop.utils.visible_text import visible_push_payload, visible_text
 
 RLO = "\u202e"
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_console_list_is_the_generated_one() -> None:
+    """The console's copy is written from the Python list, never by hand."""
+    script = runpy.run_path(str(ROOT / "scripts/generate_hidden_characters.py"))
+    assert (ROOT / "frontend/src/generated/hidden-characters.ts").read_text(
+        encoding="utf-8"
+    ) == script["render_console"]()
 
 
 @pytest.mark.parametrize(

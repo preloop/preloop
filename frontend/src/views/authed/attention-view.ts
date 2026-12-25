@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { disclose } from '../../console-motion';
 import { ActivityRefresh, isAgentActivity } from '../../utils/activity-refresh';
 import {
@@ -1506,7 +1507,7 @@ export class AttentionView extends AuthedElement {
                         selected_option: option,
                       })}
                   >
-                    ${option}
+                    ${visibleText(option)}
                     ${
                       option === human.defaultOption
                         ? html`<span class="suggested-label">suggested</span>`
@@ -1541,7 +1542,9 @@ export class AttentionView extends AuthedElement {
       context.source ? `From: ${context.source}` : '',
     ].filter(Boolean);
     return parts.length > 0
-      ? html`<span class="row-detail human-context">${parts.join(' · ')}</span>`
+      ? html`<span class="row-detail human-context"
+          >${visibleLine(parts.join(' · '))}</span
+        >`
       : nothing;
   }
 
@@ -1554,7 +1557,7 @@ export class AttentionView extends AuthedElement {
     if (!brief) return nothing;
     return html`<div class="agent-brief">
       <span class="agent-brief-label">Agent's plan (written by the agent)</span>
-      <span class="agent-brief-text">${brief}</span>
+      <span class="agent-brief-text">${visibleText(brief)}</span>
     </div>`;
   }
 
@@ -1583,8 +1586,8 @@ export class AttentionView extends AuthedElement {
     return html`<span class="default-note"
       >${
         human.dueAt
-          ? ` · ${human.defaultOption} applies ${formatLocalDateTime(human.dueAt)}`
-          : ` · ${human.defaultOption} suggested`
+          ? ` · ${visibleLine(human.defaultOption)} applies ${formatLocalDateTime(human.dueAt)}`
+          : ` · ${visibleLine(human.defaultOption)} suggested`
       }</span
     >`;
   }

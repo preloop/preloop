@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import './approval-code';
 import { sqlStatements } from '../utils/sql-inspection';
 import { argumentLanguage, type Inspection } from '../utils/argument-language';
@@ -18,7 +19,7 @@ export function requestOutline(inspection: Inspection) {
   if (!inspection) return nothing;
   if ('statements' in inspection) return sqlStatements(inspection);
   return html`<ol>
-      ${inspection.requests.map((r) => html`<li><code>${r.method} ${r.path}</code></li>`)}
+      ${inspection.requests.map((r) => html`<li><code>${visibleLine(`${r.method} ${r.path}`)}</code></li>`)}
     </ol>
     ${inspection.complete ? nothing : html`<p>The code could not be fully read.</p>`}`;
 }
@@ -76,6 +77,7 @@ export class ApprovalRequestContent extends LitElement {
     }
   `;
 
+  /** Spans count the characters that were sent, so each piece is cut first. */
   private highlight(text: string, spans: [number, number][]) {
     const chars = Array.from(text);
     const parts = [];
@@ -84,11 +86,13 @@ export class ApprovalRequestContent extends LitElement {
       const end = Math.min(rawEnd, chars.length);
       const first = Math.max(cursor, start);
       if (first >= chars.length || end <= first) continue;
-      parts.push(chars.slice(cursor, first).join(''));
-      parts.push(html`<mark>${chars.slice(first, end).join('')}</mark>`);
+      parts.push(visibleText(chars.slice(cursor, first).join('')));
+      parts.push(
+        html`<mark>${visibleText(chars.slice(first, end).join(''))}</mark>`
+      );
       cursor = end;
     }
-    parts.push(chars.slice(cursor).join(''));
+    parts.push(visibleText(chars.slice(cursor).join('')));
     return parts;
   }
 
@@ -139,7 +143,7 @@ export class ApprovalRequestContent extends LitElement {
       ? html`<dl>
           ${entries.map(
             ([key, value]) =>
-              html`<dt>${key}</dt>
+              html`<dt>${visibleLine(key)}</dt>
                 <dd>${this.value(value, path ? `${path}.${key}` : key)}</dd>`
           )}
         </dl>`
@@ -153,7 +157,7 @@ export class ApprovalRequestContent extends LitElement {
           ? [[0, Array.from(segment.text).length] as [number, number]]
           : (segment.spans ?? []);
         return html`<div class="segment-label">
-            ${segment.role}${segment.flagged ? ' · Flagged segment' : ''}
+            ${visibleLine(segment.role)}${segment.flagged ? ' · Flagged segment' : ''}
           </div>
           <div class="segment">${this.text(segment.text, spans)}</div>`;
       });

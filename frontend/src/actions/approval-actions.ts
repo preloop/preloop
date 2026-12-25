@@ -1,3 +1,4 @@
+import { visibleLine } from '../utils/visible-text';
 import type { ConfirmDialogOptions } from '../components/confirm-dialog';
 import { consoleHref } from '../console-route-aliases';
 /**
@@ -41,19 +42,20 @@ export function denyConfirmation(call: {
   agent?: string | null;
   approvalsRequired?: number | null;
 }): ConfirmDialogOptions {
-  const agent = call.agent || 'The agent';
+  const agent = visibleLine(call.agent || 'The agent');
+  const tool = visibleLine(call.tool);
   const needed = call.approvalsRequired;
   return {
     title: 'Deny this request?',
     ...(needed === 1
       ? {
-          message: `${call.tool} will not run.`,
+          message: `${tool} will not run.`,
           detail: `${agent} is told it was denied.`,
         }
       : {
           message: needed
-            ? `${call.tool} will not run unless enough other people approve it.`
-            : `${call.tool} will not run, unless this request needs several approvals and others give them.`,
+            ? `${tool} will not run unless enough other people approve it.`
+            : `${tool} will not run, unless this request needs several approvals and others give them.`,
           detail: `${agent} is told when the request closes.`,
         }),
     confirmLabel: 'Deny',

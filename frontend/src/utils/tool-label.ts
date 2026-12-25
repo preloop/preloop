@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import type { ReactiveControllerHost } from 'lit';
 import { getConsoleReaderIdentity } from './console-auth-identity';
 
@@ -20,15 +21,20 @@ export function observeToolLabels(host: ReactiveControllerHost): void {
   });
 }
 
-/** Only labels use this spelling. Links, configuration and rules use name. */
+/**
+ * Only labels use this spelling. Links, configuration and rules use name.
+ * Hidden characters are written out: an agent can name a tool of its own.
+ */
 export function toolLabel(tool: { name: string; source?: string }): string {
-  return tool.source === 'builtin' &&
-    prefixedReader &&
-    prefixedReader === getConsoleReaderIdentity() &&
-    tool.name &&
-    !tool.name.startsWith('preloop_')
-    ? 'preloop_' + tool.name
-    : tool.name;
+  return visibleLine(
+    tool.source === 'builtin' &&
+      prefixedReader &&
+      prefixedReader === getConsoleReaderIdentity() &&
+      tool.name &&
+      !tool.name.startsWith('preloop_')
+      ? 'preloop_' + tool.name
+      : tool.name
+  );
 }
 
 /** Older call records identify the built-in server by its gateway name. */

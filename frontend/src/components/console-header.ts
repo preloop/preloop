@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../utils/visible-text';
 import {
   PersonalNotices,
   markNoticesRead,
@@ -1794,7 +1795,7 @@ export class ConsoleHeader extends LitElement {
       const body = question
         ? this.questionPrompt(approval)
         : approval.agent_reasoning
-          ? `${approvalRequesterName(approval)}: ${callLabel(approval)}: ${approval.agent_reasoning.substring(0, 100)}${approval.agent_reasoning.length > 100 ? '...' : ''}`
+          ? `${approvalRequesterName(approval)}: ${callLabel(approval)}: ${visibleLine(approval.agent_reasoning.substring(0, 100))}${approval.agent_reasoning.length > 100 ? '...' : ''}`
           : `${approvalRequesterName(approval)} requests approval for ${callLabel(approval)}`;
 
       const notification = new Notification(
@@ -1843,7 +1844,7 @@ export class ConsoleHeader extends LitElement {
       const notification = new Notification(
         `${status.emoji} Approval ${status.title}`,
         {
-          body: `${toolName} was ${status.title.toLowerCase()}`,
+          body: `${visibleLine(toolName)} was ${status.title.toLowerCase()}`,
           icon: '/images/logos/preloop_logo_dark.svg',
           tag: `approval-resolved-${approvalId}`,
         }
@@ -2079,7 +2080,7 @@ export class ConsoleHeader extends LitElement {
   private questionPrompt(approval: ApprovalRequest): string {
     const prompt = approval.question ?? approval.tool_args?.question;
     return typeof prompt === 'string' && prompt.trim()
-      ? prompt
+      ? visibleText(prompt)
       : 'Agent question';
   }
 
@@ -2112,13 +2113,13 @@ export class ConsoleHeader extends LitElement {
                     size="small"
                     ?disabled=${this._processingApproval !== null}
                     @click=${(event: Event) => this.handleApprove(approval.id, event, option)}
-                    >${option}</sl-button
+                    >${visibleText(option)}</sl-button
                   >
                 `
               )
             : nothing
         }
-        ${options.length > 4 ? html`<span>${options.join(' · ')}</span>` : nothing}
+        ${options.length > 4 ? html`<span>${visibleText(options.join(' · '))}</span>` : nothing}
         ${
           needsPage
             ? html`<a href=${approvalDetailUrl(approval)}>Answer</a>`

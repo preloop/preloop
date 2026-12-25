@@ -1,3 +1,4 @@
+import { visibleLine, visibleText } from '../../utils/visible-text';
 import { saveGovernanceChange } from '../../utils/governance-change';
 import { approvalRouteLabel } from '../../utils/approval-route-label';
 import { onLiveReturn } from '../../utils/live-return';
@@ -1336,7 +1337,9 @@ export class ApprovalView extends AuthedElement {
   private get questionText(): string {
     const request = this.approvalRequest;
     if (!request) return '';
-    return request.question || request.summary || callLabel(request);
+    return visibleText(
+      request.question || request.summary || callLabel(request)
+    );
   }
 
   private isPendingQuestionOrCall(): boolean {
@@ -1818,7 +1821,9 @@ export class ApprovalView extends AuthedElement {
     const firstValue = Object.values(args).find(
       (value) => typeof value === 'string' && value.trim().length > 0
     ) as string | undefined;
-    return request.summary?.trim() || firstValue?.trim() || callLabel(request);
+    return visibleLine(
+      request.summary?.trim() || firstValue?.trim() || callLabel(request)
+    );
   }
 
   private formatToolArgs(args: Record<string, any>): string {
@@ -1827,10 +1832,9 @@ export class ApprovalView extends AuthedElement {
 
     // Replace escaped newlines with actual newlines for better readability
     // This handles strings that contain \n, \r\n, etc.
-    return jsonStr
-      .replace(/\\n/g, '\n')
-      .replace(/\\r/g, '\r')
-      .replace(/\\t/g, '\t');
+    return visibleText(
+      jsonStr.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t')
+    );
   }
 
   /** Frozen isolated-publication destinations persisted on the approval. */
@@ -1880,10 +1884,12 @@ export class ApprovalView extends AuthedElement {
             (destination) => html`
               <li>
                 <div class="timeline-body">
-                  <p class="timeline-detail">${destination.repository_url}</p>
+                  <p class="timeline-detail">
+                    ${visibleLine(destination.repository_url)}
+                  </p>
                   <p class="timeline-meta">
-                    ${destination.branch} · base ${destination.base} ·
-                    ${destination.head_sha}
+                    ${visibleLine(`${destination.branch} · base ${destination.base}`)}
+                    · ${destination.head_sha}
                   </p>
                 </div>
               </li>
@@ -2255,7 +2261,7 @@ export class ApprovalView extends AuthedElement {
         ? html`
             <div class="content-section">
               <h2>Request</h2>
-              <div class="reasoning-text">${request.summary}</div>
+              <div class="reasoning-text">${visibleText(request.summary)}</div>
             </div>
           `
         : '';
@@ -2407,7 +2413,7 @@ export class ApprovalView extends AuthedElement {
           ? html`<details class="content-section raw-details">
               <summary>Raw details</summary>
               <pre>
-${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2)}</pre>
+${visibleText(JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, null, 2))}</pre>
             </details>`
           : nothing
       }
@@ -2958,7 +2964,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
               @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
             >
               Always allow ${callLabel(request)} for
-              ${request.managed_agent_name || 'this agent'}
+              ${visibleLine(request.managed_agent_name || 'this agent')}
             </sl-checkbox>`
           : nothing
       }
@@ -3293,10 +3299,12 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
   }
 
   private renderIntent(request: ApprovalRequest, inCase = false) {
+    // On one line with its tags below: the block keeps white space.
+    const reasoning = visibleText(request.agent_reasoning ?? '');
     return request.agent_reasoning
       ? html`<div class="content-section" slot=${inCase ? 'intent' : nothing}>
           <h2>Why the agent wants this</h2>
-          <div class="reasoning-text">${request.agent_reasoning}</div>
+          <div class="reasoning-text">${reasoning}</div>
         </div>`
       : nothing;
   }
@@ -3317,8 +3325,10 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         <dl class="answer-list">
           ${Object.entries(answer).map(
             ([name, value]) => html`
-              <dt>${properties[name]?.title || name.replace(/_/g, ' ')}</dt>
-              <dd>${formatAnswerValue(value)}</dd>
+              <dt>
+                ${visibleLine(properties[name]?.title || name.replace(/_/g, ' '))}
+              </dt>
+              <dd>${visibleText(formatAnswerValue(value))}</dd>
             `
           )}
         </dl>
@@ -3346,7 +3356,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           request.requester_name
             ? html`<div class="fact">
                 <span class="fact-label">User</span
-                ><span>${request.requester_name}</span>
+                ><span>${visibleLine(request.requester_name)}</span>
               </div>`
             : nothing
         }
@@ -3354,7 +3364,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           request.server_name
             ? html`<div class="fact">
                 <span class="fact-label">Server</span
-                ><span>${request.server_name}</span>
+                ><span>${visibleLine(request.server_name)}</span>
               </div>`
             : nothing
         }
@@ -3364,7 +3374,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
             >${approvalTarget(request)?.startsWith('model.') ? 'Model' : 'Tool'}</span
           >
           <code
-            >${approvalTarget(request)?.startsWith('model.') ? request.tool_args.model || 'Unknown' : callLabel(request)}</code
+            >${approvalTarget(request)?.startsWith('model.') ? visibleLine(String(request.tool_args.model || 'Unknown')) : callLabel(request)}</code
           >
         </div>
         ${
@@ -3527,9 +3537,9 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
         serializeScopedToolRules(rules)
       );
       showToast(
-        `Rule added. Future ${callLabel(request)} calls from ${
+        `Rule added. Future ${callLabel(request)} calls from ${visibleLine(
           request.managed_agent_name || 'this agent'
-        } run without asking.`,
+        )} run without asking.`,
         'success',
         {
           label: 'Undo',
@@ -3737,7 +3747,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
                 @sl-change=${(e: any) => (this.alwaysAllow = e.target.checked)}
               >
                 Always allow ${callLabel(request)} for
-                ${request.managed_agent_name || 'this agent'}
+                ${visibleLine(request.managed_agent_name || 'this agent')}
               </sl-checkbox>`
             : ''
         }

@@ -1,3 +1,4 @@
+import { visibleLine } from './visible-text';
 import {
   SESSION_SUMMARIES_HREF,
   type SessionSummarySetting,
@@ -528,8 +529,9 @@ function approvalItems(
         !approval.my_decision
     )
     .map((approval) => {
-      const subject =
-        approval.summary || callLabel(approval) || 'Approval request';
+      const subject = visibleLine(
+        approval.summary || callLabel(approval) || 'Approval request'
+      );
       const title = approval.is_question ? `Question: ${subject}` : subject;
       // The server-resolved name first: `managed_agent_name` is denormalized
       // and empty on rows whose agent was only ever known by its id.

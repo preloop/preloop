@@ -418,6 +418,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The console writes out characters that hide text or turn it around, such as
+  `\u{202E}`, in every text of a call: tool, arguments, summary, question,
+  options, agent and its reasoning. Pushes did so already. The Inbox, the
+  approval pages, the session, the audit log and the rule editor all show the
+  same. Answers, copies and rules keep the text as it came.
 - An agent can no longer hide part of a call from the person who approves it. A
   call with an argument name that Preloop reserves (`_preloop_*` and a few
   others) is refused with a message that names the argument. An `is_question`
