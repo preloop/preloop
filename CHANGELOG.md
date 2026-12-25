@@ -499,6 +499,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a 36 ms link to the runner, a 40-chunk reply went from 3.6 s to 0.12 s
   (#2760). Older runners and servers keep the one-frame protocol.
 
+- **Set up review** accepts **Enable reviews** with a natively priced DeepSeek
+  model. The confirmation covered the moment the price was read, so it never
+  matched. A changed price, model, sign-in or scope is still refused.
+
+- Approving a held call no longer ends a hosted run on Kubernetes that paused
+  within its first minutes. The run saves its workspace before it pauses. If no
+  saved workspace can be restored, it continues from a fresh checkout and is
+  told so.
+
+- A run that hit its time limit is no longer blamed on a model call it had
+  recovered from.
+
+- New console: **Schedule** in the rollout plan opens the delivery reports page.
+
+- Inviting or creating a member beyond the plan's limit names the limit and a
+  plan that lifts it.
+
+- The flow editor saves on the first press after the page was open for a while.
+  If your access changed meanwhile, it says so and sends nothing.
+
+- Disconnecting a tracker removes its webhooks at the provider. The audit log
+  names each one that could not be removed.
+
+- A run that published a pull request says so and links it. The audit log
+  records it once, and finds it by the ticket's key.
+
 ### Added
 
 - Webhook-triggered flows can require signed deliveries (#1415). Setting
