@@ -249,7 +249,9 @@ def test_incomplete_policy_is_refused(field: str, value: object) -> None:
 def test_no_auxiliary_requests(review_request: ReviewRequest) -> None:
     """Check that the approved route itself refuses auxiliary requests."""
     service = review_request.service
-    with patch.object(service, "_runtime_session_summary_columns_available") as lookup:
+    with patch(
+        "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session"
+    ) as lookup:
         service._maybe_refresh_runtime_session_summary(
             runtime_session=SimpleNamespace(),
             usage=SimpleNamespace(status_code=200),
@@ -511,13 +513,14 @@ def test_summary_opt_out_skips_default_model_without_strict_route() -> None:
     context.pop("zdr_route")
     context["disable_session_summaries"] = True
     assert review_privacy.strict_context(service.auth_context) is None
-    with patch.object(
-        service, "_runtime_session_summary_columns_available", return_value=False
+    with patch(
+        "preloop.services.openai_gateway.crud_api_usage.count_successful_gateway_calls_for_session",
+        return_value=0,
     ) as lookup:
         for disabled in (True, False):
             context["disable_session_summaries"] = disabled
             service._maybe_refresh_runtime_session_summary(
-                runtime_session=SimpleNamespace(),
+                runtime_session=SimpleNamespace(id=uuid4()),
                 usage=SimpleNamespace(status_code=200),
                 request_payload={},
                 response_payload={},

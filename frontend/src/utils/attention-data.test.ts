@@ -399,8 +399,9 @@ describe('loadAttentionInputs', () => {
     expect(urls.some((url) => url.startsWith('/api/v1/approval-requests'))).to
       .be.false;
     expect(urls.some((url) => url.startsWith('/api/v1/agents'))).to.be.false;
-    expect(urls.some((url) => url.startsWith('/api/v1/runtime-sessions'))).to.be
-      .false;
+    // The list, not the summary setting under the same prefix.
+    expect(urls.some((url) => /^\/api\/v1\/runtime-sessions(\?|$)/.test(url)))
+      .to.be.false;
     expect(urls.some((url) => url.startsWith('/api/v1/flows/executions'))).to.be
       .false;
     expect(urls.some((url) => url.startsWith('/api/v1/budget/policies'))).to.be

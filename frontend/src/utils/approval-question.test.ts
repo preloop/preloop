@@ -2,6 +2,7 @@ import { expect } from '@open-wc/testing';
 import {
   approvalRuleAction,
   approvalRuleHref,
+  approvalTarget,
   classifierTiming,
 } from './approval-question';
 import type { ApprovalRequest } from '../types';
@@ -84,6 +85,25 @@ describe('approval rule drafts', () => {
       expect(approvalRuleAction(request)?.reason).to.be.a('string').and.not
         .empty;
     }
+  });
+});
+
+describe('approvalTarget', () => {
+  const held = (args: object, context: object) =>
+    approvalTarget({
+      tool_args: args,
+      rule_context: { source: 'sensitive_data_rule', ...context },
+    } as unknown as ApprovalRequest);
+
+  it("takes the server's word over an argument the agent named target", () => {
+    expect(held({ target: 'tool.result' }, { target: 'tool.args' })).to.equal(
+      'tool.args'
+    );
+    expect(held({}, { target: 'tool.result' })).to.equal('tool.result');
+  });
+
+  it('still reads a record that predates the server field', () => {
+    expect(held({ target: 'tool.result' }, {})).to.equal('tool.result');
   });
 });
 

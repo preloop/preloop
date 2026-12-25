@@ -560,3 +560,23 @@ async def test_preview_does_not_read_workspace_archive(world: SimpleNamespace) -
     assert preview["publication"]["would_publish"]
     assert statements
     assert not any("workspace_snapshot" in sql for sql in statements)
+
+
+@pytest.mark.parametrize("matched", [True, False])
+def test_rejected_controller_diagnostic(world: SimpleNamespace, matched: bool) -> None:
+    execution = saved(world)
+    rejection = {
+        "status": "rejected",
+        "category": "review_not_inspected",
+        "reasons": ["no_repository_inspection"],
+    }
+    execution.failure_category = rejection["category"]
+    execution.result_schema_validation = {"valid": True}
+    execution.result = {**RESULT, "_review_integrity": rejection if matched else {}}
+    execution.startup_receipt["_completion"]["review_integrity"] = rejection
+    original = deepcopy(execution.result)
+    preview = recovery.preview_stored(world.db, world.flow, execution)
+    assert preview["gates"]["schema"]["passed"] is matched
+    assert not preview["eligible"]
+    assert not preview["gates"]["terminal_outcome"]["passed"]
+    assert execution.result == original

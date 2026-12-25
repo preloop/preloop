@@ -496,6 +496,33 @@ class CRUDAIModel(CRUDBase[AIModel]):
             A model usable for server-side generation, or None when the
             account has no BYOK-backed model of that kind.
         """
+        candidates = self.list_server_side_models(
+            db, account_id=account_id, model_kind=model_kind
+        )
+        for ai_model in candidates:
+            if ai_model.is_default:
+                return ai_model
+        return candidates[0] if candidates else None
+
+    def list_server_side_models(
+        self,
+        db: Session,
+        *,
+        account_id: Optional[uuid.UUID | str] = None,
+        model_kind: str = "llm",
+    ) -> list[AIModel]:
+        """List the models Preloop can use for its own generation calls.
+
+        Args:
+            db: Active database session.
+            account_id: Owning account identifier, or None for system-wide.
+            model_kind: Service kind to list ("llm", "stt", or "tts").
+
+        Returns:
+            Own models first, then deployment built-ins. Principal-bound
+            subscription credentials, models without credentials and retired
+            built-ins are left out.
+        """
         normalized_model_kind = model_kind.strip().lower()
         # Eager-load the credential secret: resolving credential_type per
         # candidate would otherwise issue one query per model.
@@ -509,7 +536,7 @@ class CRUDAIModel(CRUDBase[AIModel]):
         else:
             query = query.filter(self.model.account_id.is_(None))
 
-        candidates = [
+        return [
             ai_model
             for ai_model in query.order_by(
                 self.model.account_id,
@@ -520,12 +547,6 @@ class CRUDAIModel(CRUDBase[AIModel]):
             and ai_model.supports_server_side_generation
             and not self._is_retired_system_model(ai_model)
         ]
-        if not candidates:
-            return None
-        for ai_model in candidates:
-            if ai_model.is_default:
-                return ai_model
-        return candidates[0]
 
     def _enforce_unique_gateway_alias(
         self,

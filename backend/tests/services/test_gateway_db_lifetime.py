@@ -568,8 +568,8 @@ def test_summary_credential_failure_closes_child_worker(local_gateway: Any) -> N
         service._generate_runtime_session_summary(
             summary_model=_model(),
             existing_summary=None,
-            request_payload={},
-            response_payload={},
+            latest_request=None,
+            latest_response=None,
         )
     assert len(seen) == 1
     assert seen[0] is not parent_session

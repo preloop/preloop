@@ -172,9 +172,15 @@ class ExecutionMonitor:
         """
         from preloop.services.approval_park import (
             park_enabled,
+            repair_finished_chains,
             sweep_parked_executions,
         )
 
+        try:
+            repair_finished_chains()
+        except Exception as exc:
+            # A failed repair must not hold back decided or expired approvals.
+            logger.error("Parked chain repair failed: %s", type(exc).__name__)
         if not park_enabled():
             return
         counts = await sweep_parked_executions()

@@ -18,6 +18,8 @@ from nats.aio.client import Client
 from preloop.agents.docker_lifecycle import retire_successful_agent
 from preloop.services.review_publication import (
     github_review_prompt,
+    reactionless_review_prompt,
+    reactionless_reviewer,
     managed_github_reviewer,
 )
 from preloop.services.flow_handoff import wait_for_poll
@@ -1457,13 +1459,17 @@ class FlowExecutionOrchestrator:
         if not self._agent_exec_started and line == read_only_startup_line(commit):
             self._read_only_startup_seen = True
         if not self._agent_exec_started:
-            from preloop.services.review_diff import parse_diff_line
+            from preloop.services.review_diff import DiffReader
 
             binding = getattr(self.execution_log, "ci_review_binding", None)
             base = binding.get("base_sha") if isinstance(binding, dict) else None
-            diff = parse_diff_line(line, base, commit)
-            if diff is not None and not hasattr(self, "_review_diff"):
-                self._review_diff = diff
+            if not hasattr(self, "_review_diff"):
+                if not hasattr(self, "_diff_reader"):
+                    self._diff_reader = DiffReader()
+                diff = self._diff_reader.read(line, base, commit)
+                if diff is not None:
+                    self._review_diff = diff
+                    del self._diff_reader
             phase = line.removeprefix("PRELOOP_REVIEW_PHASE ")
             if line.startswith("PRELOOP_REVIEW_PHASE ") and phase in {
                 "clone_started",
@@ -1812,29 +1818,22 @@ class FlowExecutionOrchestrator:
         if not self.execution_log or not self.flow:
             return None
         try:
-            from preloop.models.crud import crud_runtime_session_activity
             from preloop.services.review_completion import (
                 describe_incomplete_review,
                 summarize_review_progress,
             )
 
-            activities = (
-                crud_runtime_session_activity.list_tool_calls_for_flow_execution(
-                    self.db,
-                    account_id=self.flow.account_id,
-                    flow_execution_id=self.execution_log.id,
-                )
-            )
+            activities = self._chain_tool_calls(self.flow.account_id)
             confirmed = (
                 isinstance(merged_result, dict)
                 and str(merged_result.get("status") or "").lower() == "success"
             )
+            event = getattr(self, "trigger_event_data", None)
             progress = summarize_review_progress(
                 activities,
                 result_confirmed=confirmed,
-                managed_reaction=managed_github_reviewer(
-                    self.flow, getattr(self, "trigger_event_data", None)
-                ),
+                managed_reaction=managed_github_reviewer(self.flow, event)
+                or reactionless_reviewer(self.flow, event),
             )
         except Exception:
             logger.warning(
@@ -2775,6 +2774,9 @@ class FlowExecutionOrchestrator:
         managed_reviewer = managed_github_reviewer(self.flow, self.trigger_event_data)
         if managed_reviewer:
             prompt_template = github_review_prompt(prompt_template)
+        without_reactions = reactionless_reviewer(self.flow, self.trigger_event_data)
+        if without_reactions:
+            prompt_template = reactionless_review_prompt(self.flow)
         # Raw placeholder text -> what replaces it. Applied in one pass at the
         # end, so a resolved value is never itself scanned for placeholders.
         replacements: Dict[str, str] = {}
@@ -2907,10 +2909,14 @@ class FlowExecutionOrchestrator:
             and not getattr(self.flow, "prompt_customized", False)
             and "<!-- preloop-review:flow-id:pr-reviewer -->" in prompt_template
         ):
-            resolved_prompt += (
-                "\n\nFor the initial eyes reaction, call "
+            resolved_prompt += "\n\n" + (
+                "Skip progress comments. Start with get_pull_request. "
+                if without_reactions
+                else "For the initial eyes reaction, call "
                 'update_pull_request once with just pull_request and add_reaction="eyes". '
                 "Skip progress comments. Continue with get_pull_request even if the reaction fails. "
+            )
+            resolved_prompt += (
                 "Omit title, state and unused fields. Never send null placeholders. "
                 "Submit findings with review_action. If a call returns unchanged or fails, "
                 "do not repeat identical arguments. Metadata edits never publish a review."
@@ -2926,7 +2932,7 @@ class FlowExecutionOrchestrator:
         # naming the request it answers. Bounded, and framed as data.
         answers_prompt = (self.trigger_event_data or {}).get("_answers_prompt")
         if isinstance(answers_prompt, str) and answers_prompt.strip():
-            resolved_prompt += "\n\n" + answers_prompt[:8000]
+            resolved_prompt += "\n\n" + answers_prompt[:12000]
 
         # Same shape, same honest limitation, for a run resumed because the
         # flows it started with run_flow have finished: one row per child with
@@ -2975,6 +2981,12 @@ class FlowExecutionOrchestrator:
         resolved_prompt = resolved_prompt + _success_instruction_for_prompt(
             resolved_prompt, native_result=native_result
         )
+
+        from preloop.services.approval_park import continuation_lead
+
+        lead = continuation_lead(self.trigger_event_data)
+        if lead:
+            resolved_prompt = f"{lead}\n\n{resolved_prompt}"
 
         logger.info("Prompt resolution complete")
         return resolved_prompt
@@ -8548,6 +8560,31 @@ class FlowExecutionOrchestrator:
             return False
         return review_publication_required(getattr(flow, "git_clone_config", None))
 
+    def _chain_tool_calls(self, account_id: Any) -> List[Any]:
+        """Tool calls of this run and of the parked runs it continues.
+
+        A run resumed after an approval finishes the task of the runs before
+        it, so a review they delivered counts for it.
+
+        Args:
+            account_id: Account that owns the flow.
+
+        Returns:
+            Activity rows, oldest first.
+        """
+        from preloop.models.crud import crud_runtime_session_activity
+
+        run_id = self.execution_log.id
+        earlier = crud_flow_execution.park_ancestor_ids(self.db, execution_id=run_id)
+        rows: List[Any] = []
+        for execution_id in (*reversed(earlier), run_id):
+            rows.extend(
+                crud_runtime_session_activity.list_tool_calls_for_flow_execution(
+                    self.db, account_id=account_id, flow_execution_id=execution_id
+                )
+            )
+        return rows
+
     def _apply_review_publication_gate(
         self, final_status: str, agent_result: Dict[str, Any], merged_result: Any
     ) -> tuple[str, Dict[str, Any], Any]:
@@ -8592,13 +8629,7 @@ class FlowExecutionOrchestrator:
                 )
 
             def list_review_activity() -> Any:
-                from preloop.models.crud import crud_runtime_session_activity
-
-                return crud_runtime_session_activity.list_tool_calls_for_flow_execution(
-                    self.db,
-                    account_id=account_id,
-                    flow_execution_id=self.execution_log.id,
-                )
+                return self._chain_tool_calls(account_id)
 
             outcome = evaluate_review_publication(
                 receipts,
@@ -11732,6 +11763,16 @@ class FlowExecutionOrchestrator:
                 "Could not refresh execution %s after park attempt", execution_id
             )
             rollback()
+        # The parked part has spent its cost; the resumed run is another
+        # execution and records only its own.
+        try:
+            from preloop.services.issue_cost_rollup import (
+                record_execution_finished_safely,
+            )
+
+            record_execution_finished_safely(self.db, execution_id)
+        except Exception:
+            logger.error("Issue cost rollup needs a rebuild")
 
     async def _write_pull_request_back_to_jira(
         self, result: Optional[Dict[str, Any]] = None

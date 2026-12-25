@@ -235,7 +235,9 @@ export async function takeInviteDraft(
     !ids(draft.teamIds) ||
     (access !== undefined &&
       (!access ||
-        !['admin', 'member', 'approver', 'viewer'].includes(access.role) ||
+        !['admin', 'developer', 'member', 'approver', 'viewer'].includes(
+          access.role
+        ) ||
         typeof access.toolSet !== 'string' ||
         typeof access.workflowId !== 'string' ||
         (access.remaining !== undefined &&

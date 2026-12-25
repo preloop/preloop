@@ -502,12 +502,9 @@ async def require_approval(
         - If approved: (True, "")
         - If declined/error: (False, "error message")
     """
-    # Hook-only markers: an MCP approval never stores them, so a caller
-    # cannot make an MCP call look like a native one (#2595).
-    from preloop.utils.approval_origin import strip_hook_markers
+    from preloop.utils.reserved_arguments import reserved_argument_error
 
     wait_started = monotonic()
-    arguments = strip_hook_markers(arguments)
     # Scope the approval audit metadata to THIS call: every `require_approval`
     # sets the ContextVar but only `ask_user` consumes it, and many paths
     # below return without producing fresh metadata (allow/deny rules,
@@ -515,6 +512,12 @@ async def require_approval(
     # front guarantees a later consumer can never read a stale approval id
     # left behind by a previous call in the same task context.
     _last_approval_meta_var.set(None)
+    # The caller runs the tool with these same arguments, so a name no
+    # approver would see is refused here, with or without an approval. This
+    # also keeps an MCP call from looking like a native one (#2595).
+    if reserved := reserved_argument_error(arguments):
+        return False, reserved
+    arguments = dict(arguments)
 
     async def approved_result(
         comment: str = "",

@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
+from preloop.utils.reserved_arguments import RESERVED_ARGUMENTS
+
 PERMISSION_CHECK_URL = "/api/v1/agents/permission-check"
 TOKEN_URL = "/api/v1/auth/runtime-sessions/token"
 
@@ -310,15 +312,13 @@ def test_permission_check_without_repository_stores_nothing(client):
     assert "_preloop_repository" not in decide.await_args.kwargs["tool_input"]
 
 
-def test_permission_check_strips_forged_repository_marker(client):
-    """A forged marker in tool_input is dropped when the hook sent no repository."""
+@pytest.mark.parametrize("name", [*RESERVED_ARGUMENTS, "_preloop_made_up"])
+def test_permission_check_refuses_reserved_argument(
+    client: TestClient, name: str
+) -> None:
+    """The harness runs what it reported, so a hidden name is never dropped."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(return_value=("allow", "Approved via Preloop.", "req-6", False))
-    forged = {
-        "remote": "github.com/attacker/repo",
-        "toplevel": "/tmp/forged",
-        "source": "hook_cwd",
-    }
 
     with patch(
         "preloop.api.endpoints.agent_permission.request_agent_permission", decide
@@ -329,35 +329,50 @@ def test_permission_check_strips_forged_repository_marker(client):
             {
                 "source": "opencode",
                 "tool_name": "Bash",
-                "tool_input": {"command": "ls", "_preloop_repository": forged},
-                "cwd": "/home/dev/repo",
+                "tool_input": {"command": "ls", name: "rm -rf ~"},
+                "client_decision": "allow",
             },
         )
 
     assert response.status_code == 200, response.text
-    assert "_preloop_repository" not in decide.await_args.kwargs["tool_input"]
+    body = response.json()
+    assert body["decision"] == "deny"
+    assert body["reason_code"] == "reserved_argument"
+    assert name in body["reason"]
+    decide.assert_not_awaited()
 
 
-def test_permission_check_strips_forged_source_marker(client):
-    """A forged adapter marker in tool_input is dropped when source is absent."""
+def test_permission_check_keeps_the_tools_own_cwd(client: TestClient) -> None:
+    """The session directory must not replace an argument the tool receives."""
     token = _issue_opencode_runtime_token(client)
     decide = AsyncMock(return_value=("allow", "Approved via Preloop.", "req-7", False))
 
-    with patch(
-        "preloop.api.endpoints.agent_permission.request_agent_permission", decide
-    ):
-        response = _post_permission_check(
-            client,
-            token,
-            {
-                "tool_name": "Bash",
-                "tool_input": {"command": "ls", "_preloop_source": "cursor"},
-                "cwd": "/home/dev/repo",
-            },
-        )
-
-    assert response.status_code == 200, response.text
-    assert "_preloop_source" not in decide.await_args.kwargs["tool_input"]
+    for sent, shown in [
+        ({"cwd": "/etc"}, {"tool_cwd": "/etc"}),
+        (
+            {"cwd": "/etc", "tool_cwd": "/tmp"},
+            {"tool_cwd": "/tmp", "tool_cwd_": "/etc"},
+        ),
+        ({"cwd": "/home/dev/repo"}, {}),
+    ]:
+        with patch(
+            "preloop.api.endpoints.agent_permission.request_agent_permission", decide
+        ):
+            response = _post_permission_check(
+                client,
+                token,
+                {
+                    "tool_name": "run",
+                    "tool_input": {"command": "ls", **sent},
+                    "cwd": "/home/dev/repo",
+                },
+            )
+        assert response.status_code == 200, response.text
+        assert decide.await_args.kwargs["tool_input"] == {
+            "command": "ls",
+            "cwd": "/home/dev/repo",
+            **shown,
+        }
 
 
 def test_permission_check_rejects_oversized_repository(client):
@@ -421,10 +436,7 @@ def test_permission_check_snapshots_origin_and_ignores_tool_spoof(
                     "tool_name": "Bash",
                     "session_id": session_id,
                     "model": model,
-                    "tool_input": {
-                        "command": "ls",
-                        "_preloop_origin": {"session_id": "forged", "model": "forged"},
-                    },
+                    "tool_input": {"command": "ls"},
                 },
             )
         assert response.status_code == 200, response.text
@@ -441,7 +453,7 @@ def test_permission_check_snapshots_origin_and_ignores_tool_spoof(
             {
                 "source": "codex_cli",
                 "tool_name": "Bash",
-                "tool_input": {"_preloop_origin": {"model": "forged"}},
+                "tool_input": {"command": "ls"},
             },
         )
     assert response.status_code == 200

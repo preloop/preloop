@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Numeric, String, and_, case, cast, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from preloop.models import models
 from preloop.models.crud.api_usage import exclude_customer_overhead_condition
@@ -220,6 +220,27 @@ def facts(
         ),
         else_=f.estimated_cost,
     )
+    # A run that parked for an approval is continued by another execution.
+    # Without a fact for that neighbour the known amount is only a part.
+    counted, other, recorded = aliased(run), aliased(run), aliased(Fact)
+    unrecorded = ~select(recorded.id).where(recorded.execution_id == other.id).exists()
+    gap = or_(
+        *(
+            select(counted.id)
+            .join(other, link)
+            .where(
+                counted.id == f.execution_id,
+                other.flow_id == counted.flow_id,
+                unrecorded,
+            )
+            .correlate(f)
+            .exists()
+            for link in (
+                other.resume_execution_id == counted.id,
+                other.id == counted.resume_execution_id,
+            )
+        )
+    )
     q = (
         select(
             f.execution_id,
@@ -231,6 +252,7 @@ def facts(
             f.unpriced_requests,
             f.subscription_requests,
             f.api_equivalent_cost,
+            gap.label("incomplete"),
             func.coalesce(f.is_review, posted).label("review"),
             func.coalesce(rec.confirmed, False).label("posted"),
             rec.created_at.label("posted_at"),
@@ -301,7 +323,9 @@ def facts(
             .label("filled"),
             func.bool_or(source.request_count.is_(None)).label("pending"),
             func.bool_or(source.request_count == 0).label("unmetered"),
-            func.bool_or(source.estimated_cost.is_(None)).label("incomplete"),
+            func.bool_or(or_(source.estimated_cost.is_(None), source.incomplete)).label(
+                "incomplete"
+            ),
             func.count().label("attempts"),
             func.sum(source.estimated_cost).label("estimated_cost"),
             func.sum(source.request_count).label("request_count"),

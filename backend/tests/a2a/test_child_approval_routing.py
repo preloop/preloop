@@ -147,6 +147,10 @@ class _FakeDB:
     def query(self, *entities):
         return _FakeQuery(self)
 
+    def execute(self, statement):
+        """This run continued one parked run and no earlier one."""
+        return SimpleNamespace(all=lambda: [])
+
     def commit(self) -> None:
         return None
 

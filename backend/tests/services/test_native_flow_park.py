@@ -136,7 +136,7 @@ async def test_require_approval_parks_the_unattended_execution() -> None:
     created = env.service.create_and_notify.await_args.kwargs
     assert created["execution_id"] == str(execution_id)
     assert created["timeout_seconds"] == 14400
-    marker = created["tool_args"][native_flow_park.NATIVE_PARK_MARKER]
+    marker = created["server_args"][native_flow_park.NATIVE_PARK_MARKER]
     assert marker == {
         "execution_id": str(execution_id),
         "fingerprint": native_flow_park.command_fingerprint(
@@ -738,15 +738,3 @@ async def test_external_grant_marker_survives_reference_only_redaction(
     )
     assert stored == {"_reference": "ref-1", EXTERNAL_GRANT_MARKER: marker}
     assert EXTERNAL_GRANT_MARKER not in seen["args"]
-
-
-def test_external_grant_marker_is_stripped_from_caller_input() -> None:
-    """protects=callers cannot plant an external grant marker through the
-    MCP approval path; fails_when=strip_hook_markers keeps it;
-    no_claim=other marker names."""
-    from preloop.utils.approval_origin import (
-        EXTERNAL_GRANT_MARKER,
-        strip_hook_markers,
-    )
-
-    assert strip_hook_markers({"a": 1, EXTERNAL_GRANT_MARKER: {"x": 1}}) == {"a": 1}

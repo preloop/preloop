@@ -27,7 +27,10 @@ from preloop.models import models
 from preloop.models.crud import crud_approval_event, crud_approval_request
 from preloop.models.db.session import get_async_db_session, get_db_session
 from preloop.models.schemas.external_approval import ExternalApprovalResult
-from preloop.models.schemas.approval_request import ApprovalEventPublic
+from preloop.models.schemas.approval_request import (
+    ApprovalEventPublic,
+    is_question_tool,
+)
 from preloop.services.approval_service import ApprovalService
 from preloop.services.approval_window import (
     ASKED_LOCALLY_BY,
@@ -209,9 +212,7 @@ def _to_public_request(
     review = policy_review(approval_request)
     args = approval_request.tool_args
     args = args if isinstance(args, dict) else {}
-    is_question = review is None and (
-        approval_request.tool_name == "ask_user" or bool(args.get("is_question"))
-    )
+    is_question = review is None and is_question_tool(approval_request.tool_name)
     # Only questions need form fields. Ordinary tools can also have arguments
     # named "items", "options" or "question".
     question_args = args if is_question else {}

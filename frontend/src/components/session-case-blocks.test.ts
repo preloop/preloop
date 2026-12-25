@@ -140,6 +140,24 @@ describe('session case blocks', () => {
     );
   });
 
+  it('says why there is no summary while summaries are off', async () => {
+    const data = evidence();
+    const without = await mount(data);
+    expect(without.shadowRoot!.textContent).to.contain(
+      'No summary was recorded.'
+    );
+    data.result.summaries_off_since = '2026-01-02T05:10:00Z';
+    data.result.summaries_off_reason = 'turned off in the account settings';
+    const el = await mount({ ...data });
+    const line = el.shadowRoot!.querySelector('[data-testid="summaries-off"]')!;
+    expect(line.textContent!.replace(/\s+/g, ' ')).to.match(
+      /Session summaries are off since .*2026.*: turned off in the account settings\./
+    );
+    expect(line.querySelector('a')!.getAttribute('href')).to.equal(
+      '/console/settings/account#session-summaries'
+    );
+  });
+
   it('says where a call that nobody answered went on', async () => {
     const data = evidence();
     const held = (id: string, local_prompt: 'ran' | 'unknown' | null) => ({

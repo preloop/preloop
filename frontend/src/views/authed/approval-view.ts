@@ -63,7 +63,6 @@ import {
   getApprovalRepository,
   getApprovalSource,
   visibleApprovalArguments,
-  withoutApprovalMetadata,
 } from '../../utils/approval-identity';
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
@@ -1786,7 +1785,7 @@ export class ApprovalView extends AuthedElement {
 
   /** The one-line summary the decision bar leads with. */
   private decisionSummary(request: ApprovalRequest): string {
-    const args = withoutApprovalMetadata(request.tool_args);
+    const args = visibleApprovalArguments(request.tool_args);
     const firstValue = Object.values(args).find(
       (value) => typeof value === 'string' && value.trim().length > 0
     ) as string | undefined;
@@ -1841,7 +1840,7 @@ export class ApprovalView extends AuthedElement {
 
   private renderPublicationDestinations(request: ApprovalRequest) {
     const destinations = this.publicationDestinations(
-      withoutApprovalMetadata(request.tool_args)
+      visibleApprovalArguments(request.tool_args)
     );
     if (!destinations.length) return '';
     return html`
@@ -2075,10 +2074,7 @@ export class ApprovalView extends AuthedElement {
     const expiringSoon =
       isPending && !stopped && isExpiringSoon(request, this.nowMs);
 
-    const storedArgs =
-      isNewConsole() && !this.publicOnly
-        ? visibleApprovalArguments(request.tool_args)
-        : withoutApprovalMetadata(request.tool_args);
+    const storedArgs = visibleApprovalArguments(request.tool_args);
     const toolArgs = this.formatToolArgs(storedArgs);
     const source = formatApprovalSource(getApprovalSource(request.tool_args));
     const requester = approvalRequesterName(request);
@@ -3500,7 +3496,7 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
    * else carries arguments. The heading names what is under it.
    */
   private argsHeading(request: ApprovalRequest): string {
-    const args = withoutApprovalMetadata(request.tool_args);
+    const args = visibleApprovalArguments(request.tool_args);
     if (typeof args.command === 'string' || typeof args.cmd === 'string') {
       return 'Command';
     }

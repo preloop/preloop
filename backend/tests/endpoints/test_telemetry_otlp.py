@@ -39,6 +39,7 @@ from preloop.models.models.api_usage import ApiUsage
 from preloop.models.models.gateway_subject import GatewaySubject
 from preloop.models.models.telemetry_ingest import TelemetryMetricSeries
 from preloop.services import otlp_telemetry as otlp
+from preloop.services.session_summary_queue import get_session_summary_queue
 
 LOGS = "/api/v1/telemetry/otlp/v1/logs"
 METRICS = "/api/v1/telemetry/otlp/v1/metrics"
@@ -1065,6 +1066,7 @@ def test_late_telemetry_enriches_the_client_row_not_the_session_summary(
         client, gateway_token, {**_identity(), "x-client-request-id": "cr-late-e2e"}
     )
     assert response.status_code == 200
+    get_session_summary_queue().drain()
     summary_row = (
         db_session.query(ApiUsage)
         .filter(

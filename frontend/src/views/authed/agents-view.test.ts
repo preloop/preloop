@@ -2376,6 +2376,25 @@ describe('AgentsView', () => {
     expect(badge?.getAttribute('variant')).to.equal('warning');
   });
 
+  it('surfaces the unverified badge on the list while usage confirmation is pending', async () => {
+    localStorage.setItem('preloop.agents.view_mode', 'cards');
+    agentItems = [
+      {
+        ...makeAgent('agent-1', 'Claude Code Workspace', 'claude_code'),
+        live_validation_passed: false,
+        live_validation_status: 'usage_pending',
+      },
+    ];
+
+    const el = await fixture<AgentsView>(html`<agents-view></agents-view>`);
+    await waitForAgents(el);
+
+    const text = (el.shadowRoot?.textContent || '').replace(/\s+/g, ' ');
+    expect(text).to.contain('Gateway responded, usage unverified');
+    const badge = el.shadowRoot?.querySelector('sl-badge.validation-badge');
+    expect(badge?.getAttribute('variant')).to.equal('warning');
+  });
+
   it('reports a completed timeout as unverified rather than pending', async () => {
     localStorage.setItem('preloop.agents.view_mode', 'cards');
     agentItems = [

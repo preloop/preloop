@@ -120,6 +120,52 @@ Flow execution detail also includes a **Gateway Events** tab for execution-scope
 
 ---
 
+## Session summaries
+
+A model writes one short summary of each session: after its first successful
+model call, and again after every tenth one. The summary is written in the
+background. It never delays or fails the agent's own request.
+
+**What is sent.** The previous summary and trimmed excerpts of the latest
+prompts and answers in that session, at most 12,000 characters in total. They
+go to the summary model and nowhere else. Each call counts toward spend and
+budgets, and is listed with the session's requests as a session summary.
+
+**Choose the model.** Open **Settings → Account → Session summaries**. Until
+you choose, the account's default model writes summaries. You can choose any
+language model of the account that has its own API credentials; a model signed
+in with a personal subscription cannot be used. If the chosen model is deleted
+or can no longer be used, the default model takes over and the setting says so.
+
+Summaries use the model chosen here, whatever models an agent is allowed to
+use. An agent's model allowlist limits what the agent can call, not what
+Preloop uses to summarize.
+
+**Turn them off.** Use the switch in the same place. While summaries are off,
+no summary call is made and nothing is charged. Summaries already written
+stay. Whoever can change the account's models can change this setting; everyone
+who can view sessions can read it.
+
+One API key, flow or private review can also opt out on its own. That choice
+wins over the account setting.
+
+**When they turn themselves off.** After 5 failed attempts in a row, counted
+across all sessions of the account, summaries turn themselves off. An error
+from the model host, no answer within 20 seconds, a refusal, an empty answer
+and having no usable model all count. A summary that succeeds resets the
+count. The setting then shows since when, why and with which model, and one
+notice appears in the Inbox (in Classic, on the Attention page) for people who
+can change the account's models. They stay off until someone selects **Turn
+on**, which also resets the count. A session without a summary says why while
+they are off.
+
+The setting is also available at
+`GET` and `PUT /api/v1/runtime-sessions/settings/summaries`. Operators of a
+self-hosted installation can change the two limits with
+`SESSION_SUMMARY_FAILURE_THRESHOLD` and `SESSION_SUMMARY_TIMEOUT_SECONDS`.
+
+---
+
 ## Investigate a run
 
 On an execution, **Run sessions** lists the sessions linked to that run.

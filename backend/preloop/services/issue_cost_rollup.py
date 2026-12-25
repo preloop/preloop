@@ -38,7 +38,7 @@ import io
 import json
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Iterable, Optional, Sequence
@@ -1072,6 +1072,40 @@ def _recompute(db: Session, rollup_ids: Iterable[Optional[uuid.UUID]]) -> None:
         crud_issue_cost.recompute_rollup(db, rollup_id=rollup_id)
 
 
+_COSTED_STATUSES = (
+    crud_flow_execution.TERMINAL_EXECUTION_STATUSES
+    | crud_flow_execution.PARKED_EXECUTION_STATUSES
+)
+
+
+def _chain_pull_request(db: Session, *, execution_id: uuid.UUID) -> Optional[str]:
+    """The pull request another run of the same approval chain published."""
+    for row in crud_flow_execution.park_chain_results(db, execution_id=execution_id):
+        keys = published_pr_keys(row)
+        if keys:
+            return keys[0]
+    return None
+
+
+def _record_parked_ancestors(db: Session, execution_id: uuid.UUID) -> None:
+    """Refresh the cost of every run this one continued after an approval.
+
+    The parked runs end with this one, and their last usage rows can arrive
+    after the runtime was stopped, so cost, status and pull request are read
+    again here. Facts are keyed by execution, so nothing is counted twice.
+    """
+    from preloop.services.execution_metrics import sync_execution_cost_rollup
+
+    for ancestor_id in crud_flow_execution.park_ancestor_ids(
+        db, execution_id=execution_id
+    ):
+        sync_execution_cost_rollup(db, str(ancestor_id))
+        ancestor = db.get(models.FlowExecution, ancestor_id)
+        if ancestor is not None:
+            db.refresh(ancestor)
+            record_execution_finished(db, ancestor)
+
+
 def record_execution_finished(
     db: Session, execution: models.FlowExecution
 ) -> Optional[models.IssueCostExecution]:
@@ -1083,15 +1117,14 @@ def record_execution_finished(
 
     Args:
         db: Database session. The caller commits.
-        execution: A terminal flow execution.
+        execution: A finished flow execution, or a parked one: its runtime is
+            gone and its cost is spent, the rest of the work is another
+            execution.
 
     Returns:
-        The fact, or None when the execution is not terminal or has no flow.
+        The fact, or None when the execution still works or has no flow.
     """
-    if (
-        str(execution.status or "").upper()
-        not in crud_flow_execution.TERMINAL_EXECUTION_STATUSES
-    ):
+    if str(execution.status or "").upper() not in _COSTED_STATUSES:
         return None
     flow = crud_issue_cost.get_flow(db, flow_id=execution.flow_id)
     if flow is None or flow.account_id is None:
@@ -1099,6 +1132,10 @@ def record_execution_finished(
     account_id = flow.account_id
     previous = crud_issue_cost.get_fact(db, execution_id=execution.id)
     attribution = resolve_execution(db, account_id=account_id, execution=execution)
+    if attribution.pr_key is None:
+        attribution = replace(
+            attribution, pr_key=_chain_pull_request(db, execution_id=execution.id)
+        )
 
     trigger_project = _trigger_project(db, account_id=account_id, execution=execution)
     rollup: Optional[models.IssueCostRollup] = None
@@ -1446,11 +1483,13 @@ def _savepoint(db: Session, label: str, operation: Any) -> None:
 
 
 def record_execution_finished_safely(db: Session, execution_id: Any) -> None:
-    """Terminal-status hook for the orchestrator; commits its own write.
+    """Hook for a run that ended or parked; commits its own write.
+
+    Also refreshes the parked runs this execution continued.
 
     Args:
         db: The orchestrator's session (the terminal status is committed).
-        execution_id: The finished execution.
+        execution_id: The finished or parked execution.
     """
     execution_uuid = _uuid(execution_id)
     if execution_uuid is None:
@@ -1463,6 +1502,11 @@ def record_execution_finished_safely(db: Session, execution_id: Any) -> None:
             record_execution_finished(db, execution)
 
     _savepoint(db, "execution finish", operation)
+    _savepoint(
+        db,
+        "approval chain",
+        lambda: _record_parked_ancestors(db, execution_uuid),
+    )
     try:
         db.commit()
     except Exception:
@@ -1861,6 +1905,17 @@ class _Totals:
         return attributed_cost(self.coverage, self.money())
 
 
+#: What a run of an approval chain with no cost record adds to a bucket.
+_UNRECORDED_RUN: dict[str, Any] = {
+    "tokens": 0,
+    "cost": Decimal("0"),
+    "runs": 1,
+    "failed": 0,
+    "known_cost_runs": 0,
+    "unknown_cost_runs": 1,
+}
+
+
 def _money(value: Optional[Decimal]) -> float:
     return float(round(value or Decimal("0"), 4))
 
@@ -1951,6 +2006,8 @@ def build_report(
     summaries and the unassigned bucket also carry ``cost_coverage`` and the
     two counts behind it, read from the same account-scoped fact aggregates,
     so coverage follows the filter instead of being a stored lifetime value.
+    Every run of an approval chain counts once. One without a cost record is
+    counted as unknown, so its bucket reads partial.
 
     Args:
         db: Database session.
@@ -2009,6 +2066,14 @@ def build_report(
         per_flow.setdefault(fid, _Totals()).add(
             rid, tokens, cost, runs, failed, known_cost_runs, unknown_cost_runs
         )
+
+    for rid, fid in crud_issue_cost.chain_runs_without_fact(
+        db, account_id=account_id, rollup_ids=rollup_ids, flow_id=flow_id
+    ):
+        if rid is None:
+            continue
+        per_issue[rid].add(rid, **_UNRECORDED_RUN)
+        per_flow.setdefault(fid, _Totals()).add(rid, **_UNRECORDED_RUN)
 
     # Summaries and the total cover every issue in the filter; only the
     # requested page is turned into rows (billing, names, readiness).
@@ -2108,6 +2173,9 @@ def build_report(
         known_cost_runs=unassigned_known_cost_runs,
         unknown_cost_runs=unassigned_unknown_cost_runs,
     )
+    unrecorded = len(crud_issue_cost.chain_runs_without_fact(db, **unassigned_filter))
+    unassigned_totals.runs += unrecorded
+    unassigned_totals.unknown_cost_runs += unrecorded
 
     billing = crud_issue_cost.billing_totals_by_rollup(
         db, rollup_ids=rollup_ids, flow_id=flow_id

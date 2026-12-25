@@ -36,6 +36,9 @@ func (r *onboardRun) showReview(plan onboardPlan) {
 			fmt.Fprint(r.output, " (manual change required)")
 		}
 		fmt.Fprintln(r.output)
+		if agent.state != nil && agent.state.organizationRouting {
+			fmt.Fprintln(r.output, "      "+organizationRouteNotice)
+		}
 		if agent.state != nil && agent.state.mcp.ManagedModelAlias != "" {
 			if u := agent.state.upstream; u != nil && u.seatLine != "" {
 				fmt.Fprintln(r.output, "      "+u.seatLine)

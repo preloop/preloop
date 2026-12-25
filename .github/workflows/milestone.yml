@@ -1,0 +1,56 @@
+name: Release Milestone
+
+on:
+  pull_request_target:
+    types: [closed]
+  issues:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      since:
+        description: Git tag or ISO timestamp (defaults to the last 48 hours)
+        type: string
+      dry_run:
+        description: Print changes without applying them
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  stamp:
+    if: >-
+      ${{ github.event.pull_request.merged == true
+          || github.event.issue.state_reason == 'completed'
+          || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Use trusted code even when a stacked PR targets a topic branch.
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Stamp release milestones
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ITEM_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          SINCE: ${{ inputs.since }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ITEM_NUMBER" ]]; then
+            python3 scripts/milestone.py --issue "$ITEM_NUMBER"
+          else
+            args=(--since "${SINCE:-$(date -u -d '48 hours ago' +%FT%TZ)}")
+            if [[ "$DRY_RUN" == true ]]; then args+=(--dry-run); fi
+            python3 scripts/milestone.py "${args[@]}"
+          fi

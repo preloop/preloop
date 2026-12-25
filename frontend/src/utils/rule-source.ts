@@ -1,7 +1,7 @@
 import { fetchWithAuth } from '../api';
 import { REST_API_PREFIX } from '../api-path';
 import type { Tool } from '../components/tool-card';
-import { withoutApprovalMetadata } from './approval-identity';
+import { visibleApprovalArguments } from './approval-identity';
 import { ruleArgumentIssue } from './rule-arguments';
 
 /** Resolve the exact activity entry again on reload, even after it leaves the recent sample. */
@@ -38,7 +38,7 @@ export async function activityCall(
   );
   if (matches.length !== 1)
     throw new Error('The original tool is unavailable or ambiguous.');
-  return { tool: matches[0], args: withoutApprovalMetadata(args) };
+  return { tool: matches[0], args: visibleApprovalArguments(args) };
 }
 
 /** Only a step change may reuse the in-memory draft. */

@@ -1191,12 +1191,13 @@ async def test_request_agent_permission_keeps_repository_marker_in_tool_args() -
             **_permission_kwargs(
                 account_id=account_id,
                 tool_input={"command": "ls", "_preloop_repository": repository},
-            )
+            ),
+            server_args={"_preloop_repository": repository},
         )
 
     kwargs = mock_service.create_and_notify.await_args.kwargs
-    assert kwargs["tool_args"]["_preloop_repository"] == repository
-    assert kwargs["tool_args"]["command"] == "ls"
+    assert kwargs["server_args"]["_preloop_repository"] == repository
+    assert kwargs["tool_args"] == {"command": "ls"}
 
 
 @pytest.mark.asyncio
@@ -2352,7 +2353,7 @@ async def test_pending_native_approval_waits_for_console_decision(
     assert result[0] == decision and result[2] == str(approval.id)
     sleep.assert_awaited_once()
     poll.assert_awaited_once()
-    args = service.return_value.create_and_notify.await_args.kwargs["tool_args"]
+    args = service.return_value.create_and_notify.await_args.kwargs["server_args"]
     assert args.get("_preloop_native_delivery_warning") == warning
 
 
@@ -2443,8 +2444,8 @@ async def test_request_agent_permission_stamps_server_tool_origin(
     """The approval records a server-set tool origin (#2595).
 
     ``get_approval_status`` reads it to tell a native harness tool, which it
-    cannot run, from an MCP tool it replays. A caller-supplied value in the
-    tool input is overwritten.
+    cannot run, from an MCP tool it replays. It travels apart from the tool's
+    own arguments, where a caller-supplied value is refused.
     """
     account_id = str(uuid.uuid4())
     default_workflow = models.ApprovalWorkflow(
@@ -2463,7 +2464,6 @@ async def test_request_agent_permission_stamps_server_tool_origin(
     approval.id = uuid.uuid4()
     approval.status = "approved"
     approval.approver_comment = None
-    forged = "native" if expected == "mcp" else "mcp"
 
     with (
         patch(
@@ -2489,13 +2489,14 @@ async def test_request_agent_permission_stamps_server_tool_origin(
             **_permission_kwargs(
                 account_id=account_id,
                 tool_name=tool_name,
-                tool_input={"command": "ls", "_preloop_tool_origin": forged},
+                tool_input={"command": "ls"},
                 tool_origin=tool_origin,
             )
         )
 
     kwargs = mock_service.create_and_notify.await_args.kwargs
-    assert kwargs["tool_args"]["_preloop_tool_origin"] == expected
+    assert kwargs["server_args"]["_preloop_tool_origin"] == expected
+    assert kwargs["tool_args"] == {"command": "ls"}
 
 
 @pytest.mark.parametrize(

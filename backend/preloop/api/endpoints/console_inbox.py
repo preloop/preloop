@@ -1,5 +1,6 @@
 """Routed Inbox reads shared by the console Inbox, Home and the badge."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any, Literal
@@ -11,9 +12,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from preloop.api.auth import get_current_active_user
-from preloop.api.auth.approval_credentials import key_has_decision_scope
+from preloop.api.auth.approval_credentials import (
+    is_pairing_key,
+    key_has_decision_scope,
+)
 from preloop.api.auth.permissions import get_user_permissions
-from preloop.api.endpoints.console_navigation import operator_id
+from preloop.api.endpoints.console_navigation import operator_id, reader_id
 from preloop.api.endpoints.operator_notes import CONTROL_PERMISSION, _create_note
 from preloop.api.managed_credentials import is_managed_execution_credential
 from preloop.models import models
@@ -76,6 +80,14 @@ class InboxPage(BaseModel):
     next_cursor: str | None
 
 
+class InboxWebOnly(BaseModel):
+    """How many decisions wait in the web console and not on a phone."""
+
+    access: int
+    server_requests: int
+    rule_reviews: int
+
+
 class InboxCount(BaseModel):
     """Independent counts; ``waiting`` is what the badge and Home show."""
 
@@ -95,6 +107,14 @@ class InboxCount(BaseModel):
     mine_by_kind: dict[str, int]
     #: How the decided approvals and questions ended, on ``state=decided``.
     outcomes: dict[str, int | None] = {}
+    web_only: InboxWebOnly | None = Field(
+        None,
+        description=(
+            "Only for a paired phone: decisions its owner can make in the web "
+            "console and not here. In no other number, and never filtered. "
+            "`decisions` plus these is the number on the console's Inbox."
+        ),
+    )
 
 
 class HomeInbox(BaseModel):
@@ -119,16 +139,8 @@ class InboxDismissed(BaseModel):
     items: list[dict[str, Any]]
 
 
-def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
-    """Resolve the caller's rights per source once, before any read.
-
-    Args:
-        db: Active session.
-        user: The signed-in caller.
-
-    Returns:
-        The caller's rights for every Inbox source.
-    """
+def _rights(db: Session, user: models.User) -> Callable[[str], bool]:
+    """Read the person's permissions once and return the check for one action."""
     permissions = (
         None if members_have_full_access() else set(get_user_permissions(user, db))
     )
@@ -139,6 +151,21 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
             context, action
         ).allowed
 
+    return can
+
+
+def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
+    """Resolve the caller's rights per source once, before any read.
+
+    Args:
+        db: Active session.
+        user: The signed-in caller.
+
+    Returns:
+        The caller's rights for every Inbox source.
+    """
+    can = _rights(db, user)
+    context = AuthorizationContext(db=db, user=user, account_id=user.account_id)
     key = vars(user).get("_auth_api_key")
     human = not is_managed_execution_credential(user)
     decision_scope = human and (key is None or key_has_decision_scope(key))
@@ -157,6 +184,7 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
         view_projects=can("view_projects"),
         view_cost=can("view_cost"),
         manage_budgets=can("manage_budgets"),
+        manage_models=can("edit_ai_models"),
         view_policies=can("view_policies"),
         name_people=own_work_user_id(db, user) is None,
         # Only a signed-in person can connect a server a member asked for.
@@ -167,6 +195,24 @@ def inbox_access(db: Session, user: models.User) -> console_inbox.InboxAccess:
             is True
             and can("view_mcp_findings")
         ),
+    )
+
+
+def _web_only(
+    db: Session, user: models.User, access: console_inbox.InboxAccess
+) -> InboxWebOnly | None:
+    """Count for a paired phone what only its owner's console session shows."""
+    if not is_pairing_key(vars(user).get("_auth_api_key")):
+        return None
+    can = _rights(db, user)
+    return InboxWebOnly(
+        **console_inbox.web_only_counts(
+            db,
+            user,
+            access,
+            connect_servers=can("create_mcp_servers"),
+            review_rules=can("manage_policies"),
+        )
     )
 
 
@@ -213,7 +259,7 @@ def read_inbox(
     routed: Literal["me", "others"] | None = None,
     group: Literal["requests", "problems"] | None = None,
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxPage:
     """Return one page of the caller's routed queue.
@@ -262,15 +308,16 @@ def read_inbox_count(
     q: str | None = Query(None, max_length=PRICE_GAP_ITEM_ID_MAX_LENGTH),
     range_: InboxRange = Query("30d", alias="range"),
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxCount:
     """Count waiting and decided items with the same routing as the list."""
     _check_search(q)
+    access = inbox_access(db, user)
     counts = console_inbox.read_counts(
         db,
         user,
-        inbox_access(db, user),
+        access,
         search=q,
         since=_since(range_),
         kind=kind,
@@ -279,7 +326,11 @@ def read_inbox_count(
         history=state == "decided",
     )
     response.headers["Cache-Control"] = "private, no-store"
-    return InboxCount(scope=console_preference.scope_key(user, _operator), **counts)
+    return InboxCount(
+        scope=console_preference.scope_key(user, _operator),
+        web_only=_web_only(db, user, access),
+        **counts,
+    )
 
 
 #: Home shows a few rows and names the failing flows behind them.
@@ -326,7 +377,7 @@ def read_home_inbox(
 @router.get("/inbox/dismissed")
 def read_inbox_dismissed(
     user: models.User = Depends(get_current_active_user),
-    _operator: UUID | None = Depends(operator_id),
+    _operator: UUID | None = Depends(reader_id),
     db: Session = Depends(get_db_session),
 ) -> InboxDismissed:
     """List dismissed advisory rows with reason, actor and time for Restore."""

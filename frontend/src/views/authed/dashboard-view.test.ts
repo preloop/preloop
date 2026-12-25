@@ -3991,7 +3991,9 @@ describe('DashboardView', () => {
       // classifier-unavailable cards read /policies/classifiers/status
       // once (#2760): 36. Independent agent attribution adds one: 37.
       // The flow governor's active holds feed one attention rule (#2542):
-      // 38. Policy managers also read the pending proposal queue once.
+      // 38. Policy managers also read the pending proposal queue once: 39.
+      // Summaries that turned themselves off are one attention rule, read
+      // from /runtime-sessions/settings/summaries: 40.
       const pageUrls = fetchStub
         .getCalls()
         .map((call) => String(call.args[0]))
@@ -4004,7 +4006,7 @@ describe('DashboardView', () => {
         );
       const proposals = '/api/v1/policies/proposals?offset=0';
       expect(pageUrls.filter((url) => url === proposals)).to.have.length(1);
-      expect(pageUrls.length, pageUrls.join('\n')).to.equal(39);
+      expect(pageUrls.length, pageUrls.join('\n')).to.equal(40);
       // AC 17: one guide read, and a cold load with an empty browser writes
       // nothing.
       expect(
