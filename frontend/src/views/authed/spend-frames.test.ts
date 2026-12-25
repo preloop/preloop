@@ -173,6 +173,13 @@ describe('Spend and Gateway traffic frames', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(root.querySelector('sl-tab-panel')).to.equal(null);
     expect(root.querySelector('[aria-busy="true"]')).to.not.equal(null);
+    // The table stands with its headers before any row is known.
+    const pending = root.querySelector('[data-section="agents"]')!;
+    const table = pending.querySelector('data-table')!;
+    await waitUntil(() => table.querySelector('tr.skeleton-row'));
+    expect(table.querySelector('thead')!.textContent).to.contain('Agent');
+    expect(table.querySelectorAll('tr.skeleton-row')).to.have.length(8);
+    expect(pending.textContent).to.contain('Loading agents…');
     totals.resolve(json(summary));
     await waitUntil(() => root.querySelector('sl-tab-panel[name="agents"]'));
     await waitUntil(

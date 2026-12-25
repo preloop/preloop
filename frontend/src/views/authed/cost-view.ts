@@ -326,6 +326,10 @@ function spendPart(): SpendPart | undefined {
   return panel && panel in SPEND_PARTS ? (panel as SpendPart) : undefined;
 }
 
+/** What the Agents breakdown adds up, said before and after its rows load. */
+const ATTRIBUTION_NOTE =
+  'Estimated gateway cost by flow, agent or principal. Unmatched requests stay separate.';
+
 @customElement('cost-view')
 export class CostView extends AuthedElement {
   private readonly accessibilityStatus = new ConsoleStatus(this);
@@ -800,6 +804,13 @@ export class CostView extends AuthedElement {
         /* Room for a few rows, so the totals below stay where they are. */
         .chosen-above [data-section][aria-busy='true'] {
           min-height: 23rem;
+        }
+        /* The export button arrives with the rows and must not push them. */
+        .chosen-above .investigation:has(+ .breakdown-part) {
+          min-height: var(--sl-input-height-small);
+        }
+        .chosen-above > .tab-panel-body {
+          padding: var(--sl-spacing-medium) 0;
         }
         @media (min-width: 768px) {
           .analytics-card:has(.chosen-above) {
@@ -2123,6 +2134,12 @@ export class CostView extends AuthedElement {
         >
       </div>`;
     }
+    if (
+      this.section === 'breakdowns' &&
+      section === this.activeTab &&
+      section in this.pendingTables
+    )
+      return this.renderPendingBreakdown(section);
     return html`<div
       data-section=${section}
       role="status"
@@ -2130,6 +2147,38 @@ export class CostView extends AuthedElement {
       aria-busy="true"
     >
       <sl-spinner></sl-spinner> Loading ${section}…
+    </div>`;
+  }
+
+  /** The breakdowns drawn as one table, with that table's own headers. */
+  private readonly pendingTables: Record<
+    string,
+    { table: () => ListTable<any>; label: string }
+  > = {
+    agents: { table: () => this.agentTable, label: 'Spend by agent' },
+    models: { table: () => this.modelTable, label: 'Spend by model' },
+    tools: { table: () => this.toolTable, label: 'Tool schema cost' },
+    users: { table: () => this.userTable, label: 'Spend by user' },
+  };
+
+  /**
+   * A breakdown before its rows: the table it is about to be, with its headers
+   * and room for rows, so nothing appears out of an empty card.
+   */
+  private renderPendingBreakdown(section: string) {
+    const { table, label } = this.pendingTables[section];
+    return html`<div
+      class="tab-panel-body"
+      data-section=${section}
+      aria-busy="true"
+    >
+      ${
+        section === 'agents'
+          ? html`<div class="investigation">${ATTRIBUTION_NOTE}</div>
+              <h3 class="breakdown-part">Agents</h3>`
+          : nothing
+      }
+      ${this.renderSpendTable(table(), [], label, section, true)}
     </div>`;
   }
 
@@ -4309,7 +4358,8 @@ export class CostView extends AuthedElement {
     table: ListTable<T>,
     rows: T[],
     label: string,
-    noun: string
+    noun: string,
+    loading = false
   ) {
     table.data = rows;
     return html`
@@ -4317,10 +4367,14 @@ export class CostView extends AuthedElement {
         table,
         searchPlaceholder: `Search ${noun}`,
         searchLabel: `Search ${label.toLowerCase()}`,
-        count: `${table.totalRows ?? rows.length} ${noun}`,
+        count: loading
+          ? `Loading ${noun}…`
+          : `${table.totalRows ?? rows.length} ${noun}`,
       })}
       <div class="analytics-table-wrap">
         <data-table
+          ?loading=${loading}
+          .skeletonRows=${8}
           .table=${table}
           .rows=${table.rows}
           .stickyHeader=${false}
@@ -4437,8 +4491,7 @@ export class CostView extends AuthedElement {
                   @click=${this.exportAttribution}
                   >Export all attribution (JSON)</sl-button
                 >
-                Estimated gateway cost by flow, agent or principal. Unmatched
-                requests stay separate.
+                ${ATTRIBUTION_NOTE}
               </div>`
             : nothing
         }
@@ -5748,10 +5801,18 @@ export class CostView extends AuthedElement {
         : !this.summary && !(part === 'imports' && this.currentPeriod)
           ? this.error || !this.loading
             ? nothing
-            : html`<div class="loading-state" role="status" aria-busy="true">
-                <sl-spinner></sl-spinner>
-                <span>Loading ${title.toLowerCase()}…</span>
-              </div>`
+            : part === 'breakdowns' && this.activeTab in this.pendingTables
+              ? html`<div class="main-column">
+                  <sl-card class="analytics-card"
+                    ><div class="chosen-above">
+                      ${this.renderPendingBreakdown(this.activeTab)}
+                    </div></sl-card
+                  >
+                </div>`
+              : html`<div class="loading-state" role="status" aria-busy="true">
+                  <sl-spinner></sl-spinner>
+                  <span>Loading ${title.toLowerCase()}…</span>
+                </div>`
           : html`<div
               class="results ${updating ? 'is-updating' : ''}"
               aria-busy=${updating ? 'true' : 'false'}
