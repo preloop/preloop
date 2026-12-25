@@ -802,6 +802,41 @@ class CRUDRuntimeSessionActivity(CRUDBase[RuntimeSessionActivity]):
             db.refresh(db_obj)
         return db_obj
 
+    def tool_end(
+        self,
+        db: Session,
+        *,
+        account_id: Any,
+        runtime_session_id: Any,
+        tool_use_id: str,
+        since: datetime,
+    ) -> Optional[RuntimeSessionActivity]:
+        """Find the recorded end of one harness tool call.
+
+        Args:
+            db: Database session.
+            account_id: Owning account.
+            runtime_session_id: Session the call belongs to.
+            tool_use_id: The harness's id of the call.
+            since: Earliest end to read, which bounds the scan. Naive is UTC.
+
+        Returns:
+            The ``tool_end`` row, or None when none was reported.
+        """
+        if since.tzinfo is None:
+            since = since.replace(tzinfo=timezone.utc)
+        return (
+            db.query(RuntimeSessionActivity)
+            .filter(
+                RuntimeSessionActivity.account_id == account_id,
+                RuntimeSessionActivity.runtime_session_id == runtime_session_id,
+                RuntimeSessionActivity.timestamp >= since,
+                RuntimeSessionActivity.activity_type == "tool_end",
+                RuntimeSessionActivity.metadata_["tool_use_id"].astext == tool_use_id,
+            )
+            .first()
+        )
+
     def log_hook_turn_event(
         self,
         db: Session,

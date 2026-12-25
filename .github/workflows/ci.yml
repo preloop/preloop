@@ -1,6 +1,7 @@
 # Preloop Open Source - CI Pipeline
 # Pull requests run direct-impact backend tests (at most eight shards).
-# Approval requests the full backend suite on the same merge candidate.
+# Approval requests the full backend suite only for dependency, CI and shared
+# test setup changes. The ci:full label requests it for any pull request.
 # Main pushes wait for a quiet window before running transitive impact
 # against the last green main. An approved pass on identical inputs can
 # satisfy the backend, frontend and plugin suites.
@@ -20,13 +21,13 @@ on:
   # Restricting this to `main` meant stacked PRs — ones opened against another
   # in-flight branch rather than main — silently ran no checks at all, so they
   # looked clean because nothing had examined them. Stacked PRs (base other
-  # than main) now always select the full suite. CI deliberately does not
+  # than main) select tests from the diff against their own base, like any
+  # other PR. CI deliberately does not
   # listen to `edited`/`labeled`: body or label edits would cancel in-progress
   # runs. `ci:full` is handled by ci-full-label.yml (rerun = full). A stacked
   # PR retargeted to main after its base merges keeps a result against the old
   # base until its next push; the merge queue (merge_group below) is what
-  # tests the real base before merge, and approval admission refuses a stale
-  # base receipt.
+  # tests the real base before merge.
   pull_request:
     types: [opened, synchronize, reopened]
   merge_group:
@@ -799,7 +800,8 @@ jobs:
   # The five-minute plan shapes the matrix independently of runner assignment.
   #
   # ci_control.py approve re-runs only this job (and its dependants) on an
-  # approved, green, unchanged commit: a tests-only rerun. It then plans the
+  # approved, green, unchanged commit that changes dependencies or CI: a
+  # tests-only rerun. It then plans the
   # whole inventory and rewrites the receipt; nothing else is repeated.
   backend-plan:
     permissions:

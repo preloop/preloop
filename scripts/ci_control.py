@@ -217,7 +217,11 @@ def eligible_opt_in(api: GitHub, pr: dict[str, Any]) -> bool:
 def approve_full(
     api: GitHub, number: int, *, merge: bool = False, expected_head: str | None = None
 ) -> str:
-    """Use existing green CI for opt-ins and preserve approval testing elsewhere."""
+    """Run the full backend suite for approved dependency and CI changes.
+
+    Other PRs merge on their selected tests. Main and nightly runs cover the
+    rest of the suite.
+    """
     pr = api.request(f"pulls/{number}")
     if expected_head and pr["head"]["sha"] != expected_head:
         return "head changed during evaluation"
@@ -279,6 +283,9 @@ def approve_full(
         return "tested candidate does not contain the current head and real base"
     if selection.get("backend_full") is True:
         return "this head/base already passed the full backend suite"
+    # A receipt written before this field existed keeps the full validation.
+    if selection.get("approval_full", True) is False:
+        return "the selected tests are enough; add ci:full to run every test"
     if run["run_attempt"] > 1:
         return "an existing rerun has no green full-selection receipt"
     # Every job already passed on this exact commit; only the backend suite

@@ -71,7 +71,7 @@ describe('inbox-summary', () => {
     expect(words).to.contain('requests across the account');
     expect(words).to.contain('800 approved');
     expect(words).to.contain('200 denied');
-    expect(words).to.contain('97 timed out');
+    expect(words).to.contain('97 not answered');
     expect(words).to.contain('100 auto-approved');
     expect(words).to.contain('avg response 4m');
   });

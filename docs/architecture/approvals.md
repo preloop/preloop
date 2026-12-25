@@ -201,7 +201,13 @@ endpoint creates no approval and returns `reason_code`
 `claude_code_prompts_source`, what decided it. Governance updates that omit the
 field keep the stored value, so older clients do not reset it. The approval's rule context carries
 `approval_behavior: every_call` and `asked_locally_on_expiry`, so an expired
-request reads as handed back to the terminal. The CLI passes on only a decision
+request reads as handed back to the terminal. When the hook closes such a
+request it names Claude Code's `tool_use_id`. A `tool_end` activity with that
+id in the same session proves that the call ran: `services/local_prompt_run.py`
+stores `local_run` in the rule context and writes an `approval_tool_executed`
+audit record with `answered_in: terminal`. The status stays `expired`. Without
+that proof every surface says that nobody answered in Preloop, never that the
+call did not run. The CLI passes on only a decision
 a named person made, or an explicit deny rule; every other answer is no decision.
 
 **Pending broadcasts.** `create_and_notify` sends the live `approval_created` broadcast only once a request is known to wait for a person. A request that a standing or time-boxed bypass, or an AI decision, resolves immediately is broadcast only with its resolution, so live surfaces never show it as pending. The creation webhook is enqueued as before. Approval timestamps (`requested_at`, `resolved_at`, `expires_at`) leave the API and the broadcast with a UTC offset.

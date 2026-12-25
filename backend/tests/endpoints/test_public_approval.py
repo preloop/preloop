@@ -3,6 +3,7 @@
 import logging
 import uuid
 from datetime import datetime, timedelta, UTC
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from preloop.api.endpoints.public_approval import (
     DECISION_FAILED_DETAIL,
+    _public_rule_context,
     _to_public_request,
 )
 from preloop.models import models
@@ -467,6 +469,33 @@ WAIVER_ITEMS = [
     {"id": "CVE-1", "title": "openssl 1.1.1", "severity": "critical"},
     {"id": "CVE-2", "title": "curl 7.50", "severity": "high"},
 ]
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        ({}, {}),
+        (
+            {"local_run": {"at": "2026-01-01T10:00:00+00:00", "status": "executed"}},
+            {"local_run": {"at": "2026-01-01T10:00:00+00:00", "status": "executed"}},
+        ),
+        ({"local_run": {"at": "not a time", "status": "executed"}}, {}),
+    ],
+)
+def test_public_payload_says_what_is_known_of_a_terminal_prompt(
+    stored: dict, shown: dict
+) -> None:
+    """The link page learns the outcome, and nothing else of the rule."""
+    request = SimpleNamespace(
+        rule_context={
+            "source": "agent_permission_hook",
+            "rule_name": "Private rule",
+            "local_tool_use_id": "example-call",
+            "asked_locally_on_expiry": True,
+            **stored,
+        }
+    )
+    assert _public_rule_context(request) == {"asked_locally_on_expiry": True, **shown}
 
 
 def _question_args():

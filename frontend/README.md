@@ -120,3 +120,6 @@ src/views/public/
   Pricing: Cloud cards live in `landing.pricing.plans`; the Dedicated tab is
   `landing.pricing.dedicated` (same card-plus-table shape). The old
   `deployment_options` list is ignored.
+  Landing FAQ entries (`landing.faqs`) are `{ q, a, group? }`. Questions that
+  share a `group` render under one topic tab when there are at least two topics;
+  questions without one go under "More".

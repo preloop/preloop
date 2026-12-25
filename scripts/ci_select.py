@@ -1,7 +1,7 @@
 """Choose CI jobs and the backend tests a change affects.
 
 Job selection: the legacy path filters stay authoritative, and security
-paths, stacks and full events expand them to every job.
+paths and full events expand them to every job.
 
 Backend test selection has two tiers.
 
@@ -9,15 +9,17 @@ Pull request pushes run the *direct* impact of the diff (``direct_tests``):
 changed test files, ``test_<module>`` name matches, test files that import a
 changed module at most ``DIRECT_DEPTH`` hops away, and the app-fixture tests
 for ``preloop/api`` changes. ``run_backend_shard.py plan`` caps them at
-``MAX_PR_SHARDS`` shards in that priority order. Files over the cap are
-deferred, not dropped: the approval-time full run
-(``ci_control.py approve``) and the nightly run execute the whole inventory.
+``MAX_PR_SHARDS`` shards in that priority order. Files over the cap run
+on ``main`` when the change can reach them, and in the nightly run. Approval
+(``ci_control.py approve``) runs the whole inventory only for paths in
+``approval_full`` in ``.github/ci-policy.json``. Stacked PRs select tests the
+same way, from the diff against their own base. ``GUARDS`` run every time.
 
 Settled pushes to ``main`` follow the transitive static import graph
 (``impacted_tests``) and include the PR tier's direct matches. Changes to
 test setup, CI, packaging or the migrated schema select the whole inventory.
-Version tags, ``ci:full``, full PR reruns, stacked PRs, merge queue, nightly and
-manual runs also select the whole inventory. Pull requests diff against their
+Version tags, ``ci:full``, full PR reruns, merge queue, nightly and manual
+runs also select the whole inventory. Pull requests diff against their
 base, and main uses the last green main commit. Without a verified green base,
 main runs the full inventory so a cancelled push's changes cannot escape.
 
@@ -51,6 +53,19 @@ SMOKE = (
     "backend/tests/models/crud/test_subscription_columns_drivers.py",
     "backend/tests/services/test_permission_prompt.py",
     "backend/tests/services/test_policy_evaluator.py",
+)
+# Tests that check the whole codebase: every route, table, model or source
+# file. A change anywhere can break them without an import edge, so they run
+# with every backend selection.
+GUARDS = (
+    "backend/tests/services/test_operation_classes.py",
+    "backend/tests/models/test_credentials_at_rest_doc.py",
+    "backend/tests/models/test_account_delete_cascade.py",
+    "backend/tests/services/test_application_log_metadata.py",
+    "backend/tests/services/test_ci_github_dispatch.py",
+    "backend/tests/services/test_retention_purge.py",
+    "backend/tests/api/test_shared_email_exact_user.py",
+    "backend/tests/test_system_roles.py",
 )
 # Paths whose impact the import graph cannot bound: everything loads them, or
 # they change how every test runs. Any match selects the whole inventory.
@@ -545,7 +560,6 @@ def select(
     event: str = "pull_request",
     ref: str = "",
     labels: tuple[str, ...] = (),
-    base_ref: str = "main",
     attempt: int = 1,
     durations: dict[str, float] | None = None,
     read: Callable[[str], str] = _read_source,
@@ -562,7 +576,6 @@ def select(
         event: ``GITHUB_EVENT_NAME``.
         ref: ``GITHUB_REF``; a push to ``refs/heads/main`` is selective.
         labels: Pull request label names.
-        base_ref: Pull request base branch.
         attempt: ``GITHUB_RUN_ATTEMPT``.
         durations: Recorded per-node durations in seconds.
         read: Returns a file's source text.
@@ -589,8 +602,6 @@ def select(
         reason = "full PR rerun"
     elif "ci:full" in labels:
         reason = "ci:full"
-    elif base_ref != "main":
-        reason = "stacked PR: validate its real base"
     elif relevant(paths, policy["sensitive"]):
         reason = "security, dependency or CI path"
     elif not paths:
@@ -622,7 +633,6 @@ def select(
     elif event != "pull_request" or reason in {
         "full PR rerun",
         "ci:full",
-        "stacked PR: validate its real base",
         "empty or unavailable diff",
     }:
         tests_full = reason
@@ -641,7 +651,7 @@ def select(
     # A direct selection is capped by the planner, so it never proves the
     # whole suite even when it names every file.
     backend_full = backend_tier != "direct" and set(tests) >= set(inventory)
-    backend = sorted(set(tests) | (set(SMOKE) & set(inventory)))
+    backend = sorted(set(tests) | (set(SMOKE + GUARDS) & set(inventory)))
     fast: list[str] = []
     fast_reason = "backend not selected"
     if live["backend"]:
@@ -653,11 +663,12 @@ def select(
     # still produces its coverage and result receipt.
     shard_tests = sorted(set(backend) - set(fast)) or backend
     # The planner caps a direct selection at MAX_PR_SHARDS shards with its own
-    # duration weights, keeping files in this priority order (smoke first).
+    # duration weights, keeping files in this priority order. Smoke and guard
+    # tests go first, so a broad diff cannot push them past the cap.
     if order:
-        smoke = [t for t in SMOKE if t in inventory]
+        always = [t for t in SMOKE + GUARDS if t in inventory]
         keep = set(shard_tests)
-        order = [t for t in dict.fromkeys([*smoke, *order]) if t in keep]
+        order = [t for t in dict.fromkeys([*always, *order]) if t in keep]
     return {
         "version": policy["version"],
         "mode": "impact",
@@ -676,6 +687,10 @@ def select(
         "impact_reason": impact_reason,
         "backend_tier": backend_tier,
         "backend_full": backend_full,
+        # ci_control.py approve runs the full suite only for these PRs. The list
+        # is deliberately shorter than SHARED_ROOTS: migrations and config.py
+        # change often, so their full run happens once, on main.
+        "approval_full": relevant(paths, policy["approval_full"]),
         "backend_count": len(backend),
         "backend_estimated_seconds": round(estimated_seconds(backend, durations), 1),
         "fast_tests": fast,
@@ -876,7 +891,6 @@ def main() -> int:
         event=name,
         ref=ref,
         labels=tuple(label["name"] for label in pr.get("labels", [])),
-        base_ref=pr.get("base", {}).get("ref", "main"),
         attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
         tier=os.environ.get("CI_TIER", ""),
         durations=durations,
