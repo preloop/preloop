@@ -1344,6 +1344,34 @@ def _audit_for(
     return None
 
 
+def _jira_audit_is_current(
+    audit: Mapping[str, Any], issue_ref: str, shipped: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether a Jira audit covers the ticket's latest known merge.
+
+    Args:
+        audit: The audit record of the ticket.
+        issue_ref: The Jira key.
+        shipped: The report's merged changes.
+
+    Returns:
+        False when a later merged change names the ticket and was not audited.
+        A ticket without a known change keeps its verdict: the audit checked
+        its merge before it was published.
+    """
+    linked = [c for c in shipped if issue_ref in _strs(c.get("issues"))]
+    if not linked:
+        return True
+    # A change without a merge time could be the closing one.
+    latest = max(
+        linked,
+        key=lambda c: (
+            _parse_time(c.get("merged_at")) or datetime.max.replace(tzinfo=timezone.utc)
+        ),
+    )
+    return latest.get("url") in [merge.get("url") for merge in audit["merges"]]
+
+
 def _audited_purpose(audit: Mapping[str, Any]) -> Dict[str, Any]:
     purpose = dict(audit.get("purpose") or {})
     purpose["source"] = SOURCE_AUDIT
@@ -2320,6 +2348,12 @@ def finalize_delivery_report(
             issue.get("updated_at"), issue.get("closing_head_sha")
         )
         audit = _audit_for(issue, audits)
+        if (
+            audit is not None
+            and audit.get("provider") == JIRA_AUDIT_PROVIDER
+            and not _jira_audit_is_current(audit, str(issue.get("ref")), shipped)
+        ):
+            audit = None
         cached = None if audit is not None else _cached_purpose(issue, previous)
         if audit is not None:
             issue["purpose"] = normalize_purpose(_audited_purpose(audit))

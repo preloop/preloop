@@ -66,8 +66,8 @@ The report does not pay twice for a judgement that already exists.
 - **Jira completion audits.** With the
   [Jira and Bitbucket completion audit](jira-bitbucket-completion.md) enabled for
   a Jira project, the report takes the published verdict, whose evidence was
-  already checked. An agent's own claim is never used. A ticket whose merges
-  differ from the audited ones stays unverified. The report does not propose
+  already checked. An agent's own claim is never used. A ticket whose latest
+  merge in the report is not the audited one stays unverified. The report does not propose
   reopening Jira tickets from these verdicts.
 - **Previous assessments.** A closed issue whose `updated_at` and closing PR
   head SHA are the same as in the previous report keeps that assessment

@@ -1142,7 +1142,8 @@ def _failure_entries(
 
     Scheduled Delivery Report runs are one row per flow instead, whatever the
     causes and however old the first failure: a weekly report that stopped
-    working must stay visible until a scheduled run succeeds.
+    working must stay visible until a scheduled run succeeds. A streak that
+    ended leaves no row.
     """
     if not access.view_flows:
         return []
@@ -1151,6 +1152,7 @@ def _failure_entries(
         failure_cause_expression,
         scheduled_run_expression,
     )
+    from preloop.models.crud.flow_visibility import ordinary_flow
     from preloop.services.flow_failure_category import FAILURE_STATUSES
     from preloop.services.member_scope import own_work_user_id
     from preloop.services.run_limits import cause_label, describe_limit
@@ -1197,7 +1199,11 @@ def _failure_entries(
             started >= since,
             not_(
                 and_(
-                    run.flow_id.in_([entry["flow_id"] for entry in reports]),
+                    ordinary_flow(),
+                    func.coalesce(
+                        flow.agent_config["report_kind"].as_string(), literal("")
+                    )
+                    == "delivery_report",
                     func.coalesce(scheduled_run_expression(), False),
                 )
             ),

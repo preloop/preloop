@@ -2815,6 +2815,8 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             ``latest_execution_id``, ``latest_failed_at``,
             ``latest_failure_category`` and ``latest_error_message``.
         """
+        from preloop.services.flow_failure_category import FAILURE_STATUSES
+
         if not account_id:
             return []
         flows = [
@@ -2825,7 +2827,6 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
             if isinstance(flow.agent_config, dict)
             and flow.agent_config.get("report_kind") == "delivery_report"
         ]
-        failed = ("FAILED", "TIMEOUT", "TIMED_OUT")
         flagged: List[Dict[str, Any]] = []
         for flow in flows:
             scheduled = db.query(FlowExecution).filter(
@@ -2836,7 +2837,7 @@ class CRUDFlowExecution(CRUDBase[FlowExecution]):
                 .with_entities(func.max(FlowExecution.start_time))
                 .scalar()
             )
-            streak = scheduled.filter(FlowExecution.status.in_(failed))
+            streak = scheduled.filter(FlowExecution.status.in_(FAILURE_STATUSES))
             if succeeded_at is not None:
                 streak = streak.filter(FlowExecution.start_time > succeeded_at)
             count, first = streak.with_entities(

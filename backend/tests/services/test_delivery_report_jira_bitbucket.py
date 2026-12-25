@@ -26,6 +26,7 @@ from preloop.models.crud import (
     crud_tracker,
 )
 from preloop.models.crud.base import CRUDBase
+from preloop.services.delivery_report import finalize_delivery_report
 from preloop.sync.trackers.bitbucket import BitbucketTracker
 from tests.endpoints.test_delivery_reports import _flow
 from tests.services.test_delivery_report_three_cases import Scenario, run_week
@@ -360,3 +361,59 @@ def test_unreadable_bitbucket_says_flags_were_not_checked(
     assert (
         "file-based risk flags were not checked" in (scenario.report["report_markdown"])
     )
+
+
+@pytest.mark.parametrize(
+    ("second_merged_at", "shown", "source"),
+    [
+        ("2026-10-16T15:00:00+00:00", "unverified", "none"),
+        ("2026-10-15T09:00:00+00:00", "covered", "audit"),
+    ],
+)
+def test_audit_of_an_earlier_merge_does_not_cover_the_closing_one(
+    second_merged_at: str, shown: str, source: str
+) -> None:
+    """Two pull requests name one ticket; only the first merge was audited."""
+    audit = {
+        "provider": "jira_bitbucket",
+        "issue_ref": "APP-12",
+        "merge_sha": MERGE_SHA,
+        "merges": [{"url": f"{PULLS}/42", "sha": MERGE_SHA}],
+        "assessed_at": "2026-10-16T10:00:00+00:00",
+        "purpose": {
+            "criteria": [
+                {"text": "Survives restart", "met": True, "evidence": ["check:restart"]}
+            ]
+        },
+    }
+    merged = {42: "2026-10-16T09:00:00+00:00", 44: second_merged_at}
+    report = finalize_delivery_report(
+        {
+            "shipped": [
+                {
+                    "ref": f"{REPO}#{number}",
+                    "url": f"{PULLS}/{number}",
+                    "project": REPO,
+                    "issues": ["APP-12"],
+                    "merged_at": at,
+                }
+                for number, at in merged.items()
+            ],
+            "closed_issues": [
+                {
+                    "ref": "APP-12",
+                    "purpose": {
+                        "criteria": [
+                            {"text": "Survives restart", "met": None, "evidence": []}
+                        ]
+                    },
+                }
+            ],
+        },
+        merge_audits=[audit],
+        jira_projects={"APP": True},
+    )
+    (closed,) = report["closed_issues"]
+    assert closed["purpose"]["verdict"] == shown
+    assert closed["purpose"]["source"] == source
+    assert report["jira_verdicts"]["audited"] == (1 if source == "audit" else 0)

@@ -1,8 +1,9 @@
 """Deliver generated repository setup as a file, outside process arguments.
 
 Like workspace seeds, the transport carries base64 data and materializes it
-before use. Gzip keeps the mounted object small; neither the setup nor its
-credentials are copied into the job's arguments or environment.
+before use. Gzip keeps the mounted object small. The setup and its credentials
+never enter the job's arguments. They enter its environment only on private
+runners and where the cluster refuses Secrets; see :func:`setup_seed_env`.
 """
 
 from __future__ import annotations
@@ -31,7 +32,11 @@ SETUP_ENV_PREFIX = "PRELOOP_REPOSITORY_SETUP_"
 
 
 def setup_seed_env(encoded: str) -> dict[str, str]:
-    """Use the existing chunked seed transport for private runner protocol v1."""
+    """Chunked seed transport for private runners and clusters without Secrets.
+
+    The values are compressed, not encrypted. :func:`setup_seed_shell` removes
+    them before the agent starts.
+    """
     return chunked_env(SETUP_ENV_PREFIX, encoded)
 
 

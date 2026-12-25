@@ -442,3 +442,33 @@ def test_manual_and_disabled_report_runs_keep_their_own_rules(
         f"failure:{flow.id}:model_auth",
     }
     assert not rows(db_session, test_user, crud.InboxAccess(view_cost=True))
+
+
+@pytest.mark.parametrize("ended_by", ["success", "disabled"])
+def test_ended_report_streak_leaves_no_ordinary_row(
+    db_session: Session, test_user: models.User, ended_by: str
+) -> None:
+    """A streak that ended this week does not return as a seven-day row."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    run = report_run(db_session, flow, 0)
+    run.start_time -= timedelta(days=2)
+    db_session.flush()
+    assert len(rows(db_session, test_user)) == 1
+    if ended_by == "success":
+        report_run(db_session, flow, 0, status="SUCCEEDED")
+    else:
+        flow.is_enabled = False
+        db_session.flush()
+    assert rows(db_session, test_user) == []
+
+
+@pytest.mark.parametrize("status", ["ERROR", "ABORTED"])
+def test_every_failure_status_raises_the_report_row(
+    db_session: Session, test_user: models.User, status: str
+) -> None:
+    """No failed scheduled run may be left out of both kinds of row."""
+    flow = scheduled_report(db_session, test_user, "Weekly Delivery Report")
+    report_run(db_session, flow, 0, status=status)
+    assert [r["id"] for r in rows(db_session, test_user)] == [
+        f"failure:{flow.id}:scheduled_report"
+    ]
