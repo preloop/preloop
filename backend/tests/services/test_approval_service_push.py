@@ -1,7 +1,9 @@
 """Tests for ApprovalService push notification integration."""
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -100,9 +102,65 @@ async def test_ios_proxy_preserves_question_category(
     assert result["sent"] == 1
     proxy.assert_awaited_once()
     assert proxy.call_args.kwargs["category"] == "QUESTION_2_OPTIONS"
+    assert proxy.call_args.kwargs["thread_id"] == "approval-requests"
     assert proxy.call_args.kwargs["title"] == "Agent question"
     assert proxy.call_args.kwargs["data"]["title"] == "Agent question"
     assert proxy.call_args.kwargs["data"]["question_options"] == options
+
+
+@pytest.mark.parametrize("dead", [True, False])
+async def test_dead_android_token_behind_the_proxy_is_removed(
+    approval_service: ApprovalService,
+    sample_approval_request: models.ApprovalRequest,
+    sample_approval_workflow: models.ApprovalWorkflow,
+    dead: bool,
+) -> None:
+    """The proxy's verdict counts although Firebase is not configured here."""
+    user_id = sample_approval_workflow.approver_user_ids[0]
+    cleanups: list[Any] = []
+
+    def run_in_executor(_executor: Any, func: Any) -> Any:
+        future: Any = asyncio.Future()
+        if func.__name__ == "_remove_invalid_tokens":
+            cleanups.append(func)
+            future.set_result(None)
+        else:
+            future.set_result(([user_id], [], [(user_id, "android-token")]))
+        return future
+
+    proxy = AsyncMock(
+        return_value={"success": False, "error": "E", "should_prune": dead}
+    )
+    with (
+        patch(
+            "asyncio.get_event_loop",
+            return_value=MagicMock(run_in_executor=run_in_executor),
+        ),
+        patch(
+            "preloop.services.push_notifications.get_apns_service", return_value=None
+        ),
+        patch(
+            "preloop.services.push_notifications.is_fcm_configured", return_value=False
+        ),
+        patch(
+            "preloop.services.push_proxy.is_push_proxy_configured", return_value=True
+        ),
+        patch("preloop.services.push_proxy.send_push_via_proxy", proxy),
+        patch(
+            "preloop.services.approval_service.get_task_publisher",
+            AsyncMock(return_value=None),
+        ),
+        patch("preloop.models.db.session.get_db_session", lambda: iter([MagicMock()])),
+        patch("preloop.models.crud.notification_preferences") as preferences,
+    ):
+        await approval_service._send_push_notification(
+            sample_approval_request, sample_approval_workflow
+        )
+        for cleanup in cleanups:
+            cleanup()
+
+    removed = [c.args[1:] for c in preferences.remove_device_token.call_args_list]
+    assert removed == ([(user_id, "android-token")] if dead else [])
 
 
 class TestSendPushNotification:

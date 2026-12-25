@@ -397,7 +397,9 @@ def test_plan_preflight_precedes_daily_hold(
 ) -> None:
     """No personal reservation may be opened through a plan refusal."""
     gateway._begin_request_accounting()
-    denial = SimpleNamespace(hard_limit_exceeded=True, enforcement_reason="plan_limit")
+    denial = SimpleNamespace(
+        hard_limit_exceeded=True, enforcement_reason="plan_limit", model_denial=None
+    )
     with (
         patch.object(gateway, "_check_context_failure"),
         patch.object(gateway, "_check_per_execution_limits"),
