@@ -228,6 +228,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: Byte cap of the ``webhook_payload`` data field of a mapped webhook flow.
+WEBHOOK_PAYLOAD_MAX_BYTES = 16384
+
 # Retries of a failed park resume that still count as that resume.
 _MAX_PARK_RESUME_RETRY_HOPS = 5
 
@@ -2689,6 +2692,7 @@ class FlowExecutionOrchestrator:
         trigger_sourced: bool,
         replacements: Dict[str, str],
         data_fields: List[Tuple[str, str]],
+        mapped_input: bool = False,
     ) -> None:
         """Record how one resolved placeholder enters the prompt.
 
@@ -2704,8 +2708,27 @@ class FlowExecutionOrchestrator:
             trigger_sourced: Whether the value was read from the trigger event.
             replacements: Raw placeholder text to replacement, updated.
             data_fields: Data block entries, appended to.
+            mapped_input: True for a value from the ``inputs`` resolver.
         """
         container = isinstance(value, (Mapping, list, tuple))
+        if item.name.startswith("inputs.") and mapped_input:
+            # A mapped webhook input is sender-written: only a short token
+            # with no whitespace or markup is substituted inline (#1415).
+            from preloop.services.prompt_resolvers.inputs import is_inline_input
+
+            text = truncate_value(
+                json.dumps(value, indent=2, ensure_ascii=False, default=str)
+                if container
+                else str(value),
+                item.limit,
+            )
+            if is_inline_input(value):
+                replacements[item.raw] = text
+            else:
+                replacements[item.raw] = field_reference(item.name)
+                if (item.name, text) not in data_fields:
+                    data_fields.append((item.name, text))
+            return
         if trigger_sourced and container:
             text = truncate_value(
                 json.dumps(value, indent=2, ensure_ascii=False, default=str),
@@ -2804,6 +2827,7 @@ class FlowExecutionOrchestrator:
                             trigger_sourced=prefix in TRIGGER_PREFIXES,
                             replacements=replacements,
                             data_fields=data_fields,
+                            mapped_input=prefix == "inputs",
                         )
                         logger.debug(f"Resolved {item.raw}: {value}")
                     else:
@@ -2858,6 +2882,9 @@ class FlowExecutionOrchestrator:
                 binding=binding,
             )
             data_fields.append((PROMPT_FIELD, evidence))
+        payload_field = self._webhook_payload_field(placeholders)
+        if payload_field is not None:
+            data_fields.append(payload_field)
         data_block = render_data_block(data_fields)
         if data_block:
             resolved_prompt += "\n\n" + data_block
@@ -2936,6 +2963,42 @@ class FlowExecutionOrchestrator:
         logger.info("Prompt resolution complete")
         return resolved_prompt
 
+    def _webhook_payload_field(
+        self, placeholders: List[Placeholder]
+    ) -> Optional[Tuple[str, str]]:
+        """Return the ``webhook_payload`` data field for a mapped webhook flow.
+
+        Present only when the flow maps ``inputs`` and ``pass_payload`` is not
+        false, and the template does not already embed the whole event or
+        payload. Flows without a mapping get nothing, so their prompt is
+        unchanged.
+
+        Args:
+            placeholders: The template's parsed placeholders.
+
+        Returns:
+            ``("webhook_payload", <JSON, at most 16384 bytes plus marker>)``
+            or None.
+        """
+        config = getattr(self.flow, "webhook_config", None)
+        if not isinstance(config, Mapping) or not config.get("inputs"):
+            return None
+        if config.get("pass_payload") is False:
+            return None
+        event = self.trigger_event_data
+        if not isinstance(event, Mapping) or "payload" not in event:
+            return None
+        if any(
+            item.name in ("trigger_event", "trigger_event.payload")
+            for item in placeholders
+        ):
+            return None
+        redacted = TriggerEventResolver._redact_workspace_files(dict(event))
+        text = json.dumps(
+            redacted.get("payload"), indent=2, ensure_ascii=False, default=str
+        )
+        return ("webhook_payload", truncate_value(text, WEBHOOK_PAYLOAD_MAX_BYTES))
+
     def _ensure_resolvers_registered(self):
         """Ensure all built-in resolvers are registered."""
         # Register built-in resolvers if not already registered
@@ -2949,6 +3012,10 @@ class FlowExecutionOrchestrator:
             resolver_registry.register(ExecutionResolver())
         if not resolver_registry.get("flow"):
             resolver_registry.register(FlowResolver())
+        if not resolver_registry.get("inputs"):
+            from preloop.services.prompt_resolvers.inputs import InputsResolver
+
+            resolver_registry.register(InputsResolver())
         if not resolver_registry.get("workspace"):
             from preloop.services.prompt_resolvers.workspace import WorkspaceResolver
 
