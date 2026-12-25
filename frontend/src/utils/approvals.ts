@@ -374,11 +374,15 @@ export function approvalStatusLabel(status: string): string {
   }
 }
 
-/** Whether a prompt with no answer goes on in Claude Code's own terminal. */
-export function asksLocally(
+/** Who asks next when nobody answers a request here, or null when it ends. */
+export function asksNext(
   request: Pick<LocalPromptFacts, 'rule_context'>
-): boolean {
-  return !!request.rule_context?.asked_locally_on_expiry;
+): string | null {
+  const context = request.rule_context;
+  if (!context?.asked_locally_on_expiry) return null;
+  return context.asked_locally_by
+    ? 'the agent asks at its own prompt'
+    : 'Claude Code asks in its terminal';
 }
 
 /**

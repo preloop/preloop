@@ -74,7 +74,7 @@ import {
 import {
   APPROVAL_REQUESTS_PAGE_LIMIT,
   approvalOutcomeLabel,
-  asksLocally,
+  asksNext,
   pendingDeclineMessage,
   approvalStatusVariant,
   approvedButDidNotRun,
@@ -1794,8 +1794,9 @@ export class ApprovalView extends AuthedElement {
     if (remaining === null) return null;
     if (remaining <= 0) return 'expired';
     const totalSeconds = Math.floor(remaining / 1000);
-    const prefix = asksLocally(request)
-      ? 'Claude Code asks in its terminal in'
+    const asks = asksNext(request);
+    const prefix = asks
+      ? `${asks} in`
       : request.timeout_decision === 'approve'
         ? 'auto-approves in'
         : 'expires in';
@@ -2802,11 +2803,11 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
       routing && routing.approvals_required > 1
         ? ` ${routing.approvals_required} approvals are needed.`
         : '';
-    const timeout = asksLocally(request)
-      ? 'Claude Code asks in its terminal'
-      : request.timeout_decision === 'approve'
+    const timeout =
+      asksNext(request) ??
+      (request.timeout_decision === 'approve'
         ? 'it is approved on timeout'
-        : 'the request expires';
+        : 'the request expires');
     const approval =
       request.status === 'pending'
         ? html`${
@@ -3392,10 +3393,20 @@ ${JSON.stringify({ tool_args: storedArgs, rule_context: request.rule_context }, 
           isPending && countdown
             ? html`<div class="fact">
                 <span class="fact-label"
-                  >${asksLocally(request) ? 'Asked in Claude Code' : 'Expires'}</span
+                  >${
+                    asksNext(request)
+                      ? request.rule_context?.asked_locally_by
+                        ? 'Goes back to the agent'
+                        : 'Asked in Claude Code'
+                      : 'Expires'
+                  }</span
                 >
                 <span title=${this.formatDate(request.expires_at || '')}
-                  >${countdown.replace(/^(expires|Claude Code asks in its terminal) /, '')}</span
+                  >${
+                    asksNext(request)
+                      ? countdown.slice(countdown.lastIndexOf(' in ') + 1)
+                      : countdown.replace('expires ', '')
+                  }</span
                 >
               </div>`
             : ''

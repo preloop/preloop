@@ -220,6 +220,26 @@ describe('ApprovalView in the new console', () => {
     expect(text(view.shadowRoot)).not.to.contain('Allow Bash with');
   });
 
+  it('names the prompt of the agent that a held call goes back to', async () => {
+    stubFetch(
+      request({
+        rule_context: {
+          asked_locally_on_expiry: true,
+          asked_locally_by: 'cursor',
+        },
+      }),
+      caseOf()
+    );
+    const { view, frame } = await mount();
+    const said = text(frame.shadowRoot);
+    expect(said).to.match(
+      /If nobody decides in \d+m \d+s, the agent asks at its own prompt\./
+    );
+    const page = said + text(view.shadowRoot);
+    expect(page).to.match(/Goes back to the agent\s*in \d+m \d+s/);
+    expect(page).not.to.contain('Claude Code');
+  });
+
   it('says that nobody reviewed an automatic approval', async () => {
     stubFetch(
       request({

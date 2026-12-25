@@ -427,8 +427,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run without model use says so, instead of an error with **Retry**. The counts
   of subagents add up.
 - New console: a held command has the agent's own words as its title on Home and
-  in the Inbox too, and prints a short command once. A prompt that Claude Code
-  asks in its terminal when nobody answers says so on the case page. On a phone,
+  in the Inbox too, and prints a short command once. A call that
+  goes back to the agent when nobody answers says so on the case page. On a phone,
   **Add a reason** opens where it can be seen.
 - Who can decide a request: only the people on its approval route are named, at
   most four, and the wait is in hours.
