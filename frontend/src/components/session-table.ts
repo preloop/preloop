@@ -56,9 +56,12 @@ export function sessionCostLabel(row: SessionRow): CostLabel {
   if (row.cost_withheld !== false) return say('Unknown');
   if (!row.request_count) return say('Not metered');
   if (row.currency === 'MIXED') return say('Multiple currencies');
-  if (!row.currency || row.unpriced_requests == null) return say('Unpriced');
-  const format = (value: number): string =>
-    formatEstimate(value, row.currency!);
+  // List prices are in USD, and covered use has no currency of its own.
+  const covered = !!row.subscription?.request_count;
+  const currency = row.currency || (covered ? 'USD' : null);
+  if (!currency || (row.unpriced_requests == null && !covered))
+    return say('Unpriced');
+  const format = (value: number): string => formatEstimate(value, currency);
   return costLabel(
     {
       amount: row.estimated_cost,

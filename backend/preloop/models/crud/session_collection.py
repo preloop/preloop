@@ -1025,6 +1025,28 @@ def subscription_values(
     }
 
 
+def _covered_values(
+    db: Session, scope: ReaderScope, rows: list[Any]
+) -> dict[str, tuple[int, float]]:
+    """Read ``subscription_values`` per row; a thread adds up all its runs."""
+    targets = {row.runtime_id: row.target for row in rows if row.runtime_id}
+    threads = [row.conversation_id for row in rows if row.conversation_id]
+    if threads:
+        bound = select(Binding.runtime_session_id, Binding.conversation_id).where(
+            Binding.account_id == scope.account,
+            _one_of(Binding.conversation_id, threads),
+        )
+        for runtime_id, thread in db.execute(bound):
+            targets[runtime_id] = f"thread-{thread}"
+    values = subscription_values(db, scope.account, list(targets))
+    totals: dict[str, tuple[int, float]] = {}
+    for runtime_id, target in targets.items():
+        if value := values.get(str(runtime_id)):
+            covered, price = totals.get(target, (0, 0.0))
+            totals[target] = (covered + value[0], price + value[1])
+    return totals
+
+
 def subscription_facts(
     requests: int, value: tuple[int, float] | None
 ) -> dict[str, Any] | None:
@@ -1106,7 +1128,7 @@ def page_facts(
         .distinct(receipts.target)
         .order_by(receipts.target, receipts.timestamp.desc(), receipts.id.desc())
     )
-    values = subscription_values(db, scope.account, runtime_ids) if scope.costs else {}
+    values = _covered_values(db, scope, rows) if scope.costs else {}
     for key, model, requests, priced, covered, low, high, cost in db.execute(latest):
         facts[key].update(
             subscription=subscription_facts(covered, values.get(key)),
