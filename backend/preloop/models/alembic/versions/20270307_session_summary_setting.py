@@ -1,14 +1,14 @@
 """Add the per account session summary setting.
 
 Revision ID: 20270307_session_summary_setting
-Revises: 20270307_notification_switches
+Revises: 20270306_pushed_branch
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "20270307_session_summary_setting"
-down_revision = "20270307_notification_switches"
+down_revision = "20270306_pushed_branch"
 branch_labels = None
 depends_on = None
 

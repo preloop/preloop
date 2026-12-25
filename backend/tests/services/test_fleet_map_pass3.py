@@ -212,7 +212,7 @@ def test_github_and_gitlab_mcp_tables() -> None:
     )
     assert approve is not None and approve["action"] == "reviewed"
     assert classify_tool_call("github", "get_pull_request", {"owner": "a"}) is None
-    assert classify_tool_call("jira", "create_issue", {"project": "X"}) is None
+    assert classify_tool_call("notes", "create_issue", {"project": "X"}) is None
 
 
 def test_code_action_reads_the_classified_reference() -> None:
