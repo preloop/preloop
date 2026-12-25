@@ -962,6 +962,10 @@ async def require_approval(
                             if workflow_async_enabled
                             else "inline",
                         }
+                    elif workflow_async_enabled and not file_only:
+                        # A built-in tool under this route also runs only when
+                        # its agent asks again. A filed item runs nothing.
+                        rule_context = {**(rule_context or {}), "mcp_execution": "poll"}
                     approval_request = await approval_service.create_and_notify(
                         request_id=waiting_request_id,
                         account_id=account_id,

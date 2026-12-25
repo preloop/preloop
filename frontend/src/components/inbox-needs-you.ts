@@ -39,7 +39,7 @@ import { currentConsoleSession } from '../console-session';
 import { hasPermission } from '../permissions';
 import { Router } from '../router';
 import { unifiedWebSocketManager } from '../services/unified-websocket-manager';
-import { heldCallNews, NOT_RUN_YET } from '../utils/approvals';
+import { heldCallNews, settledText } from '../utils/approvals';
 import { formatCount } from '../utils/count-format';
 import { onLiveReturn } from '../utils/live-return';
 import { formatLocalDateTime, formatRelativeTime } from '../utils/date';
@@ -272,8 +272,13 @@ function sameItem(a: InboxRow, b: InboxRow): boolean {
     return false;
   if (!REQUEST_KINDS.has(a.kind)) return a.kind === b.kind;
   const decided = ({ evidence }: InboxRow): string => {
-    // Votes and when an approved call runs change no fact and no right.
-    const { votes: _votes, awaiting_poll: _later, ...rest } = evidence;
+    // Votes and what an approval still runs change no fact and no right.
+    const {
+      votes: _votes,
+      awaiting_poll: _later,
+      caller_stopped: _stopped,
+      ...rest
+    } = evidence;
     return JSON.stringify(rest);
   };
   return a.kind === b.kind && decided(a) === decided(b);
@@ -1216,17 +1221,22 @@ export class InboxNeedsYou extends LitElement {
     void this.load(true);
   };
 
-  /** A held call was handed back to its agent, or has run since. */
+  /** A held call was handed back to its agent, left by it, or has run. */
   private readonly onHeldCall = (message: unknown): void => {
     const news = heldCallNews(message);
     if (!news) return;
-    const { id, awaitingPoll, ended } = news;
+    const { id } = news;
+    const { awaiting_poll, caller_stopped } = news.evidence;
     const old = this.pool.find((row) => row.id === id);
-    if (old && !!old.evidence.awaiting_poll !== awaitingPoll) {
+    if (
+      old?.kind === 'approvals' &&
+      (!!old.evidence.awaiting_poll !== awaiting_poll ||
+        !!old.evidence.caller_stopped !== caller_stopped)
+    ) {
       // One new object for all lists, so the card keeps its slot.
       const row: InboxRow = {
         ...old,
-        evidence: { ...old.evidence, awaiting_poll: awaitingPoll },
+        evidence: { ...old.evidence, awaiting_poll, caller_stopped },
       };
       const swap = <T extends Slot>(slot: T): T | InboxRow =>
         'id' in slot && slot.id === id ? row : slot;
@@ -1234,17 +1244,16 @@ export class InboxNeedsYou extends LitElement {
       this.rows = this.rows.map(swap);
       this.pending = this.pending?.map(swap);
     }
-    if (ended)
-      this.pending = this.pending?.map((slot) =>
-        'settled' in slot && slot.settled.id === id
-          ? {
-              settled: {
-                ...slot.settled,
-                text: slot.settled.text.replace(NOT_RUN_YET, ended),
-              },
-            }
-          : slot
-      );
+    this.pending = this.pending?.map((slot) =>
+      'settled' in slot && slot.settled.id === id
+        ? {
+            settled: {
+              ...slot.settled,
+              text: settledText(slot.settled.text, news),
+            },
+          }
+        : slot
+    );
     this.requestUpdate();
   };
 
