@@ -70,6 +70,14 @@ function plural(count: number, one: string, many: string): string {
   return count.toLocaleString() + ' ' + (count === 1 ? one : many);
 }
 
+/** One name for "Claude Code", "Claude code" and "claude_code ". */
+function plainName(name: string | null | undefined): string {
+  return (name ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ');
+}
+
 /** "Example member · Claude Code · Agent sign-in", or what is missing. */
 export function askedByText(data: SessionCase['asked_by']): string {
   if (data.missing) return 'Not recorded for this session.';
@@ -77,7 +85,7 @@ export function askedByText(data: SessionCase['asked_by']): string {
   if (data.person) parts.push(data.person);
   else if (data.person_hidden) parts.push('A member outside your view');
   if (data.connection) parts.push(data.connection);
-  if (data.sign_in && data.sign_in !== data.connection)
+  if (data.sign_in && plainName(data.sign_in) !== plainName(data.connection))
     parts.push(data.sign_in);
   return parts.join(' · ');
 }
